@@ -1,0 +1,21 @@
+{
+  "name": "NSH Flow",
+  "id": "com.example.nshflow.gallery",
+  "version": "0.1.0",
+  "dependencies": {
+    "nsh-flow": {
+      "path": ".."
+    }
+  },
+  "window": {
+    "title": "NSH Flow",
+    "defaultSize": {
+      "width": 1200,
+      "height": 820
+    },
+    "minSize": {
+      "width": 720,
+      "height": 480
+    }
+  }
+}
