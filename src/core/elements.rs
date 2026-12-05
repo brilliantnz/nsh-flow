@@ -1,8 +1,8 @@
 //! Element data model for the flow graph.
 //!
-//! Nodes and edges are generic over a data payload implementing [`FlowData`],
-//! so changes can describe partial data updates without tying the core to a
-//! single payload type.
+//! Nodes and edges are generic over a data payload implementing
+//! [`FlowData`](crate::core::elements::FlowData), so changes can describe
+//! partial data updates without tying the core to a single payload type.
 
 use crate::core::viewport::FlowPoint;
 
