@@ -203,6 +203,42 @@ test('the controller notifies its listeners and stops them', async () => {
   stops.forEach((stop) => stop());
 });
 
+test('the controller round-trips the per-node draggable override', async () => {
+  await open('./App.tsx');
+
+  const flow = new FlowController({
+    initialNodes: [
+      { id: 'a', x: 0, y: 0, selected: false, draggable: false, data: null },
+      { id: 'b', x: 100, y: 100, selected: false, draggable: true, data: null },
+      { id: 'c', x: 200, y: 200, selected: false, data: null },
+    ],
+    initialEdges: [],
+  });
+
+  expect(flow.getNode('a')?.draggable).toBe(false);
+  expect(flow.getNode('b')?.draggable).toBe(true);
+  expect(flow.getNode('c')?.draggable).toBeNull();
+
+  // An update writes it; unset fields and nodes keep their value.
+  flow.updateNode('a', { draggable: true });
+  expect(flow.getNode('a')?.draggable).toBe(true);
+  flow.updateNode('a', { x: 10 });
+  expect(flow.getNode('a')?.draggable).toBe(true);
+  flow.updateNode('c', { draggable: false });
+  expect(flow.getNode('c')?.draggable).toBe(false);
+
+  // setNodes replaces the overrides; addNodes carries them; delete removes
+  // them with the node.
+  flow.setNodes([{ id: 'd', x: 0, y: 0, selected: false, draggable: false, data: null }]);
+  expect(flow.getNode('d')?.draggable).toBe(false);
+  flow.addNodes([{ id: 'e', x: 50, y: 50, selected: false, draggable: true, data: null }]);
+  expect(flow.getNode('e')?.draggable).toBe(true);
+  expect(flow.getNode('d')?.draggable).toBe(false);
+
+  flow.deleteElements(['e'], []);
+  expect(flow.getNode('e')).toBeNull();
+});
+
 test('FlowGeometry exposes the viewport and edge-id helpers', async () => {
   await open('./App.tsx');
 

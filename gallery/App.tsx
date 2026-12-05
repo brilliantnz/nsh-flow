@@ -6,15 +6,14 @@ import {
   FlowView,
   type ControllerEdge,
   type ControllerNode,
-  type FlowEdgeRender,
-  type FlowNodeRender,
   type Viewport,
 } from 'nsh-flow';
 
-// The graph belongs to the app's controller; FlowView draws the render
-// payloads the app maps from it. The fallback node box is 150 × 56 flow
-// points, so the demo nodes state that size explicitly and a fit has real
-// bounds to use.
+// The controller owns the graph; FlowView draws it, mirrors its changes and
+// writes drags back. Two nodes start selected so a drag of one moves both;
+// the last node is pinned in place so a drag on it falls through to the
+// canvas pan. The fallback node box is 150 × 56 flow points, so the demo
+// states that size explicitly.
 const NODE_WIDTH = 150;
 const NODE_HEIGHT = 56;
 
@@ -25,8 +24,9 @@ const initialNodes: ControllerNode[] = [
     y: 80,
     width: NODE_WIDTH,
     height: NODE_HEIGHT,
-    selected: false,
+    selected: true,
     label: 'Intake',
+    draggable: null,
     data: { label: 'Intake' },
   },
   {
@@ -37,6 +37,7 @@ const initialNodes: ControllerNode[] = [
     height: NODE_HEIGHT,
     selected: true,
     label: 'Review',
+    draggable: null,
     data: { label: 'Review' },
   },
   {
@@ -47,6 +48,7 @@ const initialNodes: ControllerNode[] = [
     height: NODE_HEIGHT,
     selected: false,
     label: 'Publish',
+    draggable: null,
     data: { label: 'Publish' },
   },
   {
@@ -57,6 +59,7 @@ const initialNodes: ControllerNode[] = [
     height: NODE_HEIGHT,
     selected: false,
     label: 'Archive',
+    draggable: false,
     data: { label: 'Archive' },
   },
 ];
@@ -71,6 +74,13 @@ const IDENTITY: Viewport = { x: 0, y: 0, zoom: 1 };
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2;
 
+// The flow-space rectangle every dragged node box stays inside. It is roomy
+// for the demo's normal drags and reachable by the extent test.
+const EXTENT = { x: 0, y: 0, width: 760, height: 360 };
+
+// The grid a committed drag rounds to.
+const GRID = { x: 20, y: 20 };
+
 // The controller owns the graph for the life of the module.
 const flow = new FlowController({
   initialNodes,
@@ -79,55 +89,31 @@ const flow = new FlowController({
   maxZoom: MAX_ZOOM,
 });
 
-// Until FlowView reports its layout to the controller, the demo assumes a
-// 1200 × 700 view so the center-anchored zoom and fit calls have a size.
-flow.setViewSize(1200, 700);
-
-// The stops are kept for the module's life; the listener must outlive App's
-// single run so it can keep mirroring the controller's viewport.
+// The stops are kept for the module's life; a listener must outlive App's
+// single run so it can keep mirroring the controller's state.
 const subscriptions: (() => void)[] = [];
-
-function nodeLabel(node: ControllerNode): string {
-  if (node.label !== null && node.label !== undefined) return node.label;
-
-  const data = node.data;
-  if (data !== null && typeof data === 'object' && 'label' in data) {
-    const label = (data as { label?: unknown }).label;
-    if (label !== null && label !== undefined) return String(label);
-  }
-
-  return node.id;
-}
-
-function renderNode(node: ControllerNode): FlowNodeRender {
-  return {
-    id: node.id,
-    x: node.x,
-    y: node.y,
-    width: node.width,
-    height: node.height,
-    selected: node.selected,
-    label: nodeLabel(node),
-  };
-}
-
-function renderEdge(edge: ControllerEdge): FlowEdgeRender {
-  return { id: edge.id, source: edge.source, target: edge.target };
-}
 
 function readout(viewport: Viewport): string {
   return `x ${viewport.x.toFixed(0)} · y ${viewport.y.toFixed(0)} · zoom ${viewport.zoom.toFixed(2)}`;
 }
 
+// The positions readout, with `*` marking a selected node. Tests read flow
+// geometry from it: an identity viewport makes a screen delta equal a flow
+// delta.
+function positionsText(nodes: ControllerNode[]): string {
+  return nodes
+    .map(
+      (node) => `${node.id} ${Math.round(node.x)},${Math.round(node.y)}${node.selected ? '*' : ''}`,
+    )
+    .join(' · ');
+}
+
 function App() {
-  // FlowView is not wired to the controller in this demo: its render payloads
-  // and viewport come from signals, and the controller's listener mirrors the
-  // viewport into the one the canvas draws.
-  const nodes = signal(flow.getNodes().map(renderNode));
-  const edges = signal(flow.getEdges().map(renderEdge));
   const viewport = signal<Viewport>(flow.getViewport());
+  const positions = signal(positionsText(flow.getNodes()));
 
   subscriptions.push(flow.onViewportChange((next) => viewport.set(next)));
+  subscriptions.push(flow.onNodesChange((nodes) => positions.set(positionsText(nodes))));
 
   return (
     <View style={{ flex: 1 }} class="bg-background">
@@ -135,6 +121,9 @@ function App() {
         <Text class="text-foreground text-lg font-semibold">Flow canvas</Text>
         <Text testID="viewport-readout" class="text-muted-foreground text-sm">
           {readout(viewport())}
+        </Text>
+        <Text testID="positions" class="text-muted-foreground text-sm">
+          {positions()}
         </Text>
       </View>
 
@@ -183,11 +172,10 @@ function App() {
       </View>
 
       <FlowView
-        nodes={nodes()}
-        edges={edges()}
-        viewport={viewport()}
-        fitView={true}
-        onViewportChange={({ viewport: next }) => viewport.set(next)}
+        controller={flow}
+        snapToGrid={true}
+        snapGrid={GRID}
+        nodeExtent={EXTENT}
         renderNode={(node) => (
           <View class="h-full flex-col justify-center gap-1">
             <Text class="text-card-foreground text-sm font-medium">{node.label}</Text>
