@@ -7,7 +7,11 @@
 /// Pure viewport math: points, rects, zoom clamping, coordinate conversion, fit and center.
 pub mod core;
 
-pub use core::{
+pub use core::edges::{
+    DEFAULT_CURVATURE, EdgeEndpoint, EdgePath, FlowPosition, SmoothStepOptions, bezier_path,
+    simple_bezier_path, smoothstep_path, straight_path,
+};
+pub use core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
     ZoomRange, get_viewport_for_bounds,
 };
