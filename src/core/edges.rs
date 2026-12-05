@@ -251,9 +251,18 @@ fn edge_center(source: FlowPoint, target: FlowPoint) -> (f64, f64, f64, f64) {
     (center_x, center_y, x_offset, y_offset)
 }
 
-/// Cubic bezier path between two handle endpoints (reference `getBezierPath`).
-#[must_use = "the generated path is returned; no state is changed"]
-pub fn bezier_path(source: EdgeEndpoint, target: EdgeEndpoint, curvature: f64) -> EdgePath {
+/// The two control points of the cubic bezier between two handle endpoints.
+///
+/// Each control leaves its handle along the handle's side, offset by half the
+/// distance to the other end (or the reference's curvature-scaled offset when
+/// the ends face away). These are the points [`bezier_path`] draws, so a hit
+/// test samples the same curve the canvas paints.
+#[must_use = "the control points are returned; no state is changed"]
+pub fn bezier_control_points(
+    source: EdgeEndpoint,
+    target: EdgeEndpoint,
+    curvature: f64,
+) -> (FlowPoint, FlowPoint) {
     let source_control = get_control_with_curvature(
         source.side,
         source.point.x,
@@ -270,6 +279,14 @@ pub fn bezier_path(source: EdgeEndpoint, target: EdgeEndpoint, curvature: f64) -
         source.point.y,
         curvature,
     );
+
+    (source_control, target_control)
+}
+
+/// Cubic bezier path between two handle endpoints (reference `getBezierPath`).
+#[must_use = "the generated path is returned; no state is changed"]
+pub fn bezier_path(source: EdgeEndpoint, target: EdgeEndpoint, curvature: f64) -> EdgePath {
+    let (source_control, target_control) = bezier_control_points(source, target, curvature);
 
     let (label_x, label_y, offset_x, offset_y) =
         bezier_edge_center(source.point, target.point, source_control, target_control);
@@ -697,6 +714,32 @@ mod tests {
             (75.0, 60.0),
             (75.0, 40.0),
             "bezier right-to-left",
+        );
+    }
+
+    #[test]
+    fn bezier_control_points_match_the_painted_path() {
+        let (source_control, target_control) = bezier_control_points(
+            EdgeEndpoint {
+                point: FlowPoint { x: 0.0, y: 20.0 },
+                side: FlowPosition::Right,
+            },
+            EdgeEndpoint {
+                point: FlowPoint { x: 150.0, y: 100.0 },
+                side: FlowPosition::Left,
+            },
+            DEFAULT_CURVATURE,
+        );
+
+        assert_eq!(
+            source_control,
+            FlowPoint { x: 75.0, y: 20.0 },
+            "the source control must match the golden path's first control",
+        );
+        assert_eq!(
+            target_control,
+            FlowPoint { x: 75.0, y: 100.0 },
+            "the target control must match the golden path's second control",
         );
     }
 

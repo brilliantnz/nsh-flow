@@ -15,5 +15,8 @@ pub mod graph;
 /// Handle hit-testing and declarative connection rules.
 pub mod hit;
 
+/// Selection math: rectangles, containment, edge hit-testing, and covered nodes.
+pub mod select;
+
 /// Viewport transforms, zoom limits, coordinate conversion, and fitting.
 pub mod viewport;
