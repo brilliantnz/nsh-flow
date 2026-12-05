@@ -1,7 +1,10 @@
 //! TSX-facing mirrors of the pure core types, plus the render payloads
 //! `FlowView` exchanges with apps. Conversions are lossless.
 
+use std::rc::Rc;
+
 use nsh_core::JsonValue;
+use nsh_core::element::{Arg, JsHost, JsIn, JsOwned, PropError, TsTypes};
 use nsh_core::prelude::*;
 
 use crate::core::changes::{EdgePatch, NodePatch};
@@ -9,6 +12,7 @@ use crate::core::elements::{FlowEdge, FlowNode, FlowSize};
 use crate::core::hit::{
     ConnectionMode as CoreConnectionMode, ConnectionRule as CoreConnectionRule,
 };
+use crate::core::select::SelectionMode as CoreSelectionMode;
 use crate::core::viewport::{FlowPoint, FlowRect, FlowViewport};
 
 /// Which end of an edge a handle serves.
@@ -84,6 +88,36 @@ pub enum PanOnScrollMode {
 
     /// Only the horizontal axis moves.
     Horizontal,
+}
+
+/// How a box selection decides that a node is covered.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum SelectionMode {
+    /// Any overlap between the selection box and the node counts.
+    #[default]
+    Partial,
+
+    /// The node's whole box must be inside the selection box.
+    Full,
+}
+
+impl From<SelectionMode> for CoreSelectionMode {
+    fn from(mode: SelectionMode) -> Self {
+        match mode {
+            SelectionMode::Partial => Self::Partial,
+            SelectionMode::Full => Self::Full,
+        }
+    }
+}
+
+impl From<CoreSelectionMode> for SelectionMode {
+    fn from(mode: CoreSelectionMode) -> Self {
+        match mode {
+            CoreSelectionMode::Partial => Self::Partial,
+            CoreSelectionMode::Full => Self::Full,
+        }
+    }
 }
 
 /// How the in-progress connection line is drawn.
@@ -282,6 +316,115 @@ pub struct PaneEvent {
     /// The flow point under the pointer, or the event's anchor for a keyboard
     /// context menu.
     pub position: Point,
+}
+
+/// The committed selection after a change: every selected node and edge.
+///
+/// The payloads are in graph order, with `selected` set, at the moment the
+/// selection changed.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct SelectionEvent {
+    /// The selected nodes, in graph order.
+    pub nodes: Vec<FlowNodeRender>,
+
+    /// The selected edges, in graph order.
+    pub edges: Vec<FlowEdgeRender>,
+}
+
+/// The elements a delete removed.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct DeleteEvent {
+    /// The removed nodes, in graph order.
+    pub nodes: Vec<FlowNodeRender>,
+
+    /// The removed edges, in graph order, including edges that only touched a
+    /// removed node.
+    pub edges: Vec<FlowEdgeRender>,
+}
+
+/// The elements a delete would remove, offered to the veto guard.
+///
+/// It names the selected nodes, the selected edges, and every edge touching a
+/// selected node (the controller removes those with their node).
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct DeleteSet {
+    /// The nodes that would be removed, in graph order.
+    pub nodes: Vec<FlowNodeRender>,
+
+    /// The edges that would be removed, in graph order.
+    pub edges: Vec<FlowEdgeRender>,
+}
+
+/// The veto guard's argument: the same payload as [`DeleteSet`], named for the
+/// request it answers.
+pub type DeleteRequest = DeleteSet;
+
+/// A guard asked before a delete removes the selection.
+///
+/// A JSX app passes `(set) => boolean`: `false` vetoes the delete, so nothing
+/// is removed and no [`DeleteEvent`] fires. Rust hosts, which cannot make a JS
+/// callback, build [`BeforeDelete::native`] instead. Absent, every delete is
+/// allowed.
+#[derive(Clone)]
+pub struct BeforeDelete(Rc<BeforeDeleteInner>);
+
+/// What a [`BeforeDelete`] keeps.
+pub(crate) enum BeforeDeleteInner {
+    /// The app's JS function, called asynchronously so a veto can answer.
+    Js(Callback<DeleteSet, bool>),
+
+    /// A Rust host's guard, called on the spot.
+    Native(Rc<dyn Fn(&DeleteSet) -> bool>),
+}
+
+impl BeforeDelete {
+    /// A Rust guard: `guard` returns whether the delete may proceed.
+    pub fn native(guard: impl Fn(&DeleteSet) -> bool + 'static) -> Self {
+        Self(Rc::new(BeforeDeleteInner::Native(Rc::new(guard))))
+    }
+
+    /// The guard's callable form.
+    pub(crate) fn inner(&self) -> &BeforeDeleteInner {
+        &self.0
+    }
+}
+
+/// The same guard instance.
+impl PartialEq for BeforeDelete {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// The guard instance, for debugging.
+impl std::fmt::Debug for BeforeDelete {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("BeforeDelete").finish()
+    }
+}
+
+/// TS: a `(set: DeleteSet) => boolean` guard.
+impl JsValue for BeforeDelete {
+    fn ts_type(types: &mut TsTypes) -> String {
+        <Callback<DeleteSet, bool> as Arg>::ts_type(types)
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        <Callback<DeleteSet, bool> as Arg>::from_js(value)
+            .map(|callback| Self(Rc::new(BeforeDeleteInner::Js(callback))))
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        match self.inner() {
+            // A prop callback has no form back in JS: props cross in only.
+            BeforeDeleteInner::Js(_) | BeforeDeleteInner::Native(_) => {
+                Ok(JsOwned::new(host, host.null()))
+            }
+        }
+    }
 }
 
 /// A viewport change moved the view, as one of the move events carries it.

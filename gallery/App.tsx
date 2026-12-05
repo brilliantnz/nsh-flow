@@ -167,6 +167,7 @@ function App() {
   const lastConnection = signal('none');
   const lastEnd = signal('none');
   const lastStart = signal('none');
+  const lastDelete = signal('none');
 
   subscriptions.push(flow.onViewportChange((next) => viewport.set(next)));
   subscriptions.push(flow.onNodesChange((nodes) => positions.set(positionsText(nodes))));
@@ -187,6 +188,9 @@ function App() {
         </Text>
         <Text testID="connection" class="text-muted-foreground text-sm">
           connection: {lastConnection()} · end: {lastEnd()} · start: {lastStart()}
+        </Text>
+        <Text testID="deleted" class="text-muted-foreground text-sm">
+          deleted: {lastDelete()}
         </Text>
       </View>
 
@@ -268,6 +272,15 @@ function App() {
           if (old) {
             flow.setEdges(FlowGeometry.reconnectEdge(old, event.connection, flow.getEdges()));
           }
+        }}
+        selectionOnDrag
+        beforeDelete={(set) => !set.nodes.some((node) => node.id === 'a')}
+        onDelete={(event) => {
+          lastDelete.set(
+            [...event.nodes.map((node) => node.id), ...event.edges.map((edge) => edge.id)].join(
+              ',',
+            ) || 'none',
+          );
         }}
       >
         <View class="absolute bottom-4 right-4 rounded-(--radius) border border-border bg-popover px-3 py-2">

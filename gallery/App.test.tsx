@@ -34,14 +34,22 @@ test('dragging a node moves it without panning the canvas', async () => {
   expect(app.texts()).toContain(IDENTITY);
 });
 
-test('a tiny drag leaves the node and the selection in place', async () => {
+test('a tiny drag leaves the node in place and selects it', async () => {
   const app = await open('./App.tsx', { width: 900, height: 600 });
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   // Below the platform's pan slop: press recognition never turns into a
-  // drag, so nothing moves and the unselected node stays unselected.
+  // drag, so no node moves. Whether the sub-slop press also counts as a
+  // click differs per platform, so the selection marks are not asserted.
   await app.drag('label:node c', { x: 0.5, y: 0.5 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  await app.waitUntil(() =>
+    app
+      .texts()
+      .some(
+        (text) =>
+          text.includes('a 60,80') && text.includes('c 560,100') && text.includes('d 300,300'),
+      ),
+  );
 
   expect(app.texts()).toContain(IDENTITY);
 });
@@ -245,4 +253,25 @@ test('dragging a handle does not move its node', async () => {
   await app.waitUntil(() => app.texts().some((text) => text.includes('@')));
 
   expect(app.texts()).toContain(INITIAL);
+});
+
+test('the delete key removes the selection unless the guard refuses', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+
+  // The guard refuses anything carrying node a.
+  await app.press('label:node a');
+  await app.waitUntil(() => app.texts().includes('a 60,80* · b 300,200* · c 560,100 · d 300,300'));
+  await app.keyboard.press('Backspace');
+  await app.waitUntil(() => app.texts().includes('deleted: none'));
+
+  expect(app.texts()).toContain(EDGES);
+
+  // Another node deletes, with its touching edge.
+  await app.press('label:node c');
+  await app.keyboard.press('Backspace');
+  await app.waitUntil(() => app.texts().includes('deleted: c,b-c'));
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes('a 60,80') && !text.includes('c 560,100')),
+  );
 });

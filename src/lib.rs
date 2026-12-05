@@ -19,11 +19,12 @@ pub mod controller;
 pub mod core;
 
 pub use bridge::{
-    ConnectEndEvent, ConnectStartEvent, ConnectionLineKind, ConnectionMode, ConnectionRule,
-    ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch, FALLBACK_NODE_SIZE,
-    FlowConnection, FlowControllerConfig, FlowDeletion, FlowEdgeRender, FlowNodeRender,
-    FlowSnapshot, HandleSide, HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent,
-    Point, ReconnectEndEvent, ReconnectEvent, Rect, Viewport, node_bounds,
+    BeforeDelete, ConnectEndEvent, ConnectStartEvent, ConnectionLineKind, ConnectionMode,
+    ConnectionRule, ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch,
+    DeleteEvent, DeleteRequest, DeleteSet, FALLBACK_NODE_SIZE, FlowConnection,
+    FlowControllerConfig, FlowDeletion, FlowEdgeRender, FlowNodeRender, FlowSnapshot, HandleSide,
+    HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, Point, ReconnectEndEvent,
+    ReconnectEvent, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
 };
 pub use components::flow_view::{FlowView, FlowViewEvent, FlowViewProps, flow_view};
 pub use components::handle::{Handle, HandleProps};
@@ -33,13 +34,16 @@ pub use core::changes::{
     apply_edge_changes, apply_node_changes,
 };
 pub use core::edges::{
-    DEFAULT_CURVATURE, EdgeEndpoint, EdgePath, FlowPosition, SmoothStepOptions, bezier_path,
-    simple_bezier_path, smoothstep_path, straight_path,
+    DEFAULT_CURVATURE, EdgeEndpoint, EdgePath, FlowPosition, SmoothStepOptions,
+    bezier_control_points, bezier_path, simple_bezier_path, smoothstep_path, straight_path,
 };
 pub use core::elements::{FlowData, FlowEdge, FlowNode, FlowSize};
 pub use core::graph::{
     IntersectionMode, get_bounds_of_rects, get_connected_edges, get_incomers,
     get_intersecting_nodes, get_nodes_bounds, get_outgoers, is_node_intersecting, node_rect,
+};
+pub use core::select::{
+    closest_edge, distance_to_bezier, node_fully_inside, nodes_in_box, rect_from_points,
 };
 pub use core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
@@ -71,10 +75,10 @@ mod tests {
     use nsh_testing::{DragOptions, Headless};
 
     use crate::bridge::{
-        ConnectEndEvent, ConnectStartEvent, ConnectionMode, ConnectionRule, ControllerEdge,
-        ControllerNode, FlowConnection, FlowControllerConfig, FlowEdgeRender, FlowNodeRender,
-        HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, ReconnectEvent, Rect,
-        Viewport,
+        BeforeDelete, ConnectEndEvent, ConnectStartEvent, ConnectionMode, ConnectionRule,
+        ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, FlowConnection,
+        FlowControllerConfig, FlowEdgeRender, FlowNodeRender, HandleType, MoveEvent, NodeDragEvent,
+        PanOnScrollMode, PaneEvent, ReconnectEvent, Rect, SelectionEvent, SelectionMode, Viewport,
     };
     use crate::controller::{ControllerHandle, FlowController, FlowGeometry};
     use crate::flow_view;
@@ -236,6 +240,7 @@ mod tests {
         let drag_start_text = signal(String::new());
         let drag_stop_text = signal(String::new());
         let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let node_instance = flow.clone();
         let node_stop = flow.with(|controller| {
             let target = position_text;
             controller.on_nodes_change_native(move |nodes| target.set(positions(nodes)))
@@ -462,6 +467,7 @@ mod tests {
         position_text.set(positions(&flow.with(FlowController::get_nodes)));
 
         let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let node_instance = flow.clone();
         let node_stop = flow.with(|controller| {
             let selection = selection_text;
             let target = position_text;
@@ -663,10 +669,12 @@ mod tests {
         let reconnect_end_text = signal("reconnect-end -".to_owned());
 
         let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let node_instance = flow.clone();
         let node_stop = flow.with(|controller| {
             let target = positions_text;
             controller.on_nodes_change_native(move |nodes| target.set(positions(nodes)))
         });
+        let edge_instance = flow.clone();
         let edge_stop = flow.with(|controller| {
             let target = edges_text;
             controller.on_edges_change_native(move |edges| target.set(edge_readout(edges)))
@@ -1587,6 +1595,508 @@ mod tests {
         app.press_at("flow", point(px(120.0), px(80.0)))?;
         app.wait_for("pane 120,80")?;
         app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        Ok(())
+    }
+
+    fn selection_positions(nodes: &[ControllerNode]) -> String {
+        nodes
+            .iter()
+            .map(|node| {
+                format!(
+                    "{}{} {},{}",
+                    node.id,
+                    if node.selected { "*" } else { "" },
+                    node.x,
+                    node.y,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    fn selection_edges(edges: &[ControllerEdge]) -> String {
+        edges
+            .iter()
+            .map(|edge| format!("{}{}", edge.id, if edge.selected { "*" } else { "" }))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    fn selected_ids_of(nodes: &[ControllerNode], edges: &[ControllerEdge]) -> String {
+        let nodes: Vec<&str> = nodes
+            .iter()
+            .filter(|node| node.selected)
+            .map(|node| node.id.as_str())
+            .collect();
+        let edges: Vec<&str> = edges
+            .iter()
+            .filter(|edge| edge.selected)
+            .map(|edge| edge.id.as_str())
+            .collect();
+
+        format!(
+            "sel {} / {}",
+            if nodes.is_empty() {
+                "-".to_owned()
+            } else {
+                nodes.join(",")
+            },
+            if edges.is_empty() {
+                "-".to_owned()
+            } else {
+                edges.join(",")
+            },
+        )
+    }
+
+    /// The selection fixture: three nodes and two edges on a desktop surface.
+    fn selection_controller() -> Instance<FlowController> {
+        let mut controller = FlowController::new(FlowControllerConfig {
+            initial_nodes: vec![
+                selection_node("a", 40.0, 60.0, false),
+                selection_node("b", 300.0, 60.0, false),
+                selection_node("c", 40.0, 240.0, false),
+            ],
+            initial_edges: vec![
+                ControllerEdge {
+                    id: "e1".into(),
+                    source: "a".into(),
+                    target: "b".into(),
+                    source_handle: None,
+                    target_handle: None,
+                    selected: false,
+                    data: JsonValue::Null,
+                },
+                ControllerEdge {
+                    id: "e2".into(),
+                    source: "b".into(),
+                    target: "c".into(),
+                    source_handle: None,
+                    target_handle: None,
+                    selected: false,
+                    data: JsonValue::Null,
+                },
+            ],
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+        });
+
+        controller.set_view_size(900.0, 600.0);
+
+        Instance::new(controller)
+    }
+
+    fn selection_node(id: &str, x: f64, y: f64, selected: bool) -> ControllerNode {
+        ControllerNode {
+            id: id.into(),
+            x,
+            y,
+            width: Some(150.0),
+            height: Some(56.0),
+            selected,
+            label: Some(id.to_uppercase()),
+            draggable: None,
+            kind: None,
+            data: JsonValue::Null,
+        }
+    }
+
+    /// A host whose readouts show the selection, its changes, and deletions.
+    #[component]
+    fn SelectionHost() -> impl IntoElement {
+        selection_host_with(selection_controller(), None, true)
+    }
+
+    /// The same host with a veto guard that always refuses.
+    #[component]
+    fn SelectionVetoHost() -> impl IntoElement {
+        let controller = Instance::new(FlowController::new(FlowControllerConfig {
+            initial_nodes: vec![selection_node("a", 40.0, 60.0, true)],
+            initial_edges: Vec::new(),
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+        }));
+
+        selection_host_with(
+            controller,
+            Some(BeforeDelete::native(|_set: &DeleteSet| false)),
+            true,
+        )
+    }
+
+    /// The same host with the full selection mode.
+    #[component]
+    fn SelectionFullHost() -> impl IntoElement {
+        selection_host_mode(SelectionMode::Full, true)
+    }
+
+    /// The same host with selection disabled.
+    #[component]
+    fn SelectionOffHost() -> impl IntoElement {
+        selection_host_with(selection_controller(), None, false)
+    }
+
+    /// The same host with no delete key configured.
+    #[component]
+    fn SelectionNoKeyHost() -> impl IntoElement {
+        selection_host_inner(
+            selection_controller(),
+            None,
+            true,
+            SelectionMode::Partial,
+            false,
+        )
+    }
+
+    fn selection_host_mode(mode: SelectionMode, selectable: bool) -> impl IntoElement {
+        selection_host_inner(selection_controller(), None, selectable, mode, true)
+    }
+
+    fn selection_host_with(
+        flow: Instance<FlowController>,
+        guard: Option<BeforeDelete>,
+        selectable: bool,
+    ) -> impl IntoElement {
+        selection_host_inner(flow, guard, selectable, SelectionMode::Partial, true)
+    }
+
+    fn selection_host_inner(
+        flow: Instance<FlowController>,
+        guard: Option<BeforeDelete>,
+        selectable: bool,
+        mode: SelectionMode,
+        delete_key: bool,
+    ) -> impl IntoElement {
+        let nodes_view = signal(flow.with(FlowController::get_nodes));
+        let edges_view = signal(flow.with(FlowController::get_edges));
+        let changes_text = signal("changes 0".to_owned());
+        let deleted_text = signal("deleted -".to_owned());
+
+        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let node_stop = {
+            let target = nodes_view;
+            flow.with(|controller| {
+                controller.on_nodes_change_native(move |nodes| target.set(nodes.to_vec()))
+            })
+        };
+        let edge_stop = {
+            let target = edges_view;
+            flow.with(|controller| {
+                controller.on_edges_change_native(move |edges| target.set(edges.to_vec()))
+            })
+        };
+        stops.with(|stops| {
+            stops.push(node_stop);
+            stops.push(edge_stop);
+        });
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(
+                text(move || selection_positions(&nodes_view.get()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                text(move || selection_edges(&edges_view.get()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                text(move || selected_ids_of(&nodes_view.get(), &edges_view.get()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(text(move || changes_text.get()).text_color(move || theme().foreground))
+            .child(text(move || deleted_text.get()).text_color(move || theme().foreground))
+            .child(
+                flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .selection_on_drag(true)
+                    .selection_mode(mode)
+                    .elements_selectable(selectable)
+                    .delete_key_code(if delete_key {
+                        Some("Backspace".to_owned())
+                    } else {
+                        None
+                    })
+                    .before_delete(guard)
+                    .render_node(|node: &FlowNodeRender| text(node.label.clone()))
+                    .on_selection_change(move |_event: &SelectionEvent| {
+                        changes_text.update(|text| {
+                            let count = text
+                                .strip_prefix("changes ")
+                                .and_then(|count| count.parse::<u32>().ok())
+                                .unwrap_or(0);
+                            *text = format!("changes {}", count + 1);
+                        });
+                    })
+                    .on_delete(move |event: &DeleteEvent| {
+                        let mut ids: Vec<&str> =
+                            event.nodes.iter().map(|node| node.id.as_str()).collect();
+                        ids.extend(event.edges.iter().map(|edge| edge.id.as_str()));
+                        deleted_text.set(format!("deleted {}", ids.join(",")));
+                    })
+                    // A drag target at the canvas's top-left corner, so a box
+                    // can start where a test needs it.
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .size(px(2.0))
+                            .test_id("anchor"),
+                    ),
+            )
+    }
+
+    fn start_selection(root: Root) -> Result<Headless, String> {
+        let mut app = start_desktop(root)?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+        app.wait_for("e1, e2")?;
+        app.wait_for("sel - / -")?;
+
+        Ok(app)
+    }
+
+    #[test]
+    fn pressing_a_node_selects_it_replacing_the_selection() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        app.press("label:node b")?;
+        app.wait_for("a 40,60; b* 300,60; c 40,240")?;
+        app.wait_for("sel b / -")?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.wait_for("a* 40,60; b 300,60; c 40,240")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_multi_modifier_press_toggles_membership() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+
+        app.hold_keys("Control", true)?;
+        app.press("label:node b")?;
+        app.wait_for("sel a,b / -")?;
+        app.wait_for("a* 40,60; b* 300,60; c 40,240")?;
+
+        app.press("label:node b")?;
+        app.wait_for("sel a / -")?;
+        app.hold_keys("Control", false)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn pressing_the_pane_clears_the_selection() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+
+        app.press_at("flow", point(px(700.0), px(500.0)))?;
+        app.wait_for("sel - / -")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn pressing_an_edge_selects_it_and_clears_the_nodes() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+
+        // e1 runs from a's right midpoint (190,88) to b's left (300,88).
+        app.press_at("flow", point(px(245.0), px(88.0)))?;
+        app.wait_for("sel - / e1")?;
+        app.wait_for("e1*, e2")?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_partial_box_selects_every_node_it_touches() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        // A box (0,0)-(150,100) clips node a only.
+        app.drag(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel a / -")?;
+        app.wait_for("a* 40,60; b 300,60; c 40,240")?;
+
+        app.wait(Duration::from_millis(400))?;
+        app.press_at("flow", point(px(700.0), px(500.0)))?;
+        app.wait_for("sel - / -")?;
+
+        // A box (0,0)-(500,300) touches every node.
+        app.drag(
+            "anchor",
+            point(px(500.0), px(300.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel a,b,c / -")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_full_box_selects_only_contained_nodes() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionFullHost>())?;
+        app.wait_for("sel - / -")?;
+
+        // The same clipping box contains no node whole.
+        app.drag(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel - / -")?;
+
+        // (0,0)-(500,300) contains all three.
+        app.drag(
+            "anchor",
+            point(px(500.0), px(300.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel a,b,c / -")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_multi_modifier_box_adds_to_the_selection() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        app.press("label:node b")?;
+        app.wait_for("sel b / -")?;
+
+        // Ctrl held at the press: the box adds to the selection.
+        app.hold_keys("ctrl", true)?;
+        app.drag(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel a,b / -")?;
+        app.hold_keys("ctrl", false)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_multi_modifier_edge_press_toggles_it() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        app.press_at("flow", point(px(245.0), px(88.0)))?;
+        app.wait_for("sel - / e1")?;
+
+        app.hold_keys("ctrl", true)?;
+        app.press_at("flow", point(px(245.0), px(88.0)))?;
+        app.wait_for("sel - / -")?;
+        app.hold_keys("ctrl", false)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn no_delete_key_configured_leaves_the_selection() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionNoKeyHost>())?;
+        app.wait_for("sel - / -")?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.press_key("Backspace")?;
+        app.wait_for("sel a / -")?;
+        app.wait_for("deleted -")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn elements_selectable_false_gates_boxes_and_delete() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionOffHost>())?;
+        app.wait_for("sel - / -")?;
+
+        app.drag(
+            "anchor",
+            point(px(500.0), px(300.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel - / -")?;
+
+        // A press cannot select, so the delete key has nothing to remove.
+        app.press("label:node b")?;
+        app.press_key("Backspace")?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn selection_changes_are_reported() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+        app.wait_for("changes 0")?;
+
+        app.press("label:node a")?;
+        app.wait_for("changes 1")?;
+
+        app.press("label:node b")?;
+        app.wait_for("changes 2")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn the_delete_key_removes_the_selection_and_touching_edges() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.press_key("Backspace")?;
+
+        app.wait_for("b 300,60; c 40,240")?;
+        app.wait_for("e2")?;
+        app.wait_for("deleted a,e1")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_before_delete_veto_blocks_the_deletion() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionVetoHost>())?;
+        app.wait_for("sel a / -")?;
+
+        app.press("label:node a")?;
+        app.press_key("Backspace")?;
+        app.wait_for("deleted -")?;
+        app.wait_for("a* 40,60")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn elements_selectable_false_gates_selection() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionOffHost>())?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+        app.wait_for("sel - / -")?;
+
+        app.press("label:node b")?;
+        app.wait_for("sel - / -")?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
 
         Ok(())
     }
