@@ -1,4 +1,10 @@
 //! The components the library exports to TSX and Rust.
 
+/// Connection machinery shared by the flow canvas and its handles.
+pub(crate) mod connect;
+
 /// The flow canvas: a pannable, zoomable node graph with overlay content.
 pub mod flow_view;
+
+/// A node's connection point.
+pub mod handle;

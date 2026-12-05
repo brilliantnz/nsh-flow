@@ -3,9 +3,13 @@ import { Button } from 'nsh/base';
 import { Window } from 'nsh/desktop';
 import {
   FlowController,
+  FlowGeometry,
   FlowView,
+  Handle,
+  type ConnectionRule,
   type ControllerEdge,
   type ControllerNode,
+  type FlowConnection,
   type Viewport,
 } from 'nsh-flow';
 
@@ -54,7 +58,7 @@ const initialNodes: ControllerNode[] = [
   {
     id: 'd',
     x: 300,
-    y: 400,
+    y: 300,
     width: NODE_WIDTH,
     height: NODE_HEIGHT,
     selected: false,
@@ -64,11 +68,45 @@ const initialNodes: ControllerNode[] = [
   },
 ];
 
+// Every edge names the handles its ends use. `a-b` starts selected, so its
+// reconnect endpoints are visible: dragging one rewrites the edge and keeps
+// its id.
 const initialEdges: ControllerEdge[] = [
-  { id: 'a-b', source: 'a', target: 'b', selected: false, data: null },
-  { id: 'b-c', source: 'b', target: 'c', selected: false, data: null },
-  { id: 'b-d', source: 'b', target: 'd', selected: false, data: null },
+  {
+    id: 'a-b',
+    source: 'a',
+    sourceHandle: 'out',
+    target: 'b',
+    targetHandle: 'in',
+    selected: true,
+    data: null,
+  },
+  {
+    id: 'b-c',
+    source: 'b',
+    sourceHandle: 'out',
+    target: 'c',
+    targetHandle: 'in',
+    selected: false,
+    data: null,
+  },
+  {
+    id: 'b-d',
+    source: 'b',
+    sourceHandle: 'out',
+    target: 'd',
+    targetHandle: 'in',
+    selected: false,
+    data: null,
+  },
 ];
+
+// Strict pairing, at most two connections per from handle, no cycles.
+const CONNECTION_RULE: ConnectionRule = {
+  mode: 'strict',
+  maxConnections: 2,
+  allowCycles: false,
+};
 
 const IDENTITY: Viewport = { x: 0, y: 0, zoom: 1 };
 const MIN_ZOOM = 0.5;
@@ -108,12 +146,31 @@ function positionsText(nodes: ControllerNode[]): string {
     .join(' · ');
 }
 
+// Edges as `id sourceHandle>targetHandle` pairs; `*` marks a selected edge.
+function edgesText(edges: ControllerEdge[]): string {
+  return edges
+    .map(
+      (edge) =>
+        `${edge.id} ${edge.source}:${edge.sourceHandle ?? '-'}>${edge.target}:${edge.targetHandle ?? '-'}${edge.selected ? '*' : ''}`,
+    )
+    .join(' · ');
+}
+
+function connectionText(connection: FlowConnection): string {
+  return `${connection.source}:${connection.sourceHandle ?? '-'} → ${connection.target}:${connection.targetHandle ?? '-'}`;
+}
+
 function App() {
   const viewport = signal<Viewport>(flow.getViewport());
   const positions = signal(positionsText(flow.getNodes()));
+  const edges = signal(edgesText(flow.getEdges()));
+  const lastConnection = signal('none');
+  const lastEnd = signal('none');
+  const lastStart = signal('none');
 
   subscriptions.push(flow.onViewportChange((next) => viewport.set(next)));
   subscriptions.push(flow.onNodesChange((nodes) => positions.set(positionsText(nodes))));
+  subscriptions.push(flow.onEdgesChange((next) => edges.set(edgesText(next))));
 
   return (
     <View style={{ flex: 1 }} class="bg-background">
@@ -124,6 +181,12 @@ function App() {
         </Text>
         <Text testID="positions" class="text-muted-foreground text-sm">
           {positions()}
+        </Text>
+        <Text testID="edges" class="text-muted-foreground text-sm">
+          {edges()}
+        </Text>
+        <Text testID="connection" class="text-muted-foreground text-sm">
+          connection: {lastConnection()} · end: {lastEnd()} · start: {lastStart()}
         </Text>
       </View>
 
@@ -176,12 +239,36 @@ function App() {
         snapToGrid={true}
         snapGrid={GRID}
         nodeExtent={EXTENT}
+        connectionRule={CONNECTION_RULE}
+        connectOnClick={true}
         renderNode={(node) => (
-          <View class="h-full flex-col justify-center gap-1">
-            <Text class="text-card-foreground text-sm font-medium">{node.label}</Text>
-            <Text class="text-muted-foreground text-xs">{node.id}</Text>
+          <View class="h-full flex-row items-center justify-between gap-1">
+            <Handle node={node.id} kind="target" position="left" id="in" />
+            <View class="flex-1 flex-col items-center justify-center gap-0.5">
+              <Text class="text-card-foreground text-sm font-medium">{node.label}</Text>
+              <Text class="text-muted-foreground text-xs">{node.id}</Text>
+            </View>
+            <Handle node={node.id} kind="source" position="right" id="out" />
           </View>
         )}
+        onConnectStart={(event) => {
+          lastStart.set(`${event.node}:${event.handle ?? '-'} ${event.kind}`);
+        }}
+        onConnect={(event) => {
+          lastConnection.set(connectionText(event.connection));
+          flow.setEdges(FlowGeometry.addEdge(event.connection, flow.getEdges()));
+        }}
+        onConnectEnd={(event) => {
+          lastEnd.set(
+            `${event.connection ? connectionText(event.connection) : 'none'} @ ${event.position.x.toFixed(0)},${event.position.y.toFixed(0)}`,
+          );
+        }}
+        onReconnect={(event) => {
+          const old = flow.getEdge(event.edge.id);
+          if (old) {
+            flow.setEdges(FlowGeometry.reconnectEdge(old, event.connection, flow.getEdges()));
+          }
+        }}
       >
         <View class="absolute bottom-4 right-4 rounded-(--radius) border border-border bg-popover px-3 py-2">
           <Text class="text-popover-foreground text-sm">Canvas overlay</Text>

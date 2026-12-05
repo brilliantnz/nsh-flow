@@ -1,6 +1,6 @@
 import { expect, open, test } from 'nsh/test';
 
-const INITIAL = 'a 60,80* · b 300,200* · c 560,100 · d 300,400';
+const INITIAL = 'a 60,80* · b 300,200* · c 560,100 · d 300,300';
 const IDENTITY = 'x 0 · y 0 · zoom 1.00';
 
 function isViewportReadout(text: string): boolean {
@@ -30,7 +30,7 @@ test('dragging a node moves it without panning the canvas', async () => {
   await app.drag('label:node c', { x: 40, y: 20 });
   await app.waitUntil(() => app.texts().some((text) => text.includes('c 600,120*')));
 
-  expect(app.texts()).toContain('a 60,80 · b 300,200 · c 600,120* · d 300,400');
+  expect(app.texts()).toContain('a 60,80 · b 300,200 · c 600,120* · d 300,300');
   expect(app.texts()).toContain(IDENTITY);
 });
 
@@ -65,7 +65,7 @@ test('dragging one selected node moves every selected node', async () => {
   await app.drag('label:node a', { x: 40, y: 20 });
   await app.waitUntil(() => app.texts().some((text) => text.includes('a 100,100*')));
 
-  expect(app.texts()).toContain('a 100,100* · b 340,220* · c 560,100 · d 300,400');
+  expect(app.texts()).toContain('a 100,100* · b 340,220* · c 560,100 · d 300,300');
   expect(app.texts()).toContain(IDENTITY);
 });
 
@@ -77,7 +77,7 @@ test('dragging an unselected node selects it and clears the others', async () =>
   await app.waitUntil(() => app.texts().some((text) => text.includes('c 600,120*')));
 
   // a and b lost their `*`, c gained it, and d stays unselected.
-  expect(app.texts()).toContain('a 60,80 · b 300,200 · c 600,120* · d 300,400');
+  expect(app.texts()).toContain('a 60,80 · b 300,200 · c 600,120* · d 300,300');
 });
 
 test('a committed drag snaps to the 20-point grid', async () => {
@@ -107,7 +107,7 @@ test('a drag far outside the node extent stops at its edge', async () => {
   await app.drag('label:node c', { x: 100, y: 300 });
   await app.waitUntil(() => app.texts().some((text) => text.includes('c 610,304*')));
 
-  expect(app.texts()).toContain('a 60,80 · b 300,200 · c 610,304* · d 300,400');
+  expect(app.texts()).toContain('a 60,80 · b 300,200 · c 610,304* · d 300,300');
 });
 
 test('the zoom buttons change the reported zoom around the layout center', async () => {
@@ -143,4 +143,106 @@ test('the pan button moves the viewport', async () => {
 
   await app.press('pan');
   await app.waitUntil(() => app.texts().includes('x 40 · y 20 · zoom 1.00'));
+});
+
+const EDGES = 'a-b a:out>b:in* · b-c b:out>c:in · b-d b:out>d:in';
+
+test('dragging a source handle onto a target connects the nodes', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(EDGES));
+
+  // c's out handle sits at the node's right midpoint (710,128); d's in
+  // handle at (300,328). At identity zoom the screen delta is the flow
+  // delta.
+  await app.drag('label:handle c source out', { x: -410, y: 200 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('c:out → d:in')));
+  await app.waitUntil(() => app.texts().some((text) => text.includes('flow-edge__cout-din')));
+
+  expect(app.texts().some((text) => text.includes('connection: c:out → d:in'))).toBe(true);
+  expect(app.texts()).toContain(EDGES + ' · flow-edge__cout-din c:out>d:in');
+});
+
+test('dropping a connection on empty canvas ends without connecting', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(EDGES));
+
+  await app.drag('label:handle b source out', { x: 100, y: 100 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('@')));
+
+  expect(app.texts().some((text) => text.includes('connection: none · end: none'))).toBe(true);
+  expect(app.texts()).toContain(EDGES);
+});
+
+test('strict mode rejects a target handle dropped on another target', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(EDGES));
+
+  // c's in handle (560,156) to d's in handle (300,428): both targets.
+  await app.drag('label:handle c target in', { x: -260, y: 200 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('@')));
+
+  expect(app.texts().some((text) => text.includes('connection: none · end: none'))).toBe(true);
+  expect(app.texts()).toContain(EDGES);
+});
+
+test('the connection cap rejects a third edge on one source handle', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(EDGES));
+
+  // b's out handle already has b-c and b-d; b to a would be the third.
+  await app.drag('label:handle b source out', { x: -390, y: -120 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('@')));
+
+  expect(app.texts().some((text) => text.includes('connection: none · end: none'))).toBe(true);
+  expect(app.texts()).toContain(EDGES);
+});
+
+test('press-click connects two handles', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(EDGES));
+
+  await app.press('label:handle a source out');
+  await app.press('label:handle d target in');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('a:out → d:in')));
+
+  expect(
+    app.texts().some((text) => text.includes('connection: a:out → d:in · end: a:out → d:in')),
+  ).toBe(true);
+});
+
+test('a target-to-source drag orders the connection by kind', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(EDGES));
+
+  // c's in handle (560,156) to d's out handle (450,428).
+  await app.drag('label:handle c target in', { x: -110, y: 200 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('d:out → c:in')));
+
+  expect(
+    app.texts().some((text) => text.includes('connection: d:out → c:in · end: d:out → c:in')),
+  ).toBe(true);
+});
+
+test('reconnecting the selected edge rewrites it and keeps its id', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(EDGES));
+
+  // The selected a-b edge's target endpoint sits at b's in handle (300,228);
+  // c's in handle is at (560,156).
+  await app.drag('label:reconnect a-b target in', { x: 260, y: -100 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('a-b a:out>c:in*')));
+
+  expect(app.texts()).toContain('a-b a:out>c:in* · b-c b:out>c:in · b-d b:out>d:in');
+});
+
+test('dragging a handle does not move its node', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+
+  // A handle is a button-role view: the desktop delivers a real drag to it
+  // only clearly past its press slop, so the drag here is long.
+  await app.drag('label:handle a source out', { x: 120, y: 60 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('@')));
+
+  expect(app.texts()).toContain(INITIAL);
 });

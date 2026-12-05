@@ -285,6 +285,9 @@ pub struct FlowController {
     /// Per-node drag overrides kept beside the core nodes, keyed by node id.
     draggables: BTreeMap<String, bool>,
 
+    /// Node kinds kept beside the core nodes, keyed by node id.
+    kinds: BTreeMap<String, String>,
+
     /// The canonical edges, with JSON data payloads.
     edges: Vec<FlowEdge<JsonValue>>,
 
@@ -352,6 +355,15 @@ impl FlowController {
             .iter()
             .filter_map(|node| node.draggable.map(|draggable| (node.id.clone(), draggable)))
             .collect();
+        let kinds = config
+            .initial_nodes
+            .iter()
+            .filter_map(|node| {
+                node.kind
+                    .as_ref()
+                    .map(|kind| (node.id.clone(), kind.clone()))
+            })
+            .collect();
 
         Self {
             nodes: config
@@ -361,6 +373,7 @@ impl FlowController {
                 .collect(),
             labels,
             draggables,
+            kinds,
             edges: config
                 .initial_edges
                 .into_iter()
@@ -411,6 +424,14 @@ impl FlowController {
             .iter()
             .filter_map(|node| node.draggable.map(|draggable| (node.id.clone(), draggable)))
             .collect();
+        self.kinds = nodes
+            .iter()
+            .filter_map(|node| {
+                node.kind
+                    .as_ref()
+                    .map(|kind| (node.id.clone(), kind.clone()))
+            })
+            .collect();
         self.nodes = nodes.into_iter().map(FlowNode::from).collect();
         self.notify_nodes();
     }
@@ -449,6 +470,10 @@ impl FlowController {
 
             if let Some(draggable) = node.draggable {
                 self.draggables.insert(node.id.clone(), draggable);
+            }
+
+            if let Some(kind) = &node.kind {
+                self.kinds.insert(node.id.clone(), kind.clone());
             }
         }
 
@@ -544,6 +569,7 @@ impl FlowController {
 
         let label = patch.label.clone();
         let draggable = patch.draggable;
+        let kind = patch.kind.clone();
         let node_patch = patch.into_node_patch(origin);
 
         self.nodes = apply_node_changes(
@@ -560,7 +586,11 @@ impl FlowController {
             }
 
             if let Some(draggable) = draggable {
-                self.draggables.insert(id, draggable);
+                self.draggables.insert(id.clone(), draggable);
+            }
+
+            if let Some(kind) = kind {
+                self.kinds.insert(id, kind);
             }
         }
 
@@ -699,6 +729,7 @@ impl FlowController {
         for id in &removed_node_ids {
             self.labels.remove(*id);
             self.draggables.remove(*id);
+            self.kinds.remove(*id);
         }
 
         self.notify_nodes();
@@ -888,6 +919,7 @@ impl FlowController {
         let mut view = ControllerNode::from(node.clone());
         view.label = self.labels.get(&node.id).cloned();
         view.draggable = self.draggables.get(&node.id).copied();
+        view.kind = self.kinds.get(&node.id).cloned();
         view
     }
 
@@ -1053,6 +1085,40 @@ impl FlowGeometry {
         edges.push(edge);
         edges
     }
+
+    /// Rewrites the edge `old` with `connection`, keeping its identity.
+    ///
+    /// The edge's id, data and selection survive; only its endpoints and
+    /// handle ids change. An `old` edge that is not in `edges`, or a
+    /// connection missing its source or target, leaves the list unchanged.
+    ///
+    /// This differs from the reference implementation's default, which
+    /// replaces the edge (and its id); the behaviours contract keeps the id
+    /// so selection, listeners and list keys survive a reconnect.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX module function takes its arguments by value"
+    )]
+    pub fn reconnect_edge(
+        old: ControllerEdge,
+        connection: FlowConnection,
+        mut edges: Vec<ControllerEdge>,
+    ) -> Vec<ControllerEdge> {
+        if connection.source.is_empty() || connection.target.is_empty() {
+            return edges;
+        }
+
+        let Some(edge) = edges.iter_mut().find(|edge| edge.id == old.id) else {
+            return edges;
+        };
+
+        edge.source = connection.source;
+        edge.source_handle = connection.source_handle;
+        edge.target = connection.target;
+        edge.target_handle = connection.target_handle;
+
+        edges
+    }
 }
 
 /// Formats the id of a connection, the reference's way.
@@ -1123,6 +1189,7 @@ mod tests {
             selected: false,
             label: None,
             draggable: None,
+            kind: None,
             data: JsonValue::Null,
         }
     }
@@ -2216,6 +2283,75 @@ mod tests {
             FlowGeometry::add_edge(connection("a", "b"), different_handle).len(),
             2,
             "a different handle makes a different edge",
+        );
+    }
+    #[test]
+    fn reconnect_edge_rewrites_endpoints_and_keeps_identity() {
+        let old = ControllerEdge {
+            source_handle: Some("out".into()),
+            target_handle: Some("in".into()),
+            selected: true,
+            ..edge("e1", "a", "b")
+        };
+        let next = FlowGeometry::reconnect_edge(
+            old.clone(),
+            FlowConnection {
+                source: "a".into(),
+                source_handle: Some("out".into()),
+                target: "c".into(),
+                target_handle: Some("in".into()),
+            },
+            vec![old, edge("e2", "b", "c")],
+        );
+
+        assert_eq!(next.len(), 2, "a reconnect keeps the list's length");
+        assert_eq!(next[0].id, "e1", "the edge keeps its id");
+        assert_eq!(next[0].target, "c", "the target is the new endpoint");
+        assert_eq!(
+            next[0].target_handle.as_deref(),
+            Some("in"),
+            "the new target handle is written",
+        );
+        assert!(next[0].selected, "the edge keeps its selection");
+        assert_eq!(next[1].id, "e2", "other edges are untouched");
+    }
+
+    #[test]
+    fn reconnect_edge_ignores_an_unknown_old_edge() {
+        let next = FlowGeometry::reconnect_edge(
+            edge("missing", "a", "b"),
+            connection("a", "c"),
+            vec![edge("e1", "a", "b")],
+        );
+
+        assert_eq!(
+            next,
+            vec![edge("e1", "a", "b")],
+            "an unknown edge id leaves the list unchanged",
+        );
+    }
+
+    #[test]
+    fn reconnect_edge_requires_both_endpoints() {
+        let edges = vec![edge("e1", "a", "b")];
+        let missing_source = FlowConnection {
+            source: String::new(),
+            ..connection("a", "c")
+        };
+        let missing_target = FlowConnection {
+            target: String::new(),
+            ..connection("a", "c")
+        };
+
+        assert_eq!(
+            FlowGeometry::reconnect_edge(edge("e1", "a", "b"), missing_source, edges.clone()),
+            edges,
+            "a connection without a source leaves the list unchanged",
+        );
+        assert_eq!(
+            FlowGeometry::reconnect_edge(edge("e1", "a", "b"), missing_target, edges.clone()),
+            edges,
+            "a connection without a target leaves the list unchanged",
         );
     }
 }

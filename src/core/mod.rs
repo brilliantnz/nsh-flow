@@ -12,5 +12,8 @@ pub mod edges;
 /// Graph utilities: bounds, overlap, intersecting nodes, and connectivity.
 pub mod graph;
 
+/// Handle hit-testing and declarative connection rules.
+pub mod hit;
+
 /// Viewport transforms, zoom limits, coordinate conversion, and fitting.
 pub mod viewport;

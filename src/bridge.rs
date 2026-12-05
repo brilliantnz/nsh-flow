@@ -6,7 +6,126 @@ use nsh_core::prelude::*;
 
 use crate::core::changes::{EdgePatch, NodePatch};
 use crate::core::elements::{FlowEdge, FlowNode, FlowSize};
+use crate::core::hit::{
+    ConnectionMode as CoreConnectionMode, ConnectionRule as CoreConnectionRule,
+};
 use crate::core::viewport::{FlowPoint, FlowRect, FlowViewport};
+
+/// Which end of an edge a handle serves.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum HandleType {
+    /// The handle an edge leaves.
+    #[default]
+    Source,
+
+    /// The handle an edge reaches.
+    Target,
+}
+
+/// The node side a handle sits on.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum HandleSide {
+    /// The left edge.
+    Left,
+
+    /// The right edge.
+    #[default]
+    Right,
+
+    /// The top edge.
+    Top,
+
+    /// The bottom edge.
+    Bottom,
+}
+
+/// How a connection may pair handles.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum ConnectionMode {
+    /// Only opposite kinds pair.
+    #[default]
+    Strict,
+
+    /// Any two different handles pair.
+    Loose,
+}
+
+impl From<ConnectionMode> for CoreConnectionMode {
+    fn from(mode: ConnectionMode) -> Self {
+        match mode {
+            ConnectionMode::Strict => Self::Strict,
+            ConnectionMode::Loose => Self::Loose,
+        }
+    }
+}
+
+impl From<CoreConnectionMode> for ConnectionMode {
+    fn from(mode: CoreConnectionMode) -> Self {
+        match mode {
+            CoreConnectionMode::Strict => Self::Strict,
+            CoreConnectionMode::Loose => Self::Loose,
+        }
+    }
+}
+
+/// How the in-progress connection line is drawn.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum ConnectionLineKind {
+    /// A cubic Bézier curve.
+    #[default]
+    Bezier,
+
+    /// A straight line.
+    Straight,
+
+    /// Right-angled segments.
+    Step,
+
+    /// Right-angled segments with rounded corners.
+    SmoothStep,
+}
+
+/// A declarative connection rule: what the view and a handle may accept.
+///
+/// Absent fields leave the default: strict pairing, no connection cap, no
+/// cycle, and no node-kind restriction.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct ConnectionRule {
+    /// How handles may pair (default: strict).
+    pub mode: Option<ConnectionMode>,
+
+    /// The most connections one from-side handle may have before another is
+    /// rejected.
+    pub max_connections: Option<u32>,
+
+    /// Whether a connection that closes a cycle is allowed (default: false).
+    pub allow_cycles: Option<bool>,
+
+    /// Node kinds a connection's source may have, when restricted.
+    pub source_kinds: Option<Vec<String>>,
+
+    /// Node kinds a connection's target may have, when restricted.
+    pub target_kinds: Option<Vec<String>>,
+}
+
+impl ConnectionRule {
+    /// Builds the core rule.
+    pub(crate) fn to_core(&self) -> CoreConnectionRule {
+        CoreConnectionRule {
+            mode: self.mode.unwrap_or_default().into(),
+            max_connections: self
+                .max_connections
+                .map(|max| usize::try_from(max).unwrap_or(usize::MAX)),
+            allow_cycles: self.allow_cycles.unwrap_or(false),
+            source_kinds: self.source_kinds.clone(),
+            target_kinds: self.target_kinds.clone(),
+        }
+    }
+}
 
 /// The viewport as apps see it from TSX: translation in points plus zoom.
 #[derive(Debug, Clone, Copy, PartialEq, JsObject)]
@@ -79,6 +198,10 @@ pub struct FlowNodeRender {
     /// Per-node drag override: `Some(true)` always drags, `Some(false)` never
     /// drags, and `None` follows the view's `nodes_draggable` prop.
     pub draggable: Option<bool>,
+
+    /// The node's kind, matching the reference's node `type`: a free-form
+    /// string connection rules may restrict.
+    pub kind: Option<String>,
 }
 
 impl FlowNodeRender {
@@ -93,6 +216,7 @@ impl FlowNodeRender {
             label: label.into(),
             selected: false,
             draggable: None,
+            kind: None,
         }
     }
 }
@@ -106,8 +230,19 @@ pub struct FlowEdgeRender {
     /// Identifier of the node the edge leaves.
     pub source: String,
 
+    /// Identifier of the source handle, when one is specified.
+    pub source_handle: Option<String>,
+
     /// Identifier of the node the edge reaches.
     pub target: String,
+
+    /// Identifier of the target handle, when one is specified.
+    pub target_handle: Option<String>,
+
+    /// Whether the edge is selected; a selected edge shows its reconnect
+    /// endpoints.
+    #[prop(default)]
+    pub selected: bool,
 }
 
 /// The nodes a drag gesture moves, as a single event payload.
@@ -123,6 +258,53 @@ pub struct NodeDragEvent {
 
     /// Every node the gesture moved, in graph order, including `node`.
     pub nodes: Vec<FlowNodeRender>,
+}
+
+/// A connection attempt started at a handle.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct ConnectStartEvent {
+    /// The node the gesture started at.
+    pub node: String,
+
+    /// The handle id the gesture started at, when it has one.
+    pub handle: Option<String>,
+
+    /// Which end of an edge the starting handle serves.
+    pub kind: HandleType,
+}
+
+/// A connection attempt ended, whether it connected or not.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct ConnectEndEvent {
+    /// The accepted connection, or `None` when the attempt did not connect.
+    pub connection: Option<FlowConnection>,
+
+    /// The flow point under the pointer at release.
+    pub position: Point,
+}
+
+/// A reconnect attempt dropped on a handle.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct ReconnectEvent {
+    /// The edge being reconnected.
+    pub edge: FlowEdgeRender,
+
+    /// The new connection the drop asks for.
+    pub connection: FlowConnection,
+}
+
+/// A reconnect attempt ended, whether it changed the edge or not.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct ReconnectEndEvent {
+    /// The edge being reconnected.
+    pub edge: FlowEdgeRender,
+
+    /// The accepted connection, or `None` when the attempt did not connect.
+    pub connection: Option<FlowConnection>,
 }
 
 /// Fallback node box size in flow points when a node has no explicit size.
@@ -179,6 +361,10 @@ pub struct ControllerNode {
     /// follows the view's `nodes_draggable` prop.
     pub draggable: Option<bool>,
 
+    /// The node's kind, matching the reference's node `type`: a free-form
+    /// string connection rules may restrict.
+    pub kind: Option<String>,
+
     /// Arbitrary JSON carried with the node; absent is `null`.
     #[prop(default)]
     pub data: JsonValue,
@@ -215,6 +401,7 @@ impl From<FlowNode<JsonValue>> for ControllerNode {
             // keeps both beside it.
             label: None,
             draggable: None,
+            kind: None,
             data: node.data,
         }
     }
@@ -298,6 +485,9 @@ pub struct ControllerNodePatch {
     /// Per-node drag override to write, when set; unset keeps the current
     /// override.
     pub draggable: Option<bool>,
+
+    /// Node kind to write, when set; unset keeps the current kind.
+    pub kind: Option<String>,
 
     /// Data payload to write, when set; it replaces the node's data.
     pub data: Option<JsonValue>,
