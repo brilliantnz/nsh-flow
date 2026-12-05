@@ -16,6 +16,10 @@ pub use core::edges::{
     simple_bezier_path, smoothstep_path, straight_path,
 };
 pub use core::elements::{FlowData, FlowEdge, FlowNode, FlowSize};
+pub use core::graph::{
+    IntersectionMode, get_bounds_of_rects, get_connected_edges, get_incomers,
+    get_intersecting_nodes, get_nodes_bounds, get_outgoers, is_node_intersecting, node_rect,
+};
 pub use core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
     ZoomRange, get_viewport_for_bounds,
