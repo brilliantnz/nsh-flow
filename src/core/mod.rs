@@ -9,5 +9,8 @@ pub mod elements;
 /// Edge path construction for bezier, straight, and orthogonal routes.
 pub mod edges;
 
+/// Graph utilities: bounds, overlap, intersecting nodes, and connectivity.
+pub mod graph;
+
 /// Viewport transforms, zoom limits, coordinate conversion, and fitting.
 pub mod viewport;
