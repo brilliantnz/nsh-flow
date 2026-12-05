@@ -10,13 +10,21 @@ pub mod bridge;
 /// The components the library exports to TSX and Rust.
 pub mod components;
 
+/// The `FlowController` class and the `FlowGeometry` module.
+pub mod controller;
+
 /// Pure flow-canvas core: viewport math, edge paths, elements, and changes.
 // The core element module's outer and inner docs are merged, so its
 // `FlowData` link resolves in the parent module's scope.
 pub mod core;
 
-pub use bridge::{FALLBACK_NODE_SIZE, FlowEdgeRender, FlowNodeRender, Viewport, node_bounds};
+pub use bridge::{
+    ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch, FALLBACK_NODE_SIZE,
+    FlowConnection, FlowControllerConfig, FlowDeletion, FlowEdgeRender, FlowNodeRender,
+    FlowSnapshot, Point, Rect, Viewport, node_bounds,
+};
 pub use components::flow_view::{FlowView, FlowViewEvent, FlowViewProps, flow_view};
+pub use controller::{FlowController, FlowGeometry};
 pub use core::changes::{
     DimensionAttribute, EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
     apply_edge_changes, apply_node_changes,
@@ -40,7 +48,10 @@ use nsh_core::prelude::*;
 /// The library's UI set: what TSX imports from `nsh-flow`.
 #[native_module("nsh-flow")]
 fn native(registry: &mut Registry) {
-    registry.register::<FlowView>();
+    registry
+        .register::<FlowView>()
+        .class::<FlowController>()
+        .module::<FlowGeometry>();
 }
 
 #[cfg(test)]
