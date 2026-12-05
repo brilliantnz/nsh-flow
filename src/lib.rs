@@ -4,13 +4,18 @@
 //! - TSX: `import { ... } from "nsh-flow"`
 //! - Rust: `use nsh_flow::{...}`
 
-/// Pure viewport math: points, rects, zoom clamping, coordinate conversion, fit and center.
+/// Pure flow-canvas core: viewport math, edge paths, elements, and changes.
 pub mod core;
 
+pub use core::changes::{
+    DimensionAttribute, EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
+    apply_edge_changes, apply_node_changes,
+};
 pub use core::edges::{
     DEFAULT_CURVATURE, EdgeEndpoint, EdgePath, FlowPosition, SmoothStepOptions, bezier_path,
     simple_bezier_path, smoothstep_path, straight_path,
 };
+pub use core::elements::{FlowData, FlowEdge, FlowNode, FlowSize};
 pub use core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
     ZoomRange, get_viewport_for_bounds,

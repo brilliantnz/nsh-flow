@@ -1,4 +1,10 @@
-//! Pure flow-canvas math: viewport transforms and edge paths.
+//! Pure flow-canvas math and data model: viewport transforms, edge paths, elements, and changes.
+
+/// Batched changes for nodes and edges, plus flat-slice apply helpers.
+pub mod changes;
+
+/// Base element data model: nodes, edges, sizes, and payload merging.
+pub mod elements;
 
 /// Edge path construction for bezier, straight, and orthogonal routes.
 pub mod edges;
