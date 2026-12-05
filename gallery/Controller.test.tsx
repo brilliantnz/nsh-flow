@@ -1,0 +1,230 @@
+// The controller class surface, tested directly against the crate.
+// The native module can be loaded by the app bundle only, not by a test
+// bundle on a native target: this file runs headless only, and the native
+// proof runs the app test file (App.test.tsx) instead.
+
+import { expect, open, test } from 'nsh/test';
+import {
+  FlowController,
+  FlowGeometry,
+  type ControllerEdge,
+  type ControllerNode,
+  type Viewport,
+} from 'nsh-flow';
+function closeTo(value: number, expected: number): boolean {
+  return Math.abs(value - expected) < 1e-9;
+}
+
+test('the controller mutators follow the reference semantics', async () => {
+  await open('./App.tsx');
+
+  const flow = new FlowController({
+    initialNodes: [
+      {
+        id: 'a',
+        x: 10,
+        y: 20,
+        width: 150,
+        height: 56,
+        selected: false,
+        label: 'A',
+        data: { a: 1, b: 2 },
+      },
+      { id: 'b', x: 300, y: 200, selected: false, data: null },
+    ],
+    initialEdges: [
+      { id: 'e1', source: 'a', target: 'b', selected: false },
+      { id: 'e2', source: 'b', target: 'a', selected: false },
+    ],
+  });
+
+  // Getters read the authored nodes and edges.
+  expect(flow.getNodes().length).toBe(2);
+  expect(flow.getNode('a')?.x).toBe(10);
+  expect(flow.getNode('a')?.label).toBe('A');
+  expect(flow.getNode('missing')).toBeNull();
+  expect(flow.getEdges().length).toBe(2);
+  expect(flow.getEdge('e1')?.target).toBe('b');
+  expect(flow.getEdge('missing')).toBeNull();
+
+  // setNodes replaces the graph; addNodes appends only new ids.
+  flow.setNodes([{ id: 'a', x: 50, y: 60, selected: true, label: 'A2', data: { kind: 'start' } }]);
+  expect(flow.getNodes().length).toBe(1);
+  expect(flow.getNode('a')?.x).toBe(50);
+  expect(flow.getNode('a')?.label).toBe('A2');
+
+  flow.addNodes([
+    { id: 'a', x: 999, y: 999, selected: false, data: null },
+    { id: 'c', x: 100, y: 100, selected: false, data: null },
+  ]);
+  expect(
+    flow
+      .getNodes()
+      .map((node) => node.id)
+      .sort(),
+  ).toEqual(['a', 'c']);
+  expect(flow.getNode('a')?.x).toBe(50);
+
+  // updateNode writes the set fields and leaves the others.
+  flow.updateNode('c', { y: 250, selected: true });
+  expect(flow.getNode('c')?.x).toBe(100);
+  expect(flow.getNode('c')?.y).toBe(250);
+  expect(flow.getNode('c')?.selected).toBe(true);
+
+  // updateNodeData merges objects by default and replaces on request.
+  flow.updateNodeData('a', { extra: 3 });
+  expect(flow.getNode('a')?.data).toEqual({ kind: 'start', extra: 3 });
+  flow.updateNodeData('a', { only: true }, true);
+  expect(flow.getNode('a')?.data).toEqual({ only: true });
+
+  // Edges follow the same add/dedupe/update rules.
+  flow.setEdges([{ id: 'e1', source: 'a', target: 'c', selected: false }]);
+  expect(flow.getEdges().length).toBe(1);
+  flow.addEdges([
+    { id: 'e1', source: 'x', target: 'y', selected: false },
+    { id: 'e3', source: 'c', target: 'a', selected: false },
+  ]);
+  expect(
+    flow
+      .getEdges()
+      .map((edge) => edge.id)
+      .sort(),
+  ).toEqual(['e1', 'e3']);
+  expect(flow.getEdge('e1')?.source).toBe('a');
+
+  flow.updateEdge('e3', { selected: true, targetHandle: 'in' });
+  expect(flow.getEdge('e3')?.selected).toBe(true);
+  expect(flow.getEdge('e3')?.targetHandle).toBe('in');
+  expect(flow.getEdge('e3')?.source).toBe('c');
+
+  flow.updateEdgeData('e3', { weight: 2 });
+  expect(flow.getEdge('e3')?.data).toEqual({ weight: 2 });
+  flow.updateEdgeData('e3', { only: true }, true);
+  expect(flow.getEdge('e3')?.data).toEqual({ only: true });
+
+  // deleteElements removes the named node, its edges, and the named edge.
+  const deletion = flow.deleteElements(['c'], ['e1']);
+  expect(deletion.deletedNodes.map((node) => node.id)).toEqual(['c']);
+  expect(deletion.deletedEdges.map((edge) => edge.id).sort()).toEqual(['e1', 'e3']);
+  expect(flow.getNodes().map((node) => node.id)).toEqual(['a']);
+  expect(flow.getEdges()).toEqual([]);
+
+  // Viewport operations need a reported view; the demo reports 1200 × 700.
+  expect(flow.viewportInitialized()).toBe(false);
+  flow.setViewSize(900, 600);
+  expect(flow.viewportInitialized()).toBe(true);
+
+  flow.zoomIn();
+  expect(closeTo(flow.getZoom(), 1.2)).toBe(true);
+  expect(closeTo(flow.getViewport().x, -90)).toBe(true);
+  expect(closeTo(flow.getViewport().y, -60)).toBe(true);
+  flow.zoomOut();
+  expect(closeTo(flow.getZoom(), 1)).toBe(true);
+
+  flow.zoomTo(4);
+  expect(flow.getZoom()).toBe(2);
+  flow.zoomTo(0.1);
+  expect(flow.getZoom()).toBe(0.5);
+
+  flow.setCenter(100, 50, 1.5);
+  expect(flow.getViewport()).toEqual({ x: 300, y: 225, zoom: 1.5 });
+
+  flow.fitBounds({ x: 0, y: 0, width: 800, height: 600 });
+  expect(closeTo(flow.getZoom(), 0.9)).toBe(true);
+  expect(closeTo(flow.getViewport().x, 90)).toBe(true);
+  expect(closeTo(flow.getViewport().y, 30)).toBe(true);
+
+  flow.setNodes([{ id: 'big', x: 0, y: 0, width: 800, height: 600, selected: false, data: null }]);
+  flow.fitView();
+  expect(closeTo(flow.getZoom(), 0.9)).toBe(true);
+
+  flow.setViewport({ x: 1, y: 2, zoom: 9 });
+  expect(flow.getViewport()).toEqual({ x: 1, y: 2, zoom: 2 });
+
+  const bounds = flow.getNodesBounds();
+  expect(bounds).toEqual({ x: 0, y: 0, width: 800, height: 600 });
+
+  const snapshot = flow.toSnapshot();
+  expect(snapshot.nodes.map((node) => node.id)).toEqual(['big']);
+  expect(snapshot.viewport).toEqual(flow.getViewport());
+});
+
+test('the controller notifies its listeners and stops them', async () => {
+  const app = await open('./App.tsx');
+
+  const flow = new FlowController({ initialNodes: [], initialEdges: [] });
+  const nodesSeen: ControllerNode[][] = [];
+  const edgesSeen: ControllerEdge[][] = [];
+  const viewportsSeen: Viewport[] = [];
+
+  const stopNodes = flow.onNodesChange((nodes) => nodesSeen.push(nodes));
+  const stopEdges = flow.onEdgesChange((edges) => edgesSeen.push(edges));
+  const stopViewport = flow.onViewportChange((viewport) => viewportsSeen.push(viewport));
+
+  flow.addNodes([{ id: 'a', x: 1, y: 2, selected: false, data: null }]);
+  flow.addEdges([{ id: 'e', source: 'a', target: 'b', selected: false }]);
+  flow.setViewport({ x: 5, y: 6, zoom: 1.5 });
+
+  await app.waitUntil(
+    () => nodesSeen.length === 1 && edgesSeen.length === 1 && viewportsSeen.length === 1,
+  );
+  expect(nodesSeen[0].map((node) => node.id)).toEqual(['a']);
+  expect(edgesSeen[0].map((edge) => edge.id)).toEqual(['e']);
+  expect(viewportsSeen[0]).toEqual({ x: 5, y: 6, zoom: 1.5 });
+
+  stopNodes();
+  stopEdges();
+  stopViewport();
+
+  flow.updateNode('a', { x: 9 });
+  flow.updateEdge('e', { selected: true });
+  flow.setViewport({ x: 7, y: 8, zoom: 1.5 });
+  await app.wait(10);
+
+  expect(nodesSeen.length).toBe(1);
+  expect(edgesSeen.length).toBe(1);
+  expect(viewportsSeen.length).toBe(1);
+
+  // No-op mutations notify no one: unknown ids and duplicate adds.
+  const stops = [
+    flow.onNodesChange((nodes) => nodesSeen.push(nodes)),
+    flow.onEdgesChange((edges) => edgesSeen.push(edges)),
+    flow.onViewportChange((viewport) => viewportsSeen.push(viewport)),
+  ];
+  flow.updateNode('ghost', { x: 1 });
+  flow.updateEdge('ghost', { selected: true });
+  flow.addNodes([{ id: 'a', x: 1, y: 2, selected: false, data: null }]);
+  flow.setViewport({ x: 7, y: 8, zoom: NaN });
+  await app.wait(10);
+
+  expect(nodesSeen.length).toBe(1);
+  expect(edgesSeen.length).toBe(1);
+  expect(viewportsSeen.length).toBe(1);
+  stops.forEach((stop) => stop());
+});
+
+test('FlowGeometry exposes the viewport and edge-id helpers', async () => {
+  await open('./App.tsx');
+
+  const zoomed = FlowGeometry.zoomAroundPoint({ x: 0, y: 0, zoom: 1 }, 450, 300, 1.2);
+  expect(closeTo(zoomed.zoom, 1.2)).toBe(true);
+  expect(closeTo(zoomed.x, -90)).toBe(true);
+  expect(closeTo(zoomed.y, -60)).toBe(true);
+
+  const screen = FlowGeometry.flowToScreen({ x: 40, y: -10, zoom: 1.7 }, 10, 20);
+  expect(closeTo(screen.x, 57)).toBe(true);
+  expect(closeTo(screen.y, 24)).toBe(true);
+
+  const flowPoint = FlowGeometry.screenToFlow({ x: 40, y: -10, zoom: 1.7 }, screen.x, screen.y);
+  expect(closeTo(flowPoint.x, 10)).toBe(true);
+  expect(closeTo(flowPoint.y, 20)).toBe(true);
+
+  expect(FlowGeometry.edgeId({ source: 'a', target: 'b' })).toBe('flow-edge__a-b');
+
+  const edges = FlowGeometry.addEdge({ source: 'a', target: 'b' }, []);
+  expect(edges.length).toBe(1);
+  expect(edges[0].id).toBe('flow-edge__a-b');
+  expect(edges[0].selected).toBe(false);
+  expect(FlowGeometry.addEdge({ source: 'a', target: 'b' }, edges).length).toBe(1);
+  expect(FlowGeometry.addEdge({ source: '', target: 'b' }, []).length).toBe(0);
+});

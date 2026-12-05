@@ -1,10 +1,12 @@
 //! TSX-facing mirrors of the pure core types, plus the render payloads
 //! `FlowView` exchanges with apps. Conversions are lossless.
 
+use nsh_core::JsonValue;
 use nsh_core::prelude::*;
 
-use crate::core::elements::FlowSize;
-use crate::core::viewport::{FlowRect, FlowViewport};
+use crate::core::changes::{EdgePatch, NodePatch};
+use crate::core::elements::{FlowEdge, FlowNode, FlowSize};
+use crate::core::viewport::{FlowPoint, FlowRect, FlowViewport};
 
 /// The viewport as apps see it from TSX: translation in points plus zoom.
 #[derive(Debug, Clone, Copy, PartialEq, JsObject)]
@@ -124,6 +126,340 @@ pub fn node_bounds(node: &FlowNodeRender) -> FlowRect {
         y: node.y,
         width: node.width.unwrap_or(FALLBACK_NODE_SIZE.width),
         height: node.height.unwrap_or(FALLBACK_NODE_SIZE.height),
+    }
+}
+
+/// A node as apps author and read it: position, optional explicit size,
+/// selection flag, optional label, and arbitrary JSON data.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ControllerNode {
+    /// Stable node identifier, used by edges to refer to this node.
+    pub id: String,
+
+    /// Horizontal position of the node's top-left corner in flow coordinates.
+    pub x: f64,
+
+    /// Vertical position of the node's top-left corner in flow coordinates.
+    pub y: f64,
+
+    /// Explicit width in flow points; the fallback node size applies when unset.
+    pub width: Option<f64>,
+
+    /// Explicit height in flow points; the fallback node size applies when unset.
+    pub height: Option<f64>,
+
+    /// Whether the node is selected.
+    pub selected: bool,
+
+    /// Display label the controller keeps beside the core node's data.
+    pub label: Option<String>,
+
+    /// Arbitrary JSON carried with the node; absent is `null`.
+    #[prop(default)]
+    pub data: JsonValue,
+}
+
+impl From<ControllerNode> for FlowNode<JsonValue> {
+    fn from(node: ControllerNode) -> Self {
+        Self {
+            id: node.id,
+            position: FlowPoint {
+                x: node.x,
+                y: node.y,
+            },
+            data: node.data,
+            selected: node.selected,
+            dragging: false,
+            measured: None,
+            width: node.width,
+            height: node.height,
+        }
+    }
+}
+
+impl From<FlowNode<JsonValue>> for ControllerNode {
+    fn from(node: FlowNode<JsonValue>) -> Self {
+        Self {
+            id: node.id,
+            x: node.position.x,
+            y: node.position.y,
+            width: node.width,
+            height: node.height,
+            selected: node.selected,
+            // The core node has no label; the controller keeps labels beside it.
+            label: None,
+            data: node.data,
+        }
+    }
+}
+
+/// An edge as apps author and read it.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ControllerEdge {
+    /// Stable edge identifier.
+    pub id: String,
+
+    /// Identifier of the node the edge leaves.
+    pub source: String,
+
+    /// Identifier of the node the edge reaches.
+    pub target: String,
+
+    /// Identifier of the source handle, when one is specified.
+    pub source_handle: Option<String>,
+
+    /// Identifier of the target handle, when one is specified.
+    pub target_handle: Option<String>,
+
+    /// Whether the edge is selected.
+    pub selected: bool,
+
+    /// Arbitrary JSON carried with the edge; absent is `null`.
+    #[prop(default)]
+    pub data: JsonValue,
+}
+
+impl From<ControllerEdge> for FlowEdge<JsonValue> {
+    fn from(edge: ControllerEdge) -> Self {
+        Self {
+            id: edge.id,
+            source: edge.source,
+            target: edge.target,
+            source_handle: edge.source_handle,
+            target_handle: edge.target_handle,
+            data: edge.data,
+            selected: edge.selected,
+        }
+    }
+}
+
+impl From<FlowEdge<JsonValue>> for ControllerEdge {
+    fn from(edge: FlowEdge<JsonValue>) -> Self {
+        Self {
+            id: edge.id,
+            source: edge.source,
+            target: edge.target,
+            source_handle: edge.source_handle,
+            target_handle: edge.target_handle,
+            selected: edge.selected,
+            data: edge.data,
+        }
+    }
+}
+
+/// Partial node update: each set field is written, unset fields stay.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct ControllerNodePatch {
+    /// Horizontal position to write, when set.
+    pub x: Option<f64>,
+
+    /// Vertical position to write, when set.
+    pub y: Option<f64>,
+
+    /// Explicit width to write, when set.
+    pub width: Option<f64>,
+
+    /// Explicit height to write, when set.
+    pub height: Option<f64>,
+
+    /// Selection flag to write, when set.
+    pub selected: Option<bool>,
+
+    /// Label to write, when set; unset keeps the current label.
+    pub label: Option<String>,
+
+    /// Data payload to write, when set; it replaces the node's data.
+    pub data: Option<JsonValue>,
+}
+
+impl ControllerNodePatch {
+    /// Builds the core patch, combining `x` and `y` over `origin` so a
+    /// single-axis update keeps the other coordinate.
+    pub(crate) fn into_node_patch(self, origin: FlowPoint) -> NodePatch<JsonValue> {
+        let position = if self.x.is_none() && self.y.is_none() {
+            None
+        } else {
+            Some(FlowPoint {
+                x: self.x.unwrap_or(origin.x),
+                y: self.y.unwrap_or(origin.y),
+            })
+        };
+
+        NodePatch {
+            position,
+            dragging: None,
+            selected: self.selected,
+            width: self.width,
+            height: self.height,
+            measured: None,
+            data: self.data,
+        }
+    }
+}
+
+/// Partial edge update: each set field is written, unset fields stay.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct ControllerEdgePatch {
+    /// Source node id to write, when set.
+    pub source: Option<String>,
+
+    /// Target node id to write, when set.
+    pub target: Option<String>,
+
+    /// Source handle id to write, when set.
+    pub source_handle: Option<String>,
+
+    /// Target handle id to write, when set.
+    pub target_handle: Option<String>,
+
+    /// Selection flag to write, when set.
+    pub selected: Option<bool>,
+
+    /// Data payload to write, when set; it replaces the edge's data.
+    pub data: Option<JsonValue>,
+}
+
+impl ControllerEdgePatch {
+    /// Builds the core patch from the set fields.
+    pub(crate) fn into_edge_patch(self) -> EdgePatch<JsonValue> {
+        EdgePatch {
+            source: self.source,
+            target: self.target,
+            source_handle: self.source_handle,
+            target_handle: self.target_handle,
+            selected: self.selected,
+            data: self.data,
+        }
+    }
+}
+
+/// Constructor config: the initial graph plus viewport and zoom limits.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct FlowControllerConfig {
+    /// Nodes the controller starts with; empty when absent.
+    #[prop(default)]
+    pub initial_nodes: Vec<ControllerNode>,
+
+    /// Edges the controller starts with; empty when absent.
+    #[prop(default)]
+    pub initial_edges: Vec<ControllerEdge>,
+
+    /// Starting viewport; the identity transform when absent.
+    pub viewport: Option<Viewport>,
+
+    /// Smallest zoom allowed; the pair defaults to 0.5–2 when either bound
+    /// is absent or the pair is invalid.
+    pub min_zoom: Option<f64>,
+
+    /// Largest zoom allowed; the pair defaults to 0.5–2 when either bound
+    /// is absent or the pair is invalid.
+    pub max_zoom: Option<f64>,
+}
+
+/// A connection to turn into an edge (no id needed).
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct FlowConnection {
+    /// Identifier of the node the edge leaves.
+    pub source: String,
+
+    /// Source handle identifier, when one is given.
+    pub source_handle: Option<String>,
+
+    /// Identifier of the node the edge reaches.
+    pub target: String,
+
+    /// Target handle identifier, when one is given.
+    pub target_handle: Option<String>,
+}
+
+/// What a deletion removed.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct FlowDeletion {
+    /// Nodes that were removed, in graph order.
+    pub deleted_nodes: Vec<ControllerNode>,
+
+    /// Edges that were removed, in graph order.
+    pub deleted_edges: Vec<ControllerEdge>,
+}
+
+/// Save/restore snapshot (reference `toObject` shape).
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct FlowSnapshot {
+    /// Every node, in graph order.
+    pub nodes: Vec<ControllerNode>,
+
+    /// Every edge, in graph order.
+    pub edges: Vec<ControllerEdge>,
+
+    /// The current viewport.
+    pub viewport: Viewport,
+}
+
+/// A point in flow or screen coordinates crossing to TSX.
+#[derive(Debug, Clone, Copy, PartialEq, JsObject)]
+pub struct Point {
+    /// Horizontal coordinate in the chosen space.
+    pub x: f64,
+
+    /// Vertical coordinate in the chosen space.
+    pub y: f64,
+}
+
+impl From<FlowPoint> for Point {
+    fn from(point: FlowPoint) -> Self {
+        Self {
+            x: point.x,
+            y: point.y,
+        }
+    }
+}
+
+impl From<Point> for FlowPoint {
+    fn from(point: Point) -> Self {
+        Self {
+            x: point.x,
+            y: point.y,
+        }
+    }
+}
+
+/// A rectangle crossing to TSX.
+#[derive(Debug, Clone, Copy, PartialEq, JsObject)]
+pub struct Rect {
+    /// Horizontal coordinate of the rectangle's left edge.
+    pub x: f64,
+
+    /// Vertical coordinate of the rectangle's top edge.
+    pub y: f64,
+
+    /// Extent of the rectangle along the x axis.
+    pub width: f64,
+
+    /// Extent of the rectangle along the y axis.
+    pub height: f64,
+}
+
+impl From<FlowRect> for Rect {
+    fn from(rect: FlowRect) -> Self {
+        Self {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        }
+    }
+}
+
+impl From<Rect> for FlowRect {
+    fn from(rect: Rect) -> Self {
+        Self {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        }
     }
 }
 

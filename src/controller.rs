@@ -1,0 +1,1986 @@
+//! The `FlowController` class and the `FlowGeometry` module.
+//!
+//! A controller owns a flow graph's canonical state as plain Rust fields and
+//! reports changes through listeners. Synchronous class members run outside
+//! the engine's reactive runtime, so a controller owns no signals; a view or
+//! an app mirrors its state into signals through the `on_*` listeners.
+//!
+//! The mutation methods build the same [`NodeChange`] and [`EdgeChange`]
+//! values every other path uses and apply them with the core's change
+//! batches, so the controller never reimplements the reference's update
+//! semantics.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use nsh_core::JsonValue;
+use nsh_core::element::CallbackArgs;
+use nsh_core::prelude::*;
+
+use crate::bridge::{
+    ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch, FlowConnection,
+    FlowControllerConfig, FlowDeletion, FlowSnapshot, Point, Rect, Viewport,
+};
+use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_node_changes};
+use crate::core::elements::{FlowData, FlowEdge, FlowNode};
+use crate::core::graph::get_nodes_bounds as collect_nodes_bounds;
+use crate::core::viewport::{
+    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
+    ZoomRange, get_viewport_for_bounds,
+};
+
+/// The zoom step of `zoom_in` and `zoom_out`, matching the reference's
+/// `scaleBy(1.2)` and `scaleBy(1 / 1.2)`.
+const ZOOM_STEP: f64 = 1.2;
+
+/// Prefix of the id a connection without one gets, as the reference spells
+/// its generated edge ids.
+const EDGE_ID_PREFIX: &str = "flow-edge__";
+
+/// A listener list shared with the [`Stop`] values that remove entries.
+type Listeners<T> = Rc<RefCell<Vec<(u64, Callback<T>)>>>;
+
+/// The next id handed to a listener; ids only need to be unique per list.
+static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Returns a fresh listener id.
+fn next_listener_id() -> u64 {
+    NEXT_LISTENER_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Creates an empty listener list.
+fn new_listeners<T>() -> Listeners<T> {
+    Rc::new(RefCell::new(Vec::new()))
+}
+
+/// Validates a pair of optional zoom bounds, defaulting each one on its own
+/// the way the reference defaults `minZoom` and `maxZoom`, and falling back
+/// to the whole default range when the pair is invalid.
+fn zoom_limits(min_zoom: Option<f64>, max_zoom: Option<f64>) -> ZoomRange {
+    let min = min_zoom.unwrap_or(DEFAULT_MIN_ZOOM);
+    let max = max_zoom.unwrap_or(DEFAULT_MAX_ZOOM);
+
+    ZoomRange::try_new(min, max).unwrap_or_default()
+}
+
+/// Adds a listener and returns the [`Stop`] that removes it.
+///
+/// The stop holds the list weakly, so stopping after the controller is gone
+/// does nothing instead of panicking.
+// `Callback` has no public constructor from a Rust closure (it wraps a JS
+// function), so listener firing is exercised by the TSX tests.
+fn add_listener<T: 'static>(listeners: &Listeners<T>, listener: Callback<T>) -> Stop {
+    let id = next_listener_id();
+
+    // A listener is only ever added outside a notification, so the failed
+    // borrow this `try_` guards against is unreachable.
+    if let Ok(mut list) = listeners.try_borrow_mut() {
+        list.push((id, listener));
+    }
+
+    let weak = Rc::downgrade(listeners);
+    Stop::new(move || {
+        let Some(listeners) = weak.upgrade() else {
+            return;
+        };
+        let Ok(mut list) = listeners.try_borrow_mut() else {
+            return;
+        };
+        list.retain(|(listener_id, _)| *listener_id != id);
+    })
+}
+
+/// Posts `value` to every listener in `listeners`.
+///
+/// Listener callbacks are called in the next JS turn, the way platform
+/// listeners outside a synchronous call are.
+fn notify<T>(listeners: &Listeners<T>, value: &T)
+where
+    T: Clone + CallbackArgs + 'static,
+{
+    // `post` delivers on the next JS turn, so no callback below can re-enter
+    // this list while it is borrowed; the failed borrow is unreachable.
+    let callbacks: Vec<Callback<T>> = {
+        let Ok(list) = listeners.try_borrow() else {
+            return;
+        };
+        list.iter().map(|(_, callback)| callback.clone()).collect()
+    };
+
+    for callback in callbacks {
+        callback.post(value.clone());
+    }
+}
+
+/// Reference spread semantics: an object patch merges key-wise (patch wins);
+/// anything else replaces.
+impl FlowData for JsonValue {
+    fn merge(&self, patch: &Self) -> Self {
+        match (self, patch) {
+            (Self::Object(current), Self::Object(patch)) => {
+                let mut merged = current.clone();
+                for (key, value) in patch {
+                    merged.insert(key.clone(), value.clone());
+                }
+                Self::Object(merged)
+            }
+            _ => patch.clone(),
+        }
+    }
+}
+
+/// Owns a flow graph's nodes, edges and viewport, and changes them for TSX
+/// and Rust apps through the reference implementation's semantics.
+#[class]
+#[derive(Debug)]
+pub struct FlowController {
+    /// The canonical nodes, with JSON data payloads.
+    nodes: Vec<FlowNode<JsonValue>>,
+
+    /// Labels kept beside the core nodes, keyed by node id.
+    labels: BTreeMap<String, String>,
+
+    /// The canonical edges, with JSON data payloads.
+    edges: Vec<FlowEdge<JsonValue>>,
+
+    /// The current viewport.
+    viewport: FlowViewport,
+
+    /// The inclusive zoom range every operation clamps to.
+    limits: ZoomRange,
+
+    /// The view size in points, once a view has reported it.
+    view_size: Option<(f64, f64)>,
+
+    /// Listeners told about node changes.
+    nodes_listeners: Listeners<Vec<ControllerNode>>,
+
+    /// Listeners told about edge changes.
+    edges_listeners: Listeners<Vec<ControllerEdge>>,
+
+    /// Listeners told about viewport changes.
+    viewport_listeners: Listeners<Viewport>,
+}
+
+#[class]
+impl FlowController {
+    /// Creates a controller over the config's nodes and edges.
+    ///
+    /// The zoom limits default to 0.5–2 when either is missing or the pair
+    /// is invalid, and the viewport defaults to the identity transform.
+    pub fn new(config: FlowControllerConfig) -> Self {
+        let labels = config
+            .initial_nodes
+            .iter()
+            .filter_map(|node| {
+                node.label
+                    .as_ref()
+                    .map(|label| (node.id.clone(), label.clone()))
+            })
+            .collect();
+
+        Self {
+            nodes: config
+                .initial_nodes
+                .into_iter()
+                .map(FlowNode::from)
+                .collect(),
+            labels,
+            edges: config
+                .initial_edges
+                .into_iter()
+                .map(FlowEdge::from)
+                .collect(),
+            viewport: config
+                .viewport
+                .map_or_else(FlowViewport::default, FlowViewport::from),
+            limits: zoom_limits(config.min_zoom, config.max_zoom),
+            view_size: None,
+            nodes_listeners: new_listeners(),
+            edges_listeners: new_listeners(),
+            viewport_listeners: new_listeners(),
+        }
+    }
+
+    /// Returns every node, in graph order.
+    pub fn get_nodes(&self) -> Vec<ControllerNode> {
+        self.nodes.iter().map(|node| self.node_view(node)).collect()
+    }
+
+    /// Returns the node with `id`, or `null` when there is none.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX member takes its argument by value"
+    )]
+    pub fn get_node(&self, id: String) -> Option<ControllerNode> {
+        self.nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map(|node| self.node_view(node))
+    }
+
+    /// Replaces every node with `nodes`.
+    pub fn set_nodes(&mut self, nodes: Vec<ControllerNode>) {
+        self.labels = nodes
+            .iter()
+            .filter_map(|node| {
+                node.label
+                    .as_ref()
+                    .map(|label| (node.id.clone(), label.clone()))
+            })
+            .collect();
+        self.nodes = nodes.into_iter().map(FlowNode::from).collect();
+        self.notify_nodes();
+    }
+
+    /// Appends `nodes`, skipping ids that already exist.
+    ///
+    /// Duplicate ids inside one call resolve the core queue's way: the last
+    /// one wins. A call that carries no new id changes nothing and notifies
+    /// no one.
+    pub fn add_nodes(&mut self, nodes: Vec<ControllerNode>) {
+        // Last id in the call wins, the way the core's add queue resolves
+        // duplicates, so the labels stay in step with the stored nodes.
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut unique: Vec<ControllerNode> = Vec::new();
+        for node in nodes.into_iter().rev() {
+            if seen.insert(node.id.clone()) {
+                unique.push(node);
+            }
+        }
+        unique.reverse();
+
+        let existing: BTreeSet<String> = self.nodes.iter().map(|node| node.id.clone()).collect();
+        let fresh: Vec<ControllerNode> = unique
+            .into_iter()
+            .filter(|node| !existing.contains(&node.id))
+            .collect();
+
+        if fresh.is_empty() {
+            return;
+        }
+
+        for node in &fresh {
+            if let Some(label) = &node.label {
+                self.labels.insert(node.id.clone(), label.clone());
+            }
+        }
+
+        let changes: Vec<NodeChange<JsonValue>> = fresh
+            .into_iter()
+            .map(|node| {
+                let id = node.id.clone();
+                NodeChange::Add {
+                    id,
+                    item: FlowNode::from(node),
+                    index: None,
+                }
+            })
+            .collect();
+
+        self.nodes = apply_node_changes(&self.nodes, &changes);
+        self.notify_nodes();
+    }
+
+    /// Returns every edge, in graph order.
+    pub fn get_edges(&self) -> Vec<ControllerEdge> {
+        self.edges
+            .iter()
+            .cloned()
+            .map(ControllerEdge::from)
+            .collect()
+    }
+
+    /// Returns the edge with `id`, or `null` when there is none.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX member takes its argument by value"
+    )]
+    pub fn get_edge(&self, id: String) -> Option<ControllerEdge> {
+        self.edges
+            .iter()
+            .find(|edge| edge.id == id)
+            .cloned()
+            .map(ControllerEdge::from)
+    }
+
+    /// Replaces every edge with `edges`.
+    pub fn set_edges(&mut self, edges: Vec<ControllerEdge>) {
+        self.edges = edges.into_iter().map(FlowEdge::from).collect();
+        self.notify_edges();
+    }
+
+    /// Appends `edges`, skipping ids that already exist.
+    ///
+    /// A call that carries no new id changes nothing and notifies no one.
+    pub fn add_edges(&mut self, edges: Vec<ControllerEdge>) {
+        let existing: BTreeSet<String> = self.edges.iter().map(|edge| edge.id.clone()).collect();
+        let fresh: Vec<ControllerEdge> = edges
+            .into_iter()
+            .filter(|edge| !existing.contains(&edge.id))
+            .collect();
+
+        if fresh.is_empty() {
+            return;
+        }
+
+        let changes: Vec<EdgeChange<JsonValue>> = fresh
+            .into_iter()
+            .map(|edge| {
+                let id = edge.id.clone();
+                EdgeChange::Add {
+                    id,
+                    item: FlowEdge::from(edge),
+                    index: None,
+                }
+            })
+            .collect();
+
+        self.edges = apply_edge_changes(&self.edges, &changes);
+        self.notify_edges();
+    }
+
+    /// Writes the patch's set fields onto the node with `id`.
+    ///
+    /// Unset fields keep their current value, so an update of one axis
+    /// leaves the other coordinate alone. An unknown id changes nothing
+    /// and notifies no one.
+    pub fn update_node(&mut self, id: String, patch: ControllerNodePatch) {
+        if !self.nodes.iter().any(|node| node.id == id) {
+            return;
+        }
+
+        let origin = self
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .map_or_else(FlowPoint::default, |node| node.position);
+
+        let label = patch.label.clone();
+        let node_patch = patch.into_node_patch(origin);
+
+        self.nodes = apply_node_changes(
+            &self.nodes,
+            &[NodeChange::Update {
+                id: id.clone(),
+                patch: node_patch,
+            }],
+        );
+
+        if let Some(label) = label
+            && self.nodes.iter().any(|node| node.id == id)
+        {
+            self.labels.insert(id, label);
+        }
+
+        self.notify_nodes();
+    }
+
+    /// Replaces or merges the node's data payload.
+    ///
+    /// An object patch merges key-wise by default; `replace` writes it over
+    /// the whole payload instead. An unknown id changes nothing and
+    /// notifies no one.
+    pub fn update_node_data(&mut self, id: String, data: JsonValue, replace: Option<bool>) {
+        if !self.nodes.iter().any(|node| node.id == id) {
+            return;
+        }
+
+        self.nodes = apply_node_changes(
+            &self.nodes,
+            &[NodeChange::Data {
+                id,
+                data,
+                replace: replace.unwrap_or(false),
+            }],
+        );
+
+        self.notify_nodes();
+    }
+
+    /// Writes the patch's set fields onto the edge with `id`.
+    ///
+    /// An unknown id changes nothing and notifies no one.
+    pub fn update_edge(&mut self, id: String, patch: ControllerEdgePatch) {
+        if !self.edges.iter().any(|edge| edge.id == id) {
+            return;
+        }
+
+        self.edges = apply_edge_changes(
+            &self.edges,
+            &[EdgeChange::Update {
+                id,
+                patch: patch.into_edge_patch(),
+            }],
+        );
+
+        self.notify_edges();
+    }
+
+    /// Replaces or merges the edge's data payload.
+    ///
+    /// An object patch merges key-wise by default; `replace` writes it over
+    /// the whole payload instead. An unknown id changes nothing and
+    /// notifies no one.
+    pub fn update_edge_data(&mut self, id: String, data: JsonValue, replace: Option<bool>) {
+        if !self.edges.iter().any(|edge| edge.id == id) {
+            return;
+        }
+
+        self.edges = apply_edge_changes(
+            &self.edges,
+            &[EdgeChange::Data {
+                id,
+                data,
+                replace: replace.unwrap_or(false),
+            }],
+        );
+
+        self.notify_edges();
+    }
+
+    /// Removes the named nodes, every edge touching a removed node, and the
+    /// named edges, returning what was actually removed.
+    ///
+    /// Unknown ids are ignored, and an unknown node id does not remove the
+    /// edges that would touch it. A call that removes nothing notifies no
+    /// one.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX member takes its argument by value"
+    )]
+    pub fn delete_elements(&mut self, nodes: Vec<String>, edges: Vec<String>) -> FlowDeletion {
+        let requested_nodes: BTreeSet<&str> = nodes.iter().map(String::as_str).collect();
+        let removed_nodes: Vec<FlowNode<JsonValue>> = self
+            .nodes
+            .iter()
+            .filter(|node| requested_nodes.contains(node.id.as_str()))
+            .cloned()
+            .collect();
+        let removed_node_ids: BTreeSet<&str> =
+            removed_nodes.iter().map(|node| node.id.as_str()).collect();
+
+        let requested_edges: BTreeSet<&str> = edges.iter().map(String::as_str).collect();
+        let removed_edges: Vec<FlowEdge<JsonValue>> = self
+            .edges
+            .iter()
+            .filter(|edge| {
+                requested_edges.contains(edge.id.as_str())
+                    || removed_node_ids.contains(edge.source.as_str())
+                    || removed_node_ids.contains(edge.target.as_str())
+            })
+            .cloned()
+            .collect();
+
+        if removed_nodes.is_empty() && removed_edges.is_empty() {
+            return FlowDeletion {
+                deleted_nodes: Vec::new(),
+                deleted_edges: Vec::new(),
+            };
+        }
+
+        let deleted_nodes = removed_nodes
+            .iter()
+            .map(|node| self.node_view(node))
+            .collect();
+        let deleted_edges = removed_edges
+            .iter()
+            .cloned()
+            .map(ControllerEdge::from)
+            .collect();
+
+        let node_changes: Vec<NodeChange<JsonValue>> = removed_nodes
+            .iter()
+            .map(|node| NodeChange::Remove {
+                id: node.id.clone(),
+            })
+            .collect();
+        let edge_changes: Vec<EdgeChange<JsonValue>> = removed_edges
+            .iter()
+            .map(|edge| EdgeChange::Remove {
+                id: edge.id.clone(),
+            })
+            .collect();
+
+        self.nodes = apply_node_changes(&self.nodes, &node_changes);
+        self.edges = apply_edge_changes(&self.edges, &edge_changes);
+
+        for id in &removed_node_ids {
+            self.labels.remove(*id);
+        }
+
+        self.notify_nodes();
+        self.notify_edges();
+
+        FlowDeletion {
+            deleted_nodes,
+            deleted_edges,
+        }
+    }
+
+    /// Returns a save/restore snapshot of the nodes, edges and viewport.
+    pub fn to_snapshot(&self) -> FlowSnapshot {
+        FlowSnapshot {
+            nodes: self.get_nodes(),
+            edges: self.get_edges(),
+            viewport: self.get_viewport(),
+        }
+    }
+
+    /// Returns the current viewport.
+    pub fn get_viewport(&self) -> Viewport {
+        Viewport::from(self.viewport)
+    }
+
+    /// Sets the viewport, clamping its zoom into the configured range.
+    ///
+    /// A non-finite zoom is rejected: it cannot be clamped and would poison
+    /// every later operation.
+    pub fn set_viewport(&mut self, viewport: Viewport) {
+        if !viewport.zoom.is_finite() {
+            return;
+        }
+
+        self.viewport = FlowViewport {
+            x: viewport.x,
+            y: viewport.y,
+            zoom: self.limits.clamp_zoom(viewport.zoom),
+        };
+        self.notify_viewport();
+    }
+
+    /// Returns the current zoom.
+    pub fn get_zoom(&self) -> f64 {
+        self.viewport.zoom
+    }
+
+    /// Zooms in one step (1.2×) around the view center.
+    ///
+    /// It does nothing until a view size has been reported with
+    /// [`FlowController::set_view_size`].
+    pub fn zoom_in(&mut self) {
+        self.zoom_around_center(self.viewport.zoom * ZOOM_STEP);
+    }
+
+    /// Zooms out one step (1 / 1.2×) around the view center.
+    ///
+    /// It does nothing until a view size has been reported with
+    /// [`FlowController::set_view_size`].
+    pub fn zoom_out(&mut self) {
+        self.zoom_around_center(self.viewport.zoom / ZOOM_STEP);
+    }
+
+    /// Zooms to `zoom`, clamped to the configured range, around the view
+    /// center.
+    ///
+    /// It does nothing until a view size has been reported with
+    /// [`FlowController::set_view_size`], and a non-finite zoom is rejected.
+    pub fn zoom_to(&mut self, zoom: f64) {
+        if !zoom.is_finite() {
+            return;
+        }
+
+        self.zoom_around_center(zoom);
+    }
+
+    /// Places the flow point (`x`, `y`) at the view center.
+    ///
+    /// The zoom stays `zoom` when given and the current zoom otherwise; it is
+    /// clamped to the configured range, and a non-finite zoom is rejected. It
+    /// does nothing until a view size has been reported with
+    /// [`FlowController::set_view_size`].
+    pub fn set_center(&mut self, x: f64, y: f64, zoom: Option<f64>) {
+        let Some((width, height)) = self.view_size else {
+            return;
+        };
+
+        let zoom = match zoom {
+            Some(zoom) if zoom.is_finite() => zoom,
+            Some(_) => return,
+            None => self.viewport.zoom,
+        };
+
+        self.viewport =
+            FlowViewport::centered_on(FlowPoint { x, y }, zoom, width, height, &self.limits);
+        self.notify_viewport();
+    }
+
+    /// Fits every node into the view, with 5% padding per side by default.
+    ///
+    /// It does nothing until a view size has been reported with
+    /// [`FlowController::set_view_size`], and with no nodes.
+    pub fn fit_view(&mut self, padding: Option<f64>) {
+        if self.nodes.is_empty() {
+            return;
+        }
+
+        let bounds = collect_nodes_bounds(&self.nodes, FlowPoint::default());
+        self.fit_bounds(Rect::from(bounds), padding);
+    }
+
+    /// Fits `bounds` into the view, with 5% padding per side by default.
+    ///
+    /// It does nothing until a view size has been reported with
+    /// [`FlowController::set_view_size`].
+    pub fn fit_bounds(&mut self, bounds: Rect, padding: Option<f64>) {
+        let Some((width, height)) = self.view_size else {
+            return;
+        };
+
+        let Some(viewport) = get_viewport_for_bounds(
+            FlowRect::from(bounds),
+            width,
+            height,
+            &self.limits,
+            padding.unwrap_or(DEFAULT_FIT_PADDING),
+        ) else {
+            return;
+        };
+
+        self.viewport = viewport;
+        self.notify_viewport();
+    }
+
+    /// Returns the flow-space bounding box of every node.
+    ///
+    /// Positions are used as authored (node origin 0, 0), and sizes come from
+    /// the explicit width and height; a node without one contributes a
+    /// zero-size box at its position.
+    pub fn get_nodes_bounds(&self) -> Rect {
+        Rect::from(collect_nodes_bounds(&self.nodes, FlowPoint::default()))
+    }
+
+    /// Reports the view's size in points, the signal the canvas sends on
+    /// layout.
+    ///
+    /// Only finite positive sizes are stored; anything else leaves the
+    /// previous size, or the uninitialized state, unchanged.
+    pub fn set_view_size(&mut self, width: f64, height: f64) {
+        if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
+            self.view_size = Some((width, height));
+        }
+    }
+
+    /// Reports whether a view size has been reported.
+    pub fn viewport_initialized(&self) -> bool {
+        self.view_size.is_some()
+    }
+
+    /// Calls `listener` with every node after a node change.
+    ///
+    /// Returns a function that stops it; stopping after the controller is
+    /// gone does nothing.
+    pub fn on_nodes_change(&self, listener: Callback<Vec<ControllerNode>>) -> Stop {
+        add_listener(&self.nodes_listeners, listener)
+    }
+
+    /// Calls `listener` with every edge after an edge change.
+    ///
+    /// Returns a function that stops it; stopping after the controller is
+    /// gone does nothing.
+    pub fn on_edges_change(&self, listener: Callback<Vec<ControllerEdge>>) -> Stop {
+        add_listener(&self.edges_listeners, listener)
+    }
+
+    /// Calls `listener` with the new viewport after a viewport change.
+    ///
+    /// Returns a function that stops it; stopping after the controller is
+    /// gone does nothing.
+    pub fn on_viewport_change(&self, listener: Callback<Viewport>) -> Stop {
+        add_listener(&self.viewport_listeners, listener)
+    }
+
+    /// The authored view of one core node, with its label when it has one.
+    fn node_view(&self, node: &FlowNode<JsonValue>) -> ControllerNode {
+        let mut view = ControllerNode::from(node.clone());
+        view.label = self.labels.get(&node.id).cloned();
+        view
+    }
+
+    /// Zooms around the center of the reported view.
+    fn zoom_around_center(&mut self, target_zoom: f64) {
+        let Some((width, height)) = self.view_size else {
+            return;
+        };
+
+        let anchor = FlowPoint {
+            x: width / 2.0,
+            y: height / 2.0,
+        };
+        self.viewport = self
+            .viewport
+            .zoomed_around(anchor, target_zoom, &self.limits);
+        self.notify_viewport();
+    }
+
+    /// Posts the current nodes to their listeners.
+    fn notify_nodes(&self) {
+        notify(&self.nodes_listeners, &self.get_nodes());
+    }
+
+    /// Posts the current edges to their listeners.
+    fn notify_edges(&self) {
+        notify(&self.edges_listeners, &self.get_edges());
+    }
+
+    /// Posts the current viewport to its listeners.
+    fn notify_viewport(&self) {
+        notify(&self.viewport_listeners, &self.get_viewport());
+    }
+}
+
+/// Pure viewport and edge-id helpers, usable without a controller.
+#[module]
+#[derive(Debug)]
+pub struct FlowGeometry;
+
+#[module]
+impl FlowGeometry {
+    /// Zooms `viewport` around a screen point, clamping the zoom into the
+    /// given range (0.5–2 when either bound is missing or invalid).
+    pub fn zoom_around_point(
+        viewport: Viewport,
+        x: f64,
+        y: f64,
+        zoom: f64,
+        min_zoom: Option<f64>,
+        max_zoom: Option<f64>,
+    ) -> Viewport {
+        let limits = zoom_limits(min_zoom, max_zoom);
+        let core = FlowViewport::from(viewport);
+
+        Viewport::from(core.zoomed_around(FlowPoint { x, y }, zoom, &limits))
+    }
+
+    /// Converts a flow point into screen coordinates through `viewport`.
+    pub fn flow_to_screen(viewport: Viewport, x: f64, y: f64) -> Point {
+        Point::from(FlowViewport::from(viewport).flow_to_screen(FlowPoint { x, y }))
+    }
+
+    /// Converts a screen point into flow coordinates through `viewport`.
+    ///
+    /// The viewport's zoom should be non-zero; a zero zoom makes the
+    /// division undefined.
+    pub fn screen_to_flow(viewport: Viewport, x: f64, y: f64) -> Point {
+        Point::from(FlowViewport::from(viewport).screen_to_flow(FlowPoint { x, y }))
+    }
+
+    /// Returns the id a connection without one gets.
+    ///
+    /// The format is the reference's, with the project's own prefix:
+    /// `flow-edge__{source}{sourceHandle}-{target}{targetHandle}`.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX module function takes its argument by value"
+    )]
+    pub fn edge_id(connection: FlowConnection) -> String {
+        format_edge_id(
+            &connection.source,
+            connection.source_handle.as_deref(),
+            &connection.target,
+            connection.target_handle.as_deref(),
+        )
+    }
+
+    /// Adds the connection as an edge, unless it has no source or target or
+    /// an edge between the same endpoints already exists.
+    ///
+    /// Handles compare the reference's way: an absent handle and an empty
+    /// one are the same. The new edge is unselected with `null` data.
+    pub fn add_edge(
+        connection: FlowConnection,
+        mut edges: Vec<ControllerEdge>,
+    ) -> Vec<ControllerEdge> {
+        if connection.source.is_empty() || connection.target.is_empty() {
+            return edges;
+        }
+
+        let edge = ControllerEdge {
+            id: format_edge_id(
+                &connection.source,
+                connection.source_handle.as_deref(),
+                &connection.target,
+                connection.target_handle.as_deref(),
+            ),
+            source: connection.source,
+            target: connection.target,
+            source_handle: connection.source_handle,
+            target_handle: connection.target_handle,
+            selected: false,
+            data: JsonValue::Null,
+        };
+
+        if edges.iter().any(|existing| same_edge(existing, &edge)) {
+            return edges;
+        }
+
+        edges.push(edge);
+        edges
+    }
+}
+
+/// Formats the id of a connection, the reference's way.
+fn format_edge_id(
+    source: &str,
+    source_handle: Option<&str>,
+    target: &str,
+    target_handle: Option<&str>,
+) -> String {
+    format!(
+        "{EDGE_ID_PREFIX}{}{}-{}{}",
+        source,
+        source_handle.unwrap_or(""),
+        target,
+        target_handle.unwrap_or(""),
+    )
+}
+
+/// Whether two edges connect the same endpoints under the reference's
+/// falsy-handle rule.
+fn same_edge(a: &ControllerEdge, b: &ControllerEdge) -> bool {
+    a.source == b.source
+        && a.target == b.target
+        && normalized_handle(a.source_handle.as_deref())
+            == normalized_handle(b.source_handle.as_deref())
+        && normalized_handle(a.target_handle.as_deref())
+            == normalized_handle(b.target_handle.as_deref())
+}
+
+/// Maps an absent or empty handle to the same value, as the reference does.
+fn normalized_handle(handle: Option<&str>) -> Option<&str> {
+    handle.filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_close(got: f64, want: f64, context: &str) {
+        assert!(
+            (got - want).abs() < 1e-9,
+            "{context}: got {got}, want {want}",
+        );
+    }
+
+    #[expect(
+        clippy::default_trait_access,
+        reason = "serde_json's map type is not nameable from this crate"
+    )]
+    fn object(entries: &[(&str, JsonValue)]) -> JsonValue {
+        let mut value = JsonValue::Object(Default::default());
+        let Some(map) = value.as_object_mut() else {
+            return value;
+        };
+        for (key, entry) in entries {
+            map.insert((*key).to_owned(), entry.clone());
+        }
+        value
+    }
+
+    fn node(id: &str, x: f64, y: f64) -> ControllerNode {
+        ControllerNode {
+            id: id.to_owned(),
+            x,
+            y,
+            width: None,
+            height: None,
+            selected: false,
+            label: None,
+            data: JsonValue::Null,
+        }
+    }
+
+    fn sized_node(id: &str, x: f64, y: f64, width: f64, height: f64) -> ControllerNode {
+        ControllerNode {
+            width: Some(width),
+            height: Some(height),
+            ..node(id, x, y)
+        }
+    }
+
+    fn edge(id: &str, source: &str, target: &str) -> ControllerEdge {
+        ControllerEdge {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            source_handle: None,
+            target_handle: None,
+            selected: false,
+            data: JsonValue::Null,
+        }
+    }
+
+    fn connection(source: &str, target: &str) -> FlowConnection {
+        FlowConnection {
+            source: source.to_owned(),
+            source_handle: None,
+            target: target.to_owned(),
+            target_handle: None,
+        }
+    }
+
+    fn controller(nodes: Vec<ControllerNode>, edges: Vec<ControllerEdge>) -> FlowController {
+        FlowController::new(FlowControllerConfig {
+            initial_nodes: nodes,
+            initial_edges: edges,
+            ..FlowControllerConfig::default()
+        })
+    }
+
+    #[test]
+    fn new_starts_empty_with_identity_viewport() {
+        let flow = FlowController::new(FlowControllerConfig::default());
+
+        assert!(flow.get_nodes().is_empty(), "a new controller has no nodes");
+        assert!(flow.get_edges().is_empty(), "a new controller has no edges");
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport::default(),
+            "a new controller starts at the identity viewport",
+        );
+        assert_close(flow.get_zoom(), 1.0, "the default zoom is 1");
+        assert!(
+            !flow.viewport_initialized(),
+            "no view size has been reported yet",
+        );
+    }
+
+    #[test]
+    fn new_honors_the_config_and_its_zoom_limits() {
+        let mut flow = FlowController::new(FlowControllerConfig {
+            initial_nodes: vec![node("a", 10.0, 20.0)],
+            initial_edges: vec![edge("e", "a", "b")],
+            viewport: Some(Viewport {
+                x: 10.0,
+                y: 20.0,
+                zoom: 1.5,
+            }),
+            min_zoom: Some(0.25),
+            max_zoom: Some(4.0),
+        });
+
+        assert_eq!(
+            flow.get_node("a".to_owned()),
+            Some(node("a", 10.0, 20.0)),
+            "the initial node must be readable",
+        );
+        assert_eq!(
+            flow.get_edge("e".to_owned()),
+            Some(edge("e", "a", "b")),
+            "the initial edge must be readable",
+        );
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport {
+                x: 10.0,
+                y: 20.0,
+                zoom: 1.5,
+            },
+            "the configured viewport must be used",
+        );
+
+        flow.set_view_size(1200.0, 700.0);
+        flow.zoom_to(10.0);
+        assert_close(flow.get_zoom(), 4.0, "the custom maximum must clamp");
+        flow.zoom_to(0.01);
+        assert_close(flow.get_zoom(), 0.25, "the custom minimum must clamp");
+    }
+
+    #[test]
+    fn invalid_zoom_limits_fall_back_to_the_defaults() {
+        let mut flow = FlowController::new(FlowControllerConfig {
+            min_zoom: Some(2.0),
+            max_zoom: Some(0.5),
+            ..FlowControllerConfig::default()
+        });
+        flow.set_view_size(1200.0, 700.0);
+
+        flow.zoom_to(10.0);
+        assert_close(flow.get_zoom(), 2.0, "a descending range falls back to 2");
+        flow.zoom_to(0.01);
+        assert_close(flow.get_zoom(), 0.5, "a descending range falls back to 0.5");
+    }
+
+    #[test]
+    fn each_zoom_limit_defaults_on_its_own() {
+        let mut min_only = FlowController::new(FlowControllerConfig {
+            min_zoom: Some(0.25),
+            ..FlowControllerConfig::default()
+        });
+        min_only.set_view_size(1200.0, 700.0);
+
+        min_only.zoom_to(0.01);
+        assert_close(
+            min_only.get_zoom(),
+            0.25,
+            "a lone minimum must apply with the default maximum",
+        );
+        min_only.zoom_to(10.0);
+        assert_close(min_only.get_zoom(), 2.0, "the default maximum still clamps");
+
+        let mut max_only = FlowController::new(FlowControllerConfig {
+            max_zoom: Some(4.0),
+            ..FlowControllerConfig::default()
+        });
+        max_only.set_view_size(1200.0, 700.0);
+
+        max_only.zoom_to(10.0);
+        assert_close(
+            max_only.get_zoom(),
+            4.0,
+            "a lone maximum must apply with the default minimum",
+        );
+        max_only.zoom_to(0.01);
+        assert_close(max_only.get_zoom(), 0.5, "the default minimum still clamps");
+    }
+
+    #[test]
+    fn non_finite_zooms_are_rejected() {
+        let mut flow = controller(vec![], vec![]);
+        flow.set_view_size(1200.0, 700.0);
+
+        flow.set_viewport(Viewport {
+            x: f64::NAN,
+            y: f64::NAN,
+            zoom: f64::NAN,
+        });
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport::default(),
+            "a NaN zoom must not poison the viewport",
+        );
+
+        flow.zoom_to(f64::NAN);
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport::default(),
+            "a NaN zoom_to must be a no-op",
+        );
+
+        flow.set_center(100.0, 50.0, Some(f64::NAN));
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport::default(),
+            "a NaN set_center zoom must be a no-op",
+        );
+    }
+
+    #[test]
+    fn unknown_ids_change_nothing() {
+        let mut flow = controller(
+            vec![ControllerNode {
+                label: Some("A".to_owned()),
+                data: object(&[("kind", JsonValue::from("start"))]),
+                ..node("a", 10.0, 20.0)
+            }],
+            vec![edge("e", "a", "b")],
+        );
+
+        flow.update_node(
+            "missing".to_owned(),
+            ControllerNodePatch {
+                x: Some(99.0),
+                label: Some("Ghost".to_owned()),
+                ..ControllerNodePatch::default()
+            },
+        );
+        flow.update_node_data(
+            "missing".to_owned(),
+            object(&[("k", JsonValue::from(1))]),
+            None,
+        );
+        flow.update_edge(
+            "missing".to_owned(),
+            ControllerEdgePatch {
+                target: Some("z".to_owned()),
+                ..ControllerEdgePatch::default()
+            },
+        );
+        flow.update_edge_data(
+            "missing".to_owned(),
+            object(&[("k", JsonValue::from(1))]),
+            None,
+        );
+
+        assert_eq!(
+            flow.get_node("a".to_owned()),
+            Some(ControllerNode {
+                label: Some("A".to_owned()),
+                data: object(&[("kind", JsonValue::from("start"))]),
+                ..node("a", 10.0, 20.0)
+            }),
+            "an unknown id must leave the node alone",
+        );
+        assert_eq!(
+            flow.get_edges(),
+            vec![edge("e", "a", "b")],
+            "an unknown id must leave the edge alone",
+        );
+    }
+
+    #[test]
+    fn add_nodes_resolves_duplicate_ids_last_wins() {
+        let mut flow = controller(vec![], vec![]);
+
+        flow.add_nodes(vec![
+            ControllerNode {
+                label: Some("First".to_owned()),
+                ..node("b", 1.0, 1.0)
+            },
+            node("b", 2.0, 2.0),
+        ]);
+
+        let nodes = flow.get_nodes();
+        assert_eq!(nodes.len(), 1, "one call cannot add one id twice");
+        assert_close(nodes[0].x, 2.0, "the last duplicate wins");
+        assert_eq!(
+            nodes[0].label, None,
+            "the winning duplicate's (absent) label is the one kept",
+        );
+    }
+
+    #[test]
+    fn add_nodes_with_only_existing_ids_notifies_no_one() {
+        let mut flow = controller(vec![node("a", 10.0, 20.0)], vec![]);
+
+        flow.add_nodes(vec![node("a", 999.0, 999.0)]);
+
+        assert_eq!(
+            flow.get_node("a".to_owned()),
+            Some(node("a", 10.0, 20.0)),
+            "an add of only existing ids must leave the node alone",
+        );
+    }
+
+    #[test]
+    fn unknown_ids_have_no_node_or_edge() {
+        let flow = controller(vec![node("a", 0.0, 0.0)], vec![edge("e", "a", "b")]);
+
+        assert_eq!(flow.get_node("missing".to_owned()), None);
+        assert_eq!(flow.get_edge("missing".to_owned()), None);
+    }
+
+    #[test]
+    fn set_nodes_replaces_every_node_and_its_labels() {
+        let mut flow = controller(
+            vec![ControllerNode {
+                label: Some("Old".to_owned()),
+                ..node("old", 0.0, 0.0)
+            }],
+            vec![],
+        );
+
+        flow.set_nodes(vec![ControllerNode {
+            label: Some("New".to_owned()),
+            data: object(&[("label", JsonValue::from("New"))]),
+            ..node("new", 5.0, 6.0)
+        }]);
+
+        let nodes = flow.get_nodes();
+        assert_eq!(nodes.len(), 1, "set_nodes must replace the whole list");
+        assert_eq!(nodes[0].id, "new", "the old node must be gone");
+        assert_eq!(nodes[0].label.as_deref(), Some("New"));
+        assert_eq!(
+            nodes[0].data,
+            object(&[("label", JsonValue::from("New"))]),
+            "the node's data must be kept",
+        );
+    }
+
+    #[test]
+    fn add_nodes_appends_new_ids_and_suppresses_existing_ones() {
+        let mut flow = controller(
+            vec![ControllerNode {
+                label: Some("A".to_owned()),
+                ..node("a", 10.0, 20.0)
+            }],
+            vec![],
+        );
+
+        flow.add_nodes(vec![
+            ControllerNode {
+                label: Some("Ignored".to_owned()),
+                ..node("a", 999.0, 999.0)
+            },
+            ControllerNode {
+                label: Some("B".to_owned()),
+                ..node("b", 30.0, 40.0)
+            },
+        ]);
+
+        let nodes = flow.get_nodes();
+        assert_eq!(nodes.len(), 2, "only the new node is appended");
+        assert_eq!(nodes[0].id, "a");
+        assert_close(nodes[0].x, 10.0, "an existing node keeps its position");
+        assert_eq!(
+            nodes[0].label.as_deref(),
+            Some("A"),
+            "an existing node keeps its label",
+        );
+        assert_eq!(nodes[1].id, "b");
+        assert_eq!(nodes[1].label.as_deref(), Some("B"));
+    }
+
+    #[test]
+    fn set_edges_replaces_and_add_edges_deduplicates_ids() {
+        let mut flow = controller(vec![], vec![edge("e1", "a", "b")]);
+
+        flow.set_edges(vec![edge("e2", "b", "c")]);
+        assert_eq!(
+            flow.get_edges(),
+            vec![edge("e2", "b", "c")],
+            "set_edges must replace the whole list",
+        );
+
+        flow.add_edges(vec![edge("e2", "x", "y"), edge("e3", "c", "d")]);
+        let edges = flow.get_edges();
+        assert_eq!(edges.len(), 2, "an existing id is not appended twice");
+        assert_eq!(edges[0].id, "e2", "the existing edge is unchanged");
+        assert_eq!(edges[0].source, "b");
+        assert_eq!(edges[1].id, "e3");
+    }
+
+    #[test]
+    fn update_node_writes_only_the_set_fields() {
+        let mut flow = controller(
+            vec![ControllerNode {
+                width: Some(150.0),
+                height: Some(56.0),
+                label: Some("A".to_owned()),
+                data: object(&[("kind", JsonValue::from("start"))]),
+                ..node("a", 10.0, 20.0)
+            }],
+            vec![],
+        );
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                x: Some(50.0),
+                selected: Some(true),
+                label: Some("A2".to_owned()),
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        let updated = flow
+            .get_node("a".to_owned())
+            .expect("the node still exists");
+        assert_close(updated.x, 50.0, "the set x must be written");
+        assert_close(updated.y, 20.0, "the unset y must be kept");
+        assert_close(
+            updated.width.expect("the width stays set"),
+            150.0,
+            "the unset width must be kept",
+        );
+        assert!(updated.selected, "the set selection flag is written");
+        assert_eq!(updated.label.as_deref(), Some("A2"));
+        assert_eq!(
+            updated.data,
+            object(&[("kind", JsonValue::from("start"))]),
+            "an update without data leaves it alone",
+        );
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                y: Some(80.0),
+                ..ControllerNodePatch::default()
+            },
+        );
+        let moved = flow
+            .get_node("a".to_owned())
+            .expect("the node still exists");
+        assert_close(moved.x, 50.0, "a y-only update keeps x");
+        assert_close(moved.y, 80.0, "a y-only update writes y");
+    }
+
+    #[test]
+    fn update_node_data_merges_objects_and_replaces_other_patches() {
+        let mut flow = controller(
+            vec![ControllerNode {
+                data: object(&[("a", JsonValue::from(1)), ("b", JsonValue::from(2))]),
+                ..node("n", 0.0, 0.0)
+            }],
+            vec![],
+        );
+
+        flow.update_node_data(
+            "n".to_owned(),
+            object(&[("b", JsonValue::from(9)), ("c", JsonValue::from(3))]),
+            None,
+        );
+        assert_eq!(
+            flow.get_node("n".to_owned()).expect("the node exists").data,
+            object(&[
+                ("a", JsonValue::from(1)),
+                ("b", JsonValue::from(9)),
+                ("c", JsonValue::from(3)),
+            ]),
+            "an object patch merges and its keys win",
+        );
+
+        flow.update_node_data(
+            "n".to_owned(),
+            object(&[("only", JsonValue::from(true))]),
+            Some(true),
+        );
+        assert_eq!(
+            flow.get_node("n".to_owned()).expect("the node exists").data,
+            object(&[("only", JsonValue::from(true))]),
+            "replace writes the patch over the payload",
+        );
+
+        flow.update_node_data("n".to_owned(), JsonValue::from("text"), None);
+        assert_eq!(
+            flow.get_node("n".to_owned()).expect("the node exists").data,
+            JsonValue::from("text"),
+            "a non-object patch replaces the payload",
+        );
+    }
+
+    #[test]
+    fn json_data_merge_follows_object_spread_semantics() {
+        let current = object(&[("a", JsonValue::from(1)), ("b", JsonValue::from(2))]);
+        let patch = object(&[("b", JsonValue::from(3)), ("c", JsonValue::from(4))]);
+
+        assert_eq!(
+            current.merge(&patch),
+            object(&[
+                ("a", JsonValue::from(1)),
+                ("b", JsonValue::from(3)),
+                ("c", JsonValue::from(4)),
+            ]),
+            "object patches merge with the patch's keys winning",
+        );
+
+        assert_eq!(
+            JsonValue::from("current").merge(&patch),
+            patch,
+            "an object patch replaces a non-object payload",
+        );
+        assert_eq!(
+            current.merge(&JsonValue::Array(vec![JsonValue::from(1)])),
+            JsonValue::Array(vec![JsonValue::from(1)]),
+            "a non-object patch replaces the payload",
+        );
+        assert_eq!(
+            JsonValue::Null.merge(&JsonValue::Null),
+            JsonValue::Null,
+            "null replaces null",
+        );
+    }
+
+    #[test]
+    fn update_edge_writes_only_the_set_fields() {
+        let mut flow = controller(vec![], vec![edge("e", "a", "b")]);
+
+        flow.update_edge(
+            "e".to_owned(),
+            ControllerEdgePatch {
+                target: Some("c".to_owned()),
+                source_handle: Some("out".to_owned()),
+                selected: Some(true),
+                data: Some(object(&[("weight", JsonValue::from(2))])),
+                ..ControllerEdgePatch::default()
+            },
+        );
+
+        let updated = flow
+            .get_edge("e".to_owned())
+            .expect("the edge still exists");
+        assert_eq!(updated.source, "a", "the unset source must be kept");
+        assert_eq!(updated.target, "c", "the set target is written");
+        assert_eq!(updated.source_handle.as_deref(), Some("out"));
+        assert_eq!(updated.target_handle, None, "the unset handle stays absent");
+        assert!(updated.selected);
+        assert_eq!(
+            updated.data,
+            object(&[("weight", JsonValue::from(2))]),
+            "an edge update replaces its data with the patch's",
+        );
+    }
+
+    #[test]
+    fn update_edge_data_merges_and_replaces() {
+        let mut flow = controller(
+            vec![],
+            vec![ControllerEdge {
+                data: object(&[("a", JsonValue::from(1))]),
+                ..edge("e", "a", "b")
+            }],
+        );
+
+        flow.update_edge_data("e".to_owned(), object(&[("b", JsonValue::from(2))]), None);
+        assert_eq!(
+            flow.get_edge("e".to_owned()).expect("the edge exists").data,
+            object(&[("a", JsonValue::from(1)), ("b", JsonValue::from(2)),]),
+            "an edge data patch merges by default",
+        );
+
+        flow.update_edge_data("e".to_owned(), JsonValue::Null, Some(true));
+        assert_eq!(
+            flow.get_edge("e".to_owned()).expect("the edge exists").data,
+            JsonValue::Null,
+            "replace writes the whole payload",
+        );
+    }
+
+    #[test]
+    fn delete_elements_removes_named_nodes_their_edges_and_named_edges() {
+        let mut flow = controller(
+            vec![
+                ControllerNode {
+                    label: Some("A".to_owned()),
+                    ..node("a", 0.0, 0.0)
+                },
+                node("b", 10.0, 0.0),
+                node("c", 20.0, 0.0),
+            ],
+            vec![
+                edge("e1", "a", "b"),
+                edge("e2", "b", "c"),
+                edge("e3", "c", "a"),
+            ],
+        );
+
+        let deletion = flow.delete_elements(vec!["a".to_owned()], vec!["e3".to_owned()]);
+
+        assert_eq!(
+            deletion
+                .deleted_nodes
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a"],
+        );
+        assert_eq!(
+            deletion
+                .deleted_edges
+                .iter()
+                .map(|edge| edge.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["e1", "e3"],
+            "edges touching the removed node and the named edge are removed",
+        );
+        assert_eq!(
+            deletion.deleted_nodes[0].label.as_deref(),
+            Some("A"),
+            "the deletion reports the removed node as it was",
+        );
+
+        assert_eq!(
+            flow.get_nodes()
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["b", "c"],
+        );
+        assert_eq!(
+            flow.get_edges()
+                .iter()
+                .map(|edge| edge.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["e2"],
+        );
+        assert_eq!(
+            flow.get_node("a".to_owned()),
+            None,
+            "the removed node is gone",
+        );
+    }
+
+    #[test]
+    fn delete_elements_ignores_unknown_ids() {
+        let mut flow = controller(
+            vec![node("a", 0.0, 0.0), node("b", 10.0, 0.0)],
+            vec![edge("e1", "a", "b")],
+        );
+
+        let deletion = flow.delete_elements(vec!["missing".to_owned()], vec!["nope".to_owned()]);
+
+        assert!(
+            deletion.deleted_nodes.is_empty(),
+            "an unknown node id removes nothing",
+        );
+        assert!(
+            deletion.deleted_edges.is_empty(),
+            "an unknown node id does not remove the edges touching it",
+        );
+        assert_eq!(flow.get_nodes().len(), 2);
+        assert_eq!(flow.get_edges().len(), 1);
+    }
+
+    #[test]
+    fn snapshot_round_trips_the_graph_and_viewport() {
+        let mut flow = controller(
+            vec![ControllerNode {
+                width: Some(150.0),
+                height: Some(56.0),
+                label: Some("A".to_owned()),
+                data: object(&[("label", JsonValue::from("A"))]),
+                selected: true,
+                ..node("a", 10.0, 20.0)
+            }],
+            vec![edge("e", "a", "b")],
+        );
+        flow.set_view_size(1200.0, 700.0);
+        flow.set_viewport(Viewport {
+            x: 12.0,
+            y: 34.0,
+            zoom: 1.5,
+        });
+
+        let snapshot = flow.to_snapshot();
+        let restored = FlowController::new(FlowControllerConfig {
+            initial_nodes: snapshot.nodes.clone(),
+            initial_edges: snapshot.edges.clone(),
+            viewport: Some(snapshot.viewport),
+            ..FlowControllerConfig::default()
+        });
+
+        assert_eq!(
+            restored.to_snapshot(),
+            snapshot,
+            "a snapshot must restore the same nodes, edges and viewport",
+        );
+    }
+
+    #[test]
+    fn set_viewport_clamps_zoom_and_keeps_the_translation() {
+        let mut flow = controller(vec![], vec![]);
+
+        flow.set_viewport(Viewport {
+            x: 12.0,
+            y: 34.0,
+            zoom: 10.0,
+        });
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport {
+                x: 12.0,
+                y: 34.0,
+                zoom: 2.0,
+            },
+            "a zoom above the range clamps to the maximum",
+        );
+
+        flow.set_viewport(Viewport {
+            x: 5.0,
+            y: 6.0,
+            zoom: 0.1,
+        });
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport {
+                x: 5.0,
+                y: 6.0,
+                zoom: 0.5,
+            },
+            "a zoom below the range clamps to the minimum",
+        );
+    }
+
+    #[test]
+    fn zoom_steps_anchor_the_view_center() {
+        let mut flow = controller(vec![], vec![]);
+        flow.set_view_size(1200.0, 700.0);
+
+        flow.zoom_in();
+        assert_close(flow.get_zoom(), 1.2, "zoom_in multiplies by 1.2");
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport {
+                x: -120.0,
+                y: -70.0,
+                zoom: 1.2,
+            },
+            "the flow point at the view center must stay at the center",
+        );
+
+        flow.zoom_out();
+        assert_close(flow.get_zoom(), 1.0, "zoom_out divides by 1.2");
+        assert_close(flow.get_viewport().x, 0.0, "the translation returns to 0");
+        assert_close(flow.get_viewport().y, 0.0, "the translation returns to 0");
+
+        flow.zoom_to(10.0);
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport {
+                x: -600.0,
+                y: -350.0,
+                zoom: 2.0,
+            },
+            "zoom_to clamps to the maximum and keeps the center fixed",
+        );
+
+        flow.zoom_to(0.01);
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport {
+                x: 300.0,
+                y: 175.0,
+                zoom: 0.5,
+            },
+            "zoom_to clamps to the minimum and keeps the center fixed",
+        );
+    }
+
+    #[test]
+    fn zoom_steps_keep_the_flow_point_under_the_center_fixed() {
+        let mut flow = controller(vec![], vec![]);
+        flow.set_view_size(1200.0, 700.0);
+        flow.set_viewport(Viewport {
+            x: 40.0,
+            y: -10.0,
+            zoom: 1.0,
+        });
+
+        let center = FlowPoint { x: 600.0, y: 350.0 };
+        let before = flow.viewport.screen_to_flow(center);
+        flow.zoom_in();
+
+        assert_close(flow.get_zoom(), 1.2, "zoom_in multiplies by 1.2");
+        let after = flow.viewport.screen_to_flow(center);
+        assert_close(after.x, before.x, "the center's flow x must stay fixed");
+        assert_close(after.y, before.y, "the center's flow y must stay fixed");
+    }
+
+    #[test]
+    fn viewport_operations_do_nothing_before_a_view_size() {
+        let mut flow = controller(vec![sized_node("a", 0.0, 0.0, 400.0, 300.0)], vec![]);
+
+        flow.zoom_in();
+        flow.zoom_out();
+        flow.zoom_to(1.5);
+        flow.set_center(100.0, 100.0, Some(1.5));
+        flow.fit_view(None);
+        flow.fit_bounds(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            None,
+        );
+
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport::default(),
+            "every viewport operation without a view size is a no-op",
+        );
+        assert!(
+            !flow.viewport_initialized(),
+            "no view size makes the viewport uninitialized",
+        );
+    }
+
+    #[test]
+    fn set_center_places_the_flow_point_at_the_view_center() {
+        let mut flow = controller(vec![], vec![]);
+        flow.set_view_size(1200.0, 700.0);
+
+        flow.set_center(100.0, 50.0, Some(1.5));
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport {
+                x: 450.0,
+                y: 275.0,
+                zoom: 1.5,
+            },
+            "the flow point must land at the view's center",
+        );
+
+        flow.set_center(0.0, 0.0, None);
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport {
+                x: 600.0,
+                y: 350.0,
+                zoom: 1.5,
+            },
+            "an omitted zoom keeps the current one",
+        );
+    }
+
+    #[test]
+    fn fit_view_uses_the_default_padding_and_clamps() {
+        let mut flow = controller(
+            vec![
+                sized_node("a", 0.0, 0.0, 400.0, 300.0),
+                sized_node("b", 400.0, 300.0, 400.0, 300.0),
+            ],
+            vec![],
+        );
+        flow.set_view_size(1200.0, 700.0);
+
+        flow.fit_view(None);
+        assert_close(
+            flow.get_zoom(),
+            1.05,
+            "the fit zoom is the smaller padded ratio",
+        );
+        assert_close(
+            flow.get_viewport().x,
+            180.0,
+            "the bounds center is centered",
+        );
+        assert_close(flow.get_viewport().y, 35.0, "the bounds center is centered");
+
+        flow.fit_view(Some(0.0));
+        assert_close(
+            flow.get_zoom(),
+            700.0 / 600.0,
+            "zero padding fills the shorter axis",
+        );
+
+        let mut huge = controller(vec![sized_node("a", 0.0, 0.0, 4000.0, 3000.0)], vec![]);
+        huge.set_view_size(1200.0, 700.0);
+        huge.fit_view(None);
+        assert_close(huge.get_zoom(), 0.5, "an oversized bounds clamps to min");
+    }
+
+    #[test]
+    fn fit_view_does_nothing_without_nodes_or_sizes() {
+        let mut empty = controller(vec![], vec![]);
+        empty.set_view_size(1200.0, 700.0);
+        empty.fit_view(None);
+        assert_eq!(
+            empty.get_viewport(),
+            Viewport::default(),
+            "there is nothing to fit",
+        );
+
+        let mut sizeless = controller(vec![node("a", 10.0, 10.0)], vec![]);
+        sizeless.set_view_size(1200.0, 700.0);
+        sizeless.fit_view(None);
+        assert_eq!(
+            sizeless.get_viewport(),
+            Viewport::default(),
+            "zero-size bounds cannot produce a fitted viewport",
+        );
+    }
+
+    #[test]
+    fn fit_bounds_fits_the_given_rectangle() {
+        let mut flow = controller(vec![], vec![]);
+        flow.set_view_size(1200.0, 700.0);
+
+        flow.fit_bounds(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 800.0,
+                height: 600.0,
+            },
+            None,
+        );
+
+        assert_close(
+            flow.get_zoom(),
+            1.05,
+            "the rectangle is fitted with padding",
+        );
+        assert_close(
+            flow.get_viewport().x,
+            180.0,
+            "the rectangle's center is centered",
+        );
+        assert_close(
+            flow.get_viewport().y,
+            35.0,
+            "the rectangle's center is centered",
+        );
+    }
+
+    #[test]
+    fn get_nodes_bounds_uses_explicit_sizes_at_the_origin() {
+        let flow = controller(
+            vec![
+                sized_node("a", 10.0, 20.0, 100.0, 50.0),
+                sized_node("b", -5.0, 40.0, 20.0, 10.0),
+            ],
+            vec![],
+        );
+
+        assert_eq!(
+            flow.get_nodes_bounds(),
+            Rect {
+                x: -5.0,
+                y: 20.0,
+                width: 115.0,
+                height: 50.0,
+            },
+            "the bounds are the union of the nodes' explicit boxes",
+        );
+    }
+
+    #[test]
+    fn set_view_size_accepts_only_finite_positive_dimensions() {
+        let mut flow = controller(vec![], vec![]);
+
+        for (width, height) in [
+            (f64::NAN, 700.0),
+            (1200.0, f64::INFINITY),
+            (0.0, 700.0),
+            (1200.0, -1.0),
+        ] {
+            flow.set_view_size(width, height);
+            assert!(
+                !flow.viewport_initialized(),
+                "the invalid size ({width}, {height}) must be rejected",
+            );
+        }
+
+        flow.set_view_size(1200.0, 700.0);
+        assert!(
+            flow.viewport_initialized(),
+            "a finite positive size initializes the viewport",
+        );
+    }
+
+    #[test]
+    fn geometry_zooms_around_the_point_and_clamps() {
+        let before = FlowViewport {
+            x: 40.0,
+            y: -10.0,
+            zoom: 1.0,
+        };
+        let anchor = FlowPoint { x: 120.0, y: 90.0 };
+
+        let after = FlowGeometry::zoom_around_point(
+            Viewport::from(before),
+            anchor.x,
+            anchor.y,
+            1.75,
+            None,
+            None,
+        );
+
+        assert_close(after.zoom, 1.75, "an in-range zoom is used");
+        let after_core = FlowViewport::from(after);
+        assert_close(
+            after_core.screen_to_flow(anchor).x,
+            before.screen_to_flow(anchor).x,
+            "the anchored flow x stays fixed",
+        );
+        assert_close(
+            after_core.screen_to_flow(anchor).y,
+            before.screen_to_flow(anchor).y,
+            "the anchored flow y stays fixed",
+        );
+
+        let clamped = FlowGeometry::zoom_around_point(
+            Viewport::from(before),
+            anchor.x,
+            anchor.y,
+            10.0,
+            Some(0.25),
+            Some(1.5),
+        );
+        assert_close(clamped.zoom, 1.5, "the custom maximum clamps");
+    }
+
+    #[test]
+    fn geometry_converts_flow_and_screen_points() {
+        let viewport = Viewport {
+            x: 40.0,
+            y: -10.0,
+            zoom: 1.7,
+        };
+
+        let screen = FlowGeometry::flow_to_screen(viewport, 10.0, 20.0);
+        assert_close(screen.x, 40.0 + 1.7 * 10.0, "flow -> screen x");
+        assert_close(screen.y, -10.0 + 1.7 * 20.0, "flow -> screen y");
+
+        let flow = FlowGeometry::screen_to_flow(viewport, screen.x, screen.y);
+        assert_close(flow.x, 10.0, "screen -> flow round-trips x");
+        assert_close(flow.y, 20.0, "screen -> flow round-trips y");
+    }
+
+    #[test]
+    fn geometry_edge_id_uses_the_reference_format() {
+        assert_eq!(
+            FlowGeometry::edge_id(connection("a", "b")),
+            "flow-edge__a-b",
+            "a connection without handles has empty handle parts",
+        );
+
+        let with_handles = FlowConnection {
+            source_handle: Some("out".to_owned()),
+            target_handle: Some("in".to_owned()),
+            ..connection("a", "b")
+        };
+        assert_eq!(
+            FlowGeometry::edge_id(with_handles),
+            "flow-edge__aout-bin",
+            "the handles are concatenated into the id",
+        );
+    }
+
+    #[test]
+    fn add_edge_appends_a_generated_edge() {
+        let edges = FlowGeometry::add_edge(connection("a", "b"), vec![]);
+
+        assert_eq!(edges.len(), 1, "the connection becomes one edge");
+        assert_eq!(edges[0].id, "flow-edge__a-b");
+        assert!(!edges[0].selected, "a generated edge is unselected");
+        assert_eq!(
+            edges[0].data,
+            JsonValue::Null,
+            "a generated edge has null data"
+        );
+    }
+
+    #[test]
+    fn add_edge_ignores_missing_endpoints_and_duplicates() {
+        let empty_source = FlowConnection {
+            source: String::new(),
+            target: "b".to_owned(),
+            ..connection("a", "b")
+        };
+        assert!(
+            FlowGeometry::add_edge(empty_source, vec![edge("e", "x", "y")]).len() == 1,
+            "a connection without a source is a no-op",
+        );
+
+        let empty_target = FlowConnection {
+            target: String::new(),
+            ..connection("a", "b")
+        };
+        assert!(
+            FlowGeometry::add_edge(empty_target, vec![]).is_empty(),
+            "a connection without a target is a no-op",
+        );
+
+        let existing = vec![edge("e", "a", "b")];
+        let duplicates = FlowGeometry::add_edge(connection("a", "b"), existing.clone());
+        assert_eq!(
+            duplicates, existing,
+            "an edge between the same endpoints is not added again",
+        );
+
+        let explicit_empty_handle = vec![ControllerEdge {
+            source_handle: Some(String::new()),
+            ..edge("e", "a", "b")
+        }];
+        assert_eq!(
+            FlowGeometry::add_edge(connection("a", "b"), explicit_empty_handle.clone()),
+            explicit_empty_handle,
+            "an empty handle is falsy, so it matches an absent one",
+        );
+
+        let different_handle = vec![ControllerEdge {
+            source_handle: Some("out".to_owned()),
+            ..edge("e", "a", "b")
+        }];
+        assert_eq!(
+            FlowGeometry::add_edge(connection("a", "b"), different_handle).len(),
+            2,
+            "a different handle makes a different edge",
+        );
+    }
+}
