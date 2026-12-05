@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use nsh_core::JsonValue;
-use nsh_core::element::CallbackArgs;
+use nsh_core::element::{Arg, CallbackArgs, JsHost, JsIn, JsOwned, PropError, Ret, TsTypes};
 use nsh_core::prelude::*;
 
 use crate::bridge::{
@@ -41,6 +41,13 @@ const EDGE_ID_PREFIX: &str = "flow-edge__";
 
 /// A listener list shared with the [`Stop`] values that remove entries.
 type Listeners<T> = Rc<RefCell<Vec<(u64, Callback<T>)>>>;
+
+/// A Rust listener of controller state: a closure run on the spot.
+type NativeListener<T> = Rc<dyn Fn(&T)>;
+
+/// A Rust listener list: the native counterpart of [`Listeners`], for a
+/// component that runs in Rust on any host and cannot make a JS [`Callback`].
+type NativeListeners<T> = Rc<RefCell<Vec<(u64, NativeListener<T>)>>>;
 
 /// The next id handed to a listener; ids only need to be unique per list.
 static NEXT_LISTENER_ID: AtomicU64 = AtomicU64::new(1);
@@ -92,6 +99,83 @@ fn add_listener<T: 'static>(listeners: &Listeners<T>, listener: Callback<T>) -> 
     })
 }
 
+/// Creates an empty Rust listener list.
+fn new_native<T: ?Sized + 'static>() -> NativeListeners<T> {
+    Rc::new(RefCell::new(Vec::new()))
+}
+
+/// Removes its native listener when dropped.
+///
+/// The platform's [`Stop`] only cleans up through its JS conversion; a Rust
+/// owner needs a guard that runs on drop, and a component's `stored` values
+/// drop with the component.
+pub(crate) struct NativeStop {
+    remove: Option<Box<dyn FnOnce()>>,
+}
+
+impl Drop for NativeStop {
+    fn drop(&mut self) {
+        if let Some(remove) = self.remove.take() {
+            remove();
+        }
+    }
+}
+
+/// Adds a Rust listener and returns the guard that removes it.
+///
+/// The guard holds the list weakly, so dropping it after the controller is
+/// gone does nothing instead of panicking.
+fn add_native<T: ?Sized + 'static>(
+    listeners: &NativeListeners<T>,
+    listener: Rc<dyn Fn(&T)>,
+) -> NativeStop {
+    let id = next_listener_id();
+
+    // A listener is only ever added outside a notification, so the failed
+    // borrow this `try_` guards against is unreachable.
+    let mut list = listeners
+        .try_borrow_mut()
+        .expect("native listeners are not borrowed while adding");
+    list.push((id, listener));
+    drop(list);
+
+    let weak = Rc::downgrade(listeners);
+
+    NativeStop {
+        remove: Some(Box::new(move || {
+            let Some(listeners) = weak.upgrade() else {
+                return;
+            };
+            let Ok(mut list) = listeners.try_borrow_mut() else {
+                return;
+            };
+            list.retain(|(listener_id, _)| *listener_id != id);
+        })),
+    }
+}
+
+/// Calls every Rust listener in `listeners` with `value`.
+///
+/// Native listeners run on the spot, outside the reactive runtime when the
+/// call comes from JavaScript: they must only store state and wake, never
+/// write signals directly (see `Wake` in `components/flow_view.rs`).
+fn notify_native<T: ?Sized>(listeners: &NativeListeners<T>, value: &T) {
+    // The list is never borrowed while notifying: a listener stores and
+    // wakes only, and the task that writes signals runs later.
+    let callbacks: Vec<NativeListener<T>> = {
+        let list = listeners
+            .try_borrow()
+            .expect("native listeners are not borrowed while notifying");
+        list.iter()
+            .map(|(_, callback)| Rc::clone(callback))
+            .collect()
+    };
+
+    for callback in callbacks {
+        callback(value);
+    }
+}
+
 /// Posts `value` to every listener in `listeners`.
 ///
 /// Listener callbacks are called in the next JS turn, the way platform
@@ -131,16 +215,75 @@ impl FlowData for JsonValue {
     }
 }
 
+/// A live [`FlowController`] crossing to the `FlowView` `controller` prop.
+///
+/// One object per instance: two handles of one controller are equal. The
+/// handle keeps the Rust value instead of copying its graph, so every
+/// gesture the view reports writes the controller the app holds.
+#[derive(Debug, Clone)]
+pub struct ControllerHandle(Instance<FlowController>);
+
+impl ControllerHandle {
+    /// A handle of `controller`.
+    pub fn new(controller: Instance<FlowController>) -> Self {
+        Self(controller)
+    }
+
+    /// Runs `f` with the controller borrowed.
+    ///
+    /// # Panics
+    ///
+    /// When the controller was disposed, or `f` borrows it re-entrantly.
+    #[track_caller]
+    pub(crate) fn with<R>(&self, f: impl FnOnce(&FlowController) -> R) -> R {
+        self.0.with(f)
+    }
+
+    /// Runs `f` with the controller borrowed mutably.
+    ///
+    /// # Panics
+    ///
+    /// When the controller was disposed, or `f` borrows it re-entrantly.
+    #[track_caller]
+    pub(crate) fn with_mut<R>(&self, f: impl FnOnce(&mut FlowController) -> R) -> R {
+        self.0.with_mut(f)
+    }
+}
+
+/// The same controller instance.
+impl PartialEq for ControllerHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.ptr_eq(&other.0)
+    }
+}
+
+/// TS: a `FlowController` instance.
+impl JsValue for ControllerHandle {
+    fn ts_type(types: &mut TsTypes) -> String {
+        <Instance<FlowController> as Arg>::ts_type(types)
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        <Instance<FlowController> as Arg>::from_js(value).map(Self)
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        Ret::into_js(self.0.clone(), host)
+    }
+}
+
 /// Owns a flow graph's nodes, edges and viewport, and changes them for TSX
 /// and Rust apps through the reference implementation's semantics.
 #[class]
-#[derive(Debug)]
 pub struct FlowController {
     /// The canonical nodes, with JSON data payloads.
     nodes: Vec<FlowNode<JsonValue>>,
 
     /// Labels kept beside the core nodes, keyed by node id.
     labels: BTreeMap<String, String>,
+
+    /// Per-node drag overrides kept beside the core nodes, keyed by node id.
+    draggables: BTreeMap<String, bool>,
 
     /// The canonical edges, with JSON data payloads.
     edges: Vec<FlowEdge<JsonValue>>,
@@ -162,6 +305,30 @@ pub struct FlowController {
 
     /// Listeners told about viewport changes.
     viewport_listeners: Listeners<Viewport>,
+
+    /// Rust listeners told about node changes.
+    nodes_native: NativeListeners<[ControllerNode]>,
+
+    /// Rust listeners told about edge changes.
+    edges_native: NativeListeners<[ControllerEdge]>,
+
+    /// Rust listeners told about viewport changes.
+    viewport_native: NativeListeners<Viewport>,
+}
+
+/// The graph's shape; listeners hold closures that have no debug form.
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "the listener lists hold closures without a debug form"
+)]
+impl std::fmt::Debug for FlowController {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FlowController")
+            .field("nodes", &self.nodes.len())
+            .field("edges", &self.edges.len())
+            .field("viewport", &self.viewport)
+            .finish()
+    }
 }
 
 #[class]
@@ -180,6 +347,11 @@ impl FlowController {
                     .map(|label| (node.id.clone(), label.clone()))
             })
             .collect();
+        let draggables = config
+            .initial_nodes
+            .iter()
+            .filter_map(|node| node.draggable.map(|draggable| (node.id.clone(), draggable)))
+            .collect();
 
         Self {
             nodes: config
@@ -188,6 +360,7 @@ impl FlowController {
                 .map(FlowNode::from)
                 .collect(),
             labels,
+            draggables,
             edges: config
                 .initial_edges
                 .into_iter()
@@ -201,6 +374,9 @@ impl FlowController {
             nodes_listeners: new_listeners(),
             edges_listeners: new_listeners(),
             viewport_listeners: new_listeners(),
+            nodes_native: new_native(),
+            edges_native: new_native(),
+            viewport_native: new_native(),
         }
     }
 
@@ -230,6 +406,10 @@ impl FlowController {
                     .as_ref()
                     .map(|label| (node.id.clone(), label.clone()))
             })
+            .collect();
+        self.draggables = nodes
+            .iter()
+            .filter_map(|node| node.draggable.map(|draggable| (node.id.clone(), draggable)))
             .collect();
         self.nodes = nodes.into_iter().map(FlowNode::from).collect();
         self.notify_nodes();
@@ -265,6 +445,10 @@ impl FlowController {
         for node in &fresh {
             if let Some(label) = &node.label {
                 self.labels.insert(node.id.clone(), label.clone());
+            }
+
+            if let Some(draggable) = node.draggable {
+                self.draggables.insert(node.id.clone(), draggable);
             }
         }
 
@@ -359,6 +543,7 @@ impl FlowController {
             .map_or_else(FlowPoint::default, |node| node.position);
 
         let label = patch.label.clone();
+        let draggable = patch.draggable;
         let node_patch = patch.into_node_patch(origin);
 
         self.nodes = apply_node_changes(
@@ -369,10 +554,14 @@ impl FlowController {
             }],
         );
 
-        if let Some(label) = label
-            && self.nodes.iter().any(|node| node.id == id)
-        {
-            self.labels.insert(id, label);
+        if self.nodes.iter().any(|node| node.id == id) {
+            if let Some(label) = label {
+                self.labels.insert(id.clone(), label);
+            }
+
+            if let Some(draggable) = draggable {
+                self.draggables.insert(id, draggable);
+            }
         }
 
         self.notify_nodes();
@@ -509,6 +698,7 @@ impl FlowController {
 
         for id in &removed_node_ids {
             self.labels.remove(*id);
+            self.draggables.remove(*id);
         }
 
         self.notify_nodes();
@@ -692,10 +882,12 @@ impl FlowController {
         add_listener(&self.viewport_listeners, listener)
     }
 
-    /// The authored view of one core node, with its label when it has one.
+    /// The authored view of one core node, with its label and drag override
+    /// when it has one.
     fn node_view(&self, node: &FlowNode<JsonValue>) -> ControllerNode {
         let mut view = ControllerNode::from(node.clone());
         view.label = self.labels.get(&node.id).cloned();
+        view.draggable = self.draggables.get(&node.id).copied();
         view
     }
 
@@ -717,17 +909,59 @@ impl FlowController {
 
     /// Posts the current nodes to their listeners.
     fn notify_nodes(&self) {
-        notify(&self.nodes_listeners, &self.get_nodes());
+        let nodes = self.get_nodes();
+        notify_native(&self.nodes_native, &nodes);
+        notify(&self.nodes_listeners, &nodes);
     }
 
     /// Posts the current edges to their listeners.
     fn notify_edges(&self) {
-        notify(&self.edges_listeners, &self.get_edges());
+        let edges = self.get_edges();
+        notify_native(&self.edges_native, &edges);
+        notify(&self.edges_listeners, &edges);
     }
 
     /// Posts the current viewport to its listeners.
     fn notify_viewport(&self) {
-        notify(&self.viewport_listeners, &self.get_viewport());
+        let viewport = self.get_viewport();
+        notify_native(&self.viewport_native, &viewport);
+        notify(&self.viewport_listeners, &viewport);
+    }
+}
+
+/// Rust listeners, outside the class surface: a Rust host runs no JavaScript,
+/// so it cannot make the [`Callback`] the `on_*` members take.
+impl FlowController {
+    /// Calls the Rust `listener` with every node after a node change.
+    ///
+    /// `FlowView` uses this form to mirror the controller without a JS
+    /// callback. Returns a function that stops it.
+    pub(crate) fn on_nodes_change_native(
+        &self,
+        listener: impl Fn(&[ControllerNode]) + 'static,
+    ) -> NativeStop {
+        add_native(&self.nodes_native, Rc::new(listener))
+    }
+
+    /// Calls the Rust `listener` with every edge after an edge change.
+    ///
+    /// Returns a function that stops it.
+    pub(crate) fn on_edges_change_native(
+        &self,
+        listener: impl Fn(&[ControllerEdge]) + 'static,
+    ) -> NativeStop {
+        add_native(&self.edges_native, Rc::new(listener))
+    }
+
+    /// Calls the Rust `listener` with the new viewport after a viewport
+    /// change.
+    ///
+    /// Returns a function that stops it.
+    pub(crate) fn on_viewport_change_native(
+        &self,
+        listener: impl Fn(&Viewport) + 'static,
+    ) -> NativeStop {
+        add_native(&self.viewport_native, Rc::new(listener))
     }
 }
 
@@ -888,6 +1122,7 @@ mod tests {
             height: None,
             selected: false,
             label: None,
+            draggable: None,
             data: JsonValue::Null,
         }
     }

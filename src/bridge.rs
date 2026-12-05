@@ -75,6 +75,10 @@ pub struct FlowNodeRender {
 
     /// Whether the node is selected, which the box shows with its border.
     pub selected: bool,
+
+    /// Per-node drag override: `Some(true)` always drags, `Some(false)` never
+    /// drags, and `None` follows the view's `nodes_draggable` prop.
+    pub draggable: Option<bool>,
 }
 
 impl FlowNodeRender {
@@ -88,6 +92,7 @@ impl FlowNodeRender {
             height: None,
             label: label.into(),
             selected: false,
+            draggable: None,
         }
     }
 }
@@ -103,6 +108,21 @@ pub struct FlowEdgeRender {
 
     /// Identifier of the node the edge reaches.
     pub target: String,
+}
+
+/// The nodes a drag gesture moves, as a single event payload.
+///
+/// A drag reports coarse start and stop payloads, never per-frame updates:
+/// the node box follows the pointer natively and the final positions are
+/// committed through the controller when the gesture ends.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct NodeDragEvent {
+    /// The node the pointer pressed, at the gesture's start or end position.
+    pub node: FlowNodeRender,
+
+    /// Every node the gesture moved, in graph order, including `node`.
+    pub nodes: Vec<FlowNodeRender>,
 }
 
 /// Fallback node box size in flow points when a node has no explicit size.
@@ -154,6 +174,11 @@ pub struct ControllerNode {
     /// Display label the controller keeps beside the core node's data.
     pub label: Option<String>,
 
+    /// Per-node drag override, kept beside the core node like the label:
+    /// `Some(true)` always drags, `Some(false)` never drags, and `None`
+    /// follows the view's `nodes_draggable` prop.
+    pub draggable: Option<bool>,
+
     /// Arbitrary JSON carried with the node; absent is `null`.
     #[prop(default)]
     pub data: JsonValue,
@@ -186,8 +211,10 @@ impl From<FlowNode<JsonValue>> for ControllerNode {
             width: node.width,
             height: node.height,
             selected: node.selected,
-            // The core node has no label; the controller keeps labels beside it.
+            // The core node has no label or drag override; the controller
+            // keeps both beside it.
             label: None,
+            draggable: None,
             data: node.data,
         }
     }
@@ -267,6 +294,10 @@ pub struct ControllerNodePatch {
 
     /// Label to write, when set; unset keeps the current label.
     pub label: Option<String>,
+
+    /// Per-node drag override to write, when set; unset keeps the current
+    /// override.
+    pub draggable: Option<bool>,
 
     /// Data payload to write, when set; it replaces the node's data.
     pub data: Option<JsonValue>,
