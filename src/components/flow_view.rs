@@ -19,23 +19,26 @@ use std::task::{Context, Poll, Waker};
 
 use nsh_base::theme;
 use nsh_core::JsonValue;
+use nsh_core::element::{CanvasArg, EdgeInsets};
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    ControllerEdge, ControllerNode, FlowEdgeRender, FlowNodeRender, NodeDragEvent, Point, Rect,
-    Viewport, node_bounds,
+    ConnectEndEvent, ConnectionLineKind, ConnectionRule, ControllerEdge, ControllerNode,
+    FlowEdgeRender, FlowNodeRender, HandleSide, HandleType, NodeDragEvent, Point, Rect, Viewport,
+    node_bounds,
 };
+use crate::components::connect::{
+    ActiveConnection, ConnectionContext, ConnectionParts, DEFAULT_RECONNECT_RADIUS, HandleRegistry,
+};
+use crate::components::handle::handle;
 use crate::controller::{ControllerHandle, FlowController};
 use crate::core::edges::{DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_path};
 use crate::core::graph::get_bounds_of_rects;
+use crate::core::hit::{HandleKind, RegisteredHandle, handle_anchor};
 use crate::core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
     ZoomRange, get_viewport_for_bounds,
 };
-
-/// Diameter of a handle dot in flow points, matching the edge endpoint it
-/// carries.
-const HANDLE_SIZE: f64 = 6.0;
 
 /// The reference implementation's default snap grid, in flow points.
 const DEFAULT_SNAP_GRID: Point = Point { x: 15.0, y: 15.0 };
@@ -96,6 +99,30 @@ pub struct FlowViewProps {
     /// per-node two-corner extent.
     pub node_extent: Prop<Option<Rect>>,
 
+    /// The rule every connection on the canvas must pass (default: strict
+    /// pairing, no cap, no cycle).
+    pub connection_rule: Prop<Option<ConnectionRule>>,
+
+    /// How the in-progress connection line is drawn (default: bezier).
+    #[prop(default)]
+    pub connection_line_kind: Prop<ConnectionLineKind>,
+
+    /// The hit radius around a target handle in points (default: 20).
+    pub connection_radius: Prop<Option<f64>>,
+
+    /// Whether pressing a source handle and then another handle connects
+    /// them, without a drag (default: false).
+    #[prop(default)]
+    pub connect_on_click: Prop<bool>,
+
+    /// Whether a selected edge's endpoints may be dragged to another handle
+    /// (default: true).
+    #[prop(default = true)]
+    pub edges_reconnectable: Prop<bool>,
+
+    /// The hit radius around a reconnect endpoint in points (default: 10).
+    pub reconnect_radius: Prop<Option<f64>>,
+
     /// Content the app draws for each node. Without it the fallback box
     /// shows the node's label.
     pub render_node: Prop<Option<Renderer<FlowNodeRender>>>,
@@ -121,6 +148,26 @@ pub enum FlowViewEvent {
     /// A drag gesture stopped and its final positions were committed.
     #[args(event)]
     NodeDragStop(NodeDragEvent),
+
+    /// A connection gesture started at a handle.
+    #[args(event)]
+    ConnectStart(crate::bridge::ConnectStartEvent),
+
+    /// A connection gesture was accepted.
+    #[args(connection)]
+    Connect(crate::bridge::FlowConnection),
+
+    /// A connection gesture ended, whether it connected or not.
+    #[args(event)]
+    ConnectEnd(ConnectEndEvent),
+
+    /// A reconnect gesture was dropped on a valid handle.
+    #[args(event)]
+    Reconnect(crate::bridge::ReconnectEvent),
+
+    /// A reconnect gesture ended, whether it changed the edge or not.
+    #[args(event)]
+    ReconnectEnd(crate::bridge::ReconnectEndEvent),
 }
 
 /// One node a drag gesture moves, with its flow position when the gesture
@@ -263,6 +310,42 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let drag_state = signal(None::<DragState>);
     let dragging = stored(false);
     let gates = stored(BTreeMap::<String, AnimatedValue>::new());
+
+    // The connection gesture's screen-space offset, shared by every handle
+    // and reconnect endpoint. Dividing it by the zoom gives the flow-space
+    // offset the line and its end dot follow.
+    let conn_x = animated_value(0.0);
+    let conn_y = animated_value(0.0);
+    let connection_state = signal(None::<ActiveConnection>);
+    let registry = HandleRegistry::default();
+    let connection_rule = props.connection_rule.get().unwrap_or_default();
+    let connection_line_kind = props.connection_line_kind.get();
+    let connection_radius = props.connection_radius.get();
+    let connect_on_click = props.connect_on_click.get();
+    let edges_reconnectable = props.edges_reconnectable.get();
+    let reconnect_radius = props
+        .reconnect_radius
+        .get()
+        .unwrap_or(DEFAULT_RECONNECT_RADIUS);
+
+    let emit = Rc::new(move |event: FlowViewEvent| cx.emit(event));
+
+    // Every handle below this owner finds the registry, the shared values,
+    // and the rules through this one context.
+    let connection_hub = ConnectionContext::new(ConnectionParts {
+        registry,
+        conn_x,
+        conn_y,
+        state: connection_state,
+        nodes,
+        edges,
+        viewport,
+        rule: &connection_rule,
+        radius: connection_radius,
+        connect_on_click,
+        emit,
+    });
+    provide_context(connection_hub.clone());
 
     let pending_nodes = Rc::new(RefCell::new(None::<Vec<ControllerNode>>));
     let pending_edges = Rc::new(RefCell::new(None::<Vec<ControllerEdge>>));
@@ -445,9 +528,48 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             painter = painter.stroke_svg(&path.path);
         }
 
+        if let Some(active) = connection_state.get() {
+            painter =
+                paint_connection(painter, &active, conn_x, conn_y, zoom, connection_line_kind);
+        }
+
         painter
     };
 
+    // The line's end dot: its position is the fixed anchor, kept current by
+    // a style binding of the gesture state, plus the animated offset.
+    let end_offset_x = conn_x.div(&zoom);
+    let end_offset_y = conn_y.div(&zoom);
+    let end_dot = view()
+        .absolute()
+        .size(px(points(6.0)))
+        .rounded_full()
+        .bg(move || theme().primary)
+        .left(move || {
+            px(connection_state
+                .get()
+                .map_or(0.0, |active| points(handle_anchor(&active.from).x - 3.0)))
+        })
+        .top(move || {
+            px(connection_state
+                .get()
+                .map_or(0.0, |active| points(handle_anchor(&active.from).y - 3.0)))
+        })
+        .bind_translate_x(&end_offset_x)
+        .bind_translate_y(&end_offset_y)
+        .opacity(move || {
+            if connection_state.get().is_some() {
+                1.0_f32
+            } else {
+                0.0_f32
+            }
+        })
+        // It floats over the handle it left; a press there belongs to the
+        // handle, not this decoration.
+        .pointer_events(PointerEvents::None)
+        .into_element();
+
+    let press_hub = connection_hub.clone();
     let layout_controller = controller.clone();
     let size_controller = controller.clone();
 
@@ -515,6 +637,13 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 size.get(),
                 &limits,
             ));
+        })
+        .on_press(move |event: &PressEvent| {
+            let flow = viewport.get_untracked().screen_to_flow(FlowPoint {
+                x: f64::from(event.position.x.0),
+                y: f64::from(event.position.y.0),
+            });
+            press_hub.press_outside(flow);
         })
         .child(
             canvas(paint)
@@ -585,6 +714,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                     let end_controller = start_controller.clone();
                     let dragging_flag = dragging;
                     let selection = selected_ids;
+                    let reconnect_hub = connection_hub;
+                    let reconnect_edges = edges;
 
                     move || {
                         let renderer = render_node.get();
@@ -593,6 +724,47 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
                         let mut items: Vec<AnyElement> = Vec::new();
 
+                        // Selected edges show one invisible hit view at
+                        // each end; dragging one reconnects that end while
+                        // the other stays fixed.
+                        if edges_reconnectable {
+                            for edge in reconnect_edges.get().iter().filter(|edge| edge.selected) {
+                                let source = reconnect_hub.reconnect_endpoint(
+                                    &edge.source,
+                                    HandleKind::Source,
+                                    edge.source_handle.as_deref(),
+                                );
+                                let target = reconnect_hub.reconnect_endpoint(
+                                    &edge.target,
+                                    HandleKind::Target,
+                                    edge.target_handle.as_deref(),
+                                );
+
+                                let (Some(source), Some(target)) = (source, target) else {
+                                    continue;
+                                };
+
+                                items.push(reconnect_endpoint_view(
+                                    &reconnect_hub,
+                                    edge,
+                                    &target,
+                                    &source,
+                                    reconnect_radius,
+                                    conn_x,
+                                    conn_y,
+                                ));
+                                items.push(reconnect_endpoint_view(
+                                    &reconnect_hub,
+                                    edge,
+                                    &source,
+                                    &target,
+                                    reconnect_radius,
+                                    conn_x,
+                                    conn_y,
+                                ));
+                            }
+                        }
+
                         let current_ids: BTreeSet<String> =
                             current.iter().map(|node| node.id.clone()).collect();
                         gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
@@ -600,6 +772,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                         for node in current {
                             let bounds = node_bounds(&node);
                             let node_id = node.id.clone();
+                            let handle_node = node.id.clone();
                             // Untracked reads only: a tracked `selection.get()`
                             // here would re-run this island when a drag start
                             // selects the node, recreating the views the native
@@ -891,27 +1064,50 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                 });
                             }
 
-                            items.push(
-                                frame
+                            let mut node_box = box_view.child(inner.child(content));
+
+                            // The fallback box's decorative dots are real
+                            // handles: a source on its right edge and a
+                            // target on its left, at their midpoints.
+                            if renderer.is_none() {
+                                node_box = node_box
                                     .child(
-                                        box_view
-                                            .child(inner.child(content))
-                                            .child(handle_dot(
-                                                bounds.width - HANDLE_SIZE * 0.5,
-                                                bounds.height * 0.5 - HANDLE_SIZE * 0.5,
-                                            ))
-                                            .child(handle_dot(
-                                                -HANDLE_SIZE * 0.5,
-                                                bounds.height * 0.5 - HANDLE_SIZE * 0.5,
-                                            )),
+                                        view()
+                                            .absolute()
+                                            .right(px(points(-3.0)))
+                                            .top(px(points(bounds.height * 0.5 - 3.0)))
+                                            .w(px(points(6.0)))
+                                            .h(px(points(6.0)))
+                                            .child(
+                                                handle()
+                                                    .node(handle_node.clone())
+                                                    .kind(HandleType::Source)
+                                                    .position(HandleSide::Right),
+                                            ),
                                     )
-                                    .into_element(),
-                            );
+                                    .child(
+                                        view()
+                                            .absolute()
+                                            .left(px(points(-3.0)))
+                                            .top(px(points(bounds.height * 0.5 - 3.0)))
+                                            .w(px(points(6.0)))
+                                            .h(px(points(6.0)))
+                                            .child(
+                                                handle()
+                                                    .node(handle_node)
+                                                    .kind(HandleType::Target)
+                                                    .position(HandleSide::Left),
+                                            ),
+                                    );
+                            }
+
+                            items.push(frame.child(node_box).into_element());
                         }
 
                         view().absolute().inset_0().children(items)
                     }
-                })),
+                }))
+                .child(end_dot),
         )
         .child(props.children)
 }
@@ -932,6 +1128,7 @@ fn render_controller_node(node: &ControllerNode) -> FlowNodeRender {
             .unwrap_or_else(|| node.id.clone()),
         selected: node.selected,
         draggable: node.draggable,
+        kind: node.kind.clone(),
     }
 }
 
@@ -940,7 +1137,10 @@ fn render_controller_edge(edge: &ControllerEdge) -> FlowEdgeRender {
     FlowEdgeRender {
         id: edge.id.clone(),
         source: edge.source.clone(),
+        source_handle: edge.source_handle.clone(),
         target: edge.target.clone(),
+        target_handle: edge.target_handle.clone(),
+        selected: edge.selected,
     }
 }
 
@@ -1238,15 +1438,173 @@ fn left_handle(bounds: FlowRect) -> FlowPoint {
     }
 }
 
-/// One handle dot, positioned by its top-left corner in the node's box.
-fn handle_dot(left: f64, top: f64) -> impl IntoElement {
+/// One invisible reconnect hit view at a moved endpoint.
+///
+/// The view's pan claims the gesture so the node cannot drag; its drop
+/// resolves from the fixed endpoint, which is never a candidate itself.
+fn reconnect_endpoint_view(
+    hub: &ConnectionContext,
+    edge: &FlowEdgeRender,
+    fixed: &RegisteredHandle,
+    moved: &RegisteredHandle,
+    radius: f64,
+    conn_x: AnimatedValue,
+    conn_y: AnimatedValue,
+) -> AnyElement {
+    // Offset the hit view outward along the handle's side, past the dot it
+    // shares the point with, so a press on the handle still starts a
+    // connection and the ring just outside it grabs the edge end. The views
+    // render below the nodes, so the dot wins where they meet, as the
+    // reference's edge updaters do under its node layer.
+    let anchor = handle_anchor(moved);
+    let offset = radius + moved.rect.width * 0.5;
+    let center = match moved.position {
+        crate::core::edges::FlowPosition::Left => FlowPoint {
+            x: anchor.x - offset,
+            y: anchor.y,
+        },
+        crate::core::edges::FlowPosition::Right => FlowPoint {
+            x: anchor.x + offset,
+            y: anchor.y,
+        },
+        crate::core::edges::FlowPosition::Top => FlowPoint {
+            x: anchor.x,
+            y: anchor.y - offset,
+        },
+        crate::core::edges::FlowPosition::Bottom => FlowPoint {
+            x: anchor.x,
+            y: anchor.y + offset,
+        },
+    };
+    let diameter = radius * 2.0;
+
+    let start_hub = hub.clone();
+    let start_fixed = fixed.clone();
+    let start_edge = edge.clone();
+    let end_hub = hub.clone();
+    let label = format!(
+        "reconnect {} {} {}",
+        edge.id,
+        crate::components::connect::kind_tag(moved.kind),
+        moved.id.as_deref().unwrap_or("default"),
+    );
+
     view()
         .absolute()
-        .translate_x(px(points(left)))
-        .translate_y(px(points(top)))
-        .size(px(points(HANDLE_SIZE)))
-        .rounded_full()
-        .bg(move || theme().primary)
+        .left(px(points(center.x - radius)))
+        .top(px(points(center.y - radius)))
+        .size(px(points(diameter)))
+        .hit_slop(EdgeInsets::all(px(points(radius))))
+        .pan_values(Some(&conn_x), Some(&conn_y))
+        .role(AccessibilityRole::Button)
+        .label(label)
+        .on_pan_start(move |_event: &PanEvent| {
+            start_hub.begin(start_fixed.clone(), anchor, Some(&start_edge), false);
+        })
+        .on_pan_end(move |event: &PanEvent| {
+            if event.cancelled {
+                end_hub.cancel_pan();
+            } else {
+                end_hub.finish_pan(event.value_x.unwrap_or(0.0), event.value_y.unwrap_or(0.0));
+            }
+        })
+        .into_element()
+}
+
+/// Draws the in-progress connection from its fixed anchor to the animated
+/// pointer offset, in the chosen line kind.
+///
+/// The endpoint is a derived animated value, so the canvas redraws it
+/// natively while the pointer moves. The bezier control points are a fraction
+/// of the current offset rather than the reference's sqrt-distance curvature:
+/// animated arithmetic has no square root, and the line must follow without a
+/// per-frame callback.
+fn paint_connection(
+    mut painter: Painter,
+    active: &ActiveConnection,
+    conn_x: AnimatedValue,
+    conn_y: AnimatedValue,
+    zoom: AnimatedValue,
+    kind: ConnectionLineKind,
+) -> Painter {
+    let anchor = handle_anchor(&active.from);
+    let ax = points(anchor.x);
+    let ay = points(anchor.y);
+
+    let to_x = conn_x.div(&zoom).add(ax);
+    let to_y = conn_y.div(&zoom).add(ay);
+
+    painter = painter.begin_path();
+
+    match kind {
+        ConnectionLineKind::Straight => {
+            painter = painter.move_to(ax, ay).line_to(&to_x, &to_y);
+        }
+        ConnectionLineKind::Step | ConnectionLineKind::SmoothStep => {
+            // Radius 0 renders a plain step, as the reference's smoothstep
+            // with no corner rounding. The bend sits at the midpoint of the
+            // offset, in animated arithmetic, so the corner tracks the
+            // pointer without a per-frame callback.
+            match active.from.position {
+                FlowPosition::Right | FlowPosition::Left => {
+                    let mid = to_x.sub(ax).mul(0.5).add(ax);
+
+                    painter = painter
+                        .move_to(ax, ay)
+                        .line_to(&mid, ay)
+                        .line_to(&mid, &to_y)
+                        .line_to(&to_x, &to_y);
+                }
+                FlowPosition::Bottom | FlowPosition::Top => {
+                    let mid = to_y.sub(ay).mul(0.5).add(ay);
+
+                    painter = painter
+                        .move_to(ax, ay)
+                        .line_to(ax, &mid)
+                        .line_to(&to_x, &mid)
+                        .line_to(&to_x, &to_y);
+                }
+            }
+        }
+        ConnectionLineKind::Bezier => {
+            let dx = to_x.sub(ax).mul(0.25);
+            let dy = to_y.sub(ay).mul(0.25);
+            let to = |x: CanvasArg, y: CanvasArg| nsh_core::Point { x, y };
+
+            painter = match active.from.position {
+                FlowPosition::Right => {
+                    let c1 = to(CanvasArg::from(&dx.add(ax)), CanvasArg::from(ay));
+                    let c2 = to(CanvasArg::from(&to_x.sub(&dx)), CanvasArg::from(&to_y));
+                    let end = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y));
+
+                    painter.move_to(ax, ay).bezier_curve_to(c1, c2, end)
+                }
+                FlowPosition::Left => {
+                    let c1 = to(CanvasArg::from(&dx.mul(-1.0).add(ax)), CanvasArg::from(ay));
+                    let c2 = to(CanvasArg::from(&to_x.add(&dx)), CanvasArg::from(&to_y));
+                    let end = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y));
+
+                    painter.move_to(ax, ay).bezier_curve_to(c1, c2, end)
+                }
+                FlowPosition::Bottom => {
+                    let c1 = to(CanvasArg::from(ax), CanvasArg::from(&dy.add(ay)));
+                    let c2 = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y.sub(&dy)));
+                    let end = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y));
+
+                    painter.move_to(ax, ay).bezier_curve_to(c1, c2, end)
+                }
+                FlowPosition::Top => {
+                    let c1 = to(CanvasArg::from(ax), CanvasArg::from(&dy.mul(-1.0).add(ay)));
+                    let c2 = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y.add(&dy)));
+                    let end = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y));
+
+                    painter.move_to(ax, ay).bezier_curve_to(c1, c2, end)
+                }
+            };
+        }
+    }
+
+    painter.stroke()
 }
 
 /// The renderer's transforms are `f32`; viewport values in their range draw
@@ -1492,6 +1850,7 @@ mod tests {
             selected: false,
             label: Some("Named".into()),
             draggable: None,
+            kind: None,
             data: JsonValue::Null,
         };
         assert_eq!(render_controller_node(&node).label, "Named");

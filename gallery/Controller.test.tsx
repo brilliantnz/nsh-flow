@@ -264,3 +264,34 @@ test('FlowGeometry exposes the viewport and edge-id helpers', async () => {
   expect(FlowGeometry.addEdge({ source: 'a', target: 'b' }, edges).length).toBe(1);
   expect(FlowGeometry.addEdge({ source: '', target: 'b' }, []).length).toBe(0);
 });
+
+test('FlowGeometry.reconnectEdge rewrites an edge and keeps its identity', async () => {
+  await open('./App.tsx');
+
+  const old: ControllerEdge = {
+    id: 'e1',
+    source: 'a',
+    sourceHandle: 'out',
+    target: 'b',
+    targetHandle: 'in',
+    selected: true,
+    data: { kept: true },
+  };
+  const other: ControllerEdge = { id: 'e2', source: 'b', target: 'c', selected: false };
+  const connection = { source: 'a', sourceHandle: 'out', target: 'c', targetHandle: 'in' };
+
+  const next = FlowGeometry.reconnectEdge(old, connection, [old, other]);
+  expect(next.length).toBe(2);
+  expect(next[0].id).toBe('e1');
+  expect(next[0].source).toBe('a');
+  expect(next[0].target).toBe('c');
+  expect(next[0].targetHandle).toBe('in');
+  expect(next[0].selected).toBe(true);
+  expect(next[0].data).toEqual({ kept: true });
+  expect(next[1].id).toBe('e2');
+
+  // An unknown old edge, or a connection missing an endpoint, is a no-op.
+  expect(FlowGeometry.reconnectEdge({ ...old, id: 'missing' }, connection, [old]).length).toBe(1);
+  expect(FlowGeometry.reconnectEdge(old, { source: '', target: 'c' }, [old])[0].target).toBe('b');
+  expect(FlowGeometry.reconnectEdge(old, { source: 'a', target: '' }, [old])[0].target).toBe('b');
+});
