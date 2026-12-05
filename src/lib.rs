@@ -4,6 +4,14 @@
 //! - TSX: `import { ... } from "nsh-flow"`
 //! - Rust: `use nsh_flow::{...}`
 
+/// Pure viewport math: points, rects, zoom clamping, coordinate conversion, fit and center.
+pub mod core;
+
+pub use core::{
+    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
+    ZoomRange, get_viewport_for_bounds,
+};
+
 use nsh_core::prelude::*;
 
 /// The library's UI set: what TSX imports from `nsh-flow`.
