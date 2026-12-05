@@ -24,11 +24,11 @@ use crate::bridge::{
     FlowControllerConfig, FlowDeletion, FlowSnapshot, Point, Rect, Viewport,
 };
 use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_node_changes};
-use crate::core::elements::{FlowData, FlowEdge, FlowNode};
+use crate::core::elements::{FlowData, FlowEdge, FlowNode, FlowSize};
 use crate::core::graph::get_nodes_bounds as collect_nodes_bounds;
 use crate::core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
-    ZoomRange, get_viewport_for_bounds,
+    ZoomRange, constrain_viewport, get_viewport_for_bounds,
 };
 
 /// The zoom step of `zoom_in` and `zoom_out`, matching the reference's
@@ -300,6 +300,9 @@ pub struct FlowController {
     /// The view size in points, once a view has reported it.
     view_size: Option<(f64, f64)>,
 
+    /// The flow-space rectangle the visible view stays inside.
+    translate_extent: Option<FlowRect>,
+
     /// Listeners told about node changes.
     nodes_listeners: Listeners<Vec<ControllerNode>>,
 
@@ -384,6 +387,7 @@ impl FlowController {
                 .map_or_else(FlowViewport::default, FlowViewport::from),
             limits: zoom_limits(config.min_zoom, config.max_zoom),
             view_size: None,
+            translate_extent: config.translate_extent.map(FlowRect::from),
             nodes_listeners: new_listeners(),
             edges_listeners: new_listeners(),
             viewport_listeners: new_listeners(),
@@ -760,15 +764,15 @@ impl FlowController {
     /// A non-finite zoom is rejected: it cannot be clamped and would poison
     /// every later operation.
     pub fn set_viewport(&mut self, viewport: Viewport) {
-        if !viewport.zoom.is_finite() {
+        if !viewport.zoom.is_finite() || !viewport.x.is_finite() || !viewport.y.is_finite() {
             return;
         }
 
-        self.viewport = FlowViewport {
+        self.viewport = self.constrained(FlowViewport {
             x: viewport.x,
             y: viewport.y,
             zoom: self.limits.clamp_zoom(viewport.zoom),
-        };
+        });
         self.notify_viewport();
     }
 
@@ -823,8 +827,13 @@ impl FlowController {
             None => self.viewport.zoom,
         };
 
-        self.viewport =
-            FlowViewport::centered_on(FlowPoint { x, y }, zoom, width, height, &self.limits);
+        self.viewport = self.constrained(FlowViewport::centered_on(
+            FlowPoint { x, y },
+            zoom,
+            width,
+            height,
+            &self.limits,
+        ));
         self.notify_viewport();
     }
 
@@ -860,7 +869,7 @@ impl FlowController {
             return;
         };
 
-        self.viewport = viewport;
+        self.viewport = self.constrained(viewport);
         self.notify_viewport();
     }
 
@@ -933,10 +942,22 @@ impl FlowController {
             x: width / 2.0,
             y: height / 2.0,
         };
-        self.viewport = self
-            .viewport
-            .zoomed_around(anchor, target_zoom, &self.limits);
+        self.viewport = self.constrained(self.viewport.zoomed_around(
+            anchor,
+            target_zoom,
+            &self.limits,
+        ));
         self.notify_viewport();
+    }
+
+    /// Constrains `viewport` to the configured translate extent and the
+    /// reported view size, once its zoom is already clamped.
+    fn constrained(&self, viewport: FlowViewport) -> FlowViewport {
+        let Some((width, height)) = self.view_size else {
+            return viewport;
+        };
+
+        constrain_viewport(viewport, FlowSize { width, height }, self.translate_extent)
     }
 
     /// Posts the current nodes to their listeners.
@@ -1261,6 +1282,7 @@ mod tests {
             }),
             min_zoom: Some(0.25),
             max_zoom: Some(4.0),
+            translate_extent: None,
         });
 
         assert_eq!(
@@ -1366,6 +1388,123 @@ mod tests {
             flow.get_viewport(),
             Viewport::default(),
             "a NaN set_center zoom must be a no-op",
+        );
+    }
+
+    fn demo_extent() -> Rect {
+        Rect {
+            x: -200.0,
+            y: -200.0,
+            width: 1400.0,
+            height: 1000.0,
+        }
+    }
+
+    fn assert_viewport_inside(viewport: Viewport, width: f64, height: f64, extent: Rect) {
+        let core = FlowViewport::from(viewport);
+        let top_left = core.screen_to_flow(FlowPoint { x: 0.0, y: 0.0 });
+        let bottom_right = core.screen_to_flow(FlowPoint {
+            x: width,
+            y: height,
+        });
+        let epsilon = 1e-9;
+
+        assert!(
+            top_left.x >= extent.x - epsilon
+                && top_left.y >= extent.y - epsilon
+                && bottom_right.x <= extent.x + extent.width + epsilon
+                && bottom_right.y <= extent.y + extent.height + epsilon,
+            "the visible rectangle ({top_left:?}..{bottom_right:?}) must stay inside {extent:?}",
+        );
+    }
+
+    #[test]
+    fn extent_clamps_out_of_range_writes() {
+        let mut flow = FlowController::new(FlowControllerConfig {
+            translate_extent: Some(demo_extent()),
+            ..FlowControllerConfig::default()
+        });
+        flow.set_view_size(900.0, 600.0);
+
+        flow.set_viewport(Viewport {
+            x: 5000.0,
+            y: 5000.0,
+            zoom: 1.0,
+        });
+        let set = flow.get_viewport();
+        assert_close(set.x, 200.0, "a far-right write must clamp its left edge");
+        assert_close(set.y, 200.0, "a far-bottom write must clamp its top edge");
+        assert_close(set.zoom, 1.0, "constraining must not change the zoom");
+        assert_viewport_inside(set, 900.0, 600.0, demo_extent());
+
+        flow.set_viewport(Viewport::default());
+        flow.set_center(5000.0, 5000.0, Some(1.0));
+        assert_viewport_inside(flow.get_viewport(), 900.0, 600.0, demo_extent());
+
+        flow.set_viewport(Viewport::default());
+        flow.zoom_to(1.5);
+        assert_viewport_inside(flow.get_viewport(), 900.0, 600.0, demo_extent());
+
+        flow.set_viewport(Viewport {
+            x: 5000.0,
+            y: 5000.0,
+            zoom: 9.0,
+        });
+        let clamped = flow.get_viewport();
+        assert_close(clamped.zoom, 2.0, "the zoom must clamp before the extent");
+        assert_viewport_inside(clamped, 900.0, 600.0, demo_extent());
+    }
+
+    #[test]
+    fn fit_honors_the_extent() {
+        let mut flow = FlowController::new(FlowControllerConfig {
+            translate_extent: Some(demo_extent()),
+            ..FlowControllerConfig::default()
+        });
+        flow.set_view_size(900.0, 600.0);
+
+        flow.fit_bounds(
+            Rect {
+                x: 5000.0,
+                y: 5000.0,
+                width: 100.0,
+                height: 100.0,
+            },
+            None,
+        );
+
+        assert_viewport_inside(flow.get_viewport(), 900.0, 600.0, demo_extent());
+
+        let mut nodes = FlowController::new(FlowControllerConfig {
+            initial_nodes: vec![sized_node("far", 5000.0, 5000.0, 150.0, 56.0)],
+            translate_extent: Some(demo_extent()),
+            ..FlowControllerConfig::default()
+        });
+        nodes.set_view_size(900.0, 600.0);
+        nodes.fit_view(None);
+
+        assert_viewport_inside(nodes.get_viewport(), 900.0, 600.0, demo_extent());
+    }
+
+    #[test]
+    fn without_an_extent_writes_keep_their_translation() {
+        let mut flow = FlowController::new(FlowControllerConfig::default());
+        flow.set_view_size(900.0, 600.0);
+
+        flow.set_viewport(Viewport {
+            x: 5000.0,
+            y: -5000.0,
+            zoom: 1.0,
+        });
+
+        assert_eq!(
+            flow.get_viewport(),
+            Viewport {
+                x: 5000.0,
+                y: -5000.0,
+                zoom: 1.0,
+            },
+            "a controller without an extent must not move the translation",
         );
     }
 

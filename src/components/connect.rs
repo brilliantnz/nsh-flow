@@ -388,7 +388,7 @@ impl ConnectionContext {
 
     /// Whether `flow` lies on a registered handle, allowing for its touch
     /// slop.
-    fn point_on_handle(&self, flow: FlowPoint) -> bool {
+    pub(crate) fn point_on_handle(&self, flow: FlowPoint) -> bool {
         const HANDLE_SLOP: f64 = 19.0;
 
         self.0.registry.handles().iter().any(|handle| {
@@ -397,6 +397,17 @@ impl ConnectionContext {
                 && flow.x <= rect.x + rect.width + HANDLE_SLOP
                 && flow.y >= rect.y - HANDLE_SLOP
                 && flow.y <= rect.y + rect.height + HANDLE_SLOP
+        })
+    }
+
+    /// Whether `flow` lies inside any node's drawn box.
+    pub(crate) fn point_on_node(&self, flow: FlowPoint) -> bool {
+        self.0.nodes.get_untracked().iter().any(|node| {
+            let rect = crate::bridge::node_bounds(node);
+            flow.x >= rect.x
+                && flow.x <= rect.x + rect.width
+                && flow.y >= rect.y
+                && flow.y <= rect.y + rect.height
         })
     }
 

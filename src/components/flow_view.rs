@@ -16,16 +16,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 
 use nsh_base::theme;
 use nsh_core::JsonValue;
+use nsh_core::WheelDelta;
 use nsh_core::element::{CanvasArg, EdgeInsets};
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
     ConnectEndEvent, ConnectionLineKind, ConnectionRule, ControllerEdge, ControllerNode,
-    FlowEdgeRender, FlowNodeRender, HandleSide, HandleType, NodeDragEvent, Point, Rect, Viewport,
-    node_bounds,
+    FlowEdgeRender, FlowNodeRender, HandleSide, HandleType, MoveEvent, NodeDragEvent,
+    PanOnScrollMode, PaneEvent, Point, Rect, Viewport, node_bounds,
 };
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, DEFAULT_RECONNECT_RADIUS, HandleRegistry,
@@ -33,15 +36,31 @@ use crate::components::connect::{
 use crate::components::handle::handle;
 use crate::controller::{ControllerHandle, FlowController};
 use crate::core::edges::{DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_path};
-use crate::core::graph::get_bounds_of_rects;
+use crate::core::elements::FlowNode;
+use crate::core::graph::{
+    IntersectionMode, get_bounds_of_rects, get_overlapping_area, is_node_intersecting,
+};
 use crate::core::hit::{HandleKind, RegisteredHandle, handle_anchor};
 use crate::core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
-    ZoomRange, get_viewport_for_bounds,
+    ZoomRange, constrain_viewport, get_viewport_for_bounds,
 };
 
 /// The reference implementation's default snap grid, in flow points.
 const DEFAULT_SNAP_GRID: Point = Point { x: 15.0, y: 15.0 };
+
+/// How long a controller-originated viewport change animates, in ms.
+const VIEWPORT_ANIMATION_MS: f32 = 180.0;
+
+/// The easing of an animated viewport change: fast start, slow end.
+const VIEWPORT_EASING: Easing = Easing::Curve(Curve::Cubic, EaseMode::Out);
+
+/// How long a wheel burst stays open after its last event, in ms.
+const WHEEL_END_DEBOUNCE: Duration = Duration::from_millis(150);
+
+/// The reference's wheel-delta normalization for line-mode events, in points
+/// per line.
+const WHEEL_LINE_POINTS: f64 = 20.0;
 
 /// The props of [`FlowView`].
 #[derive(Debug, Clone, PartialEq, Props)]
@@ -74,6 +93,66 @@ pub struct FlowViewProps {
     /// Fits the nodes into the view once, on the first layout with content.
     #[prop(default)]
     pub fit_view: Prop<bool>,
+
+    /// Whether the wheel pans the view instead of zooming it (default: false).
+    ///
+    /// A Control-wheel still zooms: macOS reports a trackpad pinch as
+    /// Control-wheel on some platforms, and it stays a pinch here.
+    #[prop(default)]
+    pub pan_on_scroll: Prop<bool>,
+
+    /// Which axes the wheel pans on when `pan_on_scroll` is on (default:
+    /// both).
+    #[prop(default)]
+    pub pan_on_scroll_mode: Prop<PanOnScrollMode>,
+
+    /// How far a wheel pans per unit of its delta, when `pan_on_scroll` is on
+    /// (default: 1).
+    #[prop(default = 1.0)]
+    pub pan_on_scroll_speed: Prop<f64>,
+
+    /// Whether the wheel zooms the view (default: true).
+    #[prop(default = true)]
+    pub zoom_on_scroll: Prop<bool>,
+
+    /// Whether a touchpad pinch zooms the view (default: true).
+    #[prop(default = true)]
+    pub zoom_on_pinch: Prop<bool>,
+
+    /// Whether a double press zooms the view around the pointer (default:
+    /// true).
+    #[prop(default = true)]
+    pub zoom_on_double_click: Prop<bool>,
+
+    /// Whether a background drag pans the view (default: true).
+    ///
+    /// The platform has no portable right-button drag, so this is one switch
+    /// for the primary button; a right press reports
+    /// [`FlowViewEvent::PaneContextMenu`] instead of panning.
+    #[prop(default = true)]
+    pub pan_on_drag: Prop<bool>,
+
+    /// The flow-space rectangle the visible view stays inside; absent means
+    /// no limit.
+    ///
+    /// The controller's own configured extent, when it has one, constrains
+    /// the same writes first, so both apply and the tighter result wins.
+    pub translate_extent: Prop<Option<Rect>>,
+
+    /// Whether nodes and edges outside the visible flow rectangle are left
+    /// out of the view (default: false).
+    ///
+    /// The set refreshes when the viewport and nodes commit, never per frame:
+    /// a native gesture moves the layers without rebuilding them, and the
+    /// visible set follows the committed viewport.
+    #[prop(default)]
+    pub only_render_visible_elements: Prop<bool>,
+
+    /// Whether controller-originated viewport changes animate (default:
+    /// true). Gesture writes stay direct, and reduced motion is handled by
+    /// the animated system.
+    #[prop(default = true)]
+    pub animate_viewport: Prop<bool>,
 
     /// Whether presses on nodes may drag them. A node's own `draggable`
     /// override wins over this global switch.
@@ -140,6 +219,27 @@ pub enum FlowViewEvent {
     /// initial fit.
     #[args(viewport)]
     ViewportChange(Viewport),
+
+    /// A background pan, a wheel burst, or a pinch started moving the view.
+    #[args(event)]
+    MoveStart(MoveEvent),
+
+    /// A background pan, a wheel event, or a pinch moved the view. A drag
+    /// reports one per committed step, never per frame.
+    #[args(event)]
+    Move(MoveEvent),
+
+    /// The move gesture settled, carrying its final viewport.
+    #[args(event)]
+    MoveEnd(MoveEvent),
+
+    /// A press landed on the pane, away from nodes and handles.
+    #[args(event)]
+    PanePress(PaneEvent),
+
+    /// A context menu was asked for over the pane.
+    #[args(event)]
+    PaneContextMenu(PaneEvent),
 
     /// A drag gesture started on a draggable node and its drag set.
     #[args(event)]
@@ -287,6 +387,30 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let size = signal((0.0_f64, 0.0_f64));
     let fitted = stored(false);
 
+    // The viewport props are read while gestures and controller changes run,
+    // so a toggle in the app takes effect without remounting the canvas.
+    let translate_extent = props.translate_extent;
+    let pan_on_scroll = props.pan_on_scroll;
+    let pan_on_scroll_mode = props.pan_on_scroll_mode;
+    let pan_on_scroll_speed = props.pan_on_scroll_speed;
+    let zoom_on_scroll = props.zoom_on_scroll;
+    let zoom_on_pinch = props.zoom_on_pinch;
+    let zoom_on_double_click = props.zoom_on_double_click;
+    let pan_on_drag = props.pan_on_drag;
+    let only_render_visible = props.only_render_visible_elements;
+    let animate_viewport = props.animate_viewport;
+
+    // A gesture writes its viewport through the controller; the listener
+    // that mirrors that write must not animate it a second time. The flag is
+    // set just before a direct write and consumed by the task.
+    let self_write = stored(false);
+
+    // A wheel burst reports one MoveStart, a Move per event, and a MoveEnd
+    // once it has been idle for WHEEL_END_DEBOUNCE. The generation makes a
+    // stale timer a no-op; each timer task ends after its check.
+    let wheel_burst = stored(0_u64);
+    let wheel_active = stored(false);
+
     // The render payloads both layers draw. A controller fills them through
     // its listeners; without one, the props are mirrored into them so a
     // committed drag can update the nodes locally.
@@ -329,6 +453,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         .unwrap_or(DEFAULT_RECONNECT_RADIUS);
 
     let emit = Rc::new(move |event: FlowViewEvent| cx.emit(event));
+    let emit_timer = Rc::clone(&emit);
 
     // Every handle below this owner finds the registry, the shared values,
     // and the rules through this one context.
@@ -401,6 +526,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         let edge_targets = edges;
         let selection = selected_ids;
         let viewport_target = viewport;
+        let self_write_task = self_write;
 
         spawn(async move {
             loop {
@@ -422,12 +548,18 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 }
 
                 if let Some(next) = viewport_task.borrow_mut().take() {
+                    // A view-originated write already moved the layers; only
+                    // an app-originated controller change animates.
+                    let from_self = self_write_task.replace(false);
+                    let animate = animate_viewport.get_untracked() && !from_self;
+
                     apply_visuals(
                         pan_x,
                         pan_y,
                         zoom,
                         viewport_target,
                         FlowViewport::from(next),
+                        animate,
                     );
                 }
             }
@@ -464,28 +596,79 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
         if let Some(next) = props.viewport.get() {
             let next = clamp_viewport(FlowViewport::from(next), &limits);
-            apply_visuals(pan_x, pan_y, zoom, viewport, next);
+            apply_visuals(
+                pan_x,
+                pan_y,
+                zoom,
+                viewport,
+                next,
+                animate_viewport.get_untracked(),
+            );
         }
     });
 
     // Writes a viewport into both layers and the internal signal, then tells
     // the app. Pan, wheel, pinch, and the initial fit all go through here.
-    let apply = move |next: FlowViewport| {
+    // `animate` is used for discrete changes (a double press, a controller
+    // write); a gesture always applies its values directly.
+    let apply_with = move |next: FlowViewport, animate: bool| -> FlowViewport {
+        let finalize = |viewport: FlowViewport| {
+            let clamped = clamp_viewport(viewport, &limits);
+            let (width, height) = size.get_untracked();
+
+            constrain_viewport(
+                clamped,
+                crate::core::elements::FlowSize { width, height },
+                translate_extent.get_untracked().map(FlowRect::from),
+            )
+        };
+
         if let Some(handle) = controller_store.get() {
+            // The controller's notification echoes this write back through
+            // the mirror task; applying that echo directly keeps the timing
+            // from restarting mid-flight.
+            self_write.replace(true);
+
             let stored = handle.with_mut(|flow| {
                 flow.set_viewport(Viewport::from(next));
                 flow.get_viewport()
             });
 
-            let stored = clamp_viewport(FlowViewport::from(stored), &limits);
-            apply_visuals(pan_x, pan_y, zoom, viewport, stored);
+            let stored = finalize(FlowViewport::from(stored));
+
+            // The controller constrains with its own extent; when the view's
+            // extent is tighter, the constrained value goes back so the one
+            // source of truth holds what the layers show.
+            if stored != FlowViewport::from(stored_controller_value(&handle)) {
+                handle.with_mut(|flow| flow.set_viewport(Viewport::from(stored)));
+            }
+
+            apply_visuals(pan_x, pan_y, zoom, viewport, stored, animate);
             cx.emit(FlowViewEvent::ViewportChange(Viewport::from(stored)));
-            return;
+            return stored;
         }
 
-        let next = clamp_viewport(next, &limits);
-        apply_visuals(pan_x, pan_y, zoom, viewport, next);
+        let next = finalize(next);
+        apply_visuals(pan_x, pan_y, zoom, viewport, next, animate);
         cx.emit(FlowViewEvent::ViewportChange(Viewport::from(next)));
+        next
+    };
+
+    let apply = move |next: FlowViewport| apply_with(next, false);
+    let apply_animated = move |next: FlowViewport| apply_with(next, true);
+
+    // The visible flow rectangle when culling is on, `None` when it is off.
+    // Every consumer reads it from committed signals, so the set is fresh
+    // per commit and never per frame. Before the canvas has a size the
+    // rectangle is empty, so culling starts blank rather than mounting
+    // everything for one frame.
+    let visible_rect = move || -> Option<FlowRect> {
+        if !only_render_visible.get() {
+            return None;
+        }
+
+        let (width, height) = size.get();
+        Some(visible_flow_rect(viewport.get(), (width, height)))
     };
 
     // The canvas paints edges in flow coordinates; its transform follows the
@@ -493,6 +676,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     // handle never drift apart.
     let paint = move || {
         let nodes = nodes.get();
+        let visible = visible_rect();
         let stroke = if dark() {
             theme().primary.dark
         } else {
@@ -512,6 +696,12 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             let Some(target) = nodes.iter().find(|node| node.id == edge.target) else {
                 continue;
             };
+
+            if let Some(visible) = visible
+                && (!rect_has_area(visible) || !edge_overlaps(source, target, visible))
+            {
+                continue;
+            }
 
             let path = bezier_path(
                 EdgeEndpoint {
@@ -573,7 +763,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let layout_controller = controller.clone();
     let size_controller = controller.clone();
 
-    view()
+    let mut root = view()
         .flex_1()
         .relative()
         .bg(move || theme().background)
@@ -581,39 +771,121 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         .label("Flow canvas")
         .test_id("flow")
         .pan_values(Some(&pan_x), Some(&pan_y))
-        .pinch_value(&zoom)
-        .on_pan_end(move |event: &PanEvent| {
-            let current = viewport.get();
+        // A drag on the pane pans natively; with pan_on_drag off the same
+        // press lands as a pane press instead.
+        .pan_enabled(move || pan_on_drag.get());
 
-            apply(FlowViewport {
+    // A native pinch multiplies the bound value, so it must not be bound at
+    // all when zoom_on_pinch is off.
+    if zoom_on_pinch.get() {
+        root = root.pinch_value(&zoom);
+    }
+
+    root = root
+        .on_pan_start(move |_event: &PanEvent| {
+            if !pan_on_drag.get_untracked() {
+                return;
+            }
+
+            cx.emit(FlowViewEvent::MoveStart(MoveEvent {
+                viewport: Viewport::from(viewport.get_untracked()),
+            }));
+        })
+        .on_pan_end(move |event: &PanEvent| {
+            if !pan_on_drag.get_untracked() {
+                return;
+            }
+
+            let current = viewport.get_untracked();
+            let final_viewport = apply(FlowViewport {
                 x: event.value_x.map_or(current.x, f64::from),
                 y: event.value_y.map_or(current.y, f64::from),
                 zoom: current.zoom,
             });
+
+            let event = MoveEvent {
+                viewport: Viewport::from(final_viewport),
+            };
+            cx.emit(FlowViewEvent::Move(event.clone()));
+            cx.emit(FlowViewEvent::MoveEnd(event));
         })
         .on_wheel(move |event: &WheelEvent| {
-            let current = viewport.get();
-            let delta = event.delta.points(px(16.0));
-            let next_zoom = limits.clamp_zoom(wheel_step_zoom(current.zoom, f64::from(delta.y.0)));
-
-            if (next_zoom - current.zoom).abs() < 0.0001 {
-                return;
-            }
-
+            let current = viewport.get_untracked();
             let anchor = FlowPoint {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             };
-            apply(current.zoomed_around(anchor, next_zoom, &limits));
+
+            // A Control-wheel is a trackpad pinch on some platforms, so it
+            // zooms even when the wheel otherwise pans.
+            let next = if event.modifiers.ctrl {
+                if !zoom_on_pinch.get_untracked() {
+                    return;
+                }
+
+                let target = wheel_zoom_target(current.zoom, event.delta, true, os() == Os::MacOs);
+                current.zoomed_around(anchor, target, &limits)
+            } else if pan_on_scroll.get_untracked() {
+                let (delta_x, delta_y) =
+                    wheel_pan_delta(event.delta, pan_on_scroll_mode.get_untracked());
+                let speed = pan_on_scroll_speed.get_untracked();
+
+                FlowViewport {
+                    x: current.x - (delta_x / current.zoom) * speed,
+                    y: current.y - (delta_y / current.zoom) * speed,
+                    zoom: current.zoom,
+                }
+            } else if zoom_on_scroll.get_untracked() {
+                let target = wheel_zoom_target(current.zoom, event.delta, false, os() == Os::MacOs);
+                current.zoomed_around(anchor, target, &limits)
+            } else {
+                return;
+            };
+
+            if !viewport_changed(current, next) {
+                return;
+            }
+
+            let final_viewport = apply(next);
+            let event = MoveEvent {
+                viewport: Viewport::from(final_viewport),
+            };
+
+            if !wheel_active.replace(true) {
+                cx.emit(FlowViewEvent::MoveStart(event.clone()));
+            }
+
+            cx.emit(FlowViewEvent::Move(event));
+
+            // One timer per wheel; only the newest generation reports the
+            // end, so a stale timer ends quietly and its task ends with it.
+            let generation = wheel_burst.get() + 1;
+            wheel_burst.replace(generation);
+            let burst = wheel_burst;
+            let active = wheel_active;
+            let target = viewport;
+            let emit = Rc::clone(&emit_timer);
+
+            set_timeout(WHEEL_END_DEBOUNCE, move || {
+                if burst.get() != generation {
+                    return;
+                }
+
+                active.replace(false);
+                emit(FlowViewEvent::MoveEnd(MoveEvent {
+                    viewport: Viewport::from(target.get_untracked()),
+                }));
+            });
         })
-        // The test harness cannot synthesize pinch or wheel events yet, so
-        // the formulas below are pinned by unit tests (`wheel_step_zoom`,
-        // `pinch_step_zoom`, `pinch_end_viewport`) against the platform's
-        // documented contracts: a pinch delta is the scale change since the
-        // last event, `pinch_value` multiplies the value the gesture started
-        // from, and a pinch end reports the gesture's scale factor.
+        // A pinch delta is the scale change since the last event and
+        // `pinch_value` multiplies the value the gesture started from; the
+        // final apply settles the viewport from the gesture's scale factor.
         .on_pinch(move |event: &PinchEvent| {
-            let current = viewport.get();
+            if !zoom_on_pinch.get_untracked() {
+                return;
+            }
+
+            let current = viewport.get_untracked();
             let next_zoom =
                 limits.clamp_zoom(pinch_step_zoom(current.zoom, f64::from(event.delta.0)));
 
@@ -625,419 +897,362 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             };
-            apply(current.zoomed_around(anchor, next_zoom, &limits));
+            let final_viewport = apply(current.zoomed_around(anchor, next_zoom, &limits));
+            cx.emit(FlowViewEvent::Move(MoveEvent {
+                viewport: Viewport::from(final_viewport),
+            }));
         })
         .on_pinch_start(move |_event: &GestureEvent| {
-            pinch_start.set(viewport.get());
+            if !zoom_on_pinch.get_untracked() {
+                return;
+            }
+
+            pinch_start.set(viewport.get_untracked());
+            cx.emit(FlowViewEvent::MoveStart(MoveEvent {
+                viewport: Viewport::from(viewport.get_untracked()),
+            }));
         })
         .on_pinch_end(move |event: &GestureEvent| {
-            apply(pinch_end_viewport(
-                pinch_start.get(),
+            if !zoom_on_pinch.get_untracked() {
+                return;
+            }
+
+            let final_viewport = apply(pinch_end_viewport(
+                pinch_start.get_untracked(),
                 f64::from(event.value),
-                size.get(),
+                size.get_untracked(),
                 &limits,
             ));
+
+            let event = MoveEvent {
+                viewport: Viewport::from(final_viewport),
+            };
+            cx.emit(FlowViewEvent::Move(event.clone()));
+            cx.emit(FlowViewEvent::MoveEnd(event));
         })
         .on_press(move |event: &PressEvent| {
             let flow = viewport.get_untracked().screen_to_flow(FlowPoint {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             });
+
+            // An armed click connection consumes the press before the pane
+            // sees it.
+            let armed = press_hub
+                .state()
+                .get_untracked()
+                .is_some_and(|active| active.click);
             press_hub.press_outside(flow);
-        })
-        .child(
-            canvas(paint)
-                .absolute()
-                .inset_0()
-                .on_layout(move |bounds: &Bounds<Points>| {
-                    let next = (
-                        f64::from(bounds.size.width.0),
-                        f64::from(bounds.size.height.0),
-                    );
 
-                    if size.get_untracked() != next {
-                        size.set(next);
-                    }
-
-                    if let Some(handle) = &size_controller {
-                        handle.with_mut(|flow| flow.set_view_size(next.0, next.1));
-                    }
-
-                    if fitted.with(|done| *done) || !props.fit_view.get_untracked() {
-                        return;
-                    }
-
-                    if let Some(handle) = &layout_controller {
-                        if nodes.get_untracked().is_empty() {
-                            return;
-                        }
-
-                        fitted.with(|done| *done = true);
-                        handle.with_mut(|flow| flow.fit_view(None));
-                        return;
-                    }
-
-                    let nodes = nodes.get_untracked();
-                    let Some(bounds) = render_bounds(&nodes) else {
-                        return;
-                    };
-                    let Some(fitted_viewport) = get_viewport_for_bounds(
-                        bounds,
-                        next.0,
-                        next.1,
+            if event.clicks == 2 {
+                if zoom_on_double_click.get_untracked() {
+                    let current = viewport.get_untracked();
+                    apply_animated(current.zoomed_around(
+                        FlowPoint {
+                            x: f64::from(event.position.x.0),
+                            y: f64::from(event.position.y.0),
+                        },
+                        current.zoom * 2.0,
                         &limits,
-                        DEFAULT_FIT_PADDING,
-                    ) else {
+                    ));
+                }
+
+                return;
+            }
+
+            if armed || press_hub.point_on_node(flow) || press_hub.point_on_handle(flow) {
+                return;
+            }
+
+            cx.emit(FlowViewEvent::PanePress(PaneEvent {
+                position: Point::from(flow),
+            }));
+        })
+        .on_context_menu(move |event: &ContextMenuEvent| {
+            let flow = viewport.get_untracked().screen_to_flow(FlowPoint {
+                x: f64::from(event.position.x.0),
+                y: f64::from(event.position.y.0),
+            });
+
+            cx.emit(FlowViewEvent::PaneContextMenu(PaneEvent {
+                position: Point::from(flow),
+            }));
+        });
+
+    root.child(
+        canvas(paint)
+            .absolute()
+            .inset_0()
+            .on_layout(move |bounds: &Bounds<Points>| {
+                let next = (
+                    f64::from(bounds.size.width.0),
+                    f64::from(bounds.size.height.0),
+                );
+
+                if size.get_untracked() != next {
+                    size.set(next);
+                }
+
+                if let Some(handle) = &size_controller {
+                    handle.with_mut(|flow| flow.set_view_size(next.0, next.1));
+                }
+
+                if fitted.with(|done| *done) || !props.fit_view.get_untracked() {
+                    return;
+                }
+
+                if let Some(handle) = &layout_controller {
+                    if nodes.get_untracked().is_empty() {
                         return;
-                    };
+                    }
 
                     fitted.with(|done| *done = true);
-                    apply(fitted_viewport);
-                }),
-        )
-        .child(
-            view()
-                .absolute()
-                .inset_0()
-                .origin_top_left()
-                .bind_translate_x(&pan_x)
-                .bind_translate_y(&pan_y)
-                .bind_scale(&zoom)
-                .child(dynamic({
-                    let render_node = props.render_node;
-                    let nodes_draggable = props.nodes_draggable;
-                    let select_nodes_on_drag = props.select_nodes_on_drag;
-                    let snap_to_grid = props.snap_to_grid;
-                    let snap_grid = props.snap_grid;
-                    let node_extent = props.node_extent;
-                    let start_controller = controller;
-                    let end_controller = start_controller.clone();
-                    let dragging_flag = dragging;
-                    let selection = selected_ids;
-                    let reconnect_hub = connection_hub;
-                    let reconnect_edges = edges;
+                    handle.with_mut(|flow| flow.fit_view(None));
+                    return;
+                }
 
-                    move || {
-                        let renderer = render_node.get();
-                        let global_draggable = nodes_draggable.get();
-                        let current = nodes.get();
+                let nodes = nodes.get_untracked();
+                let Some(bounds) = render_bounds(&nodes) else {
+                    return;
+                };
+                let Some(fitted_viewport) =
+                    get_viewport_for_bounds(bounds, next.0, next.1, &limits, DEFAULT_FIT_PADDING)
+                else {
+                    return;
+                };
 
-                        let mut items: Vec<AnyElement> = Vec::new();
+                fitted.with(|done| *done = true);
+                apply(fitted_viewport);
+            }),
+    )
+    .child(
+        view()
+            .absolute()
+            .inset_0()
+            .origin_top_left()
+            .bind_translate_x(&pan_x)
+            .bind_translate_y(&pan_y)
+            .bind_scale(&zoom)
+            .child(dynamic({
+                let render_node = props.render_node;
+                let nodes_draggable = props.nodes_draggable;
+                let select_nodes_on_drag = props.select_nodes_on_drag;
+                let snap_to_grid = props.snap_to_grid;
+                let snap_grid = props.snap_grid;
+                let node_extent = props.node_extent;
+                let start_controller = controller;
+                let end_controller = start_controller.clone();
+                let dragging_flag = dragging;
+                let selection = selected_ids;
+                let reconnect_hub = connection_hub;
+                let reconnect_edges = edges;
+                let culling = visible_rect;
 
-                        // Selected edges show one invisible hit view at
-                        // each end; dragging one reconnects that end while
-                        // the other stays fixed.
-                        if edges_reconnectable {
-                            for edge in reconnect_edges.get().iter().filter(|edge| edge.selected) {
-                                let source = reconnect_hub.reconnect_endpoint(
-                                    &edge.source,
-                                    HandleKind::Source,
-                                    edge.source_handle.as_deref(),
-                                );
-                                let target = reconnect_hub.reconnect_endpoint(
-                                    &edge.target,
-                                    HandleKind::Target,
-                                    edge.target_handle.as_deref(),
-                                );
+                move || {
+                    let renderer = render_node.get();
+                    let global_draggable = nodes_draggable.get();
+                    let current = nodes.get();
+                    let visible = culling();
 
-                                let (Some(source), Some(target)) = (source, target) else {
-                                    continue;
-                                };
+                    let mut items: Vec<AnyElement> = Vec::new();
 
-                                items.push(reconnect_endpoint_view(
-                                    &reconnect_hub,
-                                    edge,
-                                    &target,
-                                    &source,
-                                    reconnect_radius,
-                                    conn_x,
-                                    conn_y,
-                                ));
-                                items.push(reconnect_endpoint_view(
-                                    &reconnect_hub,
-                                    edge,
-                                    &source,
-                                    &target,
-                                    reconnect_radius,
-                                    conn_x,
-                                    conn_y,
-                                ));
-                            }
-                        }
+                    // Selected edges show one invisible hit view at
+                    // each end; dragging one reconnects that end while
+                    // the other stays fixed.
+                    if edges_reconnectable {
+                        for edge in reconnect_edges.get().iter().filter(|edge| edge.selected) {
+                            let source = reconnect_hub.reconnect_endpoint(
+                                &edge.source,
+                                HandleKind::Source,
+                                edge.source_handle.as_deref(),
+                            );
+                            let target = reconnect_hub.reconnect_endpoint(
+                                &edge.target,
+                                HandleKind::Target,
+                                edge.target_handle.as_deref(),
+                            );
 
-                        let current_ids: BTreeSet<String> =
-                            current.iter().map(|node| node.id.clone()).collect();
-                        gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
-
-                        for node in current {
-                            let bounds = node_bounds(&node);
-                            let node_id = node.id.clone();
-                            let handle_node = node.id.clone();
-                            // Untracked reads only: a tracked `selection.get()`
-                            // here would re-run this island when a drag start
-                            // selects the node, recreating the views the native
-                            // pan claimed and orphaning the gesture. The border
-                            // and the a11y state track `selection` themselves.
-                            let label = format!("node {node_id}");
-                            let draggable = node_draggable(&node, global_draggable);
-
-                            // This run's gate; a committed drag makes the
-                            // region run again with every gate at zero.
-                            let gate = animated_value(0.0);
-                            gates.with(|map| {
-                                map.insert(node_id.clone(), gate);
-                            });
-                            let offset_x = drag_flow_x.mul(&gate);
-                            let offset_y = drag_flow_y.mul(&gate);
-
-                            let content = match renderer.as_ref() {
-                                Some(renderer) => renderer
-                                    .render(node.id.clone(), node.clone())
-                                    .into_element(),
-                                None => text(node.label.clone())
-                                    .text_sm()
-                                    .text_color(move || theme().card_foreground)
-                                    .into_element(),
+                            let (Some(source), Some(target)) = (source, target) else {
+                                continue;
                             };
 
-                            // The box, not its content, is what a drag
-                            // presses: a native text child would win hit
-                            // testing on the desktop and keep the pan from
-                            // starting on the node.
-                            let mut inner = view().absolute().inset_0().p_2();
-                            if renderer.is_none() {
-                                inner = inner.items_center().justify_center();
-                            }
+                            items.push(reconnect_endpoint_view(
+                                &reconnect_hub,
+                                edge,
+                                &target,
+                                &source,
+                                reconnect_radius,
+                                conn_x,
+                                conn_y,
+                            ));
+                            items.push(reconnect_endpoint_view(
+                                &reconnect_hub,
+                                edge,
+                                &source,
+                                &target,
+                                reconnect_radius,
+                                conn_x,
+                                conn_y,
+                            ));
+                        }
+                    }
 
-                            let border_selected = node_id.clone();
-                            let accessibility_selected = node_id;
-                            let box_view = view()
-                                .absolute()
-                                .inset_0()
-                                .rounded(move || theme().radius)
-                                .border_1()
-                                .border_color(move || {
-                                    if selection.get().contains(&border_selected) {
-                                        theme().ring
-                                    } else {
-                                        theme().border
+                    let current_ids: BTreeSet<String> =
+                        current.iter().map(|node| node.id.clone()).collect();
+                    gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
+
+                    for node in current.iter().filter(|node| {
+                        visible.is_none_or(|rect| rect_has_area(rect) && node_visible(node, rect))
+                    }) {
+                        let bounds = node_bounds(node);
+                        let node_id = node.id.clone();
+                        let handle_node = node.id.clone();
+                        // Untracked reads only: a tracked `selection.get()`
+                        // here would re-run this island when a drag start
+                        // selects the node, recreating the views the native
+                        // pan claimed and orphaning the gesture. The border
+                        // and the a11y state track `selection` themselves.
+                        let label = format!("node {node_id}");
+                        let draggable = node_draggable(node, global_draggable);
+
+                        // This run's gate; a committed drag makes the
+                        // region run again with every gate at zero.
+                        let gate = animated_value(0.0);
+                        gates.with(|map| {
+                            map.insert(node_id.clone(), gate);
+                        });
+                        let offset_x = drag_flow_x.mul(&gate);
+                        let offset_y = drag_flow_y.mul(&gate);
+
+                        let content = match renderer.as_ref() {
+                            Some(renderer) => renderer
+                                .render(node.id.clone(), node.clone())
+                                .into_element(),
+                            None => text(node.label.clone())
+                                .text_sm()
+                                .text_color(move || theme().card_foreground)
+                                .into_element(),
+                        };
+
+                        // The box, not its content, is what a drag
+                        // presses: a native text child would win hit
+                        // testing on the desktop and keep the pan from
+                        // starting on the node.
+                        let mut inner = view().absolute().inset_0().p_2();
+                        if renderer.is_none() {
+                            inner = inner.items_center().justify_center();
+                        }
+
+                        let border_selected = node_id.clone();
+                        let accessibility_selected = node_id;
+                        let box_view = view()
+                            .absolute()
+                            .inset_0()
+                            .rounded(move || theme().radius)
+                            .border_1()
+                            .border_color(move || {
+                                if selection.get().contains(&border_selected) {
+                                    theme().ring
+                                } else {
+                                    theme().border
+                                }
+                            })
+                            .bg(move || theme().card)
+                            .role(AccessibilityRole::Group)
+                            .label(label)
+                            .accessibility_state(move || AccessibilityState {
+                                selected: selection.get().contains(&accessibility_selected),
+                                ..AccessibilityState::default()
+                            })
+                            .bind_translate_x(&offset_x)
+                            .bind_translate_y(&offset_y);
+
+                        // Position by layout (`left`/`top`), not a
+                        // transform: selectors, accessibility bounds and
+                        // pointer hit testing all read layout, and a
+                        // transform-only box would report itself at the
+                        // layer's origin on the desktop.
+                        let mut frame = view()
+                            .absolute()
+                            .left(px(points(bounds.x)))
+                            .top(px(points(bounds.y)))
+                            .w(px(points(bounds.width)))
+                            .h(px(points(bounds.height)))
+                            .key(node.id.clone());
+
+                        if draggable {
+                            let pressed = node.id.clone();
+                            let start_nodes = nodes;
+                            let start_state = drag_state;
+                            let start_selection = selected_ids;
+                            let start_dragging = dragging_flag;
+                            let start_gates = gates;
+                            let start_controller = start_controller.clone();
+                            let start_select = select_nodes_on_drag;
+                            let start_cx = cx;
+
+                            frame = frame.pan_values(Some(&drag_x), Some(&drag_y)).on_pan_start(
+                                move |_event: &PanEvent| {
+                                    let select_on_drag = start_select.get_untracked();
+                                    let current = start_nodes.get_untracked();
+                                    let pressed_selected =
+                                        start_selection.get_untracked().contains(&pressed);
+
+                                    // The node layer must not change while
+                                    // the native pan is running: the
+                                    // selection binding updates the border
+                                    // without rebuilding views, and the
+                                    // node list waits for the gesture's end.
+                                    start_dragging.replace(true);
+
+                                    if !pressed_selected {
+                                        select_pressed_node(
+                                            start_controller.as_ref(),
+                                            start_selection,
+                                            &current,
+                                            &pressed,
+                                            select_on_drag,
+                                        );
                                     }
-                                })
-                                .bg(move || theme().card)
-                                .role(AccessibilityRole::Group)
-                                .label(label)
-                                .accessibility_state(move || AccessibilityState {
-                                    selected: selection.get().contains(&accessibility_selected),
-                                    ..AccessibilityState::default()
-                                })
-                                .bind_translate_x(&offset_x)
-                                .bind_translate_y(&offset_y);
 
-                            // Position by layout (`left`/`top`), not a
-                            // transform: selectors, accessibility bounds and
-                            // pointer hit testing all read layout, and a
-                            // transform-only box would report itself at the
-                            // layer's origin on the desktop.
-                            let mut frame = view()
-                                .absolute()
-                                .left(px(points(bounds.x)))
-                                .top(px(points(bounds.y)))
-                                .w(px(points(bounds.width)))
-                                .h(px(points(bounds.height)))
-                                .key(node.id.clone());
-
-                            if draggable {
-                                let pressed = node.id.clone();
-                                let start_nodes = nodes;
-                                let start_state = drag_state;
-                                let start_selection = selected_ids;
-                                let start_dragging = dragging_flag;
-                                let start_gates = gates;
-                                let start_controller = start_controller.clone();
-                                let start_select = select_nodes_on_drag;
-                                let start_cx = cx;
-
-                                frame = frame
-                                    .pan_values(Some(&drag_x), Some(&drag_y))
-                                    .on_pan_start(move |_event: &PanEvent| {
-                                        let select_on_drag = start_select.get_untracked();
-                                        let current = start_nodes.get_untracked();
-                                        let pressed_selected =
-                                            start_selection.get_untracked().contains(&pressed);
-
-                                        // The node layer must not change while
-                                        // the native pan is running: the
-                                        // selection binding updates the border
-                                        // without rebuilding views, and the
-                                        // node list waits for the gesture's end.
-                                        start_dragging.replace(true);
-
-                                        if !pressed_selected {
-                                            select_pressed_node(
-                                                start_controller.as_ref(),
-                                                start_selection,
-                                                &current,
-                                                &pressed,
-                                                select_on_drag,
-                                            );
-                                        }
-
-                                        let selected = start_selection.get_untracked();
-                                        // Reference semantics: a press on an
-                                        // unselected node drags only that
-                                        // node, even when the press selects
-                                        // it; a press on a selected node
-                                        // drags the whole selection.
-                                        let only_pressed = !pressed_selected;
-                                        let global = nodes_draggable.get_untracked();
-                                        let items: Vec<DragItem> = current
-                                            .iter()
-                                            .filter(|node| {
-                                                if only_pressed {
-                                                    node.id == pressed
-                                                } else {
-                                                    selected.contains(&node.id)
-                                                }
-                                            })
-                                            .filter(|node| node_draggable(node, global))
-                                            .map(|node| DragItem {
-                                                id: node.id.clone(),
-                                                x: node.x,
-                                                y: node.y,
-                                            })
-                                            .collect();
-
-                                        let Some(node) =
-                                            current.iter().find(|node| node.id == pressed).cloned()
-                                        else {
-                                            start_dragging.replace(false);
-                                            return;
-                                        };
-
-                                        if items.is_empty() {
-                                            start_dragging.replace(false);
-                                            return;
-                                        }
-
-                                        let payload_nodes: Vec<FlowNodeRender> = items
-                                            .iter()
-                                            .filter_map(|item| {
-                                                current
-                                                    .iter()
-                                                    .find(|node| node.id == item.id)
-                                                    .cloned()
-                                                    .map(|node| FlowNodeRender {
-                                                        selected: selected.contains(&node.id),
-                                                        ..node
-                                                    })
-                                            })
-                                            .collect();
-
-                                        // Only the drag set's gates follow the
-                                        // shared offset; every other node keeps
-                                        // its box in place.
-                                        start_gates.with(|gates| {
-                                            for (id, gate) in gates {
-                                                let in_set =
-                                                    items.iter().any(|item| &item.id == id);
-                                                gate.set(if in_set { 1.0 } else { 0.0 });
+                                    let selected = start_selection.get_untracked();
+                                    // Reference semantics: a press on an
+                                    // unselected node drags only that
+                                    // node, even when the press selects
+                                    // it; a press on a selected node
+                                    // drags the whole selection.
+                                    let only_pressed = !pressed_selected;
+                                    let global = nodes_draggable.get_untracked();
+                                    let items: Vec<DragItem> = current
+                                        .iter()
+                                        .filter(|node| {
+                                            if only_pressed {
+                                                node.id == pressed
+                                            } else {
+                                                selected.contains(&node.id)
                                             }
-                                        });
+                                        })
+                                        .filter(|node| node_draggable(node, global))
+                                        .map(|node| DragItem {
+                                            id: node.id.clone(),
+                                            x: node.x,
+                                            y: node.y,
+                                        })
+                                        .collect();
 
-                                        drag_x.set(0.0);
-                                        drag_y.set(0.0);
-                                        start_state.set(Some(DragState {
-                                            pressed: pressed.clone(),
-                                            items,
-                                        }));
-
-                                        start_cx.emit(FlowViewEvent::NodeDragStart(
-                                            NodeDragEvent {
-                                                node,
-                                                nodes: payload_nodes,
-                                            },
-                                        ));
-                                    });
-
-                                let ended = node.id;
-                                let end_nodes = nodes;
-                                let end_state = drag_state;
-                                let end_selection = selected_ids;
-                                let end_dragging = dragging_flag;
-                                let end_gates = gates;
-                                let end_viewport = viewport;
-                                let end_snap_to_grid = snap_to_grid;
-                                let end_snap_grid = snap_grid;
-                                let end_extent = node_extent;
-                                let end_controller = end_controller.clone();
-                                let end_cx = cx;
-                                let end_drag_x = drag_x;
-                                let end_drag_y = drag_y;
-
-                                frame = frame.on_pan_end(move |event: &PanEvent| {
-                                    let Some(state) = end_state.get_untracked() else {
+                                    let Some(node) =
+                                        current.iter().find(|node| node.id == pressed).cloned()
+                                    else {
+                                        start_dragging.replace(false);
                                         return;
                                     };
 
-                                    if state.pressed != ended {
+                                    if items.is_empty() {
+                                        start_dragging.replace(false);
                                         return;
                                     }
 
-                                    if event.cancelled {
-                                        reset_drag(
-                                            end_drag_x,
-                                            end_drag_y,
-                                            end_state,
-                                            end_gates,
-                                            end_dragging,
-                                        );
-                                        refresh_nodes(
-                                            end_controller.as_ref(),
-                                            end_nodes,
-                                            end_selection,
-                                        );
-                                        return;
-                                    }
-
-                                    let zoom = end_viewport.get_untracked().zoom;
-                                    // Both axes are bound, so the platform
-                                    // reports their final values; an absent
-                                    // one keeps the gesture's start.
-                                    let screen_x = event.value_x.map_or(0.0, f64::from);
-                                    let screen_y = event.value_y.map_or(0.0, f64::from);
-
-                                    let commits = drag_commits(
-                                        &state.items,
-                                        &end_nodes.get_untracked(),
-                                        FlowPoint {
-                                            x: screen_x,
-                                            y: screen_y,
-                                        },
-                                        zoom,
-                                        end_snap_to_grid.get_untracked(),
-                                        end_snap_grid.get_untracked(),
-                                        end_extent.get_untracked(),
-                                    );
-
-                                    commit_positions(end_controller.as_ref(), end_nodes, &commits);
-
-                                    reset_drag(
-                                        end_drag_x,
-                                        end_drag_y,
-                                        end_state,
-                                        end_gates,
-                                        end_dragging,
-                                    );
-                                    refresh_nodes(
-                                        end_controller.as_ref(),
-                                        end_nodes,
-                                        end_selection,
-                                    );
-
-                                    let current = end_nodes.get_untracked();
-                                    let selected = end_selection.get_untracked();
-                                    let payload_nodes: Vec<FlowNodeRender> = state
-                                        .items
+                                    let payload_nodes: Vec<FlowNodeRender> = items
                                         .iter()
                                         .filter_map(|item| {
                                             current
@@ -1051,65 +1266,175 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                         })
                                         .collect();
 
-                                    let Some(node) =
-                                        payload_nodes.iter().find(|node| node.id == ended).cloned()
-                                    else {
-                                        return;
-                                    };
+                                    // Only the drag set's gates follow the
+                                    // shared offset; every other node keeps
+                                    // its box in place.
+                                    start_gates.with(|gates| {
+                                        for (id, gate) in gates {
+                                            let in_set = items.iter().any(|item| &item.id == id);
+                                            gate.set(if in_set { 1.0 } else { 0.0 });
+                                        }
+                                    });
 
-                                    end_cx.emit(FlowViewEvent::NodeDragStop(NodeDragEvent {
+                                    drag_x.set(0.0);
+                                    drag_y.set(0.0);
+                                    start_state.set(Some(DragState {
+                                        pressed: pressed.clone(),
+                                        items,
+                                    }));
+
+                                    start_cx.emit(FlowViewEvent::NodeDragStart(NodeDragEvent {
                                         node,
                                         nodes: payload_nodes,
                                     }));
-                                });
-                            }
+                                },
+                            );
 
-                            let mut node_box = box_view.child(inner.child(content));
+                            let ended = node.id.clone();
+                            let end_nodes = nodes;
+                            let end_state = drag_state;
+                            let end_selection = selected_ids;
+                            let end_dragging = dragging_flag;
+                            let end_gates = gates;
+                            let end_viewport = viewport;
+                            let end_snap_to_grid = snap_to_grid;
+                            let end_snap_grid = snap_grid;
+                            let end_extent = node_extent;
+                            let end_controller = end_controller.clone();
+                            let end_cx = cx;
+                            let end_drag_x = drag_x;
+                            let end_drag_y = drag_y;
 
-                            // The fallback box's decorative dots are real
-                            // handles: a source on its right edge and a
-                            // target on its left, at their midpoints.
-                            if renderer.is_none() {
-                                node_box = node_box
-                                    .child(
-                                        view()
-                                            .absolute()
-                                            .right(px(points(-3.0)))
-                                            .top(px(points(bounds.height * 0.5 - 3.0)))
-                                            .w(px(points(6.0)))
-                                            .h(px(points(6.0)))
-                                            .child(
-                                                handle()
-                                                    .node(handle_node.clone())
-                                                    .kind(HandleType::Source)
-                                                    .position(HandleSide::Right),
-                                            ),
-                                    )
-                                    .child(
-                                        view()
-                                            .absolute()
-                                            .left(px(points(-3.0)))
-                                            .top(px(points(bounds.height * 0.5 - 3.0)))
-                                            .w(px(points(6.0)))
-                                            .h(px(points(6.0)))
-                                            .child(
-                                                handle()
-                                                    .node(handle_node)
-                                                    .kind(HandleType::Target)
-                                                    .position(HandleSide::Left),
-                                            ),
+                            frame = frame.on_pan_end(move |event: &PanEvent| {
+                                let Some(state) = end_state.get_untracked() else {
+                                    return;
+                                };
+
+                                if state.pressed != ended {
+                                    return;
+                                }
+
+                                if event.cancelled {
+                                    reset_drag(
+                                        end_drag_x,
+                                        end_drag_y,
+                                        end_state,
+                                        end_gates,
+                                        end_dragging,
                                     );
-                            }
+                                    refresh_nodes(
+                                        end_controller.as_ref(),
+                                        end_nodes,
+                                        end_selection,
+                                    );
+                                    return;
+                                }
 
-                            items.push(frame.child(node_box).into_element());
+                                let zoom = end_viewport.get_untracked().zoom;
+                                // Both axes are bound, so the platform
+                                // reports their final values; an absent
+                                // one keeps the gesture's start.
+                                let screen_x = event.value_x.map_or(0.0, f64::from);
+                                let screen_y = event.value_y.map_or(0.0, f64::from);
+
+                                let commits = drag_commits(
+                                    &state.items,
+                                    &end_nodes.get_untracked(),
+                                    FlowPoint {
+                                        x: screen_x,
+                                        y: screen_y,
+                                    },
+                                    zoom,
+                                    end_snap_to_grid.get_untracked(),
+                                    end_snap_grid.get_untracked(),
+                                    end_extent.get_untracked(),
+                                );
+
+                                commit_positions(end_controller.as_ref(), end_nodes, &commits);
+
+                                reset_drag(
+                                    end_drag_x,
+                                    end_drag_y,
+                                    end_state,
+                                    end_gates,
+                                    end_dragging,
+                                );
+                                refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
+
+                                let current = end_nodes.get_untracked();
+                                let selected = end_selection.get_untracked();
+                                let payload_nodes: Vec<FlowNodeRender> = state
+                                    .items
+                                    .iter()
+                                    .filter_map(|item| {
+                                        current.iter().find(|node| node.id == item.id).cloned().map(
+                                            |node| FlowNodeRender {
+                                                selected: selected.contains(&node.id),
+                                                ..node
+                                            },
+                                        )
+                                    })
+                                    .collect();
+
+                                let Some(node) =
+                                    payload_nodes.iter().find(|node| node.id == ended).cloned()
+                                else {
+                                    return;
+                                };
+
+                                end_cx.emit(FlowViewEvent::NodeDragStop(NodeDragEvent {
+                                    node,
+                                    nodes: payload_nodes,
+                                }));
+                            });
                         }
 
-                        view().absolute().inset_0().children(items)
+                        let mut node_box = box_view.child(inner.child(content));
+
+                        // The fallback box's decorative dots are real
+                        // handles: a source on its right edge and a
+                        // target on its left, at their midpoints.
+                        if renderer.is_none() {
+                            node_box = node_box
+                                .child(
+                                    view()
+                                        .absolute()
+                                        .right(px(points(-3.0)))
+                                        .top(px(points(bounds.height * 0.5 - 3.0)))
+                                        .w(px(points(6.0)))
+                                        .h(px(points(6.0)))
+                                        .child(
+                                            handle()
+                                                .node(handle_node.clone())
+                                                .kind(HandleType::Source)
+                                                .position(HandleSide::Right),
+                                        ),
+                                )
+                                .child(
+                                    view()
+                                        .absolute()
+                                        .left(px(points(-3.0)))
+                                        .top(px(points(bounds.height * 0.5 - 3.0)))
+                                        .w(px(points(6.0)))
+                                        .h(px(points(6.0)))
+                                        .child(
+                                            handle()
+                                                .node(handle_node)
+                                                .kind(HandleType::Target)
+                                                .position(HandleSide::Left),
+                                        ),
+                                );
+                        }
+
+                        items.push(frame.child(node_box).into_element());
                     }
-                }))
-                .child(end_dot),
-        )
-        .child(props.children)
+
+                    view().absolute().inset_0().children(items)
+                }
+            }))
+            .child(end_dot),
+    )
+    .child(props.children)
 }
 
 /// Maps a controller node to the render payload, deriving its label from the
@@ -1368,17 +1693,35 @@ fn refresh_nodes(
 }
 
 /// Moves the layers to `next` and records it, without reporting it.
+///
+/// `animate` eases the three transform values into place for a discrete
+/// change; a gesture applies its values directly so the layers never trail
+/// the pointer. The viewport signal always takes the final value at once, so
+/// readouts and culling see the committed state.
 fn apply_visuals(
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
     zoom: AnimatedValue,
     viewport: Signal<FlowViewport>,
     next: FlowViewport,
+    animate: bool,
 ) {
-    pan_x.set(points(next.x));
-    pan_y.set(points(next.y));
-    zoom.set(points(next.zoom));
+    if animate {
+        pan_x.timing(points(next.x), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
+        pan_y.timing(points(next.y), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
+        zoom.timing(points(next.zoom), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
+    } else {
+        pan_x.set(points(next.x));
+        pan_y.set(points(next.y));
+        zoom.set(points(next.zoom));
+    }
+
     viewport.set(next);
+}
+
+/// The controller's current viewport.
+fn stored_controller_value(handle: &ControllerHandle) -> Viewport {
+    handle.with(FlowController::get_viewport)
 }
 
 /// Clamps a viewport's zoom to `limits`, leaving its translation alone.
@@ -1389,10 +1732,49 @@ fn clamp_viewport(viewport: FlowViewport, limits: &ZoomRange) -> FlowViewport {
     }
 }
 
-/// Zoom after one wheel step: every point of wheel delta scales by a fixed
-/// factor, so a standard notch is a small multiplicative zoom.
-fn wheel_step_zoom(current: f64, delta_y: f64) -> f64 {
-    current * (-delta_y * 0.002).exp()
+/// Whether a wheel step changed the viewport enough to report.
+fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
+    (after.x - before.x).abs() >= 1e-9
+        || (after.y - before.y).abs() >= 1e-9
+        || (after.zoom - before.zoom).abs() >= 1e-9
+}
+
+/// The zoom a wheel asks for, with the reference's delta normalization.
+///
+/// A precise (point) delta is `-deltaY * 0.002`; a line delta is
+/// `-deltaY * 0.05`. A Control-wheel is a trackpad pinch on macOS, where the
+/// reference multiplies the delta by ten.
+fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool, macos: bool) -> f64 {
+    let (_, delta_y) = delta.xy();
+    let per_unit = match delta {
+        WheelDelta::Points(_) => 0.002,
+        WheelDelta::Lines(_) => 0.05,
+    };
+    let pinch = if ctrl && macos { 10.0 } else { 1.0 };
+
+    current * 2.0_f64.powf(-f64::from(delta_y) * per_unit * pinch)
+}
+
+/// The translation a wheel pans by, filtered to the requested axes.
+///
+/// A line delta is normalized to `WHEEL_LINE_POINTS` points per line, the
+/// reference's factor for pan-on-scroll.
+fn wheel_pan_delta(delta: WheelDelta, mode: PanOnScrollMode) -> (f64, f64) {
+    let (delta_x, delta_y) = delta.xy();
+    let per_unit = if delta.precise() {
+        1.0
+    } else {
+        WHEEL_LINE_POINTS
+    };
+    let (mut delta_x, mut delta_y) = (f64::from(delta_x) * per_unit, f64::from(delta_y) * per_unit);
+
+    match mode {
+        PanOnScrollMode::Vertical => delta_x = 0.0,
+        PanOnScrollMode::Horizontal => delta_y = 0.0,
+        PanOnScrollMode::Free => {}
+    }
+
+    (delta_x, delta_y)
 }
 
 /// Zoom after one pinch step: the reported delta is the scale change since
@@ -1420,6 +1802,69 @@ fn pinch_end_viewport(
 /// The flow-space bounds of every render node, unioned.
 fn render_bounds(nodes: &[FlowNodeRender]) -> Option<FlowRect> {
     nodes.iter().map(node_bounds).reduce(get_bounds_of_rects)
+}
+
+/// The flow rectangle the canvas shows; empty before the canvas has a usable
+/// size or zoom.
+fn visible_flow_rect(viewport: FlowViewport, size: (f64, f64)) -> FlowRect {
+    if !size.0.is_finite()
+        || !size.1.is_finite()
+        || !viewport.zoom.is_finite()
+        || size.0 <= 0.0
+        || size.1 <= 0.0
+        || viewport.zoom <= 0.0
+    {
+        return FlowRect::default();
+    }
+
+    let top_left = viewport.screen_to_flow(FlowPoint { x: 0.0, y: 0.0 });
+    let bottom_right = viewport.screen_to_flow(FlowPoint {
+        x: size.0,
+        y: size.1,
+    });
+
+    FlowRect {
+        x: top_left.x,
+        y: top_left.y,
+        width: bottom_right.x - top_left.x,
+        height: bottom_right.y - top_left.y,
+    }
+}
+
+/// Whether a visible rectangle has an area worth testing. A zero-area
+/// rectangle matches every node under the partial-intersection quirk, so an
+/// unsized canvas hides everything instead.
+fn rect_has_area(rect: FlowRect) -> bool {
+    rect.width > 0.0 && rect.height > 0.0
+}
+
+/// Whether a render node's drawn box intersects `visible` in partial mode.
+fn node_visible(node: &FlowNodeRender, visible: FlowRect) -> bool {
+    let bounds = node_bounds(node);
+    let core = FlowNode::<()> {
+        id: node.id.clone(),
+        position: FlowPoint {
+            x: bounds.x,
+            y: bounds.y,
+        },
+        width: Some(bounds.width),
+        height: Some(bounds.height),
+        ..FlowNode::default()
+    };
+
+    is_node_intersecting(
+        &core,
+        visible,
+        FlowPoint::default(),
+        IntersectionMode::Partial,
+    )
+}
+
+/// Whether the union of two endpoint boxes overlaps `visible`.
+fn edge_overlaps(source: &FlowNodeRender, target: &FlowNodeRender, visible: FlowRect) -> bool {
+    let union = get_bounds_of_rects(node_bounds(source), node_bounds(target));
+
+    get_overlapping_area(union, visible) > 0.0
 }
 
 /// The point an edge leaves a node: its right edge, centered vertically.
@@ -1668,23 +2113,126 @@ mod tests {
     }
 
     #[test]
-    fn wheel_steps_scale_multiplicatively() {
-        let unchanged = wheel_step_zoom(1.5, 0.0);
+    fn wheel_zoom_uses_the_reference_normalization() {
+        let unchanged = wheel_zoom_target(
+            1.5,
+            WheelDelta::Points(point(px(0.0), px(0.0))),
+            false,
+            true,
+        );
         assert!(
             (unchanged - 1.5).abs() < 1e-9,
             "a zero wheel delta must not zoom; got {unchanged}"
         );
 
-        let up = wheel_step_zoom(1.0, -16.0);
+        let notch = WheelDelta::Points(point(px(0.0), px(-16.0)));
+        let up = wheel_zoom_target(1.0, notch, false, true);
         assert!(
-            (up - (16.0_f64 * 0.002).exp()).abs() < 1e-9,
-            "an upward notch must scale by exp(0.032); got {up}"
+            (up - 2.0_f64.powf(0.032)).abs() < 1e-9,
+            "a point notch must scale by 2^0.032; got {up}"
         );
 
-        let down = wheel_step_zoom(1.0, 16.0);
+        let pinch = wheel_zoom_target(1.0, notch, true, true);
         assert!(
-            (down - (-0.032_f64).exp()).abs() < 1e-9,
-            "a downward notch must scale by exp(-0.032); got {down}"
+            (pinch - 2.0_f64.powf(0.32)).abs() < 1e-9,
+            "a macOS Control-wheel must scale by 2^0.32; got {pinch}"
+        );
+
+        let lines = WheelDelta::Lines(point(0.0, -2.0));
+        let line_zoom = wheel_zoom_target(1.0, lines, false, true);
+        assert!(
+            (line_zoom - 2.0_f64.powf(0.1)).abs() < 1e-9,
+            "a line notch must scale by 2^0.1; got {line_zoom}"
+        );
+    }
+
+    #[test]
+    fn wheel_pan_filters_the_axis_and_normalizes_lines() {
+        let points = WheelDelta::Points(point(px(40.0), px(20.0)));
+
+        assert_eq!(
+            wheel_pan_delta(points, PanOnScrollMode::Free),
+            (40.0, 20.0),
+            "free mode must pass both axes",
+        );
+        assert_eq!(
+            wheel_pan_delta(points, PanOnScrollMode::Vertical),
+            (0.0, 20.0),
+            "vertical mode must drop the horizontal axis",
+        );
+        assert_eq!(
+            wheel_pan_delta(points, PanOnScrollMode::Horizontal),
+            (40.0, 0.0),
+            "horizontal mode must drop the vertical axis",
+        );
+
+        let lines = WheelDelta::Lines(point(1.0, 2.0));
+        assert_eq!(
+            wheel_pan_delta(lines, PanOnScrollMode::Free),
+            (WHEEL_LINE_POINTS, 2.0 * WHEEL_LINE_POINTS),
+            "line deltas must normalize to points, as the reference does",
+        );
+    }
+
+    #[test]
+    fn visible_flow_rect_follows_the_viewport() {
+        let rect = visible_flow_rect(
+            FlowViewport {
+                x: 40.0,
+                y: -20.0,
+                zoom: 2.0,
+            },
+            (800.0, 600.0),
+        );
+
+        assert_eq!(
+            rect,
+            FlowRect {
+                x: -20.0,
+                y: 10.0,
+                width: 400.0,
+                height: 300.0,
+            },
+            "the visible rectangle must be the screen rectangle converted to flow coordinates",
+        );
+
+        assert_eq!(
+            visible_flow_rect(FlowViewport::default(), (0.0, 600.0)),
+            FlowRect::default(),
+            "a canvas without a size has an empty visible rectangle",
+        );
+        assert!(
+            !rect_has_area(FlowRect::default()),
+            "an empty rectangle hides everything under culling",
+        );
+    }
+
+    #[test]
+    fn culling_keeps_intersecting_nodes_and_edges() {
+        let visible = FlowRect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let inside = FlowNodeRender::new("a", 100.0, 100.0, "A");
+        let far = FlowNodeRender::new("b", 2000.0, 2000.0, "B");
+
+        assert!(
+            node_visible(&inside, visible),
+            "a node inside the rectangle must render",
+        );
+        assert!(
+            !node_visible(&far, visible),
+            "a node outside the rectangle must be culled",
+        );
+        assert!(
+            edge_overlaps(&inside, &inside, visible),
+            "an edge inside the rectangle must render",
+        );
+        assert!(
+            !edge_overlaps(&far, &far, visible),
+            "an edge whose endpoints are outside the rectangle must be culled",
         );
     }
 

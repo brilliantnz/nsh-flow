@@ -22,8 +22,8 @@ pub use bridge::{
     ConnectEndEvent, ConnectStartEvent, ConnectionLineKind, ConnectionMode, ConnectionRule,
     ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch, FALLBACK_NODE_SIZE,
     FlowConnection, FlowControllerConfig, FlowDeletion, FlowEdgeRender, FlowNodeRender,
-    FlowSnapshot, HandleSide, HandleType, NodeDragEvent, Point, ReconnectEndEvent, ReconnectEvent,
-    Rect, Viewport, node_bounds,
+    FlowSnapshot, HandleSide, HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent,
+    Point, ReconnectEndEvent, ReconnectEvent, Rect, Viewport, node_bounds,
 };
 pub use components::flow_view::{FlowView, FlowViewEvent, FlowViewProps, flow_view};
 pub use components::handle::{Handle, HandleProps};
@@ -43,7 +43,7 @@ pub use core::graph::{
 };
 pub use core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
-    ZoomRange, get_viewport_for_bounds,
+    ZoomRange, constrain_viewport, get_viewport_for_bounds,
 };
 
 use nsh_core::prelude::*;
@@ -62,6 +62,8 @@ fn native(registry: &mut Registry) {
 mod tests {
     use std::time::Duration;
 
+    use std::fmt::Write;
+
     use nsh_base::{button, theme};
     use nsh_core::JsonValue;
     use nsh_core::prelude::*;
@@ -71,7 +73,8 @@ mod tests {
     use crate::bridge::{
         ConnectEndEvent, ConnectStartEvent, ConnectionMode, ConnectionRule, ControllerEdge,
         ControllerNode, FlowConnection, FlowControllerConfig, FlowEdgeRender, FlowNodeRender,
-        HandleType, NodeDragEvent, ReconnectEvent, Viewport,
+        HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, ReconnectEvent, Rect,
+        Viewport,
     };
     use crate::controller::{ControllerHandle, FlowController, FlowGeometry};
     use crate::flow_view;
@@ -219,6 +222,7 @@ mod tests {
             }),
             min_zoom: None,
             max_zoom: None,
+            translate_extent: None,
         }));
 
         let position_text = signal(String::new());
@@ -449,6 +453,7 @@ mod tests {
             }),
             min_zoom: None,
             max_zoom: None,
+            translate_extent: None,
         }));
 
         let selection_text = signal(String::new());
@@ -646,6 +651,7 @@ mod tests {
             }),
             min_zoom: None,
             max_zoom: None,
+            translate_extent: None,
         }));
 
         let positions_text = signal(positions(&flow.with(FlowController::get_nodes)));
@@ -965,6 +971,689 @@ mod tests {
         // 30,40 translation and 2x scale do not move layout, so a handle's
         // box is in the same flow coordinates its node's left/top use.
         app.wait_for("100,200")?;
+
+        Ok(())
+    }
+
+    /// The viewport hosts below run as a desktop browser so the wheel and
+    /// the context menu are delivered without hiding the root view; the
+    /// headless default is a phone. `Web` plus the desktop idiom reports a
+    /// desktop while the root stays the screen, unlike a native desktop
+    /// app whose root is a hidden host window.
+    fn start_desktop(root: Root) -> Result<Headless, String> {
+        let mut config = EngineConfig::new(root);
+        config.viewport = Size::new(Points(900.0), Points(600.0));
+        config.environment.os = nsh_core::platform::Os::Web;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+
+        Headless::start(config).map_err(|error| error.to_string())
+    }
+
+    /// A viewport as the hosts below report it: `x,y,zoom` with enough
+    /// precision to pin the wheel math.
+    fn precise_viewport(viewport: Viewport) -> String {
+        format!("{:.2},{:.2},{:.4}", viewport.x, viewport.y, viewport.zoom)
+    }
+
+    /// The options a viewport host varies.
+    #[derive(Clone)]
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "a test fixture's config mirrors the view's independent switches"
+    )]
+    struct ViewportHostConfig {
+        pan_on_scroll: bool,
+        pan_on_scroll_mode: PanOnScrollMode,
+        pan_on_scroll_speed: f64,
+        zoom_on_scroll: bool,
+        zoom_on_double_click: bool,
+        animate: bool,
+        culling: bool,
+        extent: Option<Rect>,
+        /// Constrains only through the view prop, leaving the controller
+        /// extent unset.
+        extent_prop_only: bool,
+        initial_viewport: Option<Viewport>,
+        nodes: Vec<ControllerNode>,
+    }
+
+    impl Default for ViewportHostConfig {
+        fn default() -> Self {
+            Self {
+                pan_on_scroll: false,
+                pan_on_scroll_mode: PanOnScrollMode::Free,
+                pan_on_scroll_speed: 1.0,
+                zoom_on_scroll: true,
+                zoom_on_double_click: true,
+                animate: true,
+                culling: false,
+                extent: None,
+                extent_prop_only: false,
+                initial_viewport: None,
+                nodes: Vec::new(),
+            }
+        }
+    }
+
+    fn sized(id: &str, x: f64, y: f64, label: &str) -> ControllerNode {
+        ControllerNode {
+            id: id.to_owned(),
+            x,
+            y,
+            width: Some(150.0),
+            height: Some(56.0),
+            selected: false,
+            label: Some(label.to_owned()),
+            draggable: None,
+            kind: None,
+            data: JsonValue::Null,
+        }
+    }
+
+    /// Two near nodes and three far ones, for the culling hosts.
+    fn near_and_far_nodes() -> Vec<ControllerNode> {
+        vec![
+            sized("near-a", 20.0, 20.0, "Near A"),
+            sized("near-b", 200.0, 20.0, "Near B"),
+            sized("far-1", 1200.0, 700.0, "Far 1"),
+            sized("far-2", 1400.0, 700.0, "Far 2"),
+            sized("far-3", 1600.0, 700.0, "Far 3"),
+        ]
+    }
+
+    /// The flow rectangle the extent hosts allow.
+    fn extent_bounds() -> Rect {
+        Rect {
+            x: -200.0,
+            y: -200.0,
+            width: 1400.0,
+            height: 1000.0,
+        }
+    }
+
+    /// One canvas filling a 900 × 600 desktop surface, with viewport, move,
+    /// pane, and menu readouts over it and controller-action buttons below.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture host sets up every readout the viewport tests assert"
+    )]
+    fn viewport_host(config: ViewportHostConfig) -> impl IntoElement {
+        let flow = Instance::new(FlowController::new(FlowControllerConfig {
+            initial_nodes: config.nodes,
+            initial_edges: Vec::new(),
+            viewport: config.initial_viewport,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: if config.extent_prop_only {
+                None
+            } else {
+                config.extent
+            },
+        }));
+
+        let viewport_text = signal(format!(
+            "vp {}",
+            precise_viewport(flow.with(FlowController::get_viewport))
+        ));
+        let move_text = signal("moves:".to_owned());
+        let pane_text = signal("pane none".to_owned());
+        let menu_text = signal("menu none".to_owned());
+        // The ids whose node content laid out, which proves what the culling
+        // run mounted: a culled node never lays out.
+        let mounted_text = signal(String::new());
+
+        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let viewport_stop = flow.with(|controller| {
+            let target = viewport_text;
+            controller.on_viewport_change_native(move |next| {
+                target.set(format!("vp {}", precise_viewport(*next)));
+            })
+        });
+        stops.with(|stops| stops.push(viewport_stop));
+
+        let fit_flow = flow.clone();
+        let far_flow = flow.clone();
+        let reset_flow = flow.clone();
+
+        let readouts = view()
+            .absolute()
+            .left(px(8.0))
+            .top(px(8.0))
+            .flex_col()
+            .gap_1()
+            .pointer_events(PointerEvents::None)
+            .child(text(move || viewport_text.get()).test_id("vp"))
+            .child(text(move || move_text.get()).test_id("moves"))
+            .child(text(move || pane_text.get()).test_id("pane"))
+            .child(text(move || menu_text.get()).test_id("menu"))
+            .child(text(move || mounted_text.get()).test_id("rendered"));
+
+        let actions = view()
+            .absolute()
+            .left(px(8.0))
+            .bottom(px(8.0))
+            .flex_row()
+            .gap_2()
+            .child(
+                button()
+                    .on_press(move || fit_flow.with_mut(|controller| controller.fit_view(None)))
+                    .child(text("Fit view")),
+            )
+            .child(
+                button()
+                    .on_press(move || {
+                        far_flow.with_mut(|controller| {
+                            controller.set_viewport(Viewport {
+                                x: 5000.0,
+                                y: 5000.0,
+                                zoom: 1.0,
+                            });
+                        });
+                    })
+                    .child(text("Set far")),
+            )
+            .child(
+                button()
+                    .on_press(move || {
+                        reset_flow.with_mut(|controller| {
+                            controller.set_viewport(Viewport::default());
+                        });
+                    })
+                    .child(text("Reset view")),
+            );
+
+        view().flex_1().bg(move || theme().background).child(
+            flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .pan_on_scroll(config.pan_on_scroll)
+                .pan_on_scroll_mode(config.pan_on_scroll_mode)
+                .pan_on_scroll_speed(config.pan_on_scroll_speed)
+                .zoom_on_scroll(config.zoom_on_scroll)
+                .zoom_on_double_click(config.zoom_on_double_click)
+                .animate_viewport(config.animate)
+                .only_render_visible_elements(config.culling)
+                .translate_extent(config.extent)
+                .render_node(move |node: &FlowNodeRender| {
+                    let id = node.id.clone();
+
+                    view()
+                        // A culled node is never built, so its content
+                        // never lays out; this records what mounted.
+                        .on_layout(move |_bounds: &Bounds<Points>| {
+                            mounted_text.update(|text| {
+                                if !text.split(',').any(|part| part == id) {
+                                    if !text.is_empty() {
+                                        text.push(',');
+                                    }
+                                    text.push_str(&id);
+                                }
+                            });
+                        })
+                        .child(
+                            text(node.label.clone())
+                                .text_sm()
+                                .text_color(move || theme().card_foreground),
+                        )
+                })
+                .on_move_start(move |event: &MoveEvent| {
+                    move_text.update(|text| {
+                        let _ = write!(text, " start {}", precise_viewport(event.viewport));
+                    });
+                })
+                .on_move(move |event: &MoveEvent| {
+                    move_text.update(|text| {
+                        let _ = write!(text, " move {}", precise_viewport(event.viewport));
+                    });
+                })
+                .on_move_end(move |event: &MoveEvent| {
+                    move_text.update(|text| {
+                        let _ = write!(text, " end {}", precise_viewport(event.viewport));
+                    });
+                })
+                .on_pane_press(move |event: &PaneEvent| {
+                    pane_text.set(format!(
+                        "pane {:.0},{:.0}",
+                        event.position.x, event.position.y
+                    ));
+                })
+                .on_pane_context_menu(move |event: &PaneEvent| {
+                    menu_text.set(format!(
+                        "menu {:.0},{:.0}",
+                        event.position.x, event.position.y
+                    ));
+                })
+                .child(readouts)
+                .child(actions),
+        )
+    }
+
+    #[component]
+    fn WheelZoomHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig::default())
+    }
+
+    #[component]
+    fn ZoomedPanHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            pan_on_scroll: true,
+            initial_viewport: Some(Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 2.0,
+            }),
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn PropOnlyExtentHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            extent: Some(Rect {
+                x: -200.0,
+                y: -200.0,
+                width: 1400.0,
+                height: 1000.0,
+            }),
+            extent_prop_only: true,
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn WheelOffHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            zoom_on_scroll: false,
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn DoubleOffHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            zoom_on_double_click: false,
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn InstantFitHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            animate: false,
+            nodes: vec![ControllerNode {
+                id: "a".into(),
+                x: 40.0,
+                y: 60.0,
+                width: Some(150.0),
+                height: Some(56.0),
+                selected: false,
+                label: Some("A".into()),
+                draggable: None,
+                kind: None,
+                data: JsonValue::Null,
+            }],
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn PanFreeHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            pan_on_scroll: true,
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn PanVerticalHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            pan_on_scroll: true,
+            pan_on_scroll_mode: PanOnScrollMode::Vertical,
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn PanHorizontalHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            pan_on_scroll: true,
+            pan_on_scroll_mode: PanOnScrollMode::Horizontal,
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn PanSpeedHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            pan_on_scroll: true,
+            pan_on_scroll_speed: 2.0,
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn InteractionHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig::default())
+    }
+
+    #[component]
+    fn CullingHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            culling: true,
+            nodes: near_and_far_nodes(),
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn VisibilityHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            nodes: near_and_far_nodes(),
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn ExtentHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            extent: Some(extent_bounds()),
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    fn wait_for_text(app: &mut Headless, needle: &str) -> Result<(), String> {
+        app.wait_until(
+            &format!("`{needle}` on screen"),
+            Duration::from_secs(2),
+            |screen| screen.texts().iter().any(|text| text.contains(needle)),
+        )
+    }
+
+    #[test]
+    fn wheel_zoom_keeps_the_point_under_the_cursor() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<WheelZoomHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // -16 points at the canvas center (450, 300): 2^0.032 is the target
+        // zoom, and the anchor stays fixed.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("vp -10.09,-6.73,1.0224")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn control_wheel_still_zooms_as_a_pinch() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<WheelZoomHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.hold_keys("ctrl", true)?;
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.hold_keys("ctrl", false)?;
+
+        // A Control-wheel is a pinch: it zooms, not pans. The reference's
+        // tenfold macOS factor is covered by the pure unit test; the web
+        // runtime this host reports takes the plain notch.
+        app.wait_for("vp -10.09,-6.73,1.0224")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_pans_when_pan_on_scroll_is_on() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<PanFreeHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.wheel("flow", point(px(40.0), px(20.0)))?;
+        app.wait_for("vp -40.00,-20.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_pan_modes_filter_the_axis() -> Result<(), String> {
+        let mut vertical = start_desktop(Root::of::<PanVerticalHost>())?;
+        vertical.wait_for("vp 0.00,0.00,1.0000")?;
+        vertical.wheel("flow", point(px(40.0), px(20.0)))?;
+        vertical.wait_for("vp 0.00,-20.00,1.0000")?;
+
+        let mut horizontal = start_desktop(Root::of::<PanHorizontalHost>())?;
+        horizontal.wait_for("vp 0.00,0.00,1.0000")?;
+        horizontal.wheel("flow", point(px(40.0), px(20.0)))?;
+        horizontal.wait_for("vp -40.00,0.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_pan_speed_multiplies() -> Result<(), String> {
+        let mut normal = start_desktop(Root::of::<PanFreeHost>())?;
+        normal.wait_for("vp 0.00,0.00,1.0000")?;
+        normal.wheel("flow", point(px(40.0), px(20.0)))?;
+        normal.wait_for("vp -40.00,-20.00,1.0000")?;
+
+        let mut fast = start_desktop(Root::of::<PanSpeedHost>())?;
+        fast.wait_for("vp 0.00,0.00,1.0000")?;
+        fast.wheel("flow", point(px(40.0), px(20.0)))?;
+        fast.wait_for("vp -80.00,-40.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_wheel_burst_brackets_the_move_events() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<WheelZoomHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+
+        // The first wheel starts and moves; the 150 ms idle timer ends it.
+        app.wait_until("the debounced move end", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.ends_with("end -10.09,-6.73,1.0224"))
+        })?;
+
+        let moves = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("moves: "))
+            .expect("the move log's text must be on screen");
+
+        if moves
+            != "moves: start -10.09,-6.73,1.0224 move -10.09,-6.73,1.0224 end -10.09,-6.73,1.0224"
+        {
+            return Err(format!(
+                "one wheel must bracket exactly one start, move, and end: {moves}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn double_press_zooms_twice_around_the_pointer() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<InteractionHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.press_at("flow", point(px(100.0), px(100.0)))?;
+        app.press_at("flow", point(px(100.0), px(100.0)))?;
+
+        app.wait_for("vp -100.00,-100.00,2.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn pane_press_reports_the_flow_point() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<InteractionHost>())?;
+        app.wait_for("pane none")?;
+
+        app.press_at("flow", point(px(120.0), px(80.0)))?;
+        app.wait_for("pane 120,80")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn context_menu_reports_the_flow_point() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<InteractionHost>())?;
+        app.wait_for("menu none")?;
+
+        app.right_click("flow")?;
+        app.wait_for("menu 450,300")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_pan_divides_by_zoom() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ZoomedPanHost>())?;
+        app.wait_for("vp 0.00,0.00,2.0000")?;
+
+        // At zoom 2 a screen delta pans half as far in flow points.
+        app.wheel("flow", point(px(-40.0), px(-20.0)))?;
+        app.wait_until("the zoomed pan", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text == &"vp 20.00,10.00,2.0000")
+        })?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_prop_only_extent_still_clamps() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<PropOnlyExtentHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.drag("flow", point(px(300.0), px(300.0)), DragOptions::default())?;
+        app.wait_for("vp 200.00,200.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_does_nothing_when_zooming_is_off() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<WheelOffHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn double_press_zooms_only_when_enabled() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<DoubleOffHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.press_at("flow", point(px(200.0), px(150.0)))?;
+        app.press_at("flow", point(px(200.0), px(150.0)))?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_instant_fit_reaches_its_final_viewport() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<InstantFitHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.press("Fit view")?;
+        app.wait_until("the instant fit", Duration::from_secs(2), |screen| {
+            screen.texts().iter().any(|text| text.starts_with("vp "))
+        })?;
+
+        // The final viewport is the same the animated path reaches.
+        app.wait_until("the fitted viewport", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("vp ") && !text.contains("0.00,0.00,1.0000"))
+        })?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_single_press_does_not_zoom() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<InteractionHost>())?;
+        app.wait_for("pane none")?;
+
+        app.press_at("flow", point(px(120.0), px(80.0)))?;
+        app.wait_for("pane 120,80")?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_background_pan_does_not_press_the_pane() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<InteractionHost>())?;
+        app.wait_for("pane none")?;
+
+        app.drag("flow", point(px(100.0), px(100.0)), DragOptions::default())?;
+        app.wait_for("vp 100.00,100.00,1.0000")?;
+
+        // The platform cancelled the press once the pan started.
+        app.wait_for("pane none")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn the_extent_clamps_a_drag_pan_and_set_viewport() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ExtentHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.drag("flow", point(px(300.0), px(300.0)), DragOptions::default())?;
+        app.wait_for("vp 200.00,200.00,1.0000")?;
+
+        app.press("Reset view")?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.press("Set far")?;
+        app.wait_for("vp 200.00,200.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn culling_hides_far_nodes_until_fit() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<CullingHost>())?;
+        app.wait_for("Near A")?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.wait_until(
+            "the near nodes to mount",
+            Duration::from_secs(2),
+            |screen| screen.texts().iter().any(|text| text.contains("near-a")),
+        )?;
+
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("far-1"))
+        {
+            return Err("a culling host must not mount the far nodes before fit".to_owned());
+        }
+
+        app.press("Fit view")?;
+        wait_for_text(&mut app, "far-1")?;
+        app.wait_for("vp 7.50,106.00,0.5000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn without_culling_the_far_nodes_render() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<VisibilityHost>())?;
+        wait_for_text(&mut app, "far-1")?;
 
         Ok(())
     }

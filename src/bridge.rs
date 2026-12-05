@@ -71,6 +71,21 @@ impl From<CoreConnectionMode> for ConnectionMode {
     }
 }
 
+/// Which axes a wheel pans when `pan_on_scroll` is on.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum PanOnScrollMode {
+    /// Both axes move.
+    #[default]
+    Free,
+
+    /// Only the vertical axis moves.
+    Vertical,
+
+    /// Only the horizontal axis moves.
+    Horizontal,
+}
+
 /// How the in-progress connection line is drawn.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
@@ -258,6 +273,23 @@ pub struct NodeDragEvent {
 
     /// Every node the gesture moved, in graph order, including `node`.
     pub nodes: Vec<FlowNodeRender>,
+}
+
+/// A press or a context menu on the pane, away from nodes and handles.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct PaneEvent {
+    /// The flow point under the pointer, or the event's anchor for a keyboard
+    /// context menu.
+    pub position: Point,
+}
+
+/// A viewport change moved the view, as one of the move events carries it.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct MoveEvent {
+    /// The viewport the view reports at this step.
+    pub viewport: Viewport,
 }
 
 /// A connection attempt started at a handle.
@@ -575,6 +607,10 @@ pub struct FlowControllerConfig {
     /// Largest zoom allowed; the pair defaults to 0.5–2 when either bound
     /// is absent or the pair is invalid.
     pub max_zoom: Option<f64>,
+
+    /// The flow-space rectangle the visible view stays inside; absent means
+    /// no limit.
+    pub translate_extent: Option<Rect>,
 }
 
 /// A connection to turn into an edge (no id needed).
