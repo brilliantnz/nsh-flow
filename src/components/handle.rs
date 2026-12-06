@@ -25,7 +25,7 @@ use crate::core::hit::{HandleKind, RegisteredHandle};
 #[derive(Debug, Clone, PartialEq, Props)]
 pub struct HandleProps {
     /// The id of the node the handle belongs to; pass the render payload's
-    /// `id` when the handle is part of the node's content.
+    /// `id` when the handle is part of the node's content. Required.
     pub node: Prop<String>,
 
     /// Which end of an edge the handle serves (default: source).
