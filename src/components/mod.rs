@@ -6,6 +6,9 @@ pub mod background;
 /// Zoom, fit, and lock buttons for the canvas.
 pub mod controls;
 
+/// A small picture of the graph with the viewport rectangle.
+pub mod minimap;
+
 /// Connection machinery shared by the flow canvas and its handles.
 pub(crate) mod connect;
 

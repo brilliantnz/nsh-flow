@@ -3104,7 +3104,7 @@ fn clamp_viewport(viewport: FlowViewport, limits: &ZoomRange) -> FlowViewport {
 }
 
 /// Whether a wheel step changed the viewport enough to report.
-fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
+pub(crate) fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
     (after.x - before.x).abs() >= 1e-9
         || (after.y - before.y).abs() >= 1e-9
         || (after.zoom - before.zoom).abs() >= 1e-9
@@ -3115,7 +3115,7 @@ fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
 /// A precise (point) delta is `-deltaY * 0.002`; a line delta is
 /// `-deltaY * 0.05`. A Control-wheel is a trackpad pinch on macOS, where the
 /// reference multiplies the delta by ten.
-fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool, macos: bool) -> f64 {
+pub(crate) fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool, macos: bool) -> f64 {
     let (_, delta_y) = delta.xy();
     let per_unit = match delta {
         WheelDelta::Points(_) => 0.002,
@@ -3177,7 +3177,7 @@ fn render_bounds(nodes: &[FlowNodeRender]) -> Option<FlowRect> {
 
 /// The flow rectangle the canvas shows; empty before the canvas has a usable
 /// size or zoom.
-fn visible_flow_rect(viewport: FlowViewport, size: (f64, f64)) -> FlowRect {
+pub(crate) fn visible_flow_rect(viewport: FlowViewport, size: (f64, f64)) -> FlowRect {
     if !size.0.is_finite()
         || !size.1.is_finite()
         || !viewport.zoom.is_finite()
@@ -3551,6 +3551,9 @@ pub(crate) struct AriaStrings {
 
     /// The controls group's name.
     pub(crate) controls: String,
+
+    /// The minimap's name.
+    pub(crate) minimap: String,
 }
 
 impl AriaStrings {
@@ -3593,6 +3596,9 @@ impl AriaStrings {
             controls: config
                 .and_then(|config| config.controls.clone())
                 .unwrap_or_else(|| "Canvas controls".to_owned()),
+            minimap: config
+                .and_then(|config| config.minimap.clone())
+                .unwrap_or_else(|| "Minimap".to_owned()),
         }
     }
 
