@@ -5,6 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::core::edges::{MarkerSpec, PathKind, PathOptions};
 use crate::core::elements::{Edge, ElementData, Node, Size};
 use crate::core::viewport::Point;
 
@@ -218,6 +219,18 @@ pub struct EdgePatch<T> {
 
     /// Payload to write, when set.
     pub data: Option<T>,
+
+    /// Route to write, when set.
+    pub kind: Option<PathKind>,
+
+    /// Route options to write, when set.
+    pub path_options: Option<PathOptions>,
+
+    /// Source marker to write, when set.
+    pub marker_start: Option<MarkerSpec>,
+
+    /// Target marker to write, when set.
+    pub marker_end: Option<MarkerSpec>,
 }
 
 /// Applies a flat slice of node changes, the way a changeset does.
@@ -1038,6 +1051,22 @@ impl<T: ElementData> ElementChange for EdgeChange<T> {
 
                 if let Some(data) = &patch.data {
                     element.data = data.clone();
+                }
+
+                if let Some(kind) = patch.kind {
+                    element.kind = Some(kind);
+                }
+
+                if let Some(path_options) = patch.path_options {
+                    element.path_options = path_options;
+                }
+
+                if let Some(marker_start) = &patch.marker_start {
+                    element.marker_start = Some(marker_start.clone());
+                }
+
+                if let Some(marker_end) = &patch.marker_end {
+                    element.marker_end = Some(marker_end.clone());
                 }
             }
 
@@ -2058,6 +2087,61 @@ mod tests {
         assert!(
             !ending.apply_to(&starting.apply_to(&nodes))[0].resizing,
             "a later dimensions change clears the flag",
+        );
+    }
+
+    #[test]
+    fn edge_update_writes_route_options_and_markers() {
+        use crate::core::edges::{MarkerKind, MarkerSpec, PathKind, PathOptions};
+
+        let edges = vec![edge("a", "s", "t")];
+        let marker = MarkerSpec {
+            kind: MarkerKind::ArrowClosed,
+            color: None,
+            width: Some(10.0),
+            height: None,
+        };
+        let changes = vec![EdgeChange::Update {
+            id: "a".into(),
+            patch: EdgePatch {
+                kind: Some(PathKind::SmoothStep),
+                path_options: Some(PathOptions {
+                    border_radius: Some(8.0),
+                    ..PathOptions::default()
+                }),
+                marker_start: Some(marker.clone()),
+                marker_end: Some(marker),
+                ..EdgePatch::default()
+            },
+        }];
+
+        let mut changeset = EdgeChangeset::<Payload>::new();
+        changeset.add_all(changes);
+        let updated = changeset.apply_to(&edges);
+
+        assert_eq!(updated[0].kind, Some(PathKind::SmoothStep));
+        assert_eq!(
+            updated[0].path_options.border_radius,
+            Some(8.0),
+            "the update writes the route options",
+        );
+        assert_eq!(
+            updated[0].marker_start,
+            Some(MarkerSpec {
+                kind: MarkerKind::ArrowClosed,
+                color: None,
+                width: Some(10.0),
+                height: None,
+            }),
+        );
+        assert_eq!(
+            updated[0].marker_end,
+            Some(MarkerSpec {
+                kind: MarkerKind::ArrowClosed,
+                color: None,
+                width: Some(10.0),
+                height: None,
+            }),
         );
     }
 

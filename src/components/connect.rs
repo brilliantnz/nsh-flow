@@ -13,7 +13,7 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     ConnectEndEvent, ConnectStartEvent, Connection, ConnectionRule, EdgeRender, HandleSide,
-    HandleType, NodeRender, ReconnectEndEvent, ReconnectEvent,
+    HandleType, NodeRender, ReconnectEndEvent, ReconnectEvent, ReconnectStartEvent,
 };
 use crate::components::flow_view::NshFlowViewEvent;
 use crate::core::edges::FlowPosition;
@@ -55,25 +55,58 @@ pub(crate) struct RegisteredEntry {
 #[derive(Clone, Default)]
 pub(crate) struct HandleRegistry {
     handles: Rc<RefCell<BTreeMap<String, RegisteredEntry>>>,
+
+    /// Bumped when a handle box changes, so a canvas paint that reads the
+    /// registry re-runs after the handles measure.
+    version: Option<Signal<u64>>,
 }
 
 impl std::fmt::Debug for HandleRegistry {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HandleRegistry")
             .field("handles", &self.handles.borrow().len())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 impl HandleRegistry {
-    /// Registers or replaces one handle.
-    pub(crate) fn insert(&self, key: String, entry: RegisteredEntry) {
-        self.handles.borrow_mut().insert(key, entry);
+    /// A registry whose insertions wake `version` readers.
+    pub(crate) fn with_version(version: Signal<u64>) -> Self {
+        Self {
+            handles: Rc::new(RefCell::new(BTreeMap::new())),
+            version: Some(version),
+        }
     }
 
-    /// Removes one handle.
+    /// The signal bumped when a handle box changes, when the view has one.
+    pub(crate) fn version(&self) -> Option<Signal<u64>> {
+        self.version
+    }
+
+    /// Registers or replaces one handle, waking the version when it changed.
+    pub(crate) fn insert(&self, key: String, entry: RegisteredEntry) {
+        {
+            let mut handles = self.handles.borrow_mut();
+
+            if handles.get(&key) == Some(&entry) {
+                return;
+            }
+
+            handles.insert(key, entry);
+        }
+
+        if let Some(version) = self.version {
+            version.update(|value| *value += 1);
+        }
+    }
+
+    /// Removes one handle, waking the version when one was present.
     pub(crate) fn remove(&self, key: &str) {
-        self.handles.borrow_mut().remove(key);
+        let removed = self.handles.borrow_mut().remove(key).is_some();
+
+        if removed && let Some(version) = self.version {
+            version.update(|value| *value += 1);
+        }
     }
 
     /// Every registered handle in stable key order.
@@ -96,6 +129,16 @@ impl HandleRegistry {
             .borrow()
             .get(&handle_key(node, kind, id))
             .cloned()
+    }
+
+    /// The registered handle for `node`, `kind` and `id`, when it exists.
+    pub(crate) fn handle(
+        &self,
+        node: &str,
+        kind: HandleKind,
+        id: Option<&str>,
+    ) -> Option<RegisteredHandle> {
+        self.find(node, kind, id).map(|entry| entry.handle)
     }
 }
 
@@ -142,14 +185,22 @@ pub(crate) fn core_side(side: HandleSide) -> FlowPosition {
     }
 }
 
-/// The box of a handle anchored at its node's side midpoint.
-pub(crate) fn handle_rect(bounds: Rect, side: FlowPosition) -> Rect {
+/// The box of a handle anchored at its node's side, moved `offset` flow points
+/// along that side from the midpoint.
+pub(crate) fn handle_rect(bounds: Rect, side: FlowPosition, offset: f64) -> Rect {
     let half = HANDLE_DOT * 0.5;
+    let offset = if offset.is_finite() { offset } else { 0.0 };
     let (x, y) = match side {
-        FlowPosition::Left => (bounds.x, bounds.y + bounds.height * 0.5),
-        FlowPosition::Right => (bounds.x + bounds.width, bounds.y + bounds.height * 0.5),
-        FlowPosition::Top => (bounds.x + bounds.width * 0.5, bounds.y),
-        FlowPosition::Bottom => (bounds.x + bounds.width * 0.5, bounds.y + bounds.height),
+        FlowPosition::Left => (bounds.x, bounds.y + bounds.height * 0.5 + offset),
+        FlowPosition::Right => (
+            bounds.x + bounds.width,
+            bounds.y + bounds.height * 0.5 + offset,
+        ),
+        FlowPosition::Top => (bounds.x + bounds.width * 0.5 + offset, bounds.y),
+        FlowPosition::Bottom => (
+            bounds.x + bounds.width * 0.5 + offset,
+            bounds.y + bounds.height,
+        ),
     };
 
     Rect {
@@ -328,6 +379,14 @@ impl ConnectionContext {
         }
     }
 
+    /// Announces the start of a reconnect gesture at `side`.
+    pub(crate) fn emit_reconnect_start(&self, edge: &EdgeRender, side: HandleType) {
+        (self.0.emit)(NshFlowViewEvent::ReconnectStart(ReconnectStartEvent {
+            edge: edge.clone(),
+            side,
+        }));
+    }
+
     /// Handles a press on a handle when `connect_on_click` is on.
     pub(crate) fn press(&self, entry: &RegisteredEntry) {
         if !self.input_allowed()
@@ -462,12 +521,20 @@ impl ConnectionContext {
         self.clear();
     }
 
-    /// Resolves the gesture at a flow point: validates, emits, and clears.
-    fn finish(&self, point: Point) {
+    /// Whether a drop at `point` would resolve to an accepted connection.
+    ///
+    /// This is the same resolution the drop runs; it only answers instead of
+    /// emitting.
+    pub(crate) fn valid_at(&self, point: Point) -> bool {
         let Some(active) = self.0.state.get_untracked() else {
-            return;
+            return false;
         };
 
+        self.accepted_at(&active, point).is_some()
+    }
+
+    /// The connection a drop at `point` would accept, if any.
+    fn accepted_at(&self, active: &ActiveConnection, point: Point) -> Option<Connection> {
         let entries = self.0.registry.entries();
         let handles: Vec<RegisteredHandle> =
             entries.iter().map(|entry| entry.handle.clone()).collect();
@@ -479,7 +546,7 @@ impl ConnectionContext {
                     .find(|entry| same_handle(&entry.handle, closest))
             });
 
-        let accepted = target.and_then(|entry| {
+        target.and_then(|entry| {
             if !entry.connectable || !entry.connectable_end {
                 return None;
             }
@@ -513,12 +580,21 @@ impl ConnectionContext {
                 connections,
             )
             .then(|| connection_for(&active.from, &entry.handle))
-        });
+        })
+    }
+
+    /// Resolves the gesture at a flow point: validates, emits, and clears.
+    fn finish(&self, point: Point) {
+        let Some(active) = self.0.state.get_untracked() else {
+            return;
+        };
+
+        let accepted = self.accepted_at(&active, point);
 
         if let Some(connection) = &accepted {
             if let Some(edge) = &active.reconnect {
                 (self.0.emit)(NshFlowViewEvent::Reconnect(ReconnectEvent {
-                    edge: edge.clone(),
+                    old_edge: edge.clone(),
                     connection: connection.clone(),
                 }));
             } else {
@@ -571,7 +647,7 @@ impl ConnectionContext {
             id: id.map(str::to_owned),
             kind,
             position: side,
-            rect: handle_rect(bounds, side),
+            rect: handle_rect(bounds, side, 0.0),
         })
     }
 }
@@ -625,4 +701,50 @@ pub(crate) fn same_handle(a: &RegisteredHandle, b: &RegisteredHandle) -> bool {
 /// An absent or empty handle id is the same value, as in the controller.
 fn normalized(handle: Option<&str>) -> Option<&str> {
     handle.filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn handle_rect_moves_along_its_side_from_the_midpoint() {
+        let bounds = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        assert_eq!(
+            handle_rect(bounds, FlowPosition::Right, 20.0),
+            Rect {
+                x: 157.0,
+                y: 65.0,
+                width: HANDLE_DOT,
+                height: HANDLE_DOT,
+            },
+            "a right handle offset 20 sits 20 points down from the midpoint",
+        );
+        assert_eq!(
+            handle_rect(bounds, FlowPosition::Left, -10.0),
+            Rect {
+                x: 7.0,
+                y: 35.0,
+                width: HANDLE_DOT,
+                height: HANDLE_DOT,
+            },
+            "a negative offset moves a left handle up",
+        );
+        assert_eq!(
+            handle_rect(bounds, FlowPosition::Bottom, 30.0),
+            Rect {
+                x: 112.0,
+                y: 73.0,
+                width: HANDLE_DOT,
+                height: HANDLE_DOT,
+            },
+            "a bottom handle offset moves right",
+        );
+    }
 }

@@ -4,6 +4,7 @@
 //! [`ElementData`](crate::core::elements::ElementData), so changes can describe
 //! partial data updates without tying the core to a single payload type.
 
+use crate::core::edges::{MarkerSpec, PathKind, PathOptions};
 use crate::core::viewport::Point;
 
 /// Width and height in flow coordinates.
@@ -96,6 +97,19 @@ pub struct Edge<T> {
     /// Caller-defined payload carried by this edge.
     pub data: T,
 
+    /// How the edge is routed; absent uses the view's default edge options,
+    /// then bezier.
+    pub kind: Option<PathKind>,
+
+    /// The route's options; each applies only to the kinds that use it.
+    pub path_options: PathOptions,
+
+    /// The marker drawn at the source end, when set.
+    pub marker_start: Option<MarkerSpec>,
+
+    /// The marker drawn at the target end, when set.
+    pub marker_end: Option<MarkerSpec>,
+
     /// Whether the edge is currently selected.
     pub selected: bool,
 }
@@ -109,6 +123,10 @@ impl<T: Default> Default for Edge<T> {
             source_handle: None,
             target_handle: None,
             data: T::default(),
+            kind: None,
+            path_options: PathOptions::default(),
+            marker_start: None,
+            marker_end: None,
             selected: false,
         }
     }

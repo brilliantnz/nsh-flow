@@ -20,13 +20,14 @@ pub mod core;
 
 pub use bridge::{
     AriaLabelConfig, BeforeDelete, ConnectEndEvent, ConnectStartEvent, Connection,
-    ConnectionLineKind, ConnectionMode, ConnectionRule, ControllerConfig, ControllerEdge,
-    ControllerEdgePatch, ControllerNode, ControllerNodePatch, DeleteEvent, DeleteRequest,
-    DeleteSet, Deletion, EdgeRender, FALLBACK_NODE_SIZE, HandleSide, HandleType, MoveEvent,
+    ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, ConnectionMode, ConnectionRule,
+    ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch,
+    DefaultEdgeOptions, DeleteEvent, DeleteRequest, DeleteSet, Deletion, EdgeKind, EdgeMarker,
+    EdgePathOptions, EdgeRender, FALLBACK_NODE_SIZE, HandleSide, HandleType, MarkerType, MoveEvent,
     NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent, PanelPosition,
-    ReconnectEndEvent, ReconnectEvent, ResizeControlVariant, ResizeDirection, ResizeHandler,
-    ResizeParams, ResizeParamsWithDirection, ResizePosition, SelectionEvent, SelectionMode,
-    ShouldResize, Snapshot, node_bounds,
+    ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
+    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
+    SelectionEvent, SelectionMode, ShouldResize, Snapshot, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -38,9 +39,10 @@ pub use components::flow_view::{NshFlowView, NshFlowViewEvent, NshFlowViewProps,
 pub use components::handle::{NshFlowHandle, NshFlowHandleProps};
 pub use components::minimap::{NshFlowMiniMap, NshFlowMiniMapProps, nsh_flow_mini_map};
 pub use components::overlays::{
-    NshFlowAttribution, NshFlowAttributionProps, NshFlowEdgeLabelRenderer, NshFlowEdgeToolbar,
-    NshFlowEdgeToolbarProps, NshFlowNodeToolbar, NshFlowNodeToolbarProps, NshFlowPanel,
-    NshFlowPanelProps, NshFlowViewportPortal, PortalProps, ToolbarAlign, ToolbarPosition,
+    NshFlowAttribution, NshFlowAttributionProps, NshFlowEdgeLabelRenderer, NshFlowEdgeText,
+    NshFlowEdgeTextProps, NshFlowEdgeToolbar, NshFlowEdgeToolbarProps, NshFlowNodeToolbar,
+    NshFlowNodeToolbarProps, NshFlowPanel, NshFlowPanelProps, NshFlowViewportPortal, PortalProps,
+    ToolbarAlign, ToolbarPosition,
 };
 pub use components::resizer::{
     NshFlowNodeResizeControl, NshFlowNodeResizeControlProps, NshFlowNodeResizer,
@@ -51,8 +53,10 @@ pub use core::changes::{
     DimensionAttribute, EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
 };
 pub use core::edges::{
-    DEFAULT_CURVATURE, EdgeEndpoint, EdgePath, FlowPosition, SmoothStepOptions,
-    bezier_control_points, bezier_path, simple_bezier_path, smoothstep_path, straight_path,
+    DEFAULT_CURVATURE, EdgeEndpoint, EdgePath, FlowPosition, MarkerKind, MarkerSpec, PathKind,
+    PathOptions, RoutedPath, SmoothStepOptions, bezier_control_points, bezier_path,
+    marker_triangle, routed_path, simple_bezier_control_points, simple_bezier_path,
+    smoothstep_path, straight_path,
 };
 pub use core::elements::{Edge, ElementData, Node, Size};
 pub use core::graph::{
@@ -62,7 +66,8 @@ pub use core::graph::{
 };
 pub use core::resize::{DEFAULT_MIN_SIZE, ResizeLimits, resized_box};
 pub use core::select::{
-    closest_edge, distance_to_bezier, node_fully_inside, nodes_in_box, rect_from_points,
+    EdgeHit, closest_edge, distance_to_bezier, distance_to_edge, node_fully_inside, nodes_in_box,
+    rect_from_points,
 };
 pub use core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
@@ -82,6 +87,7 @@ fn native(registry: &mut Registry) {
         .register::<NshFlowPanel>()
         .register::<NshFlowViewportPortal>()
         .register::<NshFlowEdgeLabelRenderer>()
+        .register::<NshFlowEdgeText>()
         .register::<NshFlowNodeToolbar>()
         .register::<NshFlowEdgeToolbar>()
         .register::<NshFlowAttribution>()
@@ -132,6 +138,7 @@ mod tests {
                 target: "b".into(),
                 target_handle: None,
                 selected: false,
+                ..EdgeRender::default()
             },
             EdgeRender {
                 id: "e2".into(),
@@ -140,6 +147,7 @@ mod tests {
                 target: "c".into(),
                 target_handle: None,
                 selected: false,
+                ..EdgeRender::default()
             },
         ]
     }
@@ -328,6 +336,129 @@ mod tests {
         app.wait_for("Controller host")?;
 
         Ok(app)
+    }
+
+    /// A canvas with an `EdgeText` child, to prove the label mounts and
+    /// reads its props.
+    #[component]
+    fn EdgeTextHost() -> impl IntoElement {
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(sample_nodes())
+                .edges(sample_edges())
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    crate::components::overlays::nsh_flow_edge_text()
+                        .x(75.0)
+                        .y(60.0)
+                        .label("Edge label")
+                        .show_bg(true),
+                ),
+        )
+    }
+
+    #[test]
+    fn edge_text_renders_its_label() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<EdgeTextHost>()))
+            .map_err(|error| error.to_string())?;
+
+        app.wait_for("Edge label")?;
+
+        Ok(())
+    }
+
+    /// A canvas whose node content declares its own handles, like the gallery.
+    #[component]
+    fn CustomHandleHost() -> impl IntoElement {
+        use crate::components::handle::nsh_flow_handle;
+
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            initial_nodes: vec![
+                ControllerNode {
+                    id: "a".into(),
+                    x: 40.0,
+                    y: 60.0,
+                    width: Some(150.0),
+                    height: Some(56.0),
+                    selected: false,
+                    label: Some("A".into()),
+                    draggable: None,
+                    kind: None,
+                    data: JsonValue::Null,
+                },
+                ControllerNode {
+                    id: "b".into(),
+                    x: 300.0,
+                    y: 60.0,
+                    width: Some(150.0),
+                    height: Some(56.0),
+                    selected: false,
+                    label: Some("B".into()),
+                    draggable: None,
+                    kind: None,
+                    data: JsonValue::Null,
+                },
+            ],
+            initial_edges: Vec::new(),
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_separator: false,
+        }));
+        let start = signal("start -".to_owned());
+        let connect = signal("connect -".to_owned());
+
+        view()
+            .flex_1()
+            .child(text(move || start.get()).test_id("custom-start"))
+            .child(text(move || connect.get()).test_id("custom-connect"))
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .connect_on_click(true)
+                    .render_node(move |node: &NodeRender| {
+                        view()
+                            .child(
+                                nsh_flow_handle()
+                                    .node(node.id.clone())
+                                    .kind(HandleType::Target)
+                                    .position(crate::bridge::HandleSide::Left)
+                                    .id(Some("in".to_owned())),
+                            )
+                            .child(text(node.label.clone()))
+                            .child(
+                                nsh_flow_handle()
+                                    .node(node.id.clone())
+                                    .kind(HandleType::Source)
+                                    .position(crate::bridge::HandleSide::Right)
+                                    .id(Some("out".to_owned())),
+                            )
+                    })
+                    .on_connect_start(move |event: &ConnectStartEvent| {
+                        start.set(format!("start {}", event.node));
+                    })
+                    .on_connect(move |connection: &Connection| {
+                        connect.set(format!(
+                            "connect {} {}",
+                            connection.source, connection.target
+                        ));
+                    }),
+            )
+    }
+
+    #[test]
+    fn custom_handles_connect() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<CustomHandleHost>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for("A")?;
+
+        app.press("label:handle a source out")?;
+        app.wait_for("start a")?;
+        app.press("label:handle b target in")?;
+        app.wait_for("connect a b")?;
+
+        Ok(())
     }
 
     #[test]
@@ -635,6 +766,7 @@ mod tests {
                 target_handle: None,
                 selected: true,
                 data: JsonValue::Null,
+                ..ControllerEdge::default()
             },
             ControllerEdge {
                 id: "e2".into(),
@@ -644,6 +776,7 @@ mod tests {
                 target_handle: None,
                 selected: false,
                 data: JsonValue::Null,
+                ..ControllerEdge::default()
             },
         ]
     }
@@ -702,6 +835,7 @@ mod tests {
         let end_text = signal("end -".to_owned());
         let reconnect_text = signal("reconnect -".to_owned());
         let reconnect_end_text = signal("reconnect-end -".to_owned());
+        let reconnect_start_text = signal("reconnect-start -".to_owned());
 
         let stops = stored(Vec::<crate::controller::NativeStop>::new());
         let node_instance = flow.clone();
@@ -732,6 +866,7 @@ mod tests {
             .child(text(move || end_text.get()).test_id("conn-end"))
             .child(text(move || reconnect_text.get()).test_id("conn-reconnect"))
             .child(text(move || reconnect_end_text.get()).test_id("conn-reconnect-end"))
+            .child(text(move || reconnect_start_text.get()).test_id("conn-reconnect-start"))
             .child(
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
@@ -770,14 +905,24 @@ mod tests {
                             .map_or_else(|| "none".to_owned(), connection_readout);
                         end_text.set(format!("end {accepted}"));
                     })
+                    .on_reconnect_start(move |event: &crate::bridge::ReconnectStartEvent| {
+                        reconnect_start_text.set(format!(
+                            "reconnect-start {} {}",
+                            event.edge.id,
+                            match event.side {
+                                HandleType::Source => "source",
+                                HandleType::Target => "target",
+                            },
+                        ));
+                    })
                     .on_reconnect(move |event: &ReconnectEvent| {
                         reconnect_text.set(format!(
                             "reconnect {} {} -> {}",
-                            event.edge.id, event.connection.source, event.connection.target,
+                            event.old_edge.id, event.connection.source, event.connection.target,
                         ));
 
                         let old = reconnect_flow
-                            .with(|controller| controller.get_edge(event.edge.id.clone()));
+                            .with(|controller| controller.get_edge(event.old_edge.id.clone()));
 
                         let Some(old) = old else {
                             return;
@@ -787,6 +932,7 @@ mod tests {
                             old,
                             event.connection.clone(),
                             reconnect_flow.with(Controller::get_edges),
+                            crate::bridge::ReconnectOptions::default(),
                         );
                         reconnect_flow.with_mut(|controller| controller.set_edges(edges));
                     })
@@ -947,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn reconnecting_the_selected_edge_keeps_its_id() -> Result<(), String> {
+    fn reconnecting_the_selected_edge_regenerates_its_id() -> Result<(), String> {
         let mut app = start_connections()?;
 
         app.drag(
@@ -956,6 +1102,7 @@ mod tests {
             DragOptions::default(),
         )?;
 
+        app.wait_for("reconnect-start e1 target")?;
         app.wait_until("the reconnect", Duration::from_secs(1), |screen| {
             screen.texts().contains(&"reconnect e1 a -> c")
         })?;
@@ -963,7 +1110,7 @@ mod tests {
             screen
                 .texts()
                 .iter()
-                .any(|text| text.contains("e1 a>- c>-"))
+                .any(|text| text.contains("nshf-edge__a-c a>- c>-"))
         })?;
         app.wait_for("reconnect-end e1 true")?;
 
@@ -1703,6 +1850,7 @@ mod tests {
                     target_handle: None,
                     selected: false,
                     data: JsonValue::Null,
+                    ..ControllerEdge::default()
                 },
                 ControllerEdge {
                     id: "e2".into(),
@@ -1712,6 +1860,7 @@ mod tests {
                     target_handle: None,
                     selected: false,
                     data: JsonValue::Null,
+                    ..ControllerEdge::default()
                 },
             ],
             viewport: None,

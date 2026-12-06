@@ -8,17 +8,10 @@
 //! reports, and a press resolves to the nearest painted edge with
 //! [`closest_edge`](crate::core::select::closest_edge).
 
-use super::edges::{EdgeEndpoint, bezier_control_points};
+use super::edges::{EdgeEndpoint, PathKind, PathOptions, bezier_control_points, routed_path};
 use super::elements::Node;
 use super::graph::{IntersectionMode, get_intersecting_nodes, node_rect};
 use super::viewport::{Point, Rect};
-
-/// How many straight segments approximate a painted bezier for hit-testing.
-///
-/// The reference hit-tests its canvas paths directly; sampling the same cubic
-/// at 32 steps keeps a press within a few points of the curve, well inside the
-/// default 20-point [`closest_edge`] width.
-const BEZIER_HIT_SAMPLES: usize = 32;
 
 /// How a box selection decides that a node is covered.
 #[non_exhaustive]
@@ -151,29 +144,71 @@ pub fn distance_to_bezier(
     nearest
 }
 
-/// The nearest edge whose painted bezier passes within `width` of `point`.
+/// One painted edge offered to [`closest_edge`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EdgeHit<'a> {
+    /// The edge's id.
+    pub id: &'a str,
+
+    /// The painted source endpoint.
+    pub source: EdgeEndpoint,
+
+    /// The painted target endpoint.
+    pub target: EdgeEndpoint,
+
+    /// How the edge is routed.
+    pub kind: PathKind,
+
+    /// The route's options.
+    pub options: PathOptions,
+}
+
+/// The distance from `point` to the painted edge `edge`, in flow points.
 ///
-/// `edges` yields each edge's id with its two painted endpoints. The search
-/// keeps iteration order: on an exact tie the first edge wins. An edge farther
-/// than `width` is ignored, so `None` means the press landed on no edge.
+/// The orthogonal kinds measure the exact route's polyline; the curved kinds
+/// measure the same 48-step approximation the canvas samples.
+#[must_use]
+pub fn distance_to_edge(point: Point, edge: EdgeHit<'_>) -> f64 {
+    let routed = routed_path(edge.kind, edge.source, edge.target, edge.options);
+    polyline_distance(point, &routed.points)
+}
+
+/// The smallest distance from `point` to a polyline, in flow points.
+fn polyline_distance(point: Point, points: &[Point]) -> f64 {
+    if points.len() < 2 {
+        return points
+            .first()
+            .map_or(f64::INFINITY, |only| distance(point, *only));
+    }
+
+    points
+        .windows(2)
+        .map(|window| distance_to_segment(point, window[0], window[1]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The nearest edge whose painted route passes within `width` of `point`.
+///
+/// The search keeps iteration order: on an exact tie the first edge wins. An
+/// edge farther than `width` is ignored, so `None` means the press landed on
+/// no edge.
 #[must_use]
 pub fn closest_edge<'a>(
     point: Point,
-    edges: impl Iterator<Item = (&'a str, EdgeEndpoint, EdgeEndpoint)>,
-    curvature: f64,
+    edges: impl Iterator<Item = EdgeHit<'a>>,
     width: f64,
 ) -> Option<&'a str> {
     let mut nearest: Option<(&'a str, f64)> = None;
 
-    for (id, source, target) in edges {
-        let distance = distance_to_bezier(point, source, target, curvature, BEZIER_HIT_SAMPLES);
+    for edge in edges {
+        let distance = distance_to_edge(point, edge);
 
         if distance > width {
             continue;
         }
 
         if nearest.is_none_or(|(_, best)| distance < best) {
-            nearest = Some((id, distance));
+            nearest = Some((edge.id, distance));
         }
     }
 
@@ -310,101 +345,137 @@ mod tests {
         let source = endpoint(0.0, 20.0, FlowPosition::Right);
         let target = endpoint(150.0, 100.0, FlowPosition::Left);
 
-        let on_curve = distance_to_bezier(
-            point(75.0, 60.0),
-            source,
-            target,
-            DEFAULT_CURVATURE,
-            BEZIER_HIT_SAMPLES,
-        );
+        let on_curve = distance_to_bezier(point(75.0, 60.0), source, target, DEFAULT_CURVATURE, 48);
         assert!(
             on_curve < 1e-9,
             "the curve's midpoint must have distance 0; got {on_curve}",
         );
 
-        let near = distance_to_bezier(
-            point(75.0, 60.5),
-            source,
-            target,
-            DEFAULT_CURVATURE,
-            BEZIER_HIT_SAMPLES,
-        );
+        let near = distance_to_bezier(point(75.0, 60.5), source, target, DEFAULT_CURVATURE, 48);
         assert!(
             near < 1.0,
             "a point half a point off the curve must be near it; got {near}",
         );
 
-        let far = distance_to_bezier(
-            point(75.0, 200.0),
-            source,
-            target,
-            DEFAULT_CURVATURE,
-            BEZIER_HIT_SAMPLES,
-        );
+        let far = distance_to_bezier(point(75.0, 200.0), source, target, DEFAULT_CURVATURE, 48);
         assert!(
             far > 100.0,
             "a point above the curve must be far from it; got {far}",
         );
     }
 
+    fn hit(id: &str, source: EdgeEndpoint, target: EdgeEndpoint, kind: PathKind) -> EdgeHit<'_> {
+        EdgeHit {
+            id,
+            source,
+            target,
+            kind,
+            options: PathOptions::default(),
+        }
+    }
+
     #[test]
     fn closest_edge_picks_the_nearer_and_honours_the_width() {
-        let near = (
+        let near = hit(
             "near",
             endpoint(0.0, 0.0, FlowPosition::Right),
             endpoint(100.0, 0.0, FlowPosition::Left),
+            PathKind::Straight,
         );
-        let far = (
+        let far = hit(
             "far",
             endpoint(0.0, 200.0, FlowPosition::Right),
             endpoint(100.0, 200.0, FlowPosition::Left),
+            PathKind::Straight,
         );
         let edges = [near, far];
 
-        let hit = closest_edge(
-            point(50.0, 10.0),
-            edges
-                .iter()
-                .map(|(id, source, target)| (*id, *source, *target)),
-            DEFAULT_CURVATURE,
-            20.0,
-        );
-        assert_eq!(hit, Some("near"), "the nearer edge must win");
+        let selected = closest_edge(point(50.0, 10.0), edges.iter().copied(), 20.0);
+        assert_eq!(selected, Some("near"), "the nearer edge must win");
 
-        let miss = closest_edge(
-            point(50.0, 10.0),
-            edges
-                .iter()
-                .map(|(id, source, target)| (*id, *source, *target)),
-            DEFAULT_CURVATURE,
-            5.0,
-        );
+        let miss = closest_edge(point(50.0, 10.0), edges.iter().copied(), 5.0);
         assert_eq!(miss, None, "an edge beyond the width must be ignored");
     }
 
     #[test]
     fn closest_edge_ties_keep_iteration_order() {
-        let first = (
+        let first = hit(
             "first",
             endpoint(0.0, 0.0, FlowPosition::Right),
             endpoint(100.0, 0.0, FlowPosition::Left),
+            PathKind::Straight,
         );
-        let second = (
+        let second = hit(
             "second",
             endpoint(0.0, 0.0, FlowPosition::Right),
             endpoint(100.0, 0.0, FlowPosition::Left),
+            PathKind::Straight,
         );
         let edges = [first, second];
 
-        let hit = closest_edge(
-            point(50.0, 0.0),
-            edges
-                .iter()
-                .map(|(id, source, target)| (*id, *source, *target)),
-            DEFAULT_CURVATURE,
-            10.0,
+        let selected = closest_edge(point(50.0, 0.0), edges.iter().copied(), 10.0);
+        assert_eq!(
+            selected,
+            Some("first"),
+            "an exact tie must keep the first edge",
         );
-        assert_eq!(hit, Some("first"), "an exact tie must keep the first edge");
+    }
+
+    #[test]
+    fn distance_to_each_kind_at_known_offsets() {
+        let straight = hit(
+            "straight",
+            endpoint(0.0, 0.0, FlowPosition::Right),
+            endpoint(100.0, 0.0, FlowPosition::Left),
+            PathKind::Straight,
+        );
+        assert!(
+            (distance_to_edge(point(50.0, 10.0), straight) - 10.0).abs() < 1e-9,
+            "a point 10 points off a straight edge must measure 10",
+        );
+
+        for kind in [PathKind::Step, PathKind::SmoothStep] {
+            let orthogonal = hit(
+                "orthogonal",
+                endpoint(0.0, 0.0, FlowPosition::Right),
+                endpoint(100.0, 100.0, FlowPosition::Left),
+                kind,
+            );
+            assert!(
+                distance_to_edge(point(50.0, 50.0), orthogonal) < 1e-9,
+                "the route passes through (50, 50) for {kind:?}",
+            );
+            assert!(
+                (distance_to_edge(point(40.0, 50.0), orthogonal) - 10.0).abs() < 1e-9,
+                "a point 10 points beside the middle segment must measure 10 for {kind:?}",
+            );
+        }
+
+        let bezier = hit(
+            "bezier",
+            endpoint(0.0, 20.0, FlowPosition::Right),
+            endpoint(150.0, 100.0, FlowPosition::Left),
+            PathKind::Bezier,
+        );
+        assert!(
+            distance_to_edge(point(75.0, 60.0), bezier) < 1e-6,
+            "the curve's midpoint must be on the sampled path",
+        );
+        assert!(
+            distance_to_edge(point(75.0, 60.5), bezier) < 1.0,
+            "a point half a point off the curve must be near it",
+        );
+
+        let simple = hit(
+            "simple",
+            endpoint(0.0, 0.0, FlowPosition::Bottom),
+            endpoint(0.0, 100.0, FlowPosition::Top),
+            PathKind::SimpleBezier,
+        );
+        assert!(
+            (distance_to_edge(point(10.0, 50.0), simple) - 10.0).abs() < 1e-6,
+            "the simple bezier is a vertical line here",
+        );
     }
 
     #[test]

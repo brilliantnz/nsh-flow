@@ -21,15 +21,16 @@ use std::time::Duration;
 use nsh_base::theme;
 use nsh_core::JsonValue;
 use nsh_core::WheelDelta;
-use nsh_core::element::{CanvasArg, EdgeInsets};
+use nsh_core::element::{CanvasArg, Color as Ink, EdgeInsets};
 use nsh_core::keymap::Modifiers;
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
     AriaLabelConfig, BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind,
-    ConnectionRule, ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, EdgeRender, HandleSide,
-    HandleType, MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent,
+    ConnectionLineRender, ConnectionLineStyle, ConnectionRule, ControllerEdge, ControllerNode,
+    DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, HandleSide, HandleType,
+    MarkerType, MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent,
     SelectionEvent, SelectionMode, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
@@ -40,7 +41,7 @@ use crate::components::handle::nsh_flow_handle;
 use crate::components::resizer::{ResizeLayerParts, ResizeSpec, resize_layer};
 use crate::controller::{Controller, ControllerHandle};
 use crate::core::edges::{
-    DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points, bezier_path,
+    EdgeEndpoint, FlowPosition, PathKind, PathOptions, RoutedPath, marker_triangle, routed_path,
 };
 use crate::core::elements::Node;
 use crate::core::graph::{
@@ -48,7 +49,7 @@ use crate::core::graph::{
 };
 use crate::core::hit::{HandleKind, RegisteredHandle, handle_anchor};
 use crate::core::select::{
-    SelectionMode as CoreSelectionMode, closest_edge, nodes_in_box, rect_from_points,
+    EdgeHit, SelectionMode as CoreSelectionMode, closest_edge, nodes_in_box, rect_from_points,
 };
 use crate::core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
@@ -78,6 +79,18 @@ const DEFAULT_EDGE_INTERACTION_WIDTH: f64 = 20.0;
 /// The marquee's dotted border: one point of ink, two of gap.
 const SELECTION_DASH: Points = Points(1.0);
 const SELECTION_GAP: Points = Points(2.0);
+
+/// The in-progress line's dash and gap when `dashed` is on, in flow points.
+const CONNECTION_DASH: Points = Points(6.0);
+const CONNECTION_GAP: Points = Points(4.0);
+
+/// Width of an open marker's arms, in screen points.
+const MARKER_ARM_WIDTH: f32 = 2.0_f32;
+
+/// Fraction of the live pointer offset used for the in-progress line's control
+/// points. Animation arithmetic has no square root; committed edges use the
+/// exact reference curvature instead.
+const CONNECTION_CURVATURE_FRACTION: f32 = 0.25_f32;
 
 /// How opaque the selection marquee's fill is, as a fraction of the theme's
 /// primary color.
@@ -217,6 +230,27 @@ pub struct NshFlowViewProps {
     /// How the in-progress connection line is drawn (default: bezier).
     #[prop(default)]
     pub connection_line_kind: Prop<ConnectionLineKind>,
+
+    /// Defaults every edge falls back to when it sets no `kind`,
+    /// `path_options`, or marker itself. Absent leaves the built-in bezier
+    /// route and no markers.
+    pub default_edge_options: Prop<Option<DefaultEdgeOptions>>,
+
+    /// The ink for markers without their own color; the `border` role when
+    /// absent.
+    pub default_marker_color: Prop<Option<String>>,
+
+    /// The in-progress line's ink, width and dash pattern; absent keeps the
+    /// `primary` 2-point solid line.
+    pub connection_line_style: Prop<Option<ConnectionLineStyle>>,
+
+    /// An app renderer for the in-progress line layer. When present the
+    /// built-in line and end dot are not drawn; the renderer draws in flow
+    /// coordinates inside the canvas transform.
+    pub connection_line_component: Prop<Option<Renderer<ConnectionLineRender>>>,
+
+    /// Tailwind classes for the custom connection line's container.
+    pub connection_line_container_class: Prop<Option<String>>,
 
     /// The hit radius around a target handle in points (default: 20).
     pub connection_radius: Prop<Option<f64>>,
@@ -477,6 +511,10 @@ pub enum NshFlowViewEvent {
     /// A connection gesture ended, whether it connected or not.
     #[args(event)]
     ConnectEnd(ConnectEndEvent),
+
+    /// A reconnect gesture started at one end of an edge.
+    #[args(event)]
+    ReconnectStart(crate::bridge::ReconnectStartEvent),
 
     /// A reconnect gesture was dropped on a valid handle.
     #[args(event)]
@@ -782,9 +820,18 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let conn_x = animated_value(0.0);
     let conn_y = animated_value(0.0);
     let connection_state = signal(None::<ActiveConnection>);
-    let registry = HandleRegistry::default();
+    let handle_version = signal(0_u64);
+    let registry = HandleRegistry::with_version(handle_version);
     let connection_rule = props.connection_rule.get().unwrap_or_default();
     let connection_line_kind = props.connection_line_kind.get();
+    let default_edge_options = props.default_edge_options.get();
+    let default_marker_color = props.default_marker_color.get();
+    let connection_line_style = props.connection_line_style.get();
+    let connection_line_component = props.connection_line_component.get();
+    let connection_line_container_class = props
+        .connection_line_container_class
+        .get()
+        .map(SharedString::from);
     let connection_radius = props.connection_radius.get();
     let connect_on_click = props.connect_on_click.get();
     let edges_reconnectable = props.edges_reconnectable.get();
@@ -1181,7 +1228,18 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     // The canvas paints edges in flow coordinates; its transform follows the
     // same animated values as the node layer, so an edge endpoint and its
     // handle never drift apart.
+    let paint_hub = connection_hub.clone();
+    let paint_defaults = default_edge_options.clone();
+    let focus_defaults = default_edge_options.clone();
+    let paint_line_component = connection_line_component.clone();
+    let paint_line_style = connection_line_style.clone();
     let paint = move || {
+        // Subscribe to handle measurement so an offset handle's edges repaint
+        // when the handle registers, not on the next unrelated commit.
+        if let Some(version) = paint_hub.registry().version() {
+            let _ = version.get();
+        }
+
         let nodes = nodes.get();
         let visible = visible_rect();
         let stroke = color(theme().primary);
@@ -1206,33 +1264,33 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             current_edges.iter().collect()
         };
 
+        let marker_fallback: Ink = color(theme().border).into();
+
         for edge in ordered {
-            let Some(source) = nodes.iter().find(|node| node.id == edge.source) else {
+            let Some(source_node) = nodes.iter().find(|node| node.id == edge.source) else {
                 continue;
             };
-            let Some(target) = nodes.iter().find(|node| node.id == edge.target) else {
+            let Some(target_node) = nodes.iter().find(|node| node.id == edge.target) else {
                 continue;
             };
 
             if let Some(visible) = visible
-                && (!rect_has_area(visible) || !edge_overlaps(source, target, visible))
+                && (!rect_has_area(visible) || !edge_overlaps(source_node, target_node, visible))
             {
                 continue;
             }
 
-            let path = bezier_path(
-                EdgeEndpoint {
-                    point: right_handle(node_bounds(source)),
-                    side: FlowPosition::Right,
-                },
-                EdgeEndpoint {
-                    point: left_handle(node_bounds(target)),
-                    side: FlowPosition::Left,
-                },
-                DEFAULT_CURVATURE,
-            );
+            let Some(routed) =
+                route_edge(edge, &nodes, paint_hub.registry(), paint_defaults.as_ref())
+            else {
+                continue;
+            };
+            let resolved = resolved_edge_options(edge, paint_defaults.as_ref());
 
-            painter = painter.stroke_svg(&path.path);
+            painter = painter
+                .stroke_color(stroke)
+                .line_width(2.0)
+                .stroke_svg(&routed.path.path);
 
             if focused_edge.get().as_deref() == Some(edge.id.as_str()) {
                 let ring = color(theme().ring);
@@ -1240,15 +1298,33 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 painter = painter
                     .stroke_color(ring)
                     .line_width(2.5)
-                    .stroke_svg(&path.path)
+                    .stroke_svg(&routed.path.path)
                     .stroke_color(stroke)
                     .line_width(2.0);
             }
+
+            painter = paint_edge_markers(
+                painter,
+                resolved.marker_start.as_ref(),
+                resolved.marker_end.as_ref(),
+                &routed,
+                marker_fallback,
+                default_marker_color.as_deref(),
+            );
         }
 
-        if let Some(active) = connection_state.get() {
-            painter =
-                paint_connection(painter, &active, conn_x, conn_y, zoom, connection_line_kind);
+        if paint_line_component.is_none()
+            && let Some(active) = connection_state.get()
+        {
+            painter = paint_connection(
+                painter,
+                &active,
+                conn_x,
+                conn_y,
+                zoom,
+                connection_line_kind,
+                paint_line_style.as_ref(),
+            );
         }
 
         painter
@@ -1274,25 +1350,36 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     // a style binding of the gesture state, plus the animated offset.
     let end_offset_x = conn_x.div(&zoom);
     let end_offset_y = conn_y.div(&zoom);
+    let has_custom_line = connection_line_component.is_some();
+    let dot_ink = resolved_connection_line(
+        connection_line_style.as_ref(),
+        color(theme().primary).into(),
+    )
+    .0;
+    let dot_size = connection_line_style
+        .as_ref()
+        .and_then(|style| style.width)
+        .filter(|width| width.is_finite() && *width >= 0.0)
+        .unwrap_or(6.0);
     let end_dot = view()
         .absolute()
-        .size(px(points(6.0)))
+        .size(px(points(dot_size)))
         .rounded_full()
-        .bg(move || theme().primary)
+        .bg(move || AdaptiveColor::from(dot_ink))
         .left(move || {
-            px(connection_state
-                .get()
-                .map_or(0.0, |active| points(handle_anchor(&active.from).x - 3.0)))
+            px(connection_state.get().map_or(0.0, |active| {
+                points(handle_anchor(&active.from).x - dot_size * 0.5)
+            }))
         })
         .top(move || {
-            px(connection_state
-                .get()
-                .map_or(0.0, |active| points(handle_anchor(&active.from).y - 3.0)))
+            px(connection_state.get().map_or(0.0, |active| {
+                points(handle_anchor(&active.from).y - dot_size * 0.5)
+            }))
         })
         .bind_translate_x(&end_offset_x)
         .bind_translate_y(&end_offset_y)
         .opacity(move || {
-            if connection_state.get().is_some() {
+            if connection_state.get().is_some() && !has_custom_line {
                 1.0_f32
             } else {
                 0.0_f32
@@ -1303,7 +1390,41 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         .pointer_events(PointerEvents::None)
         .into_element();
 
+    let custom_line_layer = connection_line_component.as_ref().map(|renderer| {
+        let renderer = renderer.clone();
+        let hub = connection_hub.clone();
+        let container = connection_line_container_class.clone();
+        let kind = connection_line_kind;
+
+        view()
+            .absolute()
+            .inset_0()
+            .origin_top_left()
+            .bind_translate_x(&pan_x)
+            .bind_translate_y(&pan_y)
+            .bind_scale(&zoom)
+            .app_class(move || container.clone())
+            .pointer_events(PointerEvents::None)
+            .child(dynamic(move || {
+                let Some(active) = hub.state().get() else {
+                    return view().into_element();
+                };
+
+                let from = handle_anchor(&active.from);
+                let render = ConnectionLineRender {
+                    from,
+                    to: active.start,
+                    kind,
+                    valid: hub.valid_at(active.start),
+                };
+
+                renderer.render("connection-line", render).into_element()
+            }))
+            .into_element()
+    });
+
     let press_hub = connection_hub.clone();
+    let press_defaults = default_edge_options;
     let pan_hub = connection_hub.clone();
     let node_hub = connection_hub.clone();
     let layout_controller = controller.clone();
@@ -1775,7 +1896,14 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                     .filter(|width| width.is_finite() && *width >= 0.0)
                     .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
 
-                edge_at_flow_point(&nodes.get_untracked(), &edges.get_untracked(), flow, width)
+                edge_at_flow_point(
+                    &nodes.get_untracked(),
+                    &edges.get_untracked(),
+                    press_hub.registry(),
+                    press_defaults.as_ref(),
+                    flow,
+                    width,
+                )
             } else {
                 None
             };
@@ -1972,7 +2100,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                         let end_controller = start_controller.clone();
                         let dragging_flag = dragging;
                         let selection = selected_ids;
-                        let reconnect_hub = connection_hub;
+                        let reconnect_hub = connection_hub.clone();
                         let reconnect_edges = edges;
                         let culling = visible_rect;
                         let selectable = elements_selectable;
@@ -2666,22 +2794,17 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     continue;
                                 }
 
-                                let from = right_handle(node_bounds(source));
-                                let to = left_handle(node_bounds(target));
-                                let (first, second) = bezier_control_points(
-                                    EdgeEndpoint {
-                                        point: from,
-                                        side: FlowPosition::Right,
-                                    },
-                                    EdgeEndpoint {
-                                        point: to,
-                                        side: FlowPosition::Left,
-                                    },
-                                    DEFAULT_CURVATURE,
-                                );
+                                let Some(routed) = route_edge(
+                                    edge,
+                                    &node_list,
+                                    connection_hub.registry(),
+                                    focus_defaults.as_ref(),
+                                ) else {
+                                    continue;
+                                };
                                 let middle = Point {
-                                    x: (from.x + 3.0 * first.x + 3.0 * second.x + to.x) / 8.0,
-                                    y: (from.y + 3.0 * first.y + 3.0 * second.y + to.y) / 8.0,
+                                    x: routed.path.label_x,
+                                    y: routed.path.label_y,
                                 };
 
                                 let edge_id = edge.id.clone();
@@ -2791,6 +2914,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                         view().children(stops).into_element()
                     }))
                     .child(end_dot)
+                    .children(custom_line_layer)
                     .child(
                         canvas(move || {
                             paint_marquee(
@@ -2841,6 +2965,10 @@ fn render_controller_edge(edge: &ControllerEdge) -> EdgeRender {
         target: edge.target.clone(),
         target_handle: edge.target_handle.clone(),
         selected: edge.selected,
+        kind: edge.kind,
+        path_options: edge.path_options.clone(),
+        marker_start: edge.marker_start.clone(),
+        marker_end: edge.marker_end.clone(),
     }
 }
 
@@ -3402,6 +3530,203 @@ fn left_handle(bounds: Rect) -> Point {
     }
 }
 
+/// The endpoint an edge uses at one node: its registered handle when the view
+/// has one for the edge's handle id, else the node's side midpoint.
+///
+/// The registered handle carries its side and offset, so a node-declared
+/// handle with an offset paints and hit-tests at the same point.
+fn edge_endpoint(
+    edge_node: &str,
+    kind: HandleKind,
+    handle_id: Option<&str>,
+    nodes: &[NodeRender],
+    registry: &HandleRegistry,
+) -> Option<EdgeEndpoint> {
+    if let Some(handle) = registry.handle(edge_node, kind, handle_id) {
+        return Some(EdgeEndpoint {
+            point: handle_anchor(&handle),
+            side: handle.position,
+        });
+    }
+
+    let node = nodes.iter().find(|node| node.id == edge_node)?;
+    let bounds = node_bounds(node);
+
+    Some(match kind {
+        HandleKind::Source => EdgeEndpoint {
+            point: right_handle(bounds),
+            side: FlowPosition::Right,
+        },
+        HandleKind::Target => EdgeEndpoint {
+            point: left_handle(bounds),
+            side: FlowPosition::Left,
+        },
+    })
+}
+
+/// Both endpoints of an edge, resolved through the handle registry.
+fn edge_endpoints(
+    edge: &EdgeRender,
+    nodes: &[NodeRender],
+    registry: &HandleRegistry,
+) -> Option<(EdgeEndpoint, EdgeEndpoint)> {
+    let source = edge_endpoint(
+        &edge.source,
+        HandleKind::Source,
+        edge.source_handle.as_deref(),
+        nodes,
+        registry,
+    )?;
+    let target = edge_endpoint(
+        &edge.target,
+        HandleKind::Target,
+        edge.target_handle.as_deref(),
+        nodes,
+        registry,
+    )?;
+
+    Some((source, target))
+}
+
+/// One edge's route and markers after the view defaults are applied.
+struct ResolvedEdgeOptions {
+    kind: PathKind,
+    path_options: PathOptions,
+    marker_start: Option<EdgeMarker>,
+    marker_end: Option<EdgeMarker>,
+}
+
+/// Resolves an edge's per-edge values over the view defaults over the
+/// built-in route.
+fn resolved_edge_options(
+    edge: &EdgeRender,
+    defaults: Option<&DefaultEdgeOptions>,
+) -> ResolvedEdgeOptions {
+    let kind = edge
+        .kind
+        .or_else(|| defaults.and_then(|defaults| defaults.kind))
+        .map_or(PathKind::Bezier, PathKind::from);
+
+    let path_options = edge
+        .path_options
+        .clone()
+        .or_else(|| defaults.and_then(|defaults| defaults.path_options.clone()))
+        .map_or_default(PathOptions::from);
+
+    ResolvedEdgeOptions {
+        kind,
+        path_options,
+        marker_start: edge
+            .marker_start
+            .clone()
+            .or_else(|| defaults.and_then(|defaults| defaults.marker_start.clone())),
+        marker_end: edge
+            .marker_end
+            .clone()
+            .or_else(|| defaults.and_then(|defaults| defaults.marker_end.clone())),
+    }
+}
+
+/// The routed path of an edge, or `None` when an endpoint node is missing.
+fn route_edge(
+    edge: &EdgeRender,
+    nodes: &[NodeRender],
+    registry: &HandleRegistry,
+    defaults: Option<&DefaultEdgeOptions>,
+) -> Option<RoutedPath> {
+    let (source, target) = edge_endpoints(edge, nodes, registry)?;
+    let resolved = resolved_edge_options(edge, defaults);
+
+    Some(routed_path(
+        resolved.kind,
+        source,
+        target,
+        resolved.path_options,
+    ))
+}
+
+/// The ink a marker paints with: its own color, else the view's default
+/// marker color, else `fallback` (the `border` role).
+fn marker_ink(marker: &EdgeMarker, default_marker_color: Option<&str>, fallback: Ink) -> Ink {
+    marker
+        .color
+        .as_deref()
+        .and_then(Ink::parse)
+        .or_else(|| default_marker_color.and_then(Ink::parse))
+        .unwrap_or(fallback)
+}
+
+/// Paints one edge's marker at `tip`, pointing along `direction`.
+///
+/// An open arrow strokes its two arms; a closed arrow fills the triangle.
+fn paint_marker(
+    painter: Painter,
+    marker: &EdgeMarker,
+    tip: Point,
+    direction: Point,
+    ink: Ink,
+) -> Painter {
+    let width = marker.width.unwrap_or(12.5);
+    let height = marker.height.unwrap_or(12.5);
+
+    let Some([tip, left, right]) = marker_triangle(tip, direction, width, height) else {
+        return painter;
+    };
+
+    match marker.kind {
+        MarkerType::Arrow => painter
+            .begin_path()
+            .move_to(points(left.x), points(left.y))
+            .line_to(points(tip.x), points(tip.y))
+            .line_to(points(right.x), points(right.y))
+            .stroke_style(ink)
+            .line_width(MARKER_ARM_WIDTH)
+            .stroke(),
+        MarkerType::ArrowClosed => painter
+            .begin_path()
+            .move_to(points(tip.x), points(tip.y))
+            .line_to(points(left.x), points(left.y))
+            .line_to(points(right.x), points(right.y))
+            .close_path()
+            .fill_style(ink)
+            .fill(),
+    }
+}
+
+/// Paints both markers of an edge after its path.
+fn paint_edge_markers(
+    painter: Painter,
+    marker_start: Option<&EdgeMarker>,
+    marker_end: Option<&EdgeMarker>,
+    routed: &RoutedPath,
+    fallback: Ink,
+    default_marker_color: Option<&str>,
+) -> Painter {
+    let mut painter = painter;
+
+    if let Some(marker) = marker_start {
+        painter = paint_marker(
+            painter,
+            marker,
+            routed.points.first().copied().unwrap_or_default(),
+            routed.source_tangent,
+            marker_ink(marker, default_marker_color, fallback),
+        );
+    }
+
+    if let Some(marker) = marker_end {
+        painter = paint_marker(
+            painter,
+            marker,
+            routed.points.last().copied().unwrap_or_default(),
+            routed.target_tangent,
+            marker_ink(marker, default_marker_color, fallback),
+        );
+    }
+
+    painter
+}
+
 /// One invisible reconnect hit view at a moved endpoint.
 ///
 /// The view's pan claims the gesture so the node cannot drag; its drop
@@ -3445,6 +3770,7 @@ fn reconnect_endpoint_view(
     let start_hub = hub.clone();
     let start_fixed = fixed.clone();
     let start_edge = edge.clone();
+    let start_side = crate::components::connect::bridge_kind(moved.kind);
     let end_hub = hub.clone();
     let pan_hub = hub.clone();
     let label = format!(
@@ -3470,6 +3796,7 @@ fn reconnect_endpoint_view(
                 return;
             }
 
+            start_hub.emit_reconnect_start(&start_edge, start_side);
             start_hub.begin(start_fixed.clone(), anchor, Some(&start_edge), false);
         })
         .on_pan_end(move |event: &PanEvent| {
@@ -3480,6 +3807,21 @@ fn reconnect_endpoint_view(
             }
         })
         .into_element()
+}
+
+/// The in-progress line's resolved ink, width, and dash.
+fn resolved_connection_line(style: Option<&ConnectionLineStyle>, primary: Ink) -> (Ink, f64, bool) {
+    let ink = style
+        .and_then(|style| style.color.as_deref())
+        .and_then(Ink::parse)
+        .unwrap_or(primary);
+    let width = style
+        .and_then(|style| style.width)
+        .filter(|width| width.is_finite() && *width >= 0.0)
+        .unwrap_or(2.0);
+    let dashed = style.is_some_and(|style| style.dashed);
+
+    (ink, width, dashed)
 }
 
 /// Draws the in-progress connection from its fixed anchor to the animated
@@ -3497,7 +3839,9 @@ fn paint_connection(
     conn_y: AnimatedValue,
     zoom: AnimatedValue,
     kind: ConnectionLineKind,
+    style: Option<&ConnectionLineStyle>,
 ) -> Painter {
+    let (ink, width, dashed) = resolved_connection_line(style, color(theme().primary).into());
     let anchor = handle_anchor(&active.from);
     let ax = points(anchor.x);
     let ay = points(anchor.y);
@@ -3505,7 +3849,14 @@ fn paint_connection(
     let to_x = conn_x.div(&zoom).add(ax);
     let to_y = conn_y.div(&zoom).add(ay);
 
-    painter = painter.begin_path();
+    painter = painter
+        .stroke_style(ink)
+        .line_width(points(width))
+        .begin_path();
+
+    if dashed {
+        painter = painter.line_dash(&[CONNECTION_DASH, CONNECTION_GAP]);
+    }
 
     match kind {
         ConnectionLineKind::Straight => {
@@ -3538,8 +3889,8 @@ fn paint_connection(
             }
         }
         ConnectionLineKind::Bezier | ConnectionLineKind::SimpleBezier => {
-            let dx = to_x.sub(ax).mul(0.25);
-            let dy = to_y.sub(ay).mul(0.25);
+            let dx = to_x.sub(ax).mul(CONNECTION_CURVATURE_FRACTION);
+            let dy = to_y.sub(ay).mul(CONNECTION_CURVATURE_FRACTION);
             let to = |x: CanvasArg, y: CanvasArg| nsh_core::Point { x, y };
 
             painter = match active.from.position {
@@ -4089,30 +4440,28 @@ fn request_delete(
 fn edge_at_flow_point(
     nodes: &[NodeRender],
     edges: &[EdgeRender],
+    registry: &HandleRegistry,
+    defaults: Option<&DefaultEdgeOptions>,
     point: Point,
     width: f64,
 ) -> Option<String> {
-    let candidates: Vec<(&str, EdgeEndpoint, EdgeEndpoint)> = edges
+    let candidates: Vec<EdgeHit<'_>> = edges
         .iter()
         .filter_map(|edge| {
-            let source = nodes.iter().find(|node| node.id == edge.source)?;
-            let target = nodes.iter().find(|node| node.id == edge.target)?;
+            let (source, target) = edge_endpoints(edge, nodes, registry)?;
+            let resolved = resolved_edge_options(edge, defaults);
 
-            Some((
-                edge.id.as_str(),
-                EdgeEndpoint {
-                    point: right_handle(node_bounds(source)),
-                    side: FlowPosition::Right,
-                },
-                EdgeEndpoint {
-                    point: left_handle(node_bounds(target)),
-                    side: FlowPosition::Left,
-                },
-            ))
+            Some(EdgeHit {
+                id: edge.id.as_str(),
+                source,
+                target,
+                kind: resolved.kind,
+                options: resolved.path_options,
+            })
         })
         .collect();
 
-    closest_edge(point, candidates.into_iter(), DEFAULT_CURVATURE, width).map(str::to_owned)
+    closest_edge(point, candidates.into_iter(), width).map(str::to_owned)
 }
 
 /// Paints the selection marquee in flow coordinates.
@@ -4170,6 +4519,7 @@ fn pointer_focused(pending: Stored<Option<String>>, id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::EdgeKind;
 
     #[test]
     fn input_needs_both_the_scope_and_the_prop() {
@@ -4221,6 +4571,93 @@ mod tests {
             left_handle(bounds),
             Point { x: 10.0, y: 48.0 },
             "the target handle must be the left edge midpoint",
+        );
+    }
+
+    #[test]
+    fn edge_endpoints_use_registered_handles_with_offsets() {
+        use crate::components::connect::{RegisteredEntry, handle_rect};
+
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        registry.insert(
+            "a\u{1f}source\u{1f}out".to_owned(),
+            RegisteredEntry {
+                handle: RegisteredHandle {
+                    node_id: "a".to_owned(),
+                    id: Some("out".to_owned()),
+                    kind: HandleKind::Source,
+                    position: FlowPosition::Right,
+                    rect: handle_rect(bounds, FlowPosition::Right, 20.0),
+                },
+                rule: None,
+                connectable: true,
+                connectable_start: true,
+                connectable_end: true,
+            },
+        );
+
+        let nodes = vec![
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let edge = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            source_handle: Some("out".to_owned()),
+            target: "b".to_owned(),
+            target_handle: None,
+            ..EdgeRender::default()
+        };
+
+        let (source, target) = edge_endpoints(&edge, &nodes, &registry).expect("both nodes exist");
+
+        assert_eq!(
+            source,
+            EdgeEndpoint {
+                point: Point { x: 150.0, y: 48.0 },
+                side: FlowPosition::Right,
+            },
+            "the source endpoint uses the registered handle's offset anchor",
+        );
+        assert_eq!(
+            target,
+            EdgeEndpoint {
+                point: Point { x: 200.0, y: 28.0 },
+                side: FlowPosition::Left,
+            },
+            "a missing target handle falls back to the left midpoint",
+        );
+    }
+
+    #[test]
+    fn an_unregistered_handle_falls_back_to_the_source_midpoint() {
+        let registry = HandleRegistry::default();
+        let nodes = vec![
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let edge = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            source_handle: Some("missing".to_owned()),
+            target: "b".to_owned(),
+            target_handle: None,
+            ..EdgeRender::default()
+        };
+
+        let (source, _) = edge_endpoints(&edge, &nodes, &registry).expect("both nodes exist");
+
+        assert_eq!(
+            source.point,
+            Point { x: 150.0, y: 28.0 },
+            "an unregistered handle id falls back to the source midpoint",
         );
     }
 
@@ -4508,6 +4945,155 @@ mod tests {
             written,
             vec![("a".to_string(), 50.0, 44.0)],
             "the node's right and bottom edges must stop at the extent",
+        );
+    }
+
+    #[test]
+    fn edge_defaults_fill_and_per_edge_values_win() {
+        let defaults = DefaultEdgeOptions {
+            kind: Some(EdgeKind::Step),
+            path_options: Some(crate::bridge::EdgePathOptions {
+                offset: Some(30.0),
+                ..crate::bridge::EdgePathOptions::default()
+            }),
+            marker_start: Some(EdgeMarker {
+                kind: MarkerType::Arrow,
+                ..EdgeMarker::default()
+            }),
+            marker_end: Some(EdgeMarker {
+                kind: MarkerType::ArrowClosed,
+                ..EdgeMarker::default()
+            }),
+            animated: Some(true),
+            selectable: Some(false),
+            deletable: Some(true),
+        };
+
+        let bare = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+        let filled = resolved_edge_options(&bare, Some(&defaults));
+        assert_eq!(filled.kind, PathKind::Step);
+        assert_eq!(filled.path_options.offset, Some(30.0));
+        assert_eq!(
+            filled.marker_start.as_ref().map(|marker| marker.kind),
+            Some(MarkerType::Arrow),
+        );
+
+        let explicit = EdgeRender {
+            kind: Some(EdgeKind::Straight),
+            path_options: Some(crate::bridge::EdgePathOptions {
+                offset: Some(5.0),
+                ..crate::bridge::EdgePathOptions::default()
+            }),
+            marker_start: Some(EdgeMarker {
+                kind: MarkerType::ArrowClosed,
+                ..EdgeMarker::default()
+            }),
+            ..bare.clone()
+        };
+        let overridden = resolved_edge_options(&explicit, Some(&defaults));
+        assert_eq!(overridden.kind, PathKind::Straight);
+        assert_eq!(overridden.path_options.offset, Some(5.0));
+        assert_eq!(
+            overridden.marker_start.as_ref().map(|marker| marker.kind),
+            Some(MarkerType::ArrowClosed),
+            "a per-edge marker wins over the default",
+        );
+        assert_eq!(
+            overridden.marker_end.as_ref().map(|marker| marker.kind),
+            Some(MarkerType::ArrowClosed),
+            "an unset per-edge marker takes the default",
+        );
+
+        let no_defaults = resolved_edge_options(&bare, None);
+        assert_eq!(no_defaults.kind, PathKind::Bezier);
+        assert_eq!(no_defaults.path_options, PathOptions::default());
+        assert!(no_defaults.marker_start.is_none());
+    }
+
+    #[test]
+    fn animated_line_fraction_differs_from_the_exact_static_controls() {
+        use crate::core::edges::{DEFAULT_CURVATURE, bezier_control_points};
+
+        // A backward horizontal edge: the exact reference offset points
+        // forward (curvature * 25 * sqrt(-d)), while the animated line uses a
+        // linear fraction of the pointer offset.
+        let source = EdgeEndpoint {
+            point: Point { x: 300.0, y: 0.0 },
+            side: FlowPosition::Right,
+        };
+        let target = EdgeEndpoint {
+            point: Point { x: 100.0, y: 0.0 },
+            side: FlowPosition::Left,
+        };
+
+        let (control, _) = bezier_control_points(source, target, DEFAULT_CURVATURE);
+        let fraction = source.point.x
+            + (target.point.x - source.point.x) * f64::from(CONNECTION_CURVATURE_FRACTION);
+
+        assert!(
+            control.x > source.point.x,
+            "the exact control moves forward regardless of the target's side",
+        );
+        assert!(
+            (fraction - control.x).abs() > 1.0,
+            "the animated fraction must not silently equal the exact offset",
+        );
+    }
+
+    #[test]
+    fn marker_ink_prefers_the_marker_then_the_view_then_the_border() {
+        let border = Ink::parse("green").expect("a named color parses");
+        let default = Ink::parse("red").expect("a named color parses");
+        let own = Ink::parse("blue").expect("a named color parses");
+
+        let plain = EdgeMarker {
+            kind: MarkerType::Arrow,
+            ..EdgeMarker::default()
+        };
+        assert_eq!(
+            marker_ink(&plain, None, border),
+            border,
+            "an uncolored marker uses the border role",
+        );
+        assert_eq!(
+            marker_ink(&plain, Some("red"), border),
+            default,
+            "the view default sits between the marker and the border",
+        );
+
+        let colored = EdgeMarker {
+            color: Some("blue".to_owned()),
+            ..plain
+        };
+        assert_eq!(
+            marker_ink(&colored, Some("red"), border),
+            own,
+            "the marker's own color wins",
+        );
+    }
+
+    #[test]
+    fn connection_line_style_keeps_the_defaults_and_applies_overrides() {
+        let primary = Ink::parse("green").expect("a named color parses");
+        assert_eq!(
+            resolved_connection_line(None, primary),
+            (primary, 2.0, false),
+            "absent style keeps the primary ink, 2 points, solid",
+        );
+
+        let style = ConnectionLineStyle {
+            color: Some("red".to_owned()),
+            width: Some(4.0),
+            dashed: true,
+        };
+        assert_eq!(
+            resolved_connection_line(Some(&style), primary),
+            (Ink::parse("red").expect("a named color parses"), 4.0, true),
         );
     }
 

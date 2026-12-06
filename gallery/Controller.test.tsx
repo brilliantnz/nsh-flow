@@ -275,7 +275,7 @@ test('Geometry exposes the viewport and edge-id helpers', async () => {
   ).toBe('nshf-edge__a[out]->b[in]');
 });
 
-test('Geometry.reconnectEdge rewrites an edge and keeps its identity', async () => {
+test('Geometry.reconnectEdge regenerates or keeps the id', async () => {
   await open('./App.tsx');
 
   const old: ControllerEdge = {
@@ -290,18 +290,76 @@ test('Geometry.reconnectEdge rewrites an edge and keeps its identity', async () 
   const other: ControllerEdge = { id: 'e2', source: 'b', target: 'c', selected: false };
   const connection = { source: 'a', sourceHandle: 'out', target: 'c', targetHandle: 'in' };
 
-  const next = Geometry.reconnectEdge(old, connection, [old, other]);
-  expect(next.length).toBe(2);
-  expect(next[0].id).toBe('e1');
-  expect(next[0].source).toBe('a');
-  expect(next[0].target).toBe('c');
-  expect(next[0].targetHandle).toBe('in');
-  expect(next[0].selected).toBe(true);
-  expect(next[0].data).toEqual({ kept: true });
-  expect(next[1].id).toBe('e2');
+  const regenerated = Geometry.reconnectEdge(old, connection, [old, other], {
+    shouldReplaceId: true,
+  });
+  expect(regenerated.length).toBe(2);
+  expect(regenerated[0].id).toBe('e2');
+  expect(regenerated[1].id).toBe('nshf-edge__aout-cin');
+  expect(regenerated[1].source).toBe('a');
+  expect(regenerated[1].target).toBe('c');
+  expect(regenerated[1].targetHandle).toBe('in');
+  expect(regenerated[1].selected).toBe(true);
+  expect(regenerated[1].data).toEqual({ kept: true });
+
+  const kept = Geometry.reconnectEdge(old, connection, [old, other], { shouldReplaceId: false });
+  expect(kept[0].id).toBe('e2');
+  expect(kept[1].id).toBe('e1');
 
   // An unknown old edge, or a connection missing an endpoint, is a no-op.
-  expect(Geometry.reconnectEdge({ ...old, id: 'missing' }, connection, [old]).length).toBe(1);
-  expect(Geometry.reconnectEdge(old, { source: '', target: 'c' }, [old])[0].target).toBe('b');
-  expect(Geometry.reconnectEdge(old, { source: 'a', target: '' }, [old])[0].target).toBe('b');
+  expect(
+    Geometry.reconnectEdge({ ...old, id: 'missing' }, connection, [old], { shouldReplaceId: true })
+      .length,
+  ).toBe(1);
+  expect(
+    Geometry.reconnectEdge(old, { source: '', target: 'c' }, [old], { shouldReplaceId: true })[0]
+      .target,
+  ).toBe('b');
+  expect(
+    Geometry.reconnectEdge(old, { source: 'a', target: '' }, [old], { shouldReplaceId: true })[0]
+      .target,
+  ).toBe('b');
+});
+
+test('Controller.reconnectEdge appends and can keep the id', async () => {
+  await open('./App.tsx');
+
+  const flow = new Controller({
+    initialEdges: [
+      {
+        id: 'e1',
+        source: 'a',
+        sourceHandle: 'out',
+        target: 'b',
+        targetHandle: 'in',
+        selected: true,
+        kind: 'step',
+        markerEnd: { kind: 'arrowClosed' },
+        data: { kept: true },
+      },
+      { id: 'e2', source: 'b', target: 'c', selected: false },
+    ],
+  });
+
+  expect(flow.reconnectEdge('e1', { source: 'a', target: 'c' }, { shouldReplaceId: false })).toBe(
+    true,
+  );
+  let edges = flow.getEdges();
+  expect(edges[0].id).toBe('e2');
+  expect(edges[1].id).toBe('e1');
+  expect(edges[1].target).toBe('c');
+  expect(edges[1].kind).toBe('step');
+  expect(edges[1].markerEnd?.kind).toBe('arrowClosed');
+  expect(edges[1].data).toEqual({ kept: true });
+
+  expect(flow.reconnectEdge('e1', { source: 'a', target: 'd' }, { shouldReplaceId: true })).toBe(
+    true,
+  );
+  edges = flow.getEdges();
+  expect(edges[0].id).toBe('e2');
+  expect(edges[1].id).toBe('nshf-edge__a-d');
+  expect(edges[1].target).toBe('d');
+  expect(
+    flow.reconnectEdge('missing', { source: 'a', target: 'c' }, { shouldReplaceId: true }),
+  ).toBe(false);
 });

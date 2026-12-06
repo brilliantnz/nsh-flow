@@ -4,6 +4,7 @@ import { Window } from 'nsh/desktop';
 import {
   NshFlowAttribution,
   NshFlowEdgeLabelRenderer,
+  NshFlowEdgeText,
   NshFlowEdgeToolbar,
   NshFlowBackground,
   Controller,
@@ -77,11 +78,33 @@ const initialNodes: ControllerNode[] = [
     draggable: false,
     data: { label: 'Archive' },
   },
+  {
+    id: 'e',
+    x: 40,
+    y: 300,
+    width: NODE_WIDTH,
+    height: NODE_HEIGHT,
+    selected: false,
+    label: 'Route A',
+    draggable: false,
+    data: { label: 'Route A' },
+  },
+  {
+    id: 'f',
+    x: 40,
+    y: 180,
+    width: NODE_WIDTH,
+    height: NODE_HEIGHT,
+    selected: false,
+    label: 'Route B',
+    draggable: false,
+    data: { label: 'Route B' },
+  },
 ];
 
 // Every edge names the handles its ends use. `a-b` starts selected, so its
-// reconnect endpoints are visible: dragging one rewrites the edge and keeps
-// its id.
+// reconnect endpoints are visible: dragging one rewrites the edge and
+// regenerates its id.
 const initialEdges: ControllerEdge[] = [
   {
     id: 'a-b',
@@ -90,6 +113,9 @@ const initialEdges: ControllerEdge[] = [
     target: 'b',
     targetHandle: 'in',
     selected: true,
+    kind: 'bezier',
+    markerStart: { kind: 'arrow' },
+    markerEnd: { kind: 'arrowClosed', color: '#dc2626' },
     data: null,
   },
   {
@@ -99,6 +125,7 @@ const initialEdges: ControllerEdge[] = [
     target: 'c',
     targetHandle: 'in',
     selected: false,
+    kind: 'straight',
     data: null,
   },
   {
@@ -108,6 +135,29 @@ const initialEdges: ControllerEdge[] = [
     target: 'd',
     targetHandle: 'in',
     selected: false,
+    kind: 'step',
+    pathOptions: { offset: 24 },
+    data: null,
+  },
+  {
+    id: 'e-f',
+    source: 'e',
+    sourceHandle: 'out',
+    target: 'f',
+    targetHandle: 'in',
+    selected: false,
+    kind: 'smoothStep',
+    pathOptions: { borderRadius: 10, offset: 24, stepPosition: 0.3 },
+    data: null,
+  },
+  {
+    id: 'f-e',
+    source: 'f',
+    sourceHandle: 'out',
+    target: 'e',
+    targetHandle: 'in',
+    selected: false,
+    kind: 'simpleBezier',
     data: null,
   },
 ];
@@ -200,6 +250,7 @@ function readout(viewport: Viewport): string {
 // delta.
 function positionsText(nodes: ControllerNode[]): string {
   return nodes
+    .filter((node) => READOUT_NODES.has(node.id))
     .map(
       (node) => `${node.id} ${Math.round(node.x)},${Math.round(node.y)}${node.selected ? '*' : ''}`,
     )
@@ -209,6 +260,7 @@ function positionsText(nodes: ControllerNode[]): string {
 // The sizes readout: each node's explicit box, so a resize is visible.
 function sizesText(nodes: ControllerNode[]): string {
   return nodes
+    .filter((node) => READOUT_NODES.has(node.id))
     .map(
       (node) =>
         `${node.id} ${Math.round(node.width ?? NODE_WIDTH)}x${Math.round(node.height ?? NODE_HEIGHT)}`,
@@ -217,12 +269,38 @@ function sizesText(nodes: ControllerNode[]): string {
 }
 
 // Edges as `id sourceHandle>targetHandle` pairs; `*` marks a selected edge.
+// The two showcase-only edges stay out of this line so it keeps its original
+// height; their routes show in the absolute `edge-kinds` readout instead.
+const READOUT_EDGES = new Set(['e-f', 'f-e']);
+const READOUT_NODES = new Set(['a', 'b', 'c', 'd']);
+
 function edgesText(edges: ControllerEdge[]): string {
   return edges
+    .filter((edge) => !READOUT_EDGES.has(edge.id))
     .map(
       (edge) =>
         `${edge.id} ${edge.source}:${edge.sourceHandle ?? '-'}>${edge.target}:${edge.targetHandle ?? '-'}${edge.selected ? '*' : ''}`,
     )
+    .join(' · ');
+}
+
+// Every edge's route and markers, so tests see the paint configuration.
+function edgeKindsText(edges: ControllerEdge[]): string {
+  return edges
+    .map((edge) => {
+      const markers = [
+        edge.markerStart
+          ? `start ${edge.markerStart.kind}${edge.markerStart.color ? ` ${edge.markerStart.color}` : ''}`
+          : '',
+        edge.markerEnd
+          ? `end ${edge.markerEnd.kind}${edge.markerEnd.color ? ` ${edge.markerEnd.color}` : ''}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join(' ');
+
+      return `${edge.id} ${edge.kind ?? 'default'}${markers ? ` ${markers}` : ''}`;
+    })
     .join(' · ');
 }
 
@@ -236,6 +314,7 @@ function App() {
   const sizes = signal(sizesText(flow.getNodes()));
   const lastResize = signal('none');
   const edges = signal(edgesText(flow.getEdges()));
+  const edgeKinds = signal(edgeKindsText(flow.getEdges()));
   const lastConnection = signal('none');
   const lastEnd = signal('none');
   const lastStart = signal('none');
@@ -250,7 +329,12 @@ function App() {
       sizes.set(sizesText(nodes));
     }),
   );
-  subscriptions.push(flow.onEdgesChange((next) => edges.set(edgesText(next))));
+  subscriptions.push(
+    flow.onEdgesChange((next) => {
+      edges.set(edgesText(next));
+      edgeKinds.set(edgeKindsText(next));
+    }),
+  );
 
   return (
     <View style={{ flex: 1 }} class="bg-background">
@@ -365,6 +449,9 @@ function App() {
         nodeExtent={EXTENT}
         connectionRule={CONNECTION_RULE}
         connectOnClick={true}
+        defaultEdgeOptions={{ kind: 'bezier' }}
+        defaultMarkerColor="#2563eb"
+        connectionLineStyle={{ color: '#2563eb', width: 3, dashed: true }}
         renderNode={(node) => (
           <View class="h-full flex-row items-center justify-between gap-1">
             {node.id === 'a' ? (
@@ -385,7 +472,11 @@ function App() {
         }}
         onConnect={(event) => {
           lastConnection.set(connectionText(event.connection));
-          flow.setEdges(Geometry.addEdge(event.connection, flow.getEdges()));
+          flow.setEdges(
+            Geometry.addEdgeWithDefaults(event.connection, flow.getEdges(), {
+              kind: 'bezier',
+            }),
+          );
         }}
         onConnectEnd={(event) => {
           lastEnd.set(
@@ -393,10 +484,7 @@ function App() {
           );
         }}
         onReconnect={(event) => {
-          const old = flow.getEdge(event.edge.id);
-          if (old) {
-            flow.setEdges(Geometry.reconnectEdge(old, event.connection, flow.getEdges()));
-          }
+          flow.reconnectEdge(event.oldEdge.id, event.connection, { shouldReplaceId: true });
         }}
         attribution={false}
         selectionOnDrag
@@ -430,6 +518,7 @@ function App() {
         <NshFlowEdgeToolbar position="top">
           <Text class="text-popover-foreground text-xs">Edge actions</Text>
         </NshFlowEdgeToolbar>
+        <NshFlowEdgeText x={375} y={280} label="Edge text" />
         <NshFlowEdgeLabelRenderer>
           <View style={{ position: 'absolute', left: 430, top: 250 }}>
             <Text class="text-muted-foreground text-xs">Edge label</Text>
@@ -441,6 +530,13 @@ function App() {
           </View>
         </NshFlowViewportPortal>
       </NshFlowView>
+      <Text
+        testID="edge-kinds"
+        class="text-muted-foreground text-xs pointer-events-none"
+        style={{ position: 'absolute', left: 8, bottom: 32 }}
+      >
+        {edgeKinds()}
+      </Text>
     </View>
   );
 }

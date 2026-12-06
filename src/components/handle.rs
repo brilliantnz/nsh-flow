@@ -32,9 +32,14 @@ pub struct NshFlowHandleProps {
     #[prop(default)]
     pub kind: Prop<HandleType>,
 
-    /// The node side the handle sits on (default: right).
+    /// The node side the handle sits on (default: top).
     #[prop(default)]
     pub position: Prop<HandleSide>,
+
+    /// How far the handle sits from the side's midpoint, in flow points,
+    /// positive to the right or down (default: 0).
+    #[prop(default)]
+    pub offset: Prop<f64>,
 
     /// The handle's id within its node and kind, when it has one.
     pub id: Prop<Option<String>>,
@@ -72,6 +77,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let node = props.node.get();
     let kind = core_kind(props.kind.get());
     let side = core_side(props.position.get());
+    let offset = props.offset.get();
     let id = props.id.get();
     let connectable = props.connectable.get();
     let connectable_start = props.connectable_start.get();
@@ -90,7 +96,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
             id: id.clone(),
             kind,
             position: side,
-            rect: handle_rect(bounds, side),
+            rect: handle_rect(bounds, side, offset),
         })
     });
 
@@ -185,7 +191,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                 layout_key.clone(),
                 RegisteredEntry {
                     handle: RegisteredHandle {
-                        rect: handle_rect(bounds, layout_handle.position),
+                        rect: handle_rect(bounds, layout_handle.position, offset),
                         ..layout_handle.clone()
                     },
                     rule: layout_rule.clone(),
