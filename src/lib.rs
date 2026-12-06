@@ -114,9 +114,9 @@ mod tests {
     use crate::bridge::{
         AriaLabelConfig, BeforeDelete, ConnectEndEvent, ConnectStartEvent, Connection,
         ConnectionMode, ConnectionRule, ControllerConfig, ControllerEdge, ControllerNode,
-        DeleteEvent, DeleteSet, EdgeRender, FALLBACK_NODE_SIZE, HandleType, MoveEvent,
-        NodeDragEvent, NodeRender, PanOnScrollMode, PaneEvent, ReconnectEvent, Rect, ResizeHandler,
-        SelectionEvent, SelectionMode, ShouldResize, Viewport,
+        ControllerNodePatch, DeleteEvent, DeleteSet, EdgeRender, FALLBACK_NODE_SIZE, HandleType,
+        MoveEvent, NodeDragEvent, NodeRender, PanOnScrollMode, PaneEvent, ReconnectEvent, Rect,
+        ResizeHandler, SelectionEvent, SelectionMode, ShouldResize, Viewport,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::{nsh_flow_node_resizer, nsh_flow_view};
@@ -244,6 +244,7 @@ mod tests {
                     draggable: None,
                     kind: None,
                     data: JsonValue::Null,
+                    ..Default::default()
                 },
                 ControllerNode {
                     id: "b".into(),
@@ -256,6 +257,7 @@ mod tests {
                     draggable: None,
                     kind: None,
                     data: JsonValue::Null,
+                    ..Default::default()
                 },
             ],
             initial_edges: Vec::new(),
@@ -341,6 +343,246 @@ mod tests {
     /// A canvas with an `EdgeText` child, to prove the label mounts and
     /// reads its props.
     #[component]
+    fn EdgeLabelHost() -> impl IntoElement {
+        let mut edges = sample_edges();
+        edges[0].label = Some("Approved".to_owned());
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(sample_nodes())
+                .edges(edges)
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[test]
+    fn edge_labels_paint_their_text() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EdgeLabelHost>())?;
+        app.wait_for("Approved")?;
+
+        Ok(())
+    }
+
+    #[component]
+    fn HiddenEdgeHost() -> impl IntoElement {
+        let mut edges = sample_edges();
+        edges[0].hidden = true;
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(sample_nodes())
+                .edges(edges)
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[test]
+    fn hidden_edges_keep_no_focus_stop() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<HiddenEdgeHost>())?;
+        app.wait_for("Node B")?;
+
+        if app.screen().accessibility(Some("label:edge e1"))?.is_some() {
+            return Err("a hidden edge kept a focus stop".to_owned());
+        }
+
+        if app.screen().accessibility(Some("label:edge e2"))?.is_none() {
+            return Err("a visible edge lost its focus stop".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[component]
+    fn HiddenHost() -> impl IntoElement {
+        let nodes: Vec<NodeRender> = sample_nodes()
+            .into_iter()
+            .map(|mut node| {
+                if node.id == "a" {
+                    node.hidden = true;
+                }
+                node
+            })
+            .collect();
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(nodes)
+                .edges(sample_edges())
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[component]
+    fn NodeConnectableHost() -> impl IntoElement {
+        use crate::components::handle::nsh_flow_handle;
+
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            initial_nodes: vec![
+                ControllerNode {
+                    connectable: Some(true),
+                    ..sample_controller_node("a", 40.0, 60.0, "A")
+                },
+                ControllerNode {
+                    connectable: Some(true),
+                    ..sample_controller_node("b", 300.0, 60.0, "B")
+                },
+                sample_controller_node("c", 560.0, 60.0, "C"),
+            ],
+            initial_edges: Vec::new(),
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_separator: false,
+        }));
+        let connect = signal("connect -".to_owned());
+
+        view()
+            .flex_1()
+            .child(text(move || connect.get()).test_id("connect-readout"))
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .nodes_connectable(false)
+                    .connect_on_click(true)
+                    .render_node(move |node: &NodeRender| {
+                        view()
+                            .child(
+                                nsh_flow_handle()
+                                    .node(node.id.clone())
+                                    .kind(HandleType::Target)
+                                    .position(crate::bridge::HandleSide::Left)
+                                    .id(Some("in".to_owned())),
+                            )
+                            .child(text(node.label.clone()))
+                            .child(
+                                nsh_flow_handle()
+                                    .node(node.id.clone())
+                                    .kind(HandleType::Source)
+                                    .position(crate::bridge::HandleSide::Right)
+                                    .id(Some("out".to_owned())),
+                            )
+                    })
+                    .on_connect(move |connection: &Connection| {
+                        connect.set(format!(
+                            "connect {} {}",
+                            connection.source, connection.target
+                        ));
+                    }),
+            )
+    }
+
+    #[component]
+    fn RuntimeConnectableHost() -> impl IntoElement {
+        use crate::components::handle::nsh_flow_handle;
+
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            initial_nodes: vec![
+                ControllerNode {
+                    connectable: Some(true),
+                    ..sample_controller_node("a", 40.0, 60.0, "A")
+                },
+                ControllerNode {
+                    connectable: Some(true),
+                    ..sample_controller_node("b", 300.0, 60.0, "B")
+                },
+            ],
+            initial_edges: Vec::new(),
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_separator: false,
+        }));
+        let handle = ControllerHandle::new(flow);
+        let patch_handle = handle.clone();
+        let connect = signal("connect -".to_owned());
+
+        view()
+            .flex_1()
+            .child(text(move || connect.get()).test_id("connect-readout"))
+            .child(
+                button()
+                    .test_id("gate-b")
+                    .child(text("Gate B"))
+                    .on_press(move || {
+                        patch_handle.with_mut(|flow| {
+                            flow.update_node(
+                                "b".to_owned(),
+                                ControllerNodePatch {
+                                    connectable: Some(false),
+                                    ..ControllerNodePatch::default()
+                                },
+                            );
+                        });
+                    }),
+            )
+            .child(
+                nsh_flow_view()
+                    .controller(Some(handle))
+                    .nodes_connectable(false)
+                    .connect_on_click(true)
+                    .render_node(move |node: &NodeRender| {
+                        view()
+                            .child(
+                                nsh_flow_handle()
+                                    .node(node.id.clone())
+                                    .kind(HandleType::Target)
+                                    .position(crate::bridge::HandleSide::Left)
+                                    .id(Some("in".to_owned())),
+                            )
+                            .child(text(node.label.clone()))
+                            .child(
+                                nsh_flow_handle()
+                                    .node(node.id.clone())
+                                    .kind(HandleType::Source)
+                                    .position(crate::bridge::HandleSide::Right)
+                                    .id(Some("out".to_owned())),
+                            )
+                    })
+                    .on_connect(move |connection: &Connection| {
+                        connect.set(format!(
+                            "connect {} {}",
+                            connection.source, connection.target
+                        ));
+                    }),
+            )
+    }
+
+    #[test]
+    fn a_runtime_connectable_flip_blocks_the_next_gesture() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<RuntimeConnectableHost>())?;
+        app.wait_for("A")?;
+
+        app.press("id:gate-b")?;
+        app.press("label:handle a source out")?;
+        app.press("label:handle b target in")?;
+
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("connect a b"))
+        {
+            return Err("a node gated at runtime still accepted a connection".to_owned());
+        }
+
+        Ok(())
+    }
+
+    fn sample_controller_node(id: &str, x: f64, y: f64, label: &str) -> ControllerNode {
+        ControllerNode {
+            id: id.to_owned(),
+            x,
+            y,
+            width: Some(150.0),
+            height: Some(56.0),
+            label: Some(label.to_owned()),
+            ..Default::default()
+        }
+    }
+
+    #[component]
     fn EdgeTextHost() -> impl IntoElement {
         view().flex_1().child(
             nsh_flow_view()
@@ -385,6 +627,7 @@ mod tests {
                     draggable: None,
                     kind: None,
                     data: JsonValue::Null,
+                    ..Default::default()
                 },
                 ControllerNode {
                     id: "b".into(),
@@ -397,6 +640,7 @@ mod tests {
                     draggable: None,
                     kind: None,
                     data: JsonValue::Null,
+                    ..Default::default()
                 },
             ],
             initial_edges: Vec::new(),
@@ -457,6 +701,54 @@ mod tests {
         app.wait_for("start a")?;
         app.press("label:handle b target in")?;
         app.wait_for("connect a b")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_nodes_are_not_rendered_or_reachable() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<HiddenHost>())?;
+        app.wait_for("Node B")?;
+
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("Node A"))
+        {
+            return Err("a hidden node still painted".to_owned());
+        }
+
+        if app.screen().accessibility(Some("label:Node A"))?.is_some() {
+            return Err("a hidden node kept an accessibility stop".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn node_connectable_override_wins_over_the_view_switch() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<NodeConnectableHost>())?;
+        app.wait_for("A")?;
+
+        // a carries connectable: true, so it connects despite the view's
+        // nodes_connectable={false}.
+        app.press("label:handle a source out")?;
+        app.press("label:handle b target in")?;
+        app.wait_for("connect a b")?;
+
+        // c has no override, so the view's switch closes both its handles.
+        app.press("label:handle a source out")?;
+        app.press("label:handle c target in")?;
+
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("connect a c"))
+        {
+            return Err("a gated handle still accepted a connection".to_owned());
+        }
 
         Ok(())
     }
@@ -600,6 +892,7 @@ mod tests {
                     draggable: None,
                     kind: None,
                     data: JsonValue::Null,
+                    ..Default::default()
                 },
                 ControllerNode {
                     id: "b".into(),
@@ -612,6 +905,7 @@ mod tests {
                     draggable: None,
                     kind: None,
                     data: JsonValue::Null,
+                    ..Default::default()
                 },
             ],
             initial_edges: Vec::new(),
@@ -752,6 +1046,7 @@ mod tests {
             draggable: None,
             kind: Some(kind.to_owned()),
             data: JsonValue::Null,
+            ..Default::default()
         })
         .collect()
     }
@@ -1237,6 +1532,7 @@ mod tests {
             draggable: None,
             kind: None,
             data: JsonValue::Null,
+            ..Default::default()
         }
     }
 
@@ -1481,6 +1777,7 @@ mod tests {
                 draggable: None,
                 kind: None,
                 data: JsonValue::Null,
+                ..Default::default()
             }],
             ..ViewportHostConfig::default()
         })
@@ -1887,6 +2184,7 @@ mod tests {
             draggable: None,
             kind: None,
             data: JsonValue::Null,
+            ..Default::default()
         }
     }
 
@@ -2863,6 +3161,7 @@ mod tests {
                 draggable: None,
                 kind: None,
                 data: JsonValue::Null,
+                ..Default::default()
             }],
             initial_edges: Vec::new(),
             viewport: Some(Viewport {

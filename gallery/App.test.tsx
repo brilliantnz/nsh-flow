@@ -256,9 +256,10 @@ test('the edges paint every route kind and both markers', async () => {
 
   const kinds = app.texts().find((text) => text.startsWith('a-b bezier'));
   expect(kinds).toContain('a-b bezier start arrow end arrowClosed #dc2626');
+  expect(kinds).toContain('b-c straight label Approved');
   expect(kinds).toContain('b-c straight');
   expect(kinds).toContain('b-d step');
-  expect(kinds).toContain('e-f smoothStep');
+  expect(kinds).toContain('e-f smoothStep animated');
   expect(kinds).toContain('f-e simpleBezier');
 });
 
@@ -455,6 +456,7 @@ test('the overlays appear over the canvas', async () => {
   expect(app.texts()).toContain('Node actions');
   expect(app.texts()).toContain('Edge actions');
   expect(app.texts()).toContain('Edge text');
+  expect(app.texts()).toContain('Approved');
   expect(app.texts()).toContain('Edge label');
   expect(app.texts()).toContain('Portal badge');
 });

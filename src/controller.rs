@@ -685,7 +685,9 @@ impl Controller {
         let removed_nodes: Vec<Node<JsonValue>> = self
             .nodes
             .iter()
-            .filter(|node| requested_nodes.contains(node.id.as_str()))
+            .filter(|node| {
+                node.deletable != Some(false) && requested_nodes.contains(node.id.as_str())
+            })
             .cloned()
             .collect();
         let removed_node_ids: BTreeSet<&str> =
@@ -696,9 +698,10 @@ impl Controller {
             .edges
             .iter()
             .filter(|edge| {
-                requested_edges.contains(edge.id.as_str())
-                    || removed_node_ids.contains(edge.source.as_str())
-                    || removed_node_ids.contains(edge.target.as_str())
+                edge.deletable != Some(false)
+                    && (requested_edges.contains(edge.id.as_str())
+                        || removed_node_ids.contains(edge.source.as_str())
+                        || removed_node_ids.contains(edge.target.as_str()))
             })
             .cloned()
             .collect();
@@ -1259,7 +1262,11 @@ impl Geometry {
             path_options: defaults.path_options,
             marker_start: defaults.marker_start,
             marker_end: defaults.marker_end,
+            animated: defaults.animated.unwrap_or(false),
+            selectable: defaults.selectable,
+            deletable: defaults.deletable,
             data: JsonValue::Null,
+            ..Default::default()
         };
 
         if edges.iter().any(|existing| same_edge(existing, &edge)) {
@@ -1418,6 +1425,7 @@ mod tests {
             draggable: None,
             kind: None,
             data: JsonValue::Null,
+            ..Default::default()
         }
     }
 
@@ -2207,6 +2215,113 @@ mod tests {
     }
 
     #[test]
+    fn node_item_flags_round_trip_through_the_controller() {
+        use crate::bridge::HandleSide;
+
+        let mut flow = controller(
+            vec![ControllerNode {
+                hidden: true,
+                connectable: Some(false),
+                selectable: Some(false),
+                deletable: Some(false),
+                focusable: Some(false),
+                dragging: true,
+                resizing: true,
+                z_index: Some(7),
+                source_position: Some(HandleSide::Top),
+                target_position: Some(HandleSide::Bottom),
+                aria_label: Some("Delivery".to_owned()),
+                data: object(&[("kind", JsonValue::from("task"))]),
+                ..node("a", 10.0, 20.0)
+            }],
+            vec![],
+        );
+
+        let stored = flow.get_node("a".to_owned()).expect("the node exists");
+        assert!(stored.hidden);
+        assert_eq!(stored.connectable, Some(false));
+        assert_eq!(stored.selectable, Some(false));
+        assert_eq!(stored.deletable, Some(false));
+        assert_eq!(stored.focusable, Some(false));
+        assert!(stored.dragging);
+        assert!(stored.resizing);
+        assert_eq!(stored.z_index, Some(7));
+        assert_eq!(stored.source_position, Some(HandleSide::Top));
+        assert_eq!(stored.target_position, Some(HandleSide::Bottom));
+        assert_eq!(stored.aria_label.as_deref(), Some("Delivery"));
+        assert_eq!(
+            stored.data,
+            object(&[("kind", JsonValue::from("task"))]),
+            "the node payload survives the controller",
+        );
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                hidden: Some(false),
+                connectable: Some(true),
+                selectable: Some(true),
+                deletable: Some(true),
+                focusable: Some(true),
+                resizing: Some(false),
+                z_index: Some(9),
+                aria_label: Some("Renamed".to_owned()),
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        let updated = flow.get_node("a".to_owned()).expect("the node exists");
+        assert!(!updated.hidden);
+        assert_eq!(updated.connectable, Some(true));
+        assert_eq!(updated.selectable, Some(true));
+        assert_eq!(updated.deletable, Some(true));
+        assert_eq!(updated.focusable, Some(true));
+        assert!(!updated.resizing);
+        assert_eq!(updated.z_index, Some(9));
+        assert_eq!(updated.aria_label.as_deref(), Some("Renamed"));
+    }
+
+    #[test]
+    fn edge_item_flags_round_trip_through_the_controller() {
+        let mut flow = controller(vec![], vec![edge("e", "a", "b")]);
+
+        flow.update_edge(
+            "e".to_owned(),
+            ControllerEdgePatch {
+                label: Some("approved".to_owned()),
+                label_show_bg: Some(false),
+                label_bg_padding: Some(6.0),
+                label_bg_radius: Some(3.0),
+                hidden: Some(true),
+                selectable: Some(false),
+                deletable: Some(false),
+                focusable: Some(false),
+                reconnectable: Some(false),
+                interaction_width: Some(32.0),
+                z_index: Some(4),
+                animated: Some(true),
+                aria_label: Some("Approval link".to_owned()),
+                ..ControllerEdgePatch::default()
+            },
+        );
+
+        let updated = flow.get_edge("e".to_owned()).expect("the edge exists");
+        assert_eq!(updated.label.as_deref(), Some("approved"));
+        assert_eq!(updated.label_show_bg, Some(false));
+        assert_eq!(updated.label_bg_padding, Some(6.0));
+        assert_eq!(updated.label_bg_radius, Some(3.0));
+        assert!(updated.hidden);
+        assert_eq!(updated.selectable, Some(false));
+        assert_eq!(updated.deletable, Some(false));
+        assert_eq!(updated.focusable, Some(false));
+        assert_eq!(updated.reconnectable, Some(false));
+        assert_eq!(updated.interaction_width, Some(32.0));
+        assert_eq!(updated.z_index, Some(4));
+        assert!(updated.animated);
+        assert_eq!(updated.aria_label.as_deref(), Some("Approval link"));
+    }
+
+    #[test]
     fn generated_edges_keep_the_default_route() {
         let edges = Geometry::add_edge(connection("a", "b"), vec![]);
 
@@ -2302,6 +2417,64 @@ mod tests {
             flow.get_node("a".to_owned()),
             None,
             "the removed node is gone",
+        );
+    }
+
+    #[test]
+    fn delete_elements_respects_the_deletable_flag() {
+        let mut flow = controller(
+            vec![
+                ControllerNode {
+                    deletable: Some(false),
+                    ..node("a", 0.0, 0.0)
+                },
+                node("b", 10.0, 0.0),
+                node("c", 20.0, 0.0),
+            ],
+            vec![
+                ControllerEdge {
+                    deletable: Some(false),
+                    ..edge("e1", "a", "b")
+                },
+                edge("e2", "b", "c"),
+            ],
+        );
+
+        let deletion = flow.delete_elements(vec!["a".to_owned()], vec!["e1".to_owned()]);
+
+        assert!(
+            deletion.deleted_nodes.is_empty(),
+            "a node with deletable: false stays, even when named",
+        );
+        assert!(
+            deletion.deleted_edges.is_empty(),
+            "a deletable: false edge stays, even when named or attached",
+        );
+        assert_eq!(
+            flow.get_nodes()
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c"],
+        );
+        assert_eq!(
+            flow.get_edges()
+                .iter()
+                .map(|edge| edge.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e1", "e2"],
+        );
+
+        // Removing a deletable node still cascades into its deletable edges.
+        let deletion = flow.delete_elements(vec!["b".to_owned()], vec![]);
+        assert_eq!(
+            deletion
+                .deleted_edges
+                .iter()
+                .map(|edge| edge.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e2"],
+            "the blocked e1 survives the cascade, e2 does not",
         );
     }
 

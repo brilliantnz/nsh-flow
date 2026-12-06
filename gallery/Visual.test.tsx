@@ -66,7 +66,7 @@ async function shot(app: App, name: string): Promise<void> {
 
 test('visual: every grid pattern in light and dark', async () => {
   resetShots();
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await open('./App.tsx', { width: 900, height: 600, reducedMotion: true });
   await app.waitUntil(() => app.texts().includes('Grid: dots'));
 
   for (const variant of ['dots', 'lines', 'cross']) {
@@ -99,7 +99,7 @@ test('visual: every grid pattern in light and dark', async () => {
 
 test('visual: the resize control after a drag', async () => {
   resetShots();
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await open('./App.tsx', { width: 900, height: 600, reducedMotion: true });
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
 
   await app.drag('id:resize-a-handle-bottom-right', { x: 40, y: 20 });
@@ -115,7 +115,7 @@ test('visual: the resize control after a drag', async () => {
 
 test('visual: the default and the sample theme across the surfaces', async () => {
   resetShots();
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await open('./App.tsx', { width: 900, height: 600, reducedMotion: true });
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('theme: default')));
 
   await app.setColorScheme('light');
