@@ -1,0 +1,75 @@
+name: Bug report
+description: Report a reproducible problem in nsh-flow.
+title: '[Bug]: '
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. A small app or snippet that reproduces the
+        problem helps most. Remove personal or sensitive data from logs and
+        screenshots before sharing them.
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the behavior and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Render a FlowView with these nodes and edges...
+        2. Drag, connect, pan or resize...
+        3. Observe the result...
+    validations:
+      required: true
+  - type: dropdown
+    id: api
+    attributes:
+      label: API used
+      options:
+        - TSX
+        - Rust
+        - Both
+    validations:
+      required: true
+  - type: input
+    id: library_version
+    attributes:
+      label: nsh-flow version or commit
+      placeholder: 'v0.1.0 or a commit hash'
+  - type: input
+    id: nsh_version
+    attributes:
+      label: NSH CLI version
+      placeholder: 'Output of `nsh --version`'
+  - type: dropdown
+    id: target
+    attributes:
+      label: Target
+      options:
+        - Headless tests
+        - macOS
+        - Linux
+        - Windows
+        - Web
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: code
+    attributes:
+      label: Minimal reproduction
+      description: |
+        Include the controller setup, nodes and edges, component props and any
+        theme tokens involved. A short App.tsx or Rust component is ideal.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, trace or screenshots
+      description: |
+        Add error messages, `nsh test --trace` output for gesture or paint
+        issues, and light/dark screenshots for visual issues.

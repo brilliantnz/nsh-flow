@@ -1,0 +1,61 @@
+name: Feature request
+description: Suggest a capability or improvement for nsh-flow.
+title: '[Feature]: '
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the flow-canvas behavior you need and the app workflow it
+        supports. Say whether it applies to TSX, Rust, or both.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to build, and what is difficult or missing?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: How would you expect nsh-flow to support this?
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Library area
+      options:
+        - Nodes and edges
+        - Viewport and zoom
+        - Gestures and interaction
+        - Overlays and components
+        - Theme and tokens
+        - Accessibility
+        - Public API
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: api
+    attributes:
+      label: API used
+      options:
+        - TSX
+        - Rust
+        - Both
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any existing prop, controller method or workaround you have tried.
+  - type: textarea
+    id: context
+    attributes:
+      label: Targets and constraints
+      description: |
+        Which platforms matter (desktop, web, headless tests), and any size,
+        accessibility or theming constraints the feature must respect.
