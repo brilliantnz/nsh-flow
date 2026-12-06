@@ -196,7 +196,7 @@ pub struct NodeToolbarProps {
     pub align: Prop<ToolbarAlign>,
 
     /// How far it sits outside the anchor, in points (default: 8).
-    #[prop(default = 8.0)]
+    #[prop(default = DEFAULT_TOOLBAR_OFFSET)]
     pub offset: Prop<f64>,
 
     /// The node to anchor to; absent follows the selection.
@@ -222,7 +222,7 @@ pub struct EdgeToolbarProps {
     pub align: Prop<ToolbarAlign>,
 
     /// How far it sits outside the anchor, in points (default: 8).
-    #[prop(default = 8.0)]
+    #[prop(default = DEFAULT_TOOLBAR_OFFSET)]
     pub offset: Prop<f64>,
 
     /// The edge to anchor to; absent follows the selection.
@@ -455,8 +455,10 @@ fn toolbar_layer(
         .into_element()
 }
 
-/// How far a toolbar sits outside its anchor: a negative offset touches the
-/// anchor, and a non-finite one falls back to the default gap.
+/// The gap a toolbar leaves outside its anchor.
+///
+/// A negative offset touches the anchor, and a non-finite one falls back to
+/// this gap.
 fn sanitize_offset(offset: f64) -> f64 {
     if offset.is_finite() {
         offset.max(0.0)
@@ -465,7 +467,6 @@ fn sanitize_offset(offset: f64) -> f64 {
     }
 }
 
-/// The gap a toolbar leaves outside its anchor when the app passes none.
 const DEFAULT_TOOLBAR_OFFSET: f64 = 8.0;
 
 /// The node a toolbar anchors to: the named one, else the first selected.
@@ -585,8 +586,16 @@ mod tests {
             (Align::Start, Align::End)
         ));
         assert!(matches!(
+            panel_aligns(PanelPosition::TopCenter),
+            (Align::Start, Align::Center)
+        ));
+        assert!(matches!(
             panel_aligns(PanelPosition::BottomCenter),
             (Align::End, Align::Center)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::BottomLeft),
+            (Align::End, Align::Start)
         ));
         assert!(matches!(
             panel_aligns(PanelPosition::BottomRight),
