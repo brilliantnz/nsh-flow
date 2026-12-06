@@ -324,6 +324,8 @@ function App() {
   const lastEnd = signal('none');
   const lastStart = signal('none');
   const lastDelete = signal('none');
+  const lastEvent = signal('event -');
+  const recordEvent = (line: string) => lastEvent.update((current) => `${current} · ${line}`);
   const grid = signal<BackgroundVariant>('dots');
   const themeName = signal<'default' | 'sample'>('default');
 
@@ -472,6 +474,30 @@ function App() {
             <NshFlowHandle node={node.id} kind="source" position="right" id="out" />
           </View>
         )}
+        onInit={(event) => {
+          recordEvent(`init ${event.viewport.zoom.toFixed(2)}`);
+        }}
+        onNodeClick={(event) => {
+          recordEvent(`node click ${event.node.id}`);
+        }}
+        onEdgeClick={(event) => {
+          recordEvent(`edge click ${event.edge.id}`);
+        }}
+        onNodeContextMenu={(event) => {
+          recordEvent(`node context ${event.node.id}`);
+        }}
+        onEdgeContextMenu={(event) => {
+          recordEvent(`edge context ${event.edge.id}`);
+        }}
+        onPaneScroll={(event) => {
+          recordEvent(`scroll ${Math.round(event.delta.y)}`);
+        }}
+        onNodesDelete={(event) => {
+          recordEvent(`nodes delete ${event.nodes.length}`);
+        }}
+        onEdgesDelete={(event) => {
+          recordEvent(`edges delete ${event.edges.length}`);
+        }}
         onConnectStart={(event) => {
           lastStart.set(`${event.node}:${event.handle ?? '-'} ${event.kind}`);
         }}
@@ -535,6 +561,13 @@ function App() {
           </View>
         </NshFlowViewportPortal>
       </NshFlowView>
+      <Text
+        testID="event-readout"
+        class="text-muted-foreground text-xs pointer-events-none"
+        style={{ position: 'absolute', left: 8, bottom: 48 }}
+      >
+        {lastEvent()}
+      </Text>
       <Text
         testID="edge-kinds"
         class="text-muted-foreground text-xs pointer-events-none"

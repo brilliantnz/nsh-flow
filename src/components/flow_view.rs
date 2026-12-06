@@ -496,6 +496,58 @@ pub enum NshFlowViewEvent {
     #[args(event)]
     PaneContextMenu(PaneEvent),
 
+    /// The wheel moved over the pane.
+    #[args(event)]
+    PaneScroll(crate::bridge::PaneScrollEvent),
+
+    /// A press landed on a node.
+    #[args(event)]
+    NodeClick(crate::bridge::NodePointerEvent),
+
+    /// A double press landed on a node.
+    #[args(event)]
+    NodeDoubleClick(crate::bridge::NodePointerEvent),
+
+    /// A context menu was asked for over a node.
+    #[args(event)]
+    NodeContextMenu(crate::bridge::NodeContextMenuEvent),
+
+    /// A press landed on an edge.
+    #[args(event)]
+    EdgeClick(crate::bridge::EdgePointerEvent),
+
+    /// A double press landed on an edge.
+    #[args(event)]
+    EdgeDoubleClick(crate::bridge::EdgePointerEvent),
+
+    /// A context menu was asked for over an edge.
+    #[args(event)]
+    EdgeContextMenu(crate::bridge::EdgeContextMenuEvent),
+
+    /// A selection box started.
+    #[args(event)]
+    SelectionStart(PaneEvent),
+
+    /// A selection box ended.
+    #[args(event)]
+    SelectionEnd(PaneEvent),
+
+    /// Dragging a multi-node selection started.
+    #[args(event)]
+    SelectionDragStart(crate::bridge::SelectionDragEvent),
+
+    /// A multi-node drag moved the selection.
+    #[args(event)]
+    SelectionDrag(crate::bridge::SelectionDragEvent),
+
+    /// Dragging a multi-node selection stopped.
+    #[args(event)]
+    SelectionDragStop(crate::bridge::SelectionDragEvent),
+
+    /// A context menu was asked for over the selection.
+    #[args(event)]
+    SelectionContextMenu(crate::bridge::SelectionContextMenuEvent),
+
     /// A drag gesture started on a draggable node and its drag set.
     #[args(event)]
     NodeDragStart(NodeDragEvent),
@@ -540,10 +592,30 @@ pub enum NshFlowViewEvent {
     #[args(event)]
     ReconnectEnd(crate::bridge::ReconnectEndEvent),
 
+    /// A click-connect gesture armed a handle.
+    #[args(event)]
+    ClickConnectStart(crate::bridge::ConnectStartEvent),
+
+    /// A click-connect gesture ended.
+    #[args(event)]
+    ClickConnectEnd(crate::bridge::ClickConnectEndEvent),
+
+    /// The view finished its first layout and viewport initialization.
+    #[args(event)]
+    Init(crate::bridge::InitEvent),
+
     /// The committed selection changed: different selected nodes or edges,
     /// whether a gesture or the app made the change.
     #[args(event)]
     SelectionChange(SelectionEvent),
+
+    /// The delete key removed nodes.
+    #[args(event)]
+    NodesDelete(crate::bridge::NodesDeleteEvent),
+
+    /// The delete key removed edges.
+    #[args(event)]
+    EdgesDelete(crate::bridge::EdgesDeleteEvent),
 
     /// The delete key removed the selection.
     #[args(event)]
@@ -696,6 +768,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let pinch_start = signal(initial);
     let size = signal((0.0_f64, 0.0_f64));
     let fitted = stored(false);
+    let init_done = stored(false);
 
     // The viewport props are read while gestures and controller changes run,
     // so a toggle in the app takes effect without remounting the canvas.
@@ -862,6 +935,12 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let emit: Rc<dyn Fn(NshFlowViewEvent)> = Rc::new(move |event: NshFlowViewEvent| cx.emit(event));
     let emit_timer = Rc::clone(&emit);
     let resize_emit = Rc::clone(&emit);
+    let pane_emit = Rc::clone(&emit);
+    let context_defaults = default_edge_options.clone();
+    let context_emit = Rc::clone(&emit);
+    let node_emit = Rc::clone(&emit);
+    let init_emit = Rc::clone(&emit);
+    let wheel_emit = Rc::clone(&emit);
 
     // Every handle below this owner finds the registry, the shared values,
     // and the rules through this one context.
@@ -925,6 +1004,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     }
     provide_context(connection_hub.clone());
     let label_hub = connection_hub.clone();
+    let context_hub = connection_hub.clone();
+    let armed_press_hub = connection_hub.clone();
 
     let pending_nodes = Rc::new(RefCell::new(None::<Vec<ControllerNode>>));
     let pending_edges = Rc::new(RefCell::new(None::<Vec<ControllerEdge>>));
@@ -1650,6 +1731,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                     start: flow,
                     multi: press_multi.with(|multi| *multi),
                 }));
+                deferred_scope(
+                    cx,
+                    NshFlowViewEvent::SelectionStart(PaneEvent { position: flow }),
+                );
                 gesture_gate.set(0.0);
                 return;
             }
@@ -1670,12 +1755,26 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         .on_pan_end(move |event: &PanEvent| {
             if !input_allowed(interactive, interactive_prop) {
                 let started = pan_open.replace(false);
+                let had_box = box_gesture.get_untracked().is_some();
+
                 batch(|| {
                     box_gesture.set(None);
                     gesture_x.set(0.0);
                     gesture_y.set(0.0);
                     gesture_gate.set(1.0);
                 });
+
+                if had_box {
+                    let point = Point {
+                        x: f64::from(event.origin.x.0) - page_origin.with(|origin| origin.x),
+                        y: f64::from(event.origin.y.0) - page_origin.with(|origin| origin.y),
+                    };
+                    let flow = viewport.get_untracked().screen_to_flow(point);
+                    deferred_scope(
+                        cx,
+                        NshFlowViewEvent::SelectionEnd(PaneEvent { position: flow }),
+                    );
+                }
 
                 // The pan announced its start before the lock landed, so it
                 // still reports its end at the viewport it reached.
@@ -1703,6 +1802,11 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                     gesture_y.set(0.0);
                     gesture_gate.set(1.0);
                 });
+
+                deferred_scope(
+                    cx,
+                    NshFlowViewEvent::SelectionEnd(PaneEvent { position: end }),
+                );
 
                 if event.cancelled {
                     return;
@@ -1783,6 +1887,18 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             };
+            let wheel_points = event.delta.points(Points(16.0));
+
+            deferred(
+                &wheel_emit,
+                NshFlowViewEvent::PaneScroll(crate::bridge::PaneScrollEvent {
+                    position: current.screen_to_flow(anchor),
+                    delta: Point {
+                        x: f64::from(wheel_points.x.0),
+                        y: f64::from(wheel_points.y.0),
+                    },
+                }),
+            );
 
             // An activation key gates the wheel: unset leaves the gesture
             // always available, set requires the named modifier on the event.
@@ -1948,9 +2064,14 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 .is_some_and(|active| active.click);
             press_hub.press_outside(flow);
 
+            // A handle claims its press before the node does.
+            if !armed && press_hub.point_on_handle(flow) {
+                return;
+            }
+
             // Only the pane's double press zooms: a double press on a node
             // or handle belongs to that element.
-            if armed || press_hub.point_on_node(flow) || press_hub.point_on_handle(flow) {
+            if armed || press_hub.point_on_node(flow) {
                 return;
             }
 
@@ -1975,6 +2096,26 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             );
 
             if let Some(edge_id) = hit_edge {
+                if let Some(payload) = edges
+                    .get_untracked()
+                    .into_iter()
+                    .find(|edge| edge.id == edge_id)
+                {
+                    let mut events = vec![NshFlowViewEvent::EdgeClick(
+                        crate::bridge::EdgePointerEvent {
+                            edge: payload.clone(),
+                        },
+                    )];
+
+                    if event.clicks == 2 {
+                        events.push(NshFlowViewEvent::EdgeDoubleClick(
+                            crate::bridge::EdgePointerEvent { edge: payload },
+                        ));
+                    }
+
+                    deferred_seq(&pane_emit, events);
+                }
+
                 let multi = multi_modifier(
                     event.modifiers,
                     multi_selection_key_code.get_untracked().as_deref(),
@@ -2040,10 +2181,69 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             });
+            let current_nodes = nodes.get_untracked();
+            let selected = selected_ids.get_untracked();
 
-            cx.emit(NshFlowViewEvent::PaneContextMenu(PaneEvent {
+            let selection_payload = || crate::bridge::SelectionContextMenuEvent {
+                nodes: current_nodes
+                    .iter()
+                    .filter(|node| selected.contains(&node.id))
+                    .cloned()
+                    .collect(),
+                position: flow,
+            };
+
+            if let Some(node) = node_at_flow_point(&current_nodes, flow) {
+                let mut events = vec![NshFlowViewEvent::NodeContextMenu(
+                    crate::bridge::NodeContextMenuEvent {
+                        node: node.clone(),
+                        position: flow,
+                    },
+                )];
+
+                if selected.contains(&node.id) {
+                    events.push(NshFlowViewEvent::SelectionContextMenu(selection_payload()));
+                }
+
+                deferred_seq(&context_emit, events);
+                return;
+            }
+
+            let width = edge_interaction_width
+                .get_untracked()
+                .filter(|width| width.is_finite() && *width >= 0.0)
+                .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
+            let hit_edge = edge_at_flow_point(
+                &current_nodes,
+                &edges.get_untracked(),
+                context_hub.registry(),
+                context_defaults.as_ref(),
+                flow,
+                width,
+                elements_selectable.get_untracked(),
+            );
+
+            if let Some(edge) =
+                hit_edge.and_then(|id| edges.get_untracked().into_iter().find(|edge| edge.id == id))
+            {
+                deferred(
+                    &context_emit,
+                    NshFlowViewEvent::EdgeContextMenu(crate::bridge::EdgeContextMenuEvent {
+                        edge,
+                        position: flow,
+                    }),
+                );
+                return;
+            }
+
+            let mut events = Vec::new();
+            if !selected.is_empty() {
+                events.push(NshFlowViewEvent::SelectionContextMenu(selection_payload()));
+            }
+            events.push(NshFlowViewEvent::PaneContextMenu(PaneEvent {
                 position: flow,
             }));
+            deferred_seq(&context_emit, events);
         });
 
     // The grid is the first painted layer: behind the edges and the nodes,
@@ -2115,36 +2315,44 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                             handle.with_mut(|flow| flow.set_view_size(next.0, next.1));
                         }
 
-                        if fitted.with(|done| *done) || !props.fit_view.get_untracked() {
-                            return;
-                        }
-
-                        if let Some(handle) = &layout_controller {
-                            if nodes.get_untracked().is_empty() {
-                                return;
+                        // The first layout is the viewport's initialization:
+                        // report it once, after any initial fit.
+                        let announce_init = || {
+                            if !init_done.replace(true) {
+                                deferred(
+                                    &init_emit,
+                                    NshFlowViewEvent::Init(crate::bridge::InitEvent {
+                                        viewport: viewport.get_untracked(),
+                                    }),
+                                );
                             }
+                        };
 
-                            fitted.with(|done| *done = true);
-                            handle.with_mut(|flow| flow.fit_view(None));
-                            return;
+                        if !fitted.with(|done| *done) && props.fit_view.get_untracked() {
+                            if let Some(handle) = &layout_controller {
+                                if !nodes.get_untracked().is_empty() {
+                                    fitted.with(|done| *done = true);
+                                    handle.with_mut(|flow| flow.fit_view(None));
+                                }
+                            } else {
+                                let nodes = nodes.get_untracked();
+
+                                if let Some(bounds) = render_bounds(&nodes)
+                                    && let Some(fitted_viewport) = get_viewport_for_bounds(
+                                        bounds,
+                                        next.0,
+                                        next.1,
+                                        &limits,
+                                        DEFAULT_FIT_PADDING,
+                                    )
+                                {
+                                    fitted.with(|done| *done = true);
+                                    apply(fitted_viewport);
+                                }
+                            }
                         }
 
-                        let nodes = nodes.get_untracked();
-                        let Some(bounds) = render_bounds(&nodes) else {
-                            return;
-                        };
-                        let Some(fitted_viewport) = get_viewport_for_bounds(
-                            bounds,
-                            next.0,
-                            next.1,
-                            &limits,
-                            DEFAULT_FIT_PADDING,
-                        ) else {
-                            return;
-                        };
-
-                        fitted.with(|done| *done = true);
-                        apply(fitted_viewport);
+                        announce_init();
                     }),
             )
             .child(
@@ -2307,6 +2515,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 });
                                 let offset_x = drag_flow_x.mul(&gate);
                                 let offset_y = drag_flow_y.mul(&gate);
+                                let event_node = node.clone();
+                                let press_emit = Rc::clone(&node_emit);
+                                let node_armed_hub = armed_press_hub.clone();
+                                let node_armed_viewport = viewport;
 
                                 let content = match renderer.as_ref() {
                                     Some(renderer) => renderer
@@ -2323,6 +2535,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 // testing on the desktop and keep the pan from
                                 // starting on the node.
                                 let mut inner = view().absolute().inset_0().p_2();
+
                                 if renderer.is_none() {
                                     inner = inner.items_center().justify_center();
                                 }
@@ -2424,6 +2637,40 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     // replace, or toggle with a multi modifier.
                                     .on_press(move |event: &PressEvent| {
                                         if !input_allowed(interactive, interactive_prop) {
+                                            return;
+                                        }
+
+                                        let mut events = vec![NshFlowViewEvent::NodeClick(
+                                            crate::bridge::NodePointerEvent {
+                                                node: event_node.clone(),
+                                            },
+                                        )];
+
+                                        if event.clicks == 2 {
+                                            events.push(NshFlowViewEvent::NodeDoubleClick(
+                                                crate::bridge::NodePointerEvent {
+                                                    node: event_node.clone(),
+                                                },
+                                            ));
+                                        }
+
+                                        deferred_seq(&press_emit, events);
+
+                                        // An armed click connection resolves on the
+                                        // next press, even when it lands on a node.
+                                        let press_flow = node_armed_viewport
+                                            .get_untracked()
+                                            .screen_to_flow(Point {
+                                                x: f64::from(event.position.x.0),
+                                                y: f64::from(event.position.y.0),
+                                            });
+
+                                        if node_armed_hub
+                                            .state()
+                                            .get_untracked()
+                                            .is_some_and(|active| active.click)
+                                        {
+                                            node_armed_hub.press_outside(press_flow);
                                             return;
                                         }
 
@@ -2644,6 +2891,16 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                                 items,
                                             }));
 
+                                            if payload_nodes.len() > 1 {
+                                                let event = crate::bridge::SelectionDragEvent {
+                                                    nodes: payload_nodes.clone(),
+                                                };
+                                                deferred_scope(
+                                                    start_cx,
+                                                    NshFlowViewEvent::SelectionDragStart(event),
+                                                );
+                                            }
+
                                             start_cx.emit(NshFlowViewEvent::NodeDragStart(
                                                 NodeDragEvent {
                                                     node,
@@ -2701,9 +2958,25 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                         stop_cx.emit(NshFlowViewEvent::NodeDragStop(
                                             NodeDragEvent {
                                                 node,
-                                                nodes: payload_nodes,
+                                                nodes: payload_nodes.clone(),
                                             },
                                         ));
+
+                                        if payload_nodes.len() > 1 {
+                                            let drag_event = crate::bridge::SelectionDragEvent {
+                                                nodes: payload_nodes.clone(),
+                                            };
+                                            let stop_event = crate::bridge::SelectionDragEvent {
+                                                nodes: payload_nodes,
+                                            };
+                                            deferred_scope_seq(
+                                                stop_cx,
+                                                vec![
+                                                    NshFlowViewEvent::SelectionDrag(drag_event),
+                                                    NshFlowViewEvent::SelectionDragStop(stop_event),
+                                                ],
+                                            );
+                                        }
                                     };
 
                                     frame = frame.on_pan_end(move |event: &PanEvent| {
@@ -4429,6 +4702,59 @@ fn count_phrase(count: usize, noun: &str) -> String {
     }
 }
 
+/// Emits `event` after the current input batch, so the host delivers it as
+/// its own event instead of coalescing it with the batch's last event.
+fn deferred(emit: &Rc<dyn Fn(NshFlowViewEvent)>, event: NshFlowViewEvent) {
+    let emit = Rc::clone(emit);
+    Owner::detached().run(move || {
+        set_timeout(Duration::ZERO, move || emit(event));
+    });
+}
+
+/// [`deferred`] for a component scope.
+fn deferred_scope(scope: Scope<NshFlowViewEvent>, event: NshFlowViewEvent) {
+    deferred_scope_seq(scope, vec![event]);
+}
+
+/// Emits `events` in order after the current input batch, under a detached
+/// owner so disposal of the emitting view cannot drop them.
+fn deferred_scope_seq(scope: Scope<NshFlowViewEvent>, events: Vec<NshFlowViewEvent>) {
+    Owner::detached().run(move || {
+        set_timeout(Duration::ZERO, move || {
+            for event in events {
+                scope.emit(event);
+            }
+        });
+    });
+}
+
+/// [`deferred`] for an ordered sequence of events.
+fn deferred_seq(emit: &Rc<dyn Fn(NshFlowViewEvent)>, events: Vec<NshFlowViewEvent>) {
+    let emit = Rc::clone(emit);
+    Owner::detached().run(move || {
+        set_timeout(Duration::ZERO, move || {
+            for event in events {
+                emit(event);
+            }
+        });
+    });
+}
+
+/// The topmost visible node containing `flow`, if any.
+fn node_at_flow_point(nodes: &[NodeRender], flow: Point) -> Option<&NodeRender> {
+    nodes.iter().rev().find(|node| {
+        if node.hidden {
+            return false;
+        }
+
+        let rect = node_bounds(node);
+        flow.x >= rect.x
+            && flow.x <= rect.x + rect.width
+            && flow.y >= rect.y
+            && flow.y <= rect.y + rect.height
+    })
+}
+
 /// The ids of the selected render edges.
 fn selected_edge_ids(edges: &[EdgeRender]) -> BTreeSet<String> {
     edges
@@ -4602,10 +4928,26 @@ fn perform_delete(
         announce_for_accessibility(aria.deletion_text(set.nodes.len(), set.edges.len()));
     }
 
-    emit(NshFlowViewEvent::Delete(DeleteEvent {
+    let mut delete_events = Vec::new();
+    if !set.edges.is_empty() {
+        delete_events.push(NshFlowViewEvent::EdgesDelete(
+            crate::bridge::EdgesDeleteEvent {
+                edges: set.edges.clone(),
+            },
+        ));
+    }
+    if !set.nodes.is_empty() {
+        delete_events.push(NshFlowViewEvent::NodesDelete(
+            crate::bridge::NodesDeleteEvent {
+                nodes: set.nodes.clone(),
+            },
+        ));
+    }
+    delete_events.push(NshFlowViewEvent::Delete(DeleteEvent {
         nodes: set.nodes,
         edges: set.edges,
     }));
+    deferred_seq(emit, delete_events);
 }
 
 /// What the delete flow asks before and says after a deletion.
@@ -5547,6 +5889,38 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["e2"],
             "the selected deletable edge is removed, the blocked one is not",
+        );
+    }
+
+    #[test]
+    fn new_event_names_are_camel_case() {
+        use nsh_core::element::Event;
+
+        let node = NodeRender::new("a", 0.0, 0.0, "A");
+        assert_eq!(
+            NshFlowViewEvent::NodeClick(crate::bridge::NodePointerEvent { node: node.clone() })
+                .name(),
+            "nodeClick",
+        );
+        assert_eq!(
+            NshFlowViewEvent::NodesDelete(crate::bridge::NodesDeleteEvent { nodes: vec![node] })
+                .name(),
+            "nodesDelete",
+        );
+        assert_eq!(
+            NshFlowViewEvent::PaneScroll(crate::bridge::PaneScrollEvent {
+                position: Point::default(),
+                delta: Point::default(),
+            })
+            .name(),
+            "paneScroll",
+        );
+        assert_eq!(
+            NshFlowViewEvent::Init(crate::bridge::InitEvent {
+                viewport: Viewport::default(),
+            })
+            .name(),
+            "init",
         );
     }
 
