@@ -15,8 +15,14 @@ test('visual: every grid pattern in light and dark', async () => {
     try {
       await app.setColorScheme('light');
       await app.screenshot(`${SHOTS}/branch-12-${variant}-light.png`);
+      if (variant === 'dots') {
+        await app.screenshot(`${SHOTS}/branch-13-light.png`);
+      }
       await app.setColorScheme('dark');
       await app.screenshot(`${SHOTS}/branch-12-${variant}-dark.png`);
+      if (variant === 'dots') {
+        await app.screenshot(`${SHOTS}/branch-13-dark.png`);
+      }
     } catch {
       // Headless: the pictures are a real target's.
       break;

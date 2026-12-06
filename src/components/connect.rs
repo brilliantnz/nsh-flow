@@ -194,6 +194,7 @@ struct ConnectionInner {
     rule: CoreConnectionRule,
     radius: f64,
     connect_on_click: bool,
+    input_allowed: Rc<dyn Fn() -> bool>,
     emit: Rc<dyn Fn(FlowViewEvent)>,
 }
 
@@ -218,6 +219,7 @@ pub(crate) struct ConnectionParts<'a> {
     pub rule: &'a ConnectionRule,
     pub radius: Option<f64>,
     pub connect_on_click: bool,
+    pub input_allowed: Rc<dyn Fn() -> bool>,
     pub emit: Rc<dyn Fn(FlowViewEvent)>,
 }
 
@@ -235,6 +237,7 @@ impl ConnectionContext {
             rule: parts.rule.to_core(),
             radius: parts.radius.unwrap_or(DEFAULT_CONNECTION_RADIUS),
             connect_on_click: parts.connect_on_click,
+            input_allowed: parts.input_allowed,
             emit: parts.emit,
         }))
     }
@@ -262,6 +265,11 @@ impl ConnectionContext {
     /// Whether a press arms and completes connections.
     pub(crate) fn connect_on_click(&self) -> bool {
         self.0.connect_on_click
+    }
+
+    /// Whether the canvas currently accepts input.
+    pub(crate) fn input_allowed(&self) -> bool {
+        (self.0.input_allowed)()
     }
 
     /// The flow-space bounds of a node, when the view knows it.

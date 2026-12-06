@@ -23,11 +23,14 @@ pub use bridge::{
     ConnectionMode, ConnectionRule, ControllerEdge, ControllerEdgePatch, ControllerNode,
     ControllerNodePatch, DeleteEvent, DeleteRequest, DeleteSet, FALLBACK_NODE_SIZE, FlowConnection,
     FlowControllerConfig, FlowDeletion, FlowEdgeRender, FlowNodeRender, FlowSnapshot, HandleSide,
-    HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, Point, ReconnectEndEvent,
-    ReconnectEvent, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
+    HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, PanelPosition, Point,
+    ReconnectEndEvent, ReconnectEvent, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, FlowBackground, FlowBackgroundProps, flow_background,
+};
+pub use components::controls::{
+    ControlOrientation, FlowControls, FlowControlsProps, flow_controls,
 };
 pub use components::flow_view::{FlowView, FlowViewEvent, FlowViewProps, flow_view};
 pub use components::handle::{Handle, HandleProps};
@@ -61,6 +64,7 @@ fn native(registry: &mut Registry) {
     registry
         .register::<FlowView>()
         .register::<FlowBackground>()
+        .register::<FlowControls>()
         .register::<crate::components::handle::Handle>()
         .class::<FlowController>()
         .module::<FlowGeometry>();
@@ -1864,6 +1868,7 @@ mod tests {
                     selection: Some("{nodes} et {edges} sélectionnés".to_owned()),
                     deletion: Some("{nodes} et {edges} supprimés".to_owned()),
                     nothing: Some("Rien de sélectionné".to_owned()),
+                    ..AriaLabelConfig::default()
                 }),
                 ..SelectionHostOptions::default()
             },

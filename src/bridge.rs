@@ -176,6 +176,30 @@ impl ConnectionRule {
     }
 }
 
+/// Where an overlay sits over the canvas.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum PanelPosition {
+    /// The top-left corner.
+    TopLeft,
+
+    /// The top edge's center.
+    TopCenter,
+
+    /// The top-right corner.
+    TopRight,
+
+    /// The bottom-left corner (the default, matching the controls).
+    #[default]
+    BottomLeft,
+
+    /// The bottom edge's center.
+    BottomCenter,
+
+    /// The bottom-right corner.
+    BottomRight,
+}
+
 /// The strings assistive technologies read, overridable per app.
 ///
 /// Every field is optional: an absent one keeps its English default. The
@@ -205,6 +229,26 @@ pub struct AriaLabelConfig {
     /// The announcement when a change leaves nothing selected (default:
     /// `"Nothing selected"`).
     pub nothing: Option<String>,
+
+    /// The zoom-in button's name (default: `"Zoom in"`).
+    pub zoom_in: Option<String>,
+
+    /// The zoom-out button's name (default: `"Zoom out"`).
+    pub zoom_out: Option<String>,
+
+    /// The fit-view button's name (default: `"Fit view"`).
+    pub fit_view: Option<String>,
+
+    /// The lock button's name while the canvas is interactive (default:
+    /// `"Lock canvas"`).
+    pub lock: Option<String>,
+
+    /// The lock button's name while the canvas is locked (default:
+    /// `"Unlock canvas"`).
+    pub unlock: Option<String>,
+
+    /// The controls group's name (default: `"Canvas controls"`).
+    pub controls: Option<String>,
 }
 
 /// The viewport as apps see it from TSX: translation in points plus zoom.
