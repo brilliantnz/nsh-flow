@@ -4,6 +4,7 @@ import { Window } from 'nsh/desktop';
 import {
   FlowBackground,
   FlowController,
+  FlowControls,
   FlowGeometry,
   FlowView,
   Handle,
@@ -301,6 +302,7 @@ function App() {
         }}
       >
         <FlowBackground variant={grid()} gap={24} size={1.5} />
+        <FlowControls position="topRight" />
         <View class="absolute bottom-4 right-4 rounded-(--radius) border border-border bg-popover px-3 py-2">
           <Text class="text-popover-foreground text-sm">Canvas overlay</Text>
         </View>

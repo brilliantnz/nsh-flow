@@ -199,13 +199,22 @@ pub fn Handle(props: HandleProps) -> impl IntoElement {
         if connectable {
             let conn_x = hub.conn_x();
             let conn_y = hub.conn_y();
+            let pan_hub = hub.clone();
 
-            dot = dot.pan_values(Some(&conn_x), Some(&conn_y));
+            dot = dot
+                .pan_values(Some(&conn_x), Some(&conn_y))
+                // A locked canvas must not have the handle swallow the
+                // gesture: no pan values, no claimed press.
+                .pan_enabled(move || pan_hub.input_allowed());
 
             if connectable_start {
                 let start_hub = hub.clone();
                 let start_handle = handle.clone();
                 dot = dot.on_pan_start(move |_event: &PanEvent| {
+                    if !start_hub.input_allowed() {
+                        return;
+                    }
+
                     let start = crate::core::hit::handle_anchor(&start_handle);
                     start_hub.begin(start_handle.clone(), start, None, false);
                 });
@@ -213,7 +222,7 @@ pub fn Handle(props: HandleProps) -> impl IntoElement {
 
             let end_hub = hub.clone();
             dot = dot.on_pan_end(move |event: &PanEvent| {
-                if event.cancelled {
+                if event.cancelled || !end_hub.input_allowed() {
                     end_hub.cancel_pan();
                 } else {
                     end_hub.finish_pan(event.value_x.unwrap_or(0.0), event.value_y.unwrap_or(0.0));
@@ -229,7 +238,11 @@ pub fn Handle(props: HandleProps) -> impl IntoElement {
                     connectable_start,
                     connectable_end,
                 };
-                dot = dot.on_press(move || press_hub.press(&press_entry));
+                dot = dot.on_press(move || {
+                    if press_hub.input_allowed() {
+                        press_hub.press(&press_entry);
+                    }
+                });
             }
         }
     }

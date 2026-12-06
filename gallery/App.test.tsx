@@ -297,3 +297,27 @@ test('the grid cycles through its patterns without taking presses', async () => 
   await app.press('label:node c');
   await app.waitUntil(() => app.texts().some((text) => text.includes('c 560,100*')));
 });
+
+test('the controls zoom the canvas', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+
+  await app.press('label:Zoom in');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('zoom 1.20')));
+  await app.press('label:Zoom out');
+  await app.waitUntil(() => app.texts().includes('x 0 · y 0 · zoom 1.00'));
+});
+
+test('the lock stops node drags until it is released', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+
+  await app.press('label:Lock canvas');
+  await app.waitUntil(() => app.accessibility('label:Unlock canvas') !== null);
+  await app.drag('label:node c', { x: 40, y: 20 });
+  expect(app.texts()).toContain(INITIAL);
+
+  await app.press('label:Unlock canvas');
+  await app.drag('label:node c', { x: 40, y: 20 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('c 600,120*')));
+});

@@ -194,6 +194,7 @@ struct ConnectionInner {
     rule: CoreConnectionRule,
     radius: f64,
     connect_on_click: bool,
+    input_allowed: Rc<dyn Fn() -> bool>,
     emit: Rc<dyn Fn(FlowViewEvent)>,
 }
 
@@ -218,6 +219,7 @@ pub(crate) struct ConnectionParts<'a> {
     pub rule: &'a ConnectionRule,
     pub radius: Option<f64>,
     pub connect_on_click: bool,
+    pub input_allowed: Rc<dyn Fn() -> bool>,
     pub emit: Rc<dyn Fn(FlowViewEvent)>,
 }
 
@@ -235,6 +237,7 @@ impl ConnectionContext {
             rule: parts.rule.to_core(),
             radius: parts.radius.unwrap_or(DEFAULT_CONNECTION_RADIUS),
             connect_on_click: parts.connect_on_click,
+            input_allowed: parts.input_allowed,
             emit: parts.emit,
         }))
     }
@@ -262,6 +265,11 @@ impl ConnectionContext {
     /// Whether a press arms and completes connections.
     pub(crate) fn connect_on_click(&self) -> bool {
         self.0.connect_on_click
+    }
+
+    /// Whether the canvas currently accepts input.
+    pub(crate) fn input_allowed(&self) -> bool {
+        (self.0.input_allowed)()
     }
 
     /// The flow-space bounds of a node, when the view knows it.
@@ -297,6 +305,11 @@ impl ConnectionContext {
         reconnect: Option<&FlowEdgeRender>,
         click: bool,
     ) {
+        // The gate holds here too, not only in the callers' press handlers.
+        if !self.input_allowed() {
+            return;
+        }
+
         self.0.conn_x.set(0.0);
         self.0.conn_y.set(0.0);
         self.0.state.set(Some(ActiveConnection {
@@ -317,7 +330,11 @@ impl ConnectionContext {
 
     /// Handles a press on a handle when `connect_on_click` is on.
     pub(crate) fn press(&self, entry: &RegisteredEntry) {
-        if !self.0.connect_on_click || !entry.connectable || !entry.connectable_start {
+        if !self.input_allowed()
+            || !self.0.connect_on_click
+            || !entry.connectable
+            || !entry.connectable_start
+        {
             return;
         }
 
@@ -363,6 +380,19 @@ impl ConnectionContext {
         };
 
         self.cancel_at(active.start);
+    }
+
+    /// Drops an armed click connection without resolving it.
+    ///
+    /// A lock turns the pane press off, so nothing would reach `press_outside`
+    /// to cancel an armed connection; the gate turns it off itself instead of
+    /// leaving it armed across the lock.
+    pub(crate) fn cancel_armed(&self) {
+        if let Some(active) = self.0.state.get_untracked()
+            && active.click
+        {
+            self.cancel_at(active.start);
+        }
     }
 
     /// Ends the gesture on a press outside any handle.

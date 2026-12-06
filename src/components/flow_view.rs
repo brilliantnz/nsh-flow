@@ -148,6 +148,14 @@ pub struct FlowViewProps {
     #[prop(default = true)]
     pub zoom_on_double_click: Prop<bool>,
 
+    /// Whether the canvas accepts pointer and gesture input (default: true).
+    ///
+    /// Locking (false) turns off pan, wheel and pinch zoom, box selection,
+    /// selection presses and node drags. The delete key, keyboard focus, and
+    /// the app's own controller writes stay active.
+    #[prop(default = true)]
+    pub interactive: Prop<bool>,
+
     /// Whether a background drag pans the view (default: true).
     ///
     /// The platform has no portable right-button drag, so this is one switch
@@ -365,6 +373,17 @@ pub(crate) struct FlowViewScope {
     /// oldest first: the newest wins, so a background that unmounts leaves a
     /// sibling's registration in place.
     pub(crate) background: Signal<Vec<BackgroundSpec>>,
+
+    /// Whether the canvas accepts input; the controls' lock toggles it.
+    pub(crate) interactive: Signal<bool>,
+
+    /// Whether gestures actually run: the lock and the app's `interactive`
+    /// prop together. A lock button reads this, not the lock alone.
+    pub(crate) input_enabled: Signal<bool>,
+
+    /// The app's own input switch. A lock control cannot change it, so it
+    /// hides itself while the app holds the gate shut.
+    pub(crate) input_prop: Prop<bool>,
 
     /// The accessible strings.
     pub(crate) labels: Signal<AriaStrings>,
@@ -590,6 +609,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let zoom_on_pinch = props.zoom_on_pinch;
     let zoom_on_double_click = props.zoom_on_double_click;
     let pan_on_drag = props.pan_on_drag;
+    let interactive_prop = props.interactive;
     let only_render_visible = props.only_render_visible_elements;
     let animate_viewport = props.animate_viewport;
 
@@ -663,6 +683,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let box_start_x = animated_value(0.0);
     let box_start_y = animated_value(0.0);
     let box_gesture = signal(None::<BoxGesture>);
+    // The gestures that announce a start, so a lock that lands mid-gesture
+    // still reports the matching end.
+    let pan_open = stored(false);
+    let pinch_open = stored(false);
 
     // The root's page origin, measured once laid out: a pan reports where the
     // pointer went down in the surface's points, and the flow point of the
@@ -730,6 +754,24 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
     // Every handle below this owner finds the registry, the shared values,
     // and the rules through this one context.
+    // The grids mounted `FlowBackground`s register, oldest first: absent
+    // paints nothing, and the newest wins.
+    let background = signal(Vec::<BackgroundSpec>::new());
+
+    // Whether the canvas accepts input. The app's prop and the controls'
+    // lock both gate it; either one off turns every gesture off.
+    let interactive = signal(true);
+
+    // The same gate as overlays see it: a lock button reads this so its label
+    // matches whether gestures actually run.
+    let input_enabled = signal(input_gate(
+        interactive.get_untracked(),
+        interactive_prop.get_untracked(),
+    ));
+    effect(move || {
+        input_enabled.set(interactive.get() && interactive_prop.get());
+    });
+
     let connection_hub = ConnectionContext::new(ConnectionParts {
         registry,
         conn_x,
@@ -741,8 +783,19 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         rule: &connection_rule,
         radius: connection_radius,
         connect_on_click,
+        input_allowed: Rc::new(move || input_allowed(interactive, interactive_prop)),
         emit,
     });
+    // A lock also drops an armed click connection: the pane press that would
+    // cancel it is gated while the canvas ignores input.
+    {
+        let armed_hub = connection_hub.clone();
+        effect(move || {
+            if !interactive.get() || !interactive_prop.get() {
+                armed_hub.cancel_armed();
+            }
+        });
+    }
     provide_context(connection_hub.clone());
 
     let pending_nodes = Rc::new(RefCell::new(None::<Vec<ControllerNode>>));
@@ -1019,9 +1072,6 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let apply = move |next: FlowViewport| apply_with(next, false);
     let apply_animated = move |next: FlowViewport| apply_with(next, true);
 
-    // The grid a mounted `FlowBackground` registers; absent paints nothing.
-    let background = signal(Vec::<BackgroundSpec>::new());
-
     // The canvas's API for its overlay children: their own signals and
     // transforms, so a gesture reaches them without a prop or a callback.
     let scope_set_viewport: Rc<dyn Fn(FlowViewport)> = Rc::new(move |next: FlowViewport| {
@@ -1060,6 +1110,9 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         edges,
         selection: selected_ids,
         background,
+        interactive,
+        input_enabled,
+        input_prop: interactive_prop,
         labels: aria,
         controller: controller.clone(),
         set_viewport: scope_set_viewport,
@@ -1246,9 +1299,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         // depending on the selection props; the platform only starts one when
         // the gesture can do something.
         .pan_enabled(move || {
-            pan_on_drag.get()
-                || (elements_selectable.get()
-                    && (selection_on_drag.get() || selection_key_code.get().is_some()))
+            input_allowed(interactive, interactive_prop)
+                && (pan_on_drag.get()
+                    || (elements_selectable.get()
+                        && (selection_on_drag.get() || selection_key_code.get().is_some())))
         })
         .on_layout(move |_bounds: &Bounds<Points>| {
             // A pan reports its origin in the surface's points; the canvas's
@@ -1357,6 +1411,13 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
     root = root
         .on_pan_start(move |event: &PanEvent| {
+            // A locked canvas never opens a pan: no live translation, no
+            // `MoveStart`.
+            if !input_allowed(interactive, interactive_prop) {
+                gesture_gate.set(0.0);
+                return;
+            }
+
             pan_focus_ref.focus();
 
             let origin = FlowPoint {
@@ -1375,7 +1436,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             // canvas today.
             let selection_key = selection_key_code.get_untracked();
             let held = press_modifiers.with(|modifiers| *modifiers);
-            let boxed = elements_selectable.get_untracked()
+            let boxed = input_allowed(interactive, interactive_prop)
+                && elements_selectable.get_untracked()
                 && (selection_on_drag.get_untracked()
                     || selection_modifier(held, selection_key.as_deref()))
                 && box_gesture.get_untracked().is_none()
@@ -1401,11 +1463,33 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             }
 
             gesture_gate.set(1.0);
+            pan_open.replace(true);
             cx.emit(FlowViewEvent::MoveStart(MoveEvent {
                 viewport: Viewport::from(viewport.get_untracked()),
             }));
         })
         .on_pan_end(move |event: &PanEvent| {
+            if !input_allowed(interactive, interactive_prop) {
+                let started = pan_open.replace(false);
+                batch(|| {
+                    box_gesture.set(None);
+                    gesture_x.set(0.0);
+                    gesture_y.set(0.0);
+                    gesture_gate.set(1.0);
+                });
+
+                // The pan announced its start before the lock landed, so it
+                // still reports its end at the viewport it reached.
+                if started {
+                    cx.emit(FlowViewEvent::MoveEnd(MoveEvent {
+                        viewport: Viewport::from(viewport.get_untracked()),
+                    }));
+                }
+                return;
+            }
+
+            let started = pan_open.replace(false);
+
             if let Some(boxed) = box_gesture.get_untracked() {
                 let zoom = viewport.get_untracked().zoom;
                 let scale = if zoom > 0.0 { zoom } else { 1.0 };
@@ -1461,6 +1545,15 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 return;
             }
 
+            // A gesture that began while the canvas was locked never announced
+            // a start, so it reports nothing, not even an end.
+            if !started {
+                gesture_x.set(0.0);
+                gesture_y.set(0.0);
+                gesture_gate.set(1.0);
+                return;
+            }
+
             let current = viewport.get_untracked();
             let offset_x = f64::from(event.value_x.unwrap_or(0.0));
             let offset_y = f64::from(event.value_y.unwrap_or(0.0));
@@ -1482,6 +1575,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             cx.emit(FlowViewEvent::MoveEnd(event));
         })
         .on_wheel(move |event: &WheelEvent| {
+            if !input_allowed(interactive, interactive_prop) {
+                return;
+            }
+
             let current = viewport.get_untracked();
             let anchor = FlowPoint {
                 x: f64::from(event.position.x.0),
@@ -1564,7 +1661,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         // `pinch_value` multiplies the value the gesture started from; the
         // final apply settles the viewport from the gesture's scale factor.
         .on_pinch(move |event: &PinchEvent| {
-            if !zoom_on_pinch.get_untracked() {
+            if !zoom_on_pinch.get_untracked() || !input_allowed(interactive, interactive_prop) {
                 return;
             }
 
@@ -1586,17 +1683,31 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             }));
         })
         .on_pinch_start(move |_event: &GestureEvent| {
-            if !zoom_on_pinch.get_untracked() {
+            if !zoom_on_pinch.get_untracked() || !input_allowed(interactive, interactive_prop) {
                 return;
             }
 
             pinch_start.set(viewport.get_untracked());
+            pinch_open.replace(true);
             cx.emit(FlowViewEvent::MoveStart(MoveEvent {
                 viewport: Viewport::from(viewport.get_untracked()),
             }));
         })
         .on_pinch_end(move |event: &GestureEvent| {
-            if !zoom_on_pinch.get_untracked() {
+            if !zoom_on_pinch.get_untracked() || !input_allowed(interactive, interactive_prop) {
+                // A pinch that started before the lock still reports its end,
+                // so the pair stays balanced.
+                if pinch_open.replace(false) {
+                    cx.emit(FlowViewEvent::MoveEnd(MoveEvent {
+                        viewport: Viewport::from(viewport.get_untracked()),
+                    }));
+                }
+                return;
+            }
+
+            if !pinch_open.replace(false) {
+                // The pinch began while the canvas was locked: it never
+                // announced a start, so it reports nothing.
                 return;
             }
 
@@ -1614,6 +1725,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             cx.emit(FlowViewEvent::MoveEnd(event));
         })
         .on_press(move |event: &PressEvent| {
+            if !input_allowed(interactive, interactive_prop) {
+                return;
+            }
+
             press_focus_ref.focus();
             focused_node.set(None);
             focused_edge.set(None);
@@ -1714,6 +1829,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             }));
         })
         .on_context_menu(move |event: &ContextMenuEvent| {
+            if !input_allowed(interactive, interactive_prop) {
+                return;
+            }
+
             let flow = viewport.get_untracked().screen_to_flow(FlowPoint {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
@@ -2091,6 +2210,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                     // A press that never pans is a selection press:
                                     // replace, or toggle with a multi modifier.
                                     .on_press(move |event: &PressEvent| {
+                                        if !input_allowed(interactive, interactive_prop) {
+                                            return;
+                                        }
+
                                         pointer_focus.replace(Some(press_ref_id.clone()));
                                         node_ref.focus();
 
@@ -2188,7 +2311,25 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
                                     frame = frame
                                         .pan_values(Some(&drag_x), Some(&drag_y))
+                                        .pan_enabled(move || {
+                                            input_allowed(interactive, interactive_prop)
+                                        })
                                         .on_pan_start(move |_event: &PanEvent| {
+                                            if !input_allowed(interactive, interactive_prop) {
+                                                // The platform still tracks the
+                                                // gesture's values: hold this
+                                                // node still and leave the next
+                                                // drag a clean base.
+                                                if let Some(gate) = start_gates
+                                                    .with(|map| map.get(&pressed).copied())
+                                                {
+                                                    gate.set(0.0);
+                                                }
+                                                drag_x.set(0.0);
+                                                drag_y.set(0.0);
+                                                return;
+                                            }
+
                                             let select_on_drag = start_select.get_untracked()
                                                 && start_selectable.get_untracked();
                                             let current = start_nodes.get_untracked();
@@ -2302,16 +2443,75 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                     let end_snap_grid = snap_grid;
                                     let end_extent = node_extent;
                                     let end_controller = end_controller.clone();
-                                    let end_cx = cx;
                                     let end_drag_x = drag_x;
                                     let end_drag_y = drag_y;
 
+                                    // The drag announced its start, so every way
+                                    // it ends reports the matching stop with the
+                                    // positions the nodes hold now.
+                                    let stop_pressed = ended.clone();
+                                    let stop_nodes = nodes;
+                                    let stop_selection = selected_ids;
+                                    let stop_cx = cx;
+                                    let emit_stop = move |items: &[DragItem]| {
+                                        let current = stop_nodes.get_untracked();
+                                        let selected = stop_selection.get_untracked();
+                                        let payload_nodes: Vec<FlowNodeRender> = items
+                                            .iter()
+                                            .filter_map(|item| {
+                                                current
+                                                    .iter()
+                                                    .find(|node| node.id == item.id)
+                                                    .cloned()
+                                                    .map(|node| FlowNodeRender {
+                                                        selected: selected.contains(&node.id),
+                                                        ..node
+                                                    })
+                                            })
+                                            .collect();
+
+                                        let Some(node) = payload_nodes
+                                            .iter()
+                                            .find(|node| node.id == stop_pressed)
+                                            .cloned()
+                                        else {
+                                            return;
+                                        };
+
+                                        stop_cx.emit(FlowViewEvent::NodeDragStop(NodeDragEvent {
+                                            node,
+                                            nodes: payload_nodes,
+                                        }));
+                                    };
+
                                     frame = frame.on_pan_end(move |event: &PanEvent| {
                                         let Some(state) = end_state.get_untracked() else {
+                                            end_drag_x.set(0.0);
+                                            end_drag_y.set(0.0);
                                             return;
                                         };
 
                                         if state.pressed != ended {
+                                            return;
+                                        }
+
+                                        // A lock that lands mid-drag stops the
+                                        // gesture where it is, but the started
+                                        // drag still reports its stop.
+                                        if !input_allowed(interactive, interactive_prop) {
+                                            reset_drag(
+                                                end_drag_x,
+                                                end_drag_y,
+                                                end_state,
+                                                end_gates,
+                                                end_dragging,
+                                            );
+                                            refresh_nodes(
+                                                end_controller.as_ref(),
+                                                end_nodes,
+                                                end_selection,
+                                            );
+                                            emit_stop(&state.items);
                                             return;
                                         }
 
@@ -2370,35 +2570,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                             end_selection,
                                         );
 
-                                        let current = end_nodes.get_untracked();
-                                        let selected = end_selection.get_untracked();
-                                        let payload_nodes: Vec<FlowNodeRender> = state
-                                            .items
-                                            .iter()
-                                            .filter_map(|item| {
-                                                current
-                                                    .iter()
-                                                    .find(|node| node.id == item.id)
-                                                    .cloned()
-                                                    .map(|node| FlowNodeRender {
-                                                        selected: selected.contains(&node.id),
-                                                        ..node
-                                                    })
-                                            })
-                                            .collect();
-
-                                        let Some(node) = payload_nodes
-                                            .iter()
-                                            .find(|node| node.id == ended)
-                                            .cloned()
-                                        else {
-                                            return;
-                                        };
-
-                                        end_cx.emit(FlowViewEvent::NodeDragStop(NodeDragEvent {
-                                            node,
-                                            nodes: payload_nodes,
-                                        }));
+                                        emit_stop(&state.items);
                                     });
                                 }
 
@@ -2537,6 +2709,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                             announce_for_accessibility(spoken);
                                         })
                                         .on_press(move |event: &PressEvent| {
+                                            if !input_allowed(interactive, interactive_prop) {
+                                                return;
+                                            }
+
                                             pointer_focus.replace(Some(pointer_id.clone()));
                                             stop_ref.focus();
 
@@ -3122,6 +3298,7 @@ fn reconnect_endpoint_view(
     let start_fixed = fixed.clone();
     let start_edge = edge.clone();
     let end_hub = hub.clone();
+    let pan_hub = hub.clone();
     let label = format!(
         "reconnect {} {} {}",
         edge.id,
@@ -3136,13 +3313,19 @@ fn reconnect_endpoint_view(
         .size(px(points(diameter)))
         .hit_slop(EdgeInsets::all(px(points(radius))))
         .pan_values(Some(&conn_x), Some(&conn_y))
+        // A locked canvas must not have the dot swallow the gesture.
+        .pan_enabled(move || pan_hub.input_allowed())
         .role(AccessibilityRole::Button)
         .label(label)
         .on_pan_start(move |_event: &PanEvent| {
+            if !start_hub.input_allowed() {
+                return;
+            }
+
             start_hub.begin(start_fixed.clone(), anchor, Some(&start_edge), false);
         })
         .on_pan_end(move |event: &PanEvent| {
-            if event.cancelled {
+            if event.cancelled || !end_hub.input_allowed() {
                 end_hub.cancel_pan();
             } else {
                 end_hub.finish_pan(event.value_x.unwrap_or(0.0), event.value_y.unwrap_or(0.0));
@@ -3261,6 +3444,17 @@ fn points(value: f64) -> f32 {
 /// The key that turns a background drag into a box selection by default.
 const DEFAULT_SELECTION_KEY: &str = "Shift";
 
+/// Whether the canvas accepts input: the app's prop and the controls' lock
+/// both have to be on.
+fn input_allowed(scope_enabled: Signal<bool>, prop_enabled: Prop<bool>) -> bool {
+    input_gate(scope_enabled.get_untracked(), prop_enabled.get_untracked())
+}
+
+/// Whether both switches are on: the scope's lock state and the app's prop.
+fn input_gate(scope_enabled: bool, prop_enabled: bool) -> bool {
+    scope_enabled && prop_enabled
+}
+
 /// Whether `modifiers` holds the modifier named by `code`.
 ///
 /// One name per modifier, in the spellings the platforms and the reference
@@ -3339,6 +3533,24 @@ pub(crate) struct AriaStrings {
 
     /// The announcement when nothing is selected.
     pub(crate) nothing: String,
+
+    /// The zoom-in button's name.
+    pub(crate) zoom_in: String,
+
+    /// The zoom-out button's name.
+    pub(crate) zoom_out: String,
+
+    /// The fit-view button's name.
+    pub(crate) fit_view: String,
+
+    /// The lock button's name while interactive.
+    pub(crate) lock: String,
+
+    /// The lock button's name while locked.
+    pub(crate) unlock: String,
+
+    /// The controls group's name.
+    pub(crate) controls: String,
 }
 
 impl AriaStrings {
@@ -3363,6 +3575,24 @@ impl AriaStrings {
             nothing: config
                 .and_then(|config| config.nothing.clone())
                 .unwrap_or_else(|| "Nothing selected".to_owned()),
+            zoom_in: config
+                .and_then(|config| config.zoom_in.clone())
+                .unwrap_or_else(|| "Zoom in".to_owned()),
+            zoom_out: config
+                .and_then(|config| config.zoom_out.clone())
+                .unwrap_or_else(|| "Zoom out".to_owned()),
+            fit_view: config
+                .and_then(|config| config.fit_view.clone())
+                .unwrap_or_else(|| "Fit view".to_owned()),
+            lock: config
+                .and_then(|config| config.lock.clone())
+                .unwrap_or_else(|| "Lock canvas".to_owned()),
+            unlock: config
+                .and_then(|config| config.unlock.clone())
+                .unwrap_or_else(|| "Unlock canvas".to_owned()),
+            controls: config
+                .and_then(|config| config.controls.clone())
+                .unwrap_or_else(|| "Canvas controls".to_owned()),
         }
     }
 
@@ -3818,6 +4048,14 @@ fn move_focus_in_direction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn input_needs_both_the_scope_and_the_prop() {
+        assert!(input_gate(true, true));
+        assert!(!input_gate(false, true));
+        assert!(!input_gate(true, false));
+        assert!(!input_gate(false, false));
+    }
 
     #[test]
     fn render_bounds_unions_every_node() {

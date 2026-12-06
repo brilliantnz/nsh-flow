@@ -23,11 +23,14 @@ pub use bridge::{
     ConnectionMode, ConnectionRule, ControllerEdge, ControllerEdgePatch, ControllerNode,
     ControllerNodePatch, DeleteEvent, DeleteRequest, DeleteSet, FALLBACK_NODE_SIZE, FlowConnection,
     FlowControllerConfig, FlowDeletion, FlowEdgeRender, FlowNodeRender, FlowSnapshot, HandleSide,
-    HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, Point, ReconnectEndEvent,
-    ReconnectEvent, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
+    HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, PanelPosition, Point,
+    ReconnectEndEvent, ReconnectEvent, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, FlowBackground, FlowBackgroundProps, flow_background,
+};
+pub use components::controls::{
+    ControlOrientation, FlowControls, FlowControlsProps, flow_controls,
 };
 pub use components::flow_view::{FlowView, FlowViewEvent, FlowViewProps, flow_view};
 pub use components::handle::{Handle, HandleProps};
@@ -61,6 +64,7 @@ fn native(registry: &mut Registry) {
     registry
         .register::<FlowView>()
         .register::<FlowBackground>()
+        .register::<FlowControls>()
         .register::<crate::components::handle::Handle>()
         .class::<FlowController>()
         .module::<FlowGeometry>();
@@ -1737,6 +1741,8 @@ mod tests {
         aria: Option<AriaLabelConfig>,
         /// Whether keyboard accessibility is on.
         a11y: bool,
+        /// Whether the canvas accepts gestures.
+        interactive: bool,
     }
 
     impl Default for SelectionHostOptions {
@@ -1752,6 +1758,7 @@ mod tests {
                 pan_key: None,
                 aria: None,
                 a11y: true,
+                interactive: true,
             }
         }
     }
@@ -1855,6 +1862,19 @@ mod tests {
         )
     }
 
+    /// The same host with the canvas locked against gestures.
+    #[component]
+    fn SelectionLockedHost() -> impl IntoElement {
+        selection_host_inner(
+            selection_controller(),
+            SelectionHostOptions {
+                drag: false,
+                interactive: false,
+                ..SelectionHostOptions::default()
+            },
+        )
+    }
+
     /// The same host whose wheel pans only with Shift held.
     #[component]
     fn SelectionPanKeyHost() -> impl IntoElement {
@@ -1880,6 +1900,7 @@ mod tests {
                     selection: Some("{nodes} et {edges} sélectionnés".to_owned()),
                     deletion: Some("{nodes} et {edges} supprimés".to_owned()),
                     nothing: Some("Rien de sélectionné".to_owned()),
+                    ..AriaLabelConfig::default()
                 }),
                 ..SelectionHostOptions::default()
             },
@@ -1898,6 +1919,30 @@ mod tests {
         )
     }
 
+    /// Subscribes the host's node and edge readouts to the controller, and
+    /// keeps the listeners alive for the host's lifetime.
+    fn watch_selection(
+        flow: &Instance<FlowController>,
+        nodes_view: Signal<Vec<ControllerNode>>,
+        edges_view: Signal<Vec<ControllerEdge>>,
+    ) -> Stored<Vec<crate::controller::NativeStop>> {
+        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+
+        let node_stop = flow.with(|controller| {
+            controller.on_nodes_change_native(move |nodes| nodes_view.set(nodes.to_vec()))
+        });
+        let edge_stop = flow.with(|controller| {
+            controller.on_edges_change_native(move |edges| edges_view.set(edges.to_vec()))
+        });
+
+        stops.with(|stops| {
+            stops.push(node_stop);
+            stops.push(edge_stop);
+        });
+
+        stops
+    }
+
     fn selection_host_inner(
         flow: Instance<FlowController>,
         options: SelectionHostOptions,
@@ -1908,24 +1953,11 @@ mod tests {
         let deleted_text = signal("deleted -".to_owned());
         let zoom_text = signal("zoom 1.00".to_owned());
         let pan_text = signal("pan 0,0".to_owned());
+        let starts_text = signal("starts 0".to_owned());
+        let ends_text = signal("ends 0".to_owned());
 
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
-        let node_stop = {
-            let target = nodes_view;
-            flow.with(|controller| {
-                controller.on_nodes_change_native(move |nodes| target.set(nodes.to_vec()))
-            })
-        };
-        let edge_stop = {
-            let target = edges_view;
-            flow.with(|controller| {
-                controller.on_edges_change_native(move |edges| target.set(edges.to_vec()))
-            })
-        };
-        stops.with(|stops| {
-            stops.push(node_stop);
-            stops.push(edge_stop);
-        });
+        // The stops live with the owner, so the binding only records intent.
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
 
         view()
             .flex_1()
@@ -1946,6 +1978,8 @@ mod tests {
             .child(text(move || deleted_text.get()).text_color(move || theme().foreground))
             .child(text(move || zoom_text.get()).text_color(move || theme().foreground))
             .child(text(move || pan_text.get()).text_color(move || theme().foreground))
+            .child(text(move || starts_text.get()).text_color(move || theme().foreground))
+            .child(text(move || ends_text.get()).text_color(move || theme().foreground))
             .child(
                 flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
@@ -1964,6 +1998,7 @@ mod tests {
                     .zoom_on_scroll(options.pan_key.is_none())
                     .aria_label_config(options.aria.clone())
                     .disable_keyboard_a11y(!options.a11y)
+                    .interactive(options.interactive)
                     .before_delete(options.guard)
                     .render_node(|node: &FlowNodeRender| text(node.label.clone()))
                     .on_selection_change(move |_event: &SelectionEvent| {
@@ -1974,6 +2009,12 @@ mod tests {
                                 .unwrap_or(0);
                             *text = format!("changes {}", count + 1);
                         });
+                    })
+                    .on_move_start(move |_event: &MoveEvent| {
+                        starts_text.update(|text| *text = count_up(text, "starts"));
+                    })
+                    .on_move_end(move |_event: &MoveEvent| {
+                        ends_text.update(|text| *text = count_up(text, "ends"));
                     })
                     .on_viewport_change(move |viewport: &Viewport| {
                         zoom_text.set(format!("zoom {:.2}", viewport.zoom));
@@ -1996,6 +2037,16 @@ mod tests {
                             .test_id("anchor"),
                     ),
             )
+    }
+
+    /// The next readout of a `"<label> <count>"` line.
+    fn count_up(text: &str, label: &str) -> String {
+        let count = text
+            .strip_prefix(label)
+            .and_then(|rest| rest.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+
+        format!("{label} {}", count + 1)
     }
 
     fn start_selection(root: Root) -> Result<Headless, String> {
@@ -2504,6 +2555,32 @@ mod tests {
         app.wheel("flow", point(px(0.0), px(-16.0)))?;
         app.wait_for("pan 0,16")?;
         app.hold_keys("shift", false)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_locked_canvas_ignores_presses_and_the_wheel() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionLockedHost>())?;
+
+        // Node and edge presses are selection presses: both are gated.
+        app.press("label:node a")?;
+        app.wait_for("sel - / -")?;
+        app.press("label:edge e1")?;
+        app.wait_for("sel - / -")?;
+
+        // So are the wheel and a background drag.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("zoom 1.00")?;
+        app.wait_for("pan 0,0")?;
+
+        app.drag("flow", point(px(-100.0), px(0.0)), DragOptions::default())?;
+        app.wait_for("pan 0,0")?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+
+        // No gesture opened, so no move or drag event pair was ever reported.
+        app.wait_for("starts 0")?;
+        app.wait_for("ends 0")?;
 
         Ok(())
     }

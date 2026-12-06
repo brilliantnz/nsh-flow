@@ -3,6 +3,9 @@
 /// The canvas grid drawn behind the graph.
 pub mod background;
 
+/// Zoom, fit, and lock buttons for the canvas.
+pub mod controls;
+
 /// Connection machinery shared by the flow canvas and its handles.
 pub(crate) mod connect;
 
