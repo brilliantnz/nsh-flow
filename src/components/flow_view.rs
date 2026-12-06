@@ -32,6 +32,7 @@ use crate::bridge::{
     FlowNodeRender, HandleSide, HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent,
     Point, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
 };
+use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, DEFAULT_RECONNECT_RADIUS, HandleRegistry,
 };
@@ -322,6 +323,64 @@ pub struct FlowViewProps {
     /// The app's overlay content (controls, a minimap, a panel) above the
     /// canvas.
     pub children: Prop<Children>,
+}
+
+/// What [`FlowView`] provides to the overlay components it holds.
+///
+/// A background, controls, minimap or panel reads the canvas through this
+/// context instead of a prop: the values are the canvas's own signals and
+/// animated transforms, so a gesture moves an overlay the same way it moves
+/// the nodes.
+#[derive(Clone)]
+#[expect(
+    dead_code,
+    reason = "the overlay components of the following branches read these fields"
+)]
+pub(crate) struct FlowViewScope {
+    /// The committed viewport.
+    pub(crate) viewport: Signal<FlowViewport>,
+
+    /// The live horizontal translation.
+    pub(crate) pan_x: AnimatedValue,
+
+    /// The live vertical translation.
+    pub(crate) pan_y: AnimatedValue,
+
+    /// The live zoom.
+    pub(crate) zoom: AnimatedValue,
+
+    /// The canvas's size in points.
+    pub(crate) size: Signal<(f64, f64)>,
+
+    /// The nodes the canvas draws.
+    pub(crate) nodes: Signal<Vec<FlowNodeRender>>,
+
+    /// The edges the canvas draws.
+    pub(crate) edges: Signal<Vec<FlowEdgeRender>>,
+
+    /// The selected node ids.
+    pub(crate) selection: Signal<BTreeSet<String>>,
+
+    /// The grid a mounted [`FlowBackground`](crate::FlowBackground) asks for.
+    pub(crate) background: Signal<Option<BackgroundSpec>>,
+
+    /// The accessible strings.
+    pub(crate) labels: Signal<AriaStrings>,
+
+    /// The controller, when the canvas has one.
+    pub(crate) controller: Option<ControllerHandle>,
+
+    /// Moves the viewport with the canvas's animation and constraints.
+    pub(crate) set_viewport: Rc<dyn Fn(FlowViewport)>,
+
+    /// Fits the nodes into the view.
+    pub(crate) fit_view: Rc<dyn Fn()>,
+
+    /// The smallest zoom.
+    pub(crate) min_zoom: f64,
+
+    /// The largest zoom.
+    pub(crate) max_zoom: f64,
 }
 
 /// The events of [`FlowView`].
@@ -928,6 +987,55 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
     let apply = move |next: FlowViewport| apply_with(next, false);
     let apply_animated = move |next: FlowViewport| apply_with(next, true);
+
+    // The grid a mounted `FlowBackground` registers; absent paints nothing.
+    let background = signal(None::<BackgroundSpec>);
+
+    // The canvas's API for its overlay children: their own signals and
+    // transforms, so a gesture reaches them without a prop or a callback.
+    let scope_set_viewport: Rc<dyn Fn(FlowViewport)> = Rc::new(move |next: FlowViewport| {
+        apply_animated(next);
+    });
+    let scope_fit_view: Rc<dyn Fn()> = {
+        let fit_controller = controller.clone();
+
+        Rc::new(move || {
+            if let Some(handle) = &fit_controller {
+                handle.with_mut(|flow| flow.fit_view(None));
+                return;
+            }
+
+            let list = nodes.get_untracked();
+            let Some(bounds) = render_bounds(&list) else {
+                return;
+            };
+
+            let (width, height) = size.get_untracked();
+            if let Some(next) =
+                get_viewport_for_bounds(bounds, width, height, &limits, DEFAULT_FIT_PADDING)
+            {
+                apply_animated(next);
+            }
+        })
+    };
+
+    provide_context(FlowViewScope {
+        viewport,
+        pan_x,
+        pan_y,
+        zoom,
+        size,
+        nodes,
+        edges,
+        selection: selected_ids,
+        background,
+        labels: aria,
+        controller: controller.clone(),
+        set_viewport: scope_set_viewport,
+        fit_view: scope_fit_view,
+        min_zoom: limits.min_zoom(),
+        max_zoom: limits.max_zoom(),
+    });
 
     // The visible flow rectangle when culling is on, `None` when it is off.
     // Every consumer reads it from committed signals, so the set is fresh
@@ -1612,6 +1720,47 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 position: Point::from(flow),
             }));
         });
+
+    // The grid is the first painted layer: behind the edges and the nodes,
+    // and moved by the same animated transform, so it follows a gesture
+    // natively. It covers the visible rectangle plus overscan, and the
+    // committed viewport recenters it when a gesture ends.
+    root = root.child(
+        // The grid sits inside the same gesture translation as the graph, so a
+        // pan moves it with the nodes; the committed viewport recenters its
+        // overscanned area when the gesture ends.
+        view()
+            .absolute()
+            .inset_0()
+            .origin_top_left()
+            .bind_translate_x(&gesture_offset_x)
+            .bind_translate_y(&gesture_offset_y)
+            .pointer_events(PointerEvents::None)
+            .child(
+                canvas(move || {
+                    let Some(spec) = background.get() else {
+                        return Painter::new();
+                    };
+
+                    let current = viewport.get();
+                    let (width, height) = size.get();
+                    let visible = visible_flow_rect(current, (width, height));
+
+                    paint_background(
+                        Painter::new(),
+                        spec,
+                        &pan_x,
+                        &pan_y,
+                        &zoom,
+                        visible,
+                        current.zoom,
+                    )
+                })
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None),
+            ),
+    );
 
     root.child(
         // The root gesture's live translation: a background pan moves both
@@ -3136,29 +3285,29 @@ fn selection_modifier(modifiers: Modifiers, code: Option<&str>) -> bool {
 /// The strings assistive technologies read, with their English defaults
 /// resolved.
 #[derive(Debug, Clone, PartialEq)]
-struct AriaStrings {
+pub(crate) struct AriaStrings {
     /// The canvas landmark's name.
-    flow: String,
+    pub(crate) flow: String,
 
     /// One node's name template.
-    node: String,
+    pub(crate) node: String,
 
     /// One edge's name template.
-    edge: String,
+    pub(crate) edge: String,
 
     /// The selection announcement template.
-    selection: String,
+    pub(crate) selection: String,
 
     /// The deletion announcement template.
-    deletion: String,
+    pub(crate) deletion: String,
 
     /// The announcement when nothing is selected.
-    nothing: String,
+    pub(crate) nothing: String,
 }
 
 impl AriaStrings {
     /// Resolves `config` over the English defaults.
-    fn resolve(config: Option<&AriaLabelConfig>) -> Self {
+    pub(crate) fn resolve(config: Option<&AriaLabelConfig>) -> Self {
         Self {
             flow: config
                 .and_then(|config| config.flow.clone())
@@ -3182,18 +3331,18 @@ impl AriaStrings {
     }
 
     /// One node's accessible name.
-    fn node_label(&self, id: &str) -> String {
+    pub(crate) fn node_label(&self, id: &str) -> String {
         self.node.replace("{id}", id)
     }
 
     /// One edge's accessible name.
-    fn edge_label(&self, id: &str) -> String {
+    pub(crate) fn edge_label(&self, id: &str) -> String {
         self.edge.replace("{id}", id)
     }
 
     /// The selection announcement for `nodes` selected nodes and `edges`
     /// selected edges.
-    fn selection_text(&self, nodes: usize, edges: usize) -> String {
+    pub(crate) fn selection_text(&self, nodes: usize, edges: usize) -> String {
         if nodes == 0 && edges == 0 {
             return self.nothing.clone();
         }
@@ -3205,7 +3354,7 @@ impl AriaStrings {
 
     /// The deletion announcement for `nodes` deleted nodes and `edges`
     /// deleted edges.
-    fn deletion_text(&self, nodes: usize, edges: usize) -> String {
+    pub(crate) fn deletion_text(&self, nodes: usize, edges: usize) -> String {
         self.deletion
             .replace("{nodes}", &count_phrase(nodes, "node"))
             .replace("{edges}", &count_phrase(edges, "edge"))

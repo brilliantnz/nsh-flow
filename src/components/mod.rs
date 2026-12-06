@@ -1,5 +1,8 @@
 //! The components the library exports to TSX and Rust.
 
+/// The canvas grid drawn behind the graph.
+pub mod background;
+
 /// Connection machinery shared by the flow canvas and its handles.
 pub(crate) mod connect;
 

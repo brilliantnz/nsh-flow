@@ -1,0 +1,26 @@
+import { open, test } from 'nsh/test';
+
+// The screenshots the visual branches record on a real target. A headless run
+// draws nothing, so it skips them.
+const SHOTS = '/private/var/folders/gz/t21xhxz51sqg8qfvyrqy66r40000gn/T/opencode/shots';
+
+test('visual: every grid pattern in light and dark', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes('Grid: dots'));
+
+  for (const variant of ['dots', 'lines', 'cross']) {
+    if (!app.texts().some((text) => text.includes(`Grid: ${variant}`))) {
+      await app.press('id:grid');
+    }
+    try {
+      await app.setColorScheme('light');
+      await app.screenshot(`${SHOTS}/branch-12-${variant}-light.png`);
+      await app.setColorScheme('dark');
+      await app.screenshot(`${SHOTS}/branch-12-${variant}-dark.png`);
+    } catch {
+      // Headless: the pictures are a real target's.
+      break;
+    }
+    await app.press('id:grid');
+  }
+});

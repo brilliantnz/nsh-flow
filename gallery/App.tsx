@@ -2,6 +2,7 @@ import { mount, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { Window } from 'nsh/desktop';
 import {
+  FlowBackground,
   FlowController,
   FlowGeometry,
   FlowView,
@@ -9,6 +10,7 @@ import {
   type ConnectionRule,
   type ControllerEdge,
   type ControllerNode,
+  type BackgroundVariant,
   type FlowConnection,
   type Viewport,
 } from 'nsh-flow';
@@ -168,6 +170,7 @@ function App() {
   const lastEnd = signal('none');
   const lastStart = signal('none');
   const lastDelete = signal('none');
+  const grid = signal<BackgroundVariant>('dots');
 
   subscriptions.push(flow.onViewportChange((next) => viewport.set(next)));
   subscriptions.push(flow.onNodesChange((nodes) => positions.set(positionsText(nodes))));
@@ -236,6 +239,17 @@ function App() {
         >
           <Text class="text-primary-foreground text-sm">Reset</Text>
         </Button>
+        <Button
+          testID="grid"
+          class="rounded-(--radius) border border-border bg-secondary px-3 py-1.5 text-secondary-foreground text-sm transition-transform duration-150 hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.97] active:opacity-90 motion-reduce:transition-none motion-reduce:active:scale-100"
+          onPress={() =>
+            grid.update((current) =>
+              current === 'dots' ? 'lines' : current === 'lines' ? 'cross' : 'dots',
+            )
+          }
+        >
+          <Text class="text-secondary-foreground text-sm">Grid: {grid()}</Text>
+        </Button>
       </View>
 
       <FlowView
@@ -286,6 +300,7 @@ function App() {
           );
         }}
       >
+        <FlowBackground variant={grid()} gap={24} size={1.5} />
         <View class="absolute bottom-4 right-4 rounded-(--radius) border border-border bg-popover px-3 py-2">
           <Text class="text-popover-foreground text-sm">Canvas overlay</Text>
         </View>
