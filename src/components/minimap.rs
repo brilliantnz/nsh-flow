@@ -5,7 +5,7 @@ use nsh_core::element::{Painter, Points};
 use nsh_core::prelude::*;
 
 use crate::bridge::{PanelPosition, node_bounds};
-use crate::components::flow_view::{FlowViewScope, visible_flow_rect};
+use crate::components::flow_view::{FlowViewScope, visible_flow_rect, wheel_zoom_target};
 use crate::core::viewport::{FlowPoint, FlowRect, FlowViewport, ZoomRange};
 
 /// The props of [`MiniMap`].
@@ -104,12 +104,18 @@ impl Projection {
 }
 
 /// The union of every node's box, with `padding` flow points of margin.
-fn graph_bounds(scope: &FlowViewScope, padding: f64) -> Option<FlowRect> {
-    let nodes = scope.nodes.get_untracked();
+fn graph_bounds_of(nodes: &[crate::bridge::FlowNodeRender], padding: f64) -> Option<FlowRect> {
     let mut bounds: Option<FlowRect> = None;
 
-    for node in &nodes {
+    for node in nodes {
         let node_box = node_bounds(node);
+        if !node_box.x.is_finite()
+            || !node_box.y.is_finite()
+            || !node_box.width.is_finite()
+            || !node_box.height.is_finite()
+        {
+            continue;
+        }
         bounds = Some(match bounds {
             None => node_box,
             Some(bounds) => {
@@ -169,13 +175,6 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
 
     let paint_scope = scope.clone();
     let picture = canvas(move || {
-        let Some(bounds) = graph_bounds(&paint_scope, padding) else {
-            return Painter::new();
-        };
-        let Some(projection) = Projection::fit(bounds, width, height) else {
-            return Painter::new();
-        };
-
         let (background, node_color, viewport_color, mask) = if dark() {
             (
                 theme().popover.dark,
@@ -198,8 +197,20 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             .rect(bounds_of(0.0, 0.0, width, height))
             .fill();
 
-        for node in paint_scope.nodes.get_untracked() {
-            let node_box = node_bounds(&node);
+        // Tracked reads: the picture follows node and viewport commits.
+        let nodes = paint_scope.nodes.get();
+        let viewport = paint_scope.viewport.get();
+        let (canvas_width, canvas_height) = paint_scope.size.get();
+
+        let Some(bounds) = graph_bounds_of(&nodes, padding) else {
+            return painter;
+        };
+        let Some(projection) = Projection::fit(bounds, width, height) else {
+            return painter;
+        };
+
+        for node in &nodes {
+            let node_box = node_bounds(node);
             let top_left = projection.to_picture(FlowPoint {
                 x: node_box.x,
                 y: node_box.y,
@@ -217,9 +228,11 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
                 .fill();
         }
 
-        let viewport = paint_scope.viewport.get_untracked();
-        let (canvas_width, canvas_height) = paint_scope.size.get_untracked();
         let visible = visible_flow_rect(viewport, (canvas_width, canvas_height));
+        if visible.width <= 0.0 || visible.height <= 0.0 {
+            return painter;
+        }
+
         let top_left = projection.to_picture(FlowPoint {
             x: visible.x,
             y: visible.y,
@@ -266,10 +279,12 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             .stroke()
     })
     .absolute()
-    .inset_0();
+    .inset_0()
+    .accessibility_elements_hidden(true);
 
     let press_scope = scope.clone();
     let drag_scope = scope.clone();
+    let wheel_scope = scope;
     let drag_start = stored(FlowPoint::default());
     let press_area = view()
         .absolute()
@@ -284,7 +299,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             });
         })
         .on_press(move |event: &PressEvent| {
-            if !pannable.get_untracked() {
+            if !pannable.get_untracked() || !press_scope.interactive.get_untracked() {
                 return;
             }
 
@@ -299,7 +314,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             center_on(&press_scope, fit.to_flow(picture_point));
         })
         .on_pan_end(move |event: &PanEvent| {
-            if !pannable.get_untracked() {
+            if !pannable.get_untracked() || !drag_scope.interactive.get_untracked() {
                 return;
             }
 
@@ -314,33 +329,31 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             };
 
             center_on(&drag_scope, fit.to_flow(picture_point));
-        });
-
-    let wheel_scope = scope;
-    let zoom_area = view()
-        .absolute()
-        .inset_0()
+        })
         .on_wheel(move |event: &WheelEvent| {
-            if !zoomable.get_untracked() {
+            if !zoomable.get_untracked() || !wheel_scope.interactive.get_untracked() {
                 return;
             }
 
             let current = wheel_scope.viewport.get_untracked();
             let (canvas_width, canvas_height) = wheel_scope.size.get_untracked();
-            if canvas_width <= 0.0 || canvas_height <= 0.0 {
+            if canvas_width <= 0.0
+                || canvas_height <= 0.0
+                || !current.zoom.is_finite()
+                || current.zoom <= 0.0
+            {
                 return;
             }
 
             let limits =
                 ZoomRange::try_new(wheel_scope.min_zoom, wheel_scope.max_zoom).unwrap_or_default();
-            let (_, delta_y) = event.delta.xy();
-            let factor = 2.0_f64.powf(-f64::from(delta_y) * 0.002);
+            let target = wheel_zoom_target(current.zoom, event.delta, false, false);
             let next = current.zoomed_around(
                 FlowPoint {
                     x: canvas_width / 2.0,
                     y: canvas_height / 2.0,
                 },
-                current.zoom * factor,
+                target,
                 &limits,
             );
 
@@ -387,7 +400,6 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             .role(AccessibilityRole::Group)
             .label(move || labels.get().minimap)
             .child(picture)
-            .child(zoom_area)
             .child(press_area),
     )
     .into_element()
@@ -408,7 +420,11 @@ enum Align {
 
 /// The picture's current fit, when the graph has bounds.
 fn fit_picture(scope: &FlowViewScope, width: f64, height: f64, padding: f64) -> Option<Projection> {
-    Projection::fit(graph_bounds(scope, padding)?, width, height)
+    Projection::fit(
+        graph_bounds_of(&scope.nodes.get_untracked(), padding)?,
+        width,
+        height,
+    )
 }
 
 /// Centers the canvas on `flow`, keeping its zoom.
@@ -451,4 +467,96 @@ fn pixels(value: f64) -> f32 {
 )]
 fn points(value: f64) -> Points {
     Points(value as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::FlowNodeRender;
+
+    #[test]
+    fn the_projection_preserves_aspect_and_centers_each_axis() {
+        let bounds = FlowRect {
+            x: 60.0,
+            y: 80.0,
+            width: 650.0,
+            height: 276.0,
+        };
+        let projection = Projection::fit(bounds, 180.0, 120.0).expect("a valid fit");
+
+        // The width is the tighter axis, so the leftover height is centered.
+        assert!((projection.scale - 180.0 / 650.0).abs() < 1e-9);
+        let left = projection.to_picture(FlowPoint { x: 60.0, y: 80.0 });
+        let right = projection.to_picture(FlowPoint { x: 710.0, y: 356.0 });
+        assert!((left.x - 0.0).abs() < 1e-9);
+        assert!((right.x - 180.0).abs() < 1e-9);
+        assert!((left.y - (120.0 - 276.0 * projection.scale) / 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn picture_and_flow_round_trip() {
+        let projection = Projection::fit(
+            FlowRect {
+                x: -40.0,
+                y: 25.0,
+                width: 500.0,
+                height: 300.0,
+            },
+            180.0,
+            120.0,
+        )
+        .expect("a valid fit");
+        let flow = FlowPoint { x: 120.0, y: 90.0 };
+        let back = projection.to_flow(projection.to_picture(flow));
+
+        assert!((back.x - flow.x).abs() < 1e-9);
+        assert!((back.y - flow.y).abs() < 1e-9);
+    }
+
+    #[test]
+    fn degenerate_bounds_have_no_projection() {
+        for bounds in [
+            FlowRect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.0,
+                height: 10.0,
+            },
+            FlowRect {
+                x: f64::NAN,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            FlowRect {
+                x: 0.0,
+                y: 0.0,
+                width: f64::INFINITY,
+                height: 10.0,
+            },
+        ] {
+            assert_eq!(Projection::fit(bounds, 180.0, 120.0), None);
+        }
+
+        assert_eq!(Projection::fit(FlowRect::default(), 0.0, 120.0), None);
+    }
+
+    #[test]
+    fn the_graph_bounds_union_is_padded_symmetrically() {
+        let nodes = [
+            FlowNodeRender::new("a", 60.0, 80.0, "A"),
+            FlowNodeRender::new("b", 300.0, 200.0, "B"),
+        ];
+        let bounds = graph_bounds_of(&nodes, 24.0).expect("two nodes have bounds");
+
+        assert_eq!(bounds.x, 60.0 - 24.0);
+        assert_eq!(bounds.y, 80.0 - 24.0);
+        assert_eq!(bounds.width, 240.0 + 150.0 + 48.0);
+        assert_eq!(bounds.height, 120.0 + 56.0 + 48.0);
+    }
+
+    #[test]
+    fn an_empty_graph_has_no_bounds() {
+        assert_eq!(graph_bounds_of(&[], 24.0), None);
+    }
 }

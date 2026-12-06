@@ -2982,7 +2982,7 @@ fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
 /// A precise (point) delta is `-deltaY * 0.002`; a line delta is
 /// `-deltaY * 0.05`. A Control-wheel is a trackpad pinch on macOS, where the
 /// reference multiplies the delta by ten.
-fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool, macos: bool) -> f64 {
+pub(crate) fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool, macos: bool) -> f64 {
     let (_, delta_y) = delta.xy();
     let per_unit = match delta {
         WheelDelta::Points(_) => 0.002,
