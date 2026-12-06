@@ -327,7 +327,7 @@ pub(crate) fn apply_edge_changes<T: ElementData>(
 }
 
 /// A queue of node changes applied as one batch (reference `NodeChangeset`).
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeChangeset<T> {
     queue: Changeset<NodeChange<T>>,
 }
@@ -452,6 +452,9 @@ impl<T: ElementData> NodeChangeset<T> {
     }
 
     /// Queues a replace for `item` and returns its change id.
+    ///
+    /// The item carries no measured size: applying a replace resets
+    /// `measured` to `None`, the way `add_change` does for a new item.
     pub fn replace_change(&mut self, item: Node<T>) -> u64 {
         let id = item.id.clone();
         self.add(NodeChange::Replace { id, item })
@@ -491,7 +494,7 @@ impl<T: ElementData> Default for NodeChangeset<T> {
 }
 
 /// A queue of edge changes applied as one batch (reference `EdgeChangeset`).
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EdgeChangeset<T> {
     queue: Changeset<EdgeChange<T>>,
 }
@@ -670,7 +673,7 @@ const ADD_CHANGE_INDEX: usize = usize::MAX;
 /// Changes are grouped by element id and keep their insertion order. Every
 /// queued change receives a unique id at `add` time, so a later `remove`
 /// names exactly one queued change instead of matching by value.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 struct Changeset<C> {
     /// Element ids in the order their first non-add change arrived.
     order: Vec<String>,

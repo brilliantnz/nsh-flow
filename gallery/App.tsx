@@ -477,6 +477,12 @@ function App() {
         onInit={(event) => {
           recordEvent(`init ${event.viewport.zoom.toFixed(2)}`);
         }}
+        onNodesChange={(changes) => {
+          recordEvent(`nchanges ${changes.length}`);
+        }}
+        onEdgesChange={(changes) => {
+          recordEvent(`echanges ${changes.length}`);
+        }}
         onNodeClick={(event) => {
           recordEvent(`node click ${event.node.id}`);
         }}

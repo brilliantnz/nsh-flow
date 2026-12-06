@@ -257,6 +257,8 @@ test('the gallery reports pointer and lifecycle events', async () => {
 
   await app.press('label:node b');
   await app.waitUntil(() => app.texts().some((text) => text.includes('node click b')));
+  await app.drag('label:node c', { x: 20, y: 20 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('nchanges')));
 });
 
 test('the edges paint every route kind and both markers', async () => {

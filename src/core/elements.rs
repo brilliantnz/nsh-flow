@@ -90,6 +90,12 @@ pub struct Node<T> {
 
     /// Accessible name override; absent uses the label.
     pub aria_label: Option<String>,
+
+    /// App-defined node kind, selecting the component that renders it.
+    pub kind: Option<String>,
+
+    /// Per-node drag gate; absent follows the view's `nodes_draggable`.
+    pub draggable: Option<bool>,
 }
 
 impl<T: Default> Default for Node<T> {
@@ -113,6 +119,8 @@ impl<T: Default> Default for Node<T> {
             source_position: None,
             target_position: None,
             aria_label: None,
+            kind: None,
+            draggable: None,
         }
     }
 }
