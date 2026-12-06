@@ -199,8 +199,13 @@ pub fn Handle(props: HandleProps) -> impl IntoElement {
         if connectable {
             let conn_x = hub.conn_x();
             let conn_y = hub.conn_y();
+            let pan_hub = hub.clone();
 
-            dot = dot.pan_values(Some(&conn_x), Some(&conn_y));
+            dot = dot
+                .pan_values(Some(&conn_x), Some(&conn_y))
+                // A locked canvas must not have the handle swallow the
+                // gesture: no pan values, no claimed press.
+                .pan_enabled(move || pan_hub.input_allowed());
 
             if connectable_start {
                 let start_hub = hub.clone();

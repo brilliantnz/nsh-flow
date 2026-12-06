@@ -79,6 +79,7 @@ mod tests {
     use std::fmt::Write;
 
     use nsh_base::{button, theme};
+    use nsh_core::Command;
     use nsh_core::JsonValue;
     use nsh_core::prelude::*;
     use nsh_engine::{EngineConfig, Root};
@@ -1736,10 +1737,14 @@ mod tests {
         multi_key: Option<String>,
         /// The zoom activation key, when the host gates the wheel.
         zoom_key: Option<String>,
+        /// The pan activation key, when the host gates wheel panning.
+        pan_key: Option<String>,
         /// The accessible strings, when the host overrides them.
         aria: Option<AriaLabelConfig>,
         /// Whether keyboard accessibility is on.
         a11y: bool,
+        /// Whether the canvas accepts gestures.
+        interactive: bool,
     }
 
     impl Default for SelectionHostOptions {
@@ -1752,8 +1757,10 @@ mod tests {
                 drag: true,
                 multi_key: None,
                 zoom_key: None,
+                pan_key: None,
                 aria: None,
                 a11y: true,
+                interactive: true,
             }
         }
     }
@@ -1857,6 +1864,31 @@ mod tests {
         )
     }
 
+    /// The same host with the canvas locked against gestures.
+    #[component]
+    fn SelectionLockedHost() -> impl IntoElement {
+        selection_host_inner(
+            selection_controller(),
+            SelectionHostOptions {
+                drag: false,
+                interactive: false,
+                ..SelectionHostOptions::default()
+            },
+        )
+    }
+
+    /// The same host whose wheel pans only with Shift held.
+    #[component]
+    fn SelectionPanKeyHost() -> impl IntoElement {
+        selection_host_inner(
+            selection_controller(),
+            SelectionHostOptions {
+                pan_key: Some("Shift".to_owned()),
+                ..SelectionHostOptions::default()
+            },
+        )
+    }
+
     /// The same host with French accessible strings.
     #[component]
     fn SelectionAriaHost() -> impl IntoElement {
@@ -1889,6 +1921,30 @@ mod tests {
         )
     }
 
+    /// Subscribes the host's node and edge readouts to the controller, and
+    /// keeps the listeners alive for the host's lifetime.
+    fn watch_selection(
+        flow: &Instance<FlowController>,
+        nodes_view: Signal<Vec<ControllerNode>>,
+        edges_view: Signal<Vec<ControllerEdge>>,
+    ) -> Stored<Vec<crate::controller::NativeStop>> {
+        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+
+        let node_stop = flow.with(|controller| {
+            controller.on_nodes_change_native(move |nodes| nodes_view.set(nodes.to_vec()))
+        });
+        let edge_stop = flow.with(|controller| {
+            controller.on_edges_change_native(move |edges| edges_view.set(edges.to_vec()))
+        });
+
+        stops.with(|stops| {
+            stops.push(node_stop);
+            stops.push(edge_stop);
+        });
+
+        stops
+    }
+
     fn selection_host_inner(
         flow: Instance<FlowController>,
         options: SelectionHostOptions,
@@ -1898,24 +1954,12 @@ mod tests {
         let changes_text = signal("changes 0".to_owned());
         let deleted_text = signal("deleted -".to_owned());
         let zoom_text = signal("zoom 1.00".to_owned());
+        let pan_text = signal("pan 0,0".to_owned());
+        let starts_text = signal("starts 0".to_owned());
+        let ends_text = signal("ends 0".to_owned());
 
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
-        let node_stop = {
-            let target = nodes_view;
-            flow.with(|controller| {
-                controller.on_nodes_change_native(move |nodes| target.set(nodes.to_vec()))
-            })
-        };
-        let edge_stop = {
-            let target = edges_view;
-            flow.with(|controller| {
-                controller.on_edges_change_native(move |edges| target.set(edges.to_vec()))
-            })
-        };
-        stops.with(|stops| {
-            stops.push(node_stop);
-            stops.push(edge_stop);
-        });
+        // The stops live with the owner, so the binding only records intent.
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
 
         view()
             .flex_1()
@@ -1935,6 +1979,9 @@ mod tests {
             .child(text(move || changes_text.get()).text_color(move || theme().foreground))
             .child(text(move || deleted_text.get()).text_color(move || theme().foreground))
             .child(text(move || zoom_text.get()).text_color(move || theme().foreground))
+            .child(text(move || pan_text.get()).text_color(move || theme().foreground))
+            .child(text(move || starts_text.get()).text_color(move || theme().foreground))
+            .child(text(move || ends_text.get()).text_color(move || theme().foreground))
             .child(
                 flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
@@ -1948,8 +1995,12 @@ mod tests {
                     })
                     .multi_selection_key_code(options.multi_key.clone())
                     .zoom_activation_key_code(options.zoom_key.clone())
+                    .pan_activation_key_code(options.pan_key.clone())
+                    .pan_on_scroll(options.pan_key.is_some())
+                    .zoom_on_scroll(options.pan_key.is_none())
                     .aria_label_config(options.aria.clone())
                     .disable_keyboard_a11y(!options.a11y)
+                    .interactive(options.interactive)
                     .before_delete(options.guard)
                     .render_node(|node: &FlowNodeRender| text(node.label.clone()))
                     .on_selection_change(move |_event: &SelectionEvent| {
@@ -1961,8 +2012,15 @@ mod tests {
                             *text = format!("changes {}", count + 1);
                         });
                     })
+                    .on_move_start(move |_event: &MoveEvent| {
+                        starts_text.update(|text| *text = count_up(text, "starts"));
+                    })
+                    .on_move_end(move |_event: &MoveEvent| {
+                        ends_text.update(|text| *text = count_up(text, "ends"));
+                    })
                     .on_viewport_change(move |viewport: &Viewport| {
                         zoom_text.set(format!("zoom {:.2}", viewport.zoom));
+                        pan_text.set(format!("pan {:.0},{:.0}", viewport.x, viewport.y));
                     })
                     .on_delete(move |event: &DeleteEvent| {
                         let mut ids: Vec<&str> =
@@ -1981,6 +2039,16 @@ mod tests {
                             .test_id("anchor"),
                     ),
             )
+    }
+
+    /// The next readout of a `"<label> <count>"` line.
+    fn count_up(text: &str, label: &str) -> String {
+        let count = text
+            .strip_prefix(label)
+            .and_then(|rest| rest.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+
+        format!("{label} {}", count + 1)
     }
 
     fn start_selection(root: Root) -> Result<Headless, String> {
@@ -2330,6 +2398,191 @@ mod tests {
         app.wait_for("b 300,60; c 40,240")?;
         app.wait_for("e2")?;
         app.wait_for("deleted a,e1")?;
+
+        Ok(())
+    }
+
+    /// The screen-reader announcements the app sent since the last
+    /// [`Headless::clear_commands`].
+    fn announcements(app: &Headless) -> Vec<String> {
+        app.screen()
+            .commands()
+            .iter()
+            .filter_map(|(_, command)| match command {
+                Command::Announce(text) => Some(text.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_pointer_press_announces_the_selection_and_not_the_focus() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+        app.clear_commands();
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+
+        let spoken = announcements(&app);
+        if spoken != ["1 node and no edges selected"] {
+            return Err(format!("a pointer press announced {spoken:?}"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn the_delete_key_announces_the_deletion_once() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.clear_commands();
+
+        app.press_key("Backspace")?;
+        app.wait_for("deleted a,e1")?;
+
+        let spoken = announcements(&app);
+        if spoken != ["1 node and 1 edge deleted"] {
+            return Err(format!(
+                "a deletion announced {spoken:?}, the clear must stay silent",
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_with_keyboard_a11y_off_still_removes_the_selection() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionNoA11yHost>())?;
+        app.clear_commands();
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.press_key("Backspace")?;
+        app.wait_for("deleted a,e1")?;
+
+        let spoken = announcements(&app);
+        if !spoken.is_empty() {
+            return Err(format!(
+                "keyboard accessibility is off, yet the app announced {spoken:?}",
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn arrows_do_not_move_from_a_deleted_focus() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.press_key("Backspace")?;
+        app.wait_for("deleted a,e1")?;
+        app.clear_commands();
+
+        // The focused node is gone, so an arrow has no origin: it moves
+        // nothing and reaches no detached stop.
+        app.press_key("ArrowRight")?;
+        let spoken = announcements(&app);
+        if !spoken.is_empty() {
+            return Err(format!(
+                "an arrow from a deleted focus announced {spoken:?}"
+            ));
+        }
+
+        // Pressing a live node re-establishes the focus for the arrows.
+        app.press("label:node b")?;
+        app.wait_for("sel b / -")?;
+        app.press_key("ArrowDown")?;
+        app.press_key("space")?;
+        app.wait_for("sel b,c / -")?;
+
+        Ok(())
+    }
+
+    /// The host's viewport readout, e.g. `pan -100,0`.
+    fn pan_text(app: &Headless) -> String {
+        app.screen()
+            .texts()
+            .iter()
+            .find(|text| text.starts_with("pan "))
+            .map_or_else(String::new, |text| (*text).to_owned())
+    }
+
+    #[test]
+    fn a_pointer_press_keeps_the_view_but_a_keyboard_focus_pans() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionKeyHost>())?;
+        app.drag("flow", point(px(-100.0), px(0.0)), DragOptions::default())?;
+
+        let panned = pan_text(&app);
+        if panned == "pan 0,0" {
+            return Err("the drag did not pan the view".to_owned());
+        }
+
+        // A press on a node that sits partly outside the canvas keeps the
+        // viewport: the press reports through the selection instead.
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        let pressed = pan_text(&app);
+        if pressed != panned {
+            return Err(format!(
+                "a pointer press panned the view from {panned} to {pressed}"
+            ));
+        }
+
+        // An arrow focuses b, then the left arrow focuses a, which the
+        // keyboard focus does pan into view.
+        app.press("label:node b")?;
+        app.wait_for("sel b / -")?;
+        app.press_key("ArrowLeft")?;
+        app.wait_until(
+            "the keyboard focus to pan the node into view",
+            Duration::from_secs(1),
+            |screen| screen.texts().iter().all(|text| *text != panned),
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_pan_activation_key_gates_the_wheel_pan() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionPanKeyHost>())?;
+        app.wait_for("pan 0,0")?;
+
+        // No Shift: the wheel neither pans nor zooms.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("pan 0,0")?;
+
+        app.hold_keys("shift", true)?;
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("pan 0,16")?;
+        app.hold_keys("shift", false)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_locked_canvas_ignores_presses_and_the_wheel() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionLockedHost>())?;
+
+        // Node and edge presses are selection presses: both are gated.
+        app.press("label:node a")?;
+        app.wait_for("sel - / -")?;
+        app.press("label:edge e1")?;
+        app.wait_for("sel - / -")?;
+
+        // So are the wheel and a background drag.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("zoom 1.00")?;
+        app.wait_for("pan 0,0")?;
+
+        app.drag("flow", point(px(-100.0), px(0.0)), DragOptions::default())?;
+        app.wait_for("pan 0,0")?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+
+        // No gesture opened, so no move or drag event pair was ever reported.
+        app.wait_for("starts 0")?;
+        app.wait_for("ends 0")?;
 
         Ok(())
     }
