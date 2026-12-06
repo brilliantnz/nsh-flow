@@ -37,7 +37,7 @@ use crate::components::connect::{
 };
 use crate::components::handle::handle;
 use crate::controller::{ControllerHandle, FlowController};
-use crate::core::a11y::{FocusNode, next_node_in_direction};
+use crate::core::a11y::{Direction, FocusNode, next_node_in_direction};
 use crate::core::edges::{
     DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points, bezier_path,
 };
@@ -845,7 +845,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             })
             .collect();
 
-        if !disable_keyboard_a11y.get_untracked() {
+        // A deletion already announced itself once; the selection clear that
+        // follows it must not add "Nothing selected" on top.
+        let deleted = deletion_announced.with(|announced| std::mem::replace(announced, false));
+        if !deleted && !disable_keyboard_a11y.get_untracked() {
             let spoken =
                 aria.with(|aria| aria.selection_text(payload_nodes.len(), payload_edges.len()));
             announce_for_accessibility(spoken);
@@ -855,6 +858,32 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             nodes: payload_nodes,
             edges: payload_edges,
         }));
+    });
+
+    // A node or edge that left the graph cannot keep the focus: arrows would
+    // navigate from a box that no longer exists and the focus state would be
+    // stuck. This covers every removal path, the delete key and an app's own
+    // writes alike. A merely culled element stays, so arrows still leave it
+    // for a mounted neighbor.
+    effect(move || {
+        let node_list = nodes.get();
+        let edge_list = edges.get();
+
+        let node_gone = focused_node
+            .get_untracked()
+            .as_deref()
+            .is_some_and(|id| !node_list.iter().any(|node| node.id == id));
+        if node_gone {
+            focused_node.set(None);
+        }
+
+        let edge_gone = focused_edge
+            .get_untracked()
+            .as_deref()
+            .is_some_and(|id| !edge_list.iter().any(|edge| edge.id == id));
+        if edge_gone {
+            focused_edge.set(None);
+        }
     });
 
     // The `viewport` prop is the app's source of truth when no controller
@@ -1186,57 +1215,26 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         }
     }
 
-    // Arrow navigation and Space are window shortcuts, like the delete key:
-    // the platform's raw key events do not reach a focused view on every
-    // target, and the reference binds these to the canvas the same way. They
-    // act only while a node or an edge has the focus.
-    {
+    // Arrow navigation uses window shortcuts, like the delete key: the
+    // platform's raw key events do not reach a focused view on every target,
+    // and the reference binds these to the canvas the same way. They act only
+    // while a node has the focus. Space needs no shortcut: it activates the
+    // focused stop itself (`clicks == 0`).
+    for (key, direction) in [
+        ("ArrowLeft", Direction::Left),
+        ("ArrowRight", Direction::Right),
+        ("ArrowUp", Direction::Up),
+        ("ArrowDown", Direction::Down),
+    ] {
         let nav_refs = Rc::clone(&node_refs);
-        on_key("ArrowLeft", move |_keys: &str| {
+        on_key(key, move |_keys: &str| {
             move_focus_in_direction(
                 &nav_refs,
                 focused_node,
                 nodes,
                 disable_keyboard_a11y,
                 nodes_focusable,
-                -1.0,
-                0.0,
-            );
-        });
-        let nav_refs = Rc::clone(&node_refs);
-        on_key("ArrowRight", move |_keys: &str| {
-            move_focus_in_direction(
-                &nav_refs,
-                focused_node,
-                nodes,
-                disable_keyboard_a11y,
-                nodes_focusable,
-                1.0,
-                0.0,
-            );
-        });
-        let nav_refs = Rc::clone(&node_refs);
-        on_key("ArrowUp", move |_keys: &str| {
-            move_focus_in_direction(
-                &nav_refs,
-                focused_node,
-                nodes,
-                disable_keyboard_a11y,
-                nodes_focusable,
-                0.0,
-                -1.0,
-            );
-        });
-        let nav_refs = Rc::clone(&node_refs);
-        on_key("ArrowDown", move |_keys: &str| {
-            move_focus_in_direction(
-                &nav_refs,
-                focused_node,
-                nodes,
-                disable_keyboard_a11y,
-                nodes_focusable,
-                0.0,
-                1.0,
+                direction,
             );
         });
     }
@@ -1759,11 +1757,6 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                             let current_ids: BTreeSet<String> =
                                 current.iter().map(|node| node.id.clone()).collect();
                             gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
-                            // A culled or deleted node must not leave a stale
-                            // focus handle behind.
-                            keyboard_node_refs
-                                .borrow_mut()
-                                .retain(|id, _| current_ids.contains(id));
 
                             let visible_nodes: Vec<&FlowNodeRender> = current
                                 .iter()
@@ -1773,6 +1766,16 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                     })
                                 })
                                 .collect();
+
+                            // Only a mounted node has a focus stop, so only it
+                            // keeps a focus handle: a culled or deleted node must
+                            // not leave a stale one behind, and arrow navigation
+                            // must not target a stop that is not there.
+                            let mounted_ids: BTreeSet<&str> =
+                                visible_nodes.iter().map(|node| node.id.as_str()).collect();
+                            keyboard_node_refs
+                                .borrow_mut()
+                                .retain(|id, _| mounted_ids.contains(id.as_str()));
                             // Selected nodes build last, so a selection is never
                             // buried under another node. The selection signal is read
                             // untracked here for the same reason the border binding
@@ -1879,11 +1882,22 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                             .outline_offset(px(1.0))
                                     })
                                     .on_focus(move |_focused: &()| {
+                                        let from_pointer =
+                                            pointer_focused(pointer_focus, &ref_node_id);
                                         if disable_keyboard_a11y.get_untracked() {
                                             return;
                                         }
 
                                         focused_node.set(Some(ref_node_id.clone()));
+                                        focused_edge.set(None);
+
+                                        // A pointer press focuses so the keyboard and
+                                        // the pointer agree; it reports through the
+                                        // selection change, so it neither announces
+                                        // the focus nor moves the viewport.
+                                        if from_pointer {
+                                            return;
+                                        }
 
                                         let spoken =
                                             aria.with(|aria| aria.node_label(&ref_node_id));
@@ -2284,6 +2298,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                     .child(dynamic(move || {
                         let edge_list = edges.get();
                         let node_list = nodes.get();
+                        let visible = visible_rect();
                         let mut stops: Vec<AnyElement> = Vec::new();
 
                         if !disable_keyboard_a11y.get() && edges_focusable.get() {
@@ -2294,6 +2309,15 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                 ) else {
                                     continue;
                                 };
+
+                                // A culled edge has no painted line to focus,
+                                // so it keeps no stop either.
+                                if let Some(rect) = visible
+                                    && (!rect_has_area(rect)
+                                        || !edge_overlaps(source, target, rect))
+                                {
+                                    continue;
+                                }
 
                                 let from = right_handle(node_bounds(source));
                                 let to = left_handle(node_bounds(target));
@@ -2342,12 +2366,19 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                                 .outline_offset(px(1.0))
                                         })
                                         .on_focus(move |_focused: &()| {
+                                            let from_pointer =
+                                                pointer_focused(pointer_focus, &focus_id);
                                             if disable_keyboard_a11y.get_untracked() {
                                                 return;
                                             }
 
                                             focused_edge.set(Some(focus_id.clone()));
                                             focused_node.set(None);
+
+                                            if from_pointer {
+                                                return;
+                                            }
+
                                             let spoken = aria.get_untracked().edge_label(&focus_id);
                                             announce_for_accessibility(spoken);
                                         })
@@ -3571,14 +3602,25 @@ fn paint_marquee(
 }
 
 /// Moves the keyboard focus to the nearest node in `(dx, dy)`.
+/// Whether a focus event belongs to the pointer press that preceded it.
+///
+/// A press focuses its node or edge so the keyboard and the pointer agree on
+/// what is current, but the press reports through the selection change: it
+/// neither announces the focus nor moves the viewport. The press records
+/// itself in `pending`; the focus event consumes the record, which also
+/// clears a stale one when the press raised no focus event because the
+/// element already had it.
+fn pointer_focused(pending: Stored<Option<String>>, id: &str) -> bool {
+    pending.with(|pending| pending.take().is_some_and(|pending| pending == id))
+}
+
 fn move_focus_in_direction(
     refs: &Rc<RefCell<BTreeMap<String, ElementRef>>>,
     focused: Signal<Option<String>>,
     nodes: Signal<Vec<FlowNodeRender>>,
     disabled: Prop<bool>,
     focusable: Prop<bool>,
-    dx: f64,
-    dy: f64,
+    direction: Direction,
 ) {
     if disabled.get_untracked() || !focusable.get_untracked() {
         return;
@@ -3588,24 +3630,33 @@ fn move_focus_in_direction(
         return;
     };
 
-    let list = nodes.get_untracked();
-    let boxes: Vec<FocusNode<'_>> = list
-        .iter()
-        .map(|node| {
-            let bounds = node_bounds(node);
-            FocusNode {
-                id: node.id.as_str(),
-                x: bounds.x,
-                y: bounds.y,
-                width: bounds.width,
-                height: bounds.height,
-            }
-        })
-        .collect();
+    // Only a mounted node has a focus stop, so only it is a candidate: an
+    // arrow must land on a stop that exists, even when the nearest node on
+    // that side is culled. The borrow ends before the focus runs, which may
+    // rebuild the stops.
+    let target = {
+        let mounted = refs.borrow();
+        let list = nodes.get_untracked();
+        let boxes: Vec<FocusNode<'_>> = list
+            .iter()
+            .filter(|node| mounted.contains_key(node.id.as_str()))
+            .map(|node| {
+                let bounds = node_bounds(node);
+                FocusNode {
+                    id: node.id.as_str(),
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: bounds.width,
+                    height: bounds.height,
+                }
+            })
+            .collect();
 
-    if let Some(next) = next_node_in_direction(&boxes, &current, dx, dy)
-        && let Some(target) = refs.borrow().get(next).copied()
-    {
+        next_node_in_direction(&boxes, &current, direction)
+            .and_then(|next| mounted.get(next).copied())
+    };
+
+    if let Some(target) = target {
         target.focus();
     }
 }
