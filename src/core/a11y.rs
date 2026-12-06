@@ -30,9 +30,45 @@ impl FocusNode<'_> {
     }
 }
 
-/// The node whose center lies nearest `from` in the direction of `(dx, dy)`.
+/// The direction an arrow key moves the focus.
 ///
-/// The direction is one axis step (`(1, 0)`, `(-1, 0)`, `(0, 1)`, `(0, -1)`).
+/// The set is exhausted by the four arrows today, but the enum stays
+/// non-exhaustive so a diagonal can join it without breaking a caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Direction {
+    /// Towards smaller x.
+    Left,
+
+    /// Towards larger x.
+    Right,
+
+    /// Towards smaller y.
+    Up,
+
+    /// Towards larger y.
+    Down,
+}
+
+impl Direction {
+    /// Whether the direction runs along the x axis.
+    fn is_horizontal(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    /// The direction's unit step on each axis.
+    fn step(self) -> (f64, f64) {
+        match self {
+            Self::Left => (-1.0, 0.0),
+            Self::Right => (1.0, 0.0),
+            Self::Up => (0.0, -1.0),
+            Self::Down => (0.0, 1.0),
+        }
+    }
+}
+
+/// The node whose center lies nearest `from` in `direction`.
+///
 /// A candidate must lie past the starting node on that axis; the distance
 /// along the axis plus half the distance across it picks the nearest one, so
 /// the focus prefers the row or column the user is already in. An exact tie
@@ -41,11 +77,11 @@ impl FocusNode<'_> {
 pub fn next_node_in_direction<'a>(
     nodes: &[FocusNode<'a>],
     from: &str,
-    dx: f64,
-    dy: f64,
+    direction: Direction,
 ) -> Option<&'a str> {
     let origin = nodes.iter().find(|node| node.id == from)?;
     let (origin_x, origin_y) = origin.center();
+    let (dx, dy) = direction.step();
 
     let mut best: Option<(f64, &'a str)> = None;
 
@@ -55,7 +91,7 @@ pub fn next_node_in_direction<'a>(
         }
 
         let (center_x, center_y) = node.center();
-        let (along, across) = if dx.abs() > 0.0 {
+        let (along, across) = if direction.is_horizontal() {
             (
                 (center_x - origin_x) * dx.signum(),
                 (center_y - origin_y).abs(),
@@ -112,18 +148,33 @@ mod tests {
             node("d", 300.0, 300.0),
         ];
 
-        assert_eq!(next_node_in_direction(&nodes, "a", 1.0, 0.0), Some("b"));
-        assert_eq!(next_node_in_direction(&nodes, "c", -1.0, 0.0), Some("b"));
-        assert_eq!(next_node_in_direction(&nodes, "b", 0.0, 1.0), Some("d"));
-        assert_eq!(next_node_in_direction(&nodes, "d", 0.0, -1.0), Some("b"));
+        assert_eq!(
+            next_node_in_direction(&nodes, "a", Direction::Right),
+            Some("b"),
+        );
+        assert_eq!(
+            next_node_in_direction(&nodes, "c", Direction::Left),
+            Some("b"),
+        );
+        assert_eq!(
+            next_node_in_direction(&nodes, "b", Direction::Down),
+            Some("d"),
+        );
+        assert_eq!(
+            next_node_in_direction(&nodes, "d", Direction::Up),
+            Some("b"),
+        );
     }
 
     #[test]
     fn a_node_behind_the_direction_is_not_a_candidate() {
         let nodes = [node("a", 0.0, 0.0), node("b", -200.0, 0.0)];
 
-        assert_eq!(next_node_in_direction(&nodes, "a", 1.0, 0.0), None);
-        assert_eq!(next_node_in_direction(&nodes, "b", 1.0, 0.0), Some("a"));
+        assert_eq!(next_node_in_direction(&nodes, "a", Direction::Right), None,);
+        assert_eq!(
+            next_node_in_direction(&nodes, "b", Direction::Right),
+            Some("a"),
+        );
     }
 
     #[test]
@@ -137,7 +188,7 @@ mod tests {
         ];
 
         assert_eq!(
-            next_node_in_direction(&nodes, "a", 1.0, 0.0),
+            next_node_in_direction(&nodes, "a", Direction::Right),
             Some("same_row"),
             "half the across distance still lets a row-mate win",
         );
@@ -151,13 +202,61 @@ mod tests {
             node("m", 300.0, 0.0),
         ];
 
-        assert_eq!(next_node_in_direction(&nodes, "a", 1.0, 0.0), Some("m"));
+        assert_eq!(
+            next_node_in_direction(&nodes, "a", Direction::Right),
+            Some("m"),
+        );
+    }
+
+    #[test]
+    fn a_flush_neighbor_counts_but_a_hair_behind_does_not() {
+        let nodes = [
+            node("a", 0.0, 0.0),
+            // Centers 0.6 apart on the axis: past the start.
+            node("past", 0.6, 0.0),
+            // Centers 0.4 apart: still flush, so it is not past.
+            node("flush", 0.4, 0.0),
+        ];
+
+        assert_eq!(
+            next_node_in_direction(&nodes, "a", Direction::Right),
+            Some("past"),
+            "the half-point tolerance absorbs a flush row but not a real step",
+        );
+    }
+
+    #[test]
+    fn a_vertical_tie_goes_to_the_smaller_id() {
+        let nodes = [
+            node("a", 0.0, 0.0),
+            node("z", 0.0, 300.0),
+            node("m", 0.0, 300.0),
+        ];
+
+        assert_eq!(
+            next_node_in_direction(&nodes, "a", Direction::Down),
+            Some("m"),
+        );
+    }
+
+    #[test]
+    fn stacked_nodes_are_not_their_own_neighbour() {
+        let nodes = [node("a", 0.0, 0.0), node("a_copy", 0.0, 0.0)];
+
+        assert_eq!(
+            next_node_in_direction(&nodes, "a", Direction::Right),
+            None,
+            "a node at the same center is not past the start",
+        );
     }
 
     #[test]
     fn an_unknown_node_has_no_neighbour() {
         let nodes = [node("a", 0.0, 0.0)];
 
-        assert_eq!(next_node_in_direction(&nodes, "missing", 1.0, 0.0), None);
+        assert_eq!(
+            next_node_in_direction(&nodes, "missing", Direction::Right),
+            None,
+        );
     }
 }
