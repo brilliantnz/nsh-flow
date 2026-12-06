@@ -338,3 +338,14 @@ test('the minimap centers the canvas on the pressed point', async () => {
   );
 });
 
+test('the overlays appear over the canvas', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+
+  expect(app.texts()).toContain('Canvas overlay');
+  expect(app.texts()).toContain('nsh-flow');
+  expect(app.texts()).toContain('Node actions');
+  expect(app.texts()).toContain('Edge actions');
+  expect(app.texts()).toContain('Edge label');
+  expect(app.texts()).toContain('Portal badge');
+});

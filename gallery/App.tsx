@@ -2,6 +2,9 @@ import { mount, signal, Text, View } from 'nsh';
 import { Button } from 'nsh/base';
 import { Window } from 'nsh/desktop';
 import {
+  Attribution,
+  EdgeLabelRenderer,
+  EdgeToolbar,
   FlowBackground,
   FlowController,
   FlowControls,
@@ -9,6 +12,9 @@ import {
   FlowView,
   Handle,
   MiniMap,
+  NodeToolbar,
+  Panel,
+  ViewportPortal,
   type ConnectionRule,
   type ControllerEdge,
   type ControllerNode,
@@ -289,6 +295,7 @@ function App() {
             flow.setEdges(FlowGeometry.reconnectEdge(old, event.connection, flow.getEdges()));
           }
         }}
+        attribution={false}
         selectionOnDrag
         // The accessible strings come from the app: the canvas landmark's name
         // is localized while the node names keep the default template.
@@ -305,9 +312,26 @@ function App() {
         <FlowBackground variant={grid()} gap={24} size={1.5} />
         <FlowControls position="topRight" />
         <MiniMap position="bottomRight" />
-        <View class="absolute left-4 bottom-4 rounded-(--radius) border border-border bg-popover px-3 py-2">
+        <Attribution position="bottomLeft" />
+        <Panel position="topLeft">
           <Text class="text-popover-foreground text-sm">Canvas overlay</Text>
-        </View>
+        </Panel>
+        <NodeToolbar position="top">
+          <Text class="text-popover-foreground text-xs">Node actions</Text>
+        </NodeToolbar>
+        <EdgeToolbar position="top">
+          <Text class="text-popover-foreground text-xs">Edge actions</Text>
+        </EdgeToolbar>
+        <EdgeLabelRenderer>
+          <View style={{ position: 'absolute', left: 430, top: 250 }}>
+            <Text class="text-muted-foreground text-xs">Edge label</Text>
+          </View>
+        </EdgeLabelRenderer>
+        <ViewportPortal>
+          <View style={{ position: 'absolute', left: 620, top: 330 }}>
+            <Text class="text-muted-foreground text-xs">Portal badge</Text>
+          </View>
+        </ViewportPortal>
       </FlowView>
     </View>
   );

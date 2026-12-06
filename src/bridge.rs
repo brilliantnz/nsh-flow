@@ -252,6 +252,18 @@ pub struct AriaLabelConfig {
 
     /// The minimap's name (default: `"Minimap"`).
     pub minimap: Option<String>,
+
+    /// The edge-label layer's name (default: `"Edge labels"`).
+    pub edge_labels: Option<String>,
+
+    /// The viewport portal's name (default: `"Viewport overlay"`).
+    pub viewport_overlay: Option<String>,
+
+    /// The node toolbar's name (default: `"Node toolbar"`).
+    pub node_toolbar: Option<String>,
+
+    /// The edge toolbar's name (default: `"Edge toolbar"`).
+    pub edge_toolbar: Option<String>,
 }
 
 /// The viewport as apps see it from TSX: translation in points plus zoom.
