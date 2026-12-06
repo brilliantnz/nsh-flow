@@ -80,6 +80,107 @@ impl Default for SmoothStepOptions {
     }
 }
 
+/// The route an edge paints.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PathKind {
+    /// A cubic Bézier curve whose control offsets scale with curvature.
+    #[default]
+    Bezier,
+
+    /// A straight line between the endpoints.
+    Straight,
+
+    /// Right-angled segments with square corners.
+    Step,
+
+    /// Right-angled segments with rounded corners.
+    SmoothStep,
+
+    /// A cubic Bézier whose controls are the midpoint of each handle's axis.
+    SimpleBezier,
+}
+
+/// Knobs for a routed edge, with the reference defaults when a field is unset.
+///
+/// Each option only applies to the kinds that use it: `curvature` to bezier,
+/// `border_radius` to smoothstep, `offset` to step and smoothstep,
+/// `step_position` to smoothstep, and `center` to the orthogonal kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PathOptions {
+    /// Bézier curvature; [`DEFAULT_CURVATURE`] when unset.
+    pub curvature: Option<f64>,
+
+    /// Smoothstep corner radius; 5 when unset.
+    pub border_radius: Option<f64>,
+
+    /// How far an orthogonal route leaves a handle; 20 when unset.
+    pub offset: Option<f64>,
+
+    /// Where a smoothstep bends; 0.5 when unset.
+    pub step_position: Option<f64>,
+
+    /// Overrides the derived bend center when both coordinates are present.
+    pub center: Option<Point>,
+}
+
+/// The arrow shape a marker draws.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MarkerKind {
+    /// An open two-arm arrow.
+    #[default]
+    Arrow,
+
+    /// A closed, filled triangle.
+    ArrowClosed,
+}
+
+/// A marker attached to one end of an edge.
+///
+/// The size is in flow points; absent width or height uses 12.5. A zero or
+/// negative size draws nothing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MarkerSpec {
+    /// The arrow shape.
+    pub kind: MarkerKind,
+
+    /// The marker's ink, overriding the canvas default when set.
+    pub color: Option<String>,
+
+    /// The marker's length in flow points, 12.5 when unset.
+    pub width: Option<f64>,
+
+    /// The marker's width in flow points, 12.5 when unset.
+    pub height: Option<f64>,
+}
+
+/// A painted edge: the path string, its sampling polyline, and its end
+/// tangents.
+///
+/// `points` is the polyline the canvas approximates (the exact route for the
+/// orthogonal kinds, a sample of the curve for the curved kinds), so a hit
+/// test measures the same line the view draws. `source_tangent` points away
+/// from the path at the source (a source marker points back along it), and
+/// `target_tangent` points along the path at the target.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RoutedPath {
+    /// The SVG-style path string and label data.
+    pub path: EdgePath,
+
+    /// The polyline the path approximates.
+    pub points: Vec<Point>,
+
+    /// The outward marker direction at the source end.
+    pub source_tangent: Point,
+
+    /// The marker direction at the target end.
+    pub target_tangent: Point,
+}
+
+/// How many straight segments approximate a curved edge.
+const CURVE_SAMPLES: usize = 48;
+
 /// Curvature of the bezier edge. Reference default: 0.25.
 pub const DEFAULT_CURVATURE: f64 = 0.25;
 
@@ -312,9 +413,10 @@ pub fn bezier_path(source: EdgeEndpoint, target: EdgeEndpoint, curvature: f64) -
     }
 }
 
-/// Simple bezier path with side-based control points (reference `getSimpleBezierPath`).
-#[must_use = "the generated path is returned; no state is changed"]
-pub fn simple_bezier_path(source: EdgeEndpoint, target: EdgeEndpoint) -> EdgePath {
+/// The two control points of a simple bezier: each is the midpoint of its
+/// handle's axis.
+#[must_use = "the control points are returned; no state is changed"]
+pub fn simple_bezier_control_points(source: EdgeEndpoint, target: EdgeEndpoint) -> (Point, Point) {
     let source_control = get_control(
         source.side,
         source.point.x,
@@ -329,6 +431,14 @@ pub fn simple_bezier_path(source: EdgeEndpoint, target: EdgeEndpoint) -> EdgePat
         source.point.x,
         source.point.y,
     );
+
+    (source_control, target_control)
+}
+
+/// Simple bezier path with side-based control points (reference `getSimpleBezierPath`).
+#[must_use = "the generated path is returned; no state is changed"]
+pub fn simple_bezier_path(source: EdgeEndpoint, target: EdgeEndpoint) -> EdgePath {
+    let (source_control, target_control) = simple_bezier_control_points(source, target);
 
     let (label_x, label_y, offset_x, offset_y) =
         bezier_edge_center(source.point, target.point, source_control, target_control);
@@ -629,13 +739,12 @@ fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
     )
 }
 
-/// Orthogonal route with rounded corners (reference `getSmoothStepPath`).
-#[must_use = "the generated path is returned; no state is changed"]
-pub fn smoothstep_path(
+/// The smoothstep path plus the polyline it bends around.
+fn smoothstep_parts(
     source: EdgeEndpoint,
     target: EdgeEndpoint,
     options: SmoothStepOptions,
-) -> EdgePath {
+) -> (EdgePath, Vec<Point>) {
     let (path_points, label_x, label_y, offset_x, offset_y) = points_for_route(
         source.point,
         source.side,
@@ -660,13 +769,293 @@ pub fn smoothstep_path(
     let last = path_points[path_points.len() - 1];
     let _ = write!(path, "L{} {}", last.x, last.y);
 
-    EdgePath {
-        path,
-        label_x,
-        label_y,
-        offset_x,
-        offset_y,
+    (
+        EdgePath {
+            path,
+            label_x,
+            label_y,
+            offset_x,
+            offset_y,
+        },
+        path_points,
+    )
+}
+
+/// Orthogonal route with rounded corners (reference `getSmoothStepPath`).
+#[must_use = "the generated path is returned; no state is changed"]
+pub fn smoothstep_path(
+    source: EdgeEndpoint,
+    target: EdgeEndpoint,
+    options: SmoothStepOptions,
+) -> EdgePath {
+    smoothstep_parts(source, target, options).0
+}
+
+/// Samples a cubic bezier at `CURVE_SAMPLES` steps.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a sample index to t is inherent to sampling; the count is a fixed small constant"
+)]
+fn sample_cubic(
+    source: Point,
+    source_control: Point,
+    target_control: Point,
+    target: Point,
+) -> Vec<Point> {
+    let mut points = Vec::with_capacity(CURVE_SAMPLES + 1);
+    points.push(source);
+
+    for index in 1..=CURVE_SAMPLES {
+        let t = index as f64 / CURVE_SAMPLES as f64;
+        let inverse = 1.0 - t;
+        let source_weight = inverse * inverse * inverse;
+        let source_control_weight = 3.0 * inverse * inverse * t;
+        let target_control_weight = 3.0 * inverse * t * t;
+        let target_weight = t * t * t;
+
+        points.push(Point {
+            x: source.x * source_weight
+                + source_control.x * source_control_weight
+                + target_control.x * target_control_weight
+                + target.x * target_weight,
+            y: source.y * source_weight
+                + source_control.y * source_control_weight
+                + target_control.y * target_control_weight
+                + target.y * target_weight,
+        });
     }
+
+    points
+}
+
+/// The end tangents of a cubic: the source points away from the curve, the
+/// target along it.
+fn cubic_tangents(
+    source: Point,
+    target: Point,
+    source_control: Point,
+    target_control: Point,
+) -> (Point, Point) {
+    let source_tangent = Point {
+        x: source.x - source_control.x,
+        y: source.y - source_control.y,
+    };
+    let target_tangent = Point {
+        x: target.x - target_control.x,
+        y: target.y - target_control.y,
+    };
+
+    // A control point can sit on its endpoint, leaving no tangent; the chord
+    // is the direction a marker then points along.
+    (
+        non_zero_or(
+            source_tangent,
+            Point {
+                x: source.x - target.x,
+                y: source.y - target.y,
+            },
+        ),
+        non_zero_or(
+            target_tangent,
+            Point {
+                x: target.x - source.x,
+                y: target.y - source.y,
+            },
+        ),
+    )
+}
+
+/// `direction` when it has length, else `fallback`.
+fn non_zero_or(direction: Point, fallback: Point) -> Point {
+    if direction.x.hypot(direction.y) <= f64::MIN_POSITIVE {
+        fallback
+    } else {
+        direction
+    }
+}
+
+/// The end tangents of a polyline: the first points back, the last forward.
+fn polyline_tangents(points: &[Point]) -> (Point, Point) {
+    let fallback = Point { x: 1.0, y: 0.0 };
+
+    if points.len() < 2 {
+        return (fallback, fallback);
+    }
+
+    let first = points[0];
+    let last = points[points.len() - 1];
+    let mut source_tangent = Point {
+        x: first.x - points[1].x,
+        y: first.y - points[1].y,
+    };
+    let mut target_tangent = Point {
+        x: last.x - points[points.len() - 2].x,
+        y: last.y - points[points.len() - 2].y,
+    };
+
+    for window in points.windows(2) {
+        let candidate = Point {
+            x: window[0].x - window[1].x,
+            y: window[0].y - window[1].y,
+        };
+
+        if candidate.x.hypot(candidate.y) > f64::MIN_POSITIVE {
+            source_tangent = candidate;
+            break;
+        }
+    }
+
+    for window in points.windows(2).rev() {
+        let candidate = Point {
+            x: window[1].x - window[0].x,
+            y: window[1].y - window[0].y,
+        };
+
+        if candidate.x.hypot(candidate.y) > f64::MIN_POSITIVE {
+            target_tangent = candidate;
+            break;
+        }
+    }
+
+    (source_tangent, target_tangent)
+}
+
+/// Paints the route `kind` asks for, with its sampling polyline and end
+/// tangents.
+///
+/// `PathOptions` fields only apply to the kinds that use them. An orthogonal
+/// route uses the endpoints' handle sides; a straight route ignores them.
+#[must_use = "the routed path is returned; no state is changed"]
+pub fn routed_path(
+    kind: PathKind,
+    source: EdgeEndpoint,
+    target: EdgeEndpoint,
+    options: PathOptions,
+) -> RoutedPath {
+    match kind {
+        PathKind::Bezier => {
+            let curvature = options.curvature.unwrap_or(DEFAULT_CURVATURE);
+            let (source_control, target_control) = bezier_control_points(source, target, curvature);
+            let (source_tangent, target_tangent) =
+                cubic_tangents(source.point, target.point, source_control, target_control);
+
+            RoutedPath {
+                path: bezier_path(source, target, curvature),
+                points: sample_cubic(source.point, source_control, target_control, target.point),
+                source_tangent,
+                target_tangent,
+            }
+        }
+        PathKind::SimpleBezier => {
+            let (source_control, target_control) = simple_bezier_control_points(source, target);
+            let (source_tangent, target_tangent) =
+                cubic_tangents(source.point, target.point, source_control, target_control);
+
+            RoutedPath {
+                path: simple_bezier_path(source, target),
+                points: sample_cubic(source.point, source_control, target_control, target.point),
+                source_tangent,
+                target_tangent,
+            }
+        }
+        PathKind::Straight => {
+            let points = vec![source.point, target.point];
+            let (source_tangent, target_tangent) = polyline_tangents(&points);
+
+            RoutedPath {
+                path: straight_path(source.point, target.point),
+                points,
+                source_tangent,
+                target_tangent,
+            }
+        }
+        PathKind::Step => {
+            let smooth = SmoothStepOptions {
+                border_radius: 0.0,
+                offset: options
+                    .offset
+                    .unwrap_or_else(|| SmoothStepOptions::default().offset),
+                step_position: 0.5,
+                center: options.center,
+            };
+            let (path, points) = smoothstep_parts(source, target, smooth);
+            let (source_tangent, target_tangent) = polyline_tangents(&points);
+
+            RoutedPath {
+                path,
+                points,
+                source_tangent,
+                target_tangent,
+            }
+        }
+        PathKind::SmoothStep => {
+            let default = SmoothStepOptions::default();
+            let smooth = SmoothStepOptions {
+                border_radius: options.border_radius.unwrap_or(default.border_radius),
+                offset: options.offset.unwrap_or(default.offset),
+                step_position: options.step_position.unwrap_or(default.step_position),
+                center: options.center,
+            };
+            let (path, points) = smoothstep_parts(source, target, smooth);
+            let (source_tangent, target_tangent) = polyline_tangents(&points);
+
+            RoutedPath {
+                path,
+                points,
+                source_tangent,
+                target_tangent,
+            }
+        }
+    }
+}
+
+/// The three points of an arrow marker: tip, left wing, and right wing.
+///
+/// `direction` is where the arrow points; `width` is its length and `height`
+/// its span. A zero, negative or non-finite size, or a zero direction, draws
+/// nothing.
+#[must_use]
+pub fn marker_triangle(
+    tip: Point,
+    direction: Point,
+    width: f64,
+    height: f64,
+) -> Option<[Point; 3]> {
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+
+    let length = (direction.x * direction.x + direction.y * direction.y).sqrt();
+    if !length.is_finite() || length <= f64::MIN_POSITIVE {
+        return None;
+    }
+
+    let unit = Point {
+        x: direction.x / length,
+        y: direction.y / length,
+    };
+    let base = Point {
+        x: tip.x - unit.x * width,
+        y: tip.y - unit.y * width,
+    };
+    let normal = Point {
+        x: -unit.y,
+        y: unit.x,
+    };
+    let half = height * 0.5;
+
+    Some([
+        tip,
+        Point {
+            x: base.x + normal.x * half,
+            y: base.y + normal.y * half,
+        },
+        Point {
+            x: base.x - normal.x * half,
+            y: base.y - normal.y * half,
+        },
+    ])
 }
 
 #[cfg(test)]
@@ -1041,6 +1430,177 @@ mod tests {
             (50.0, 10.0),
             (50.0, 10.0),
             "smoothstep with bend sizes clamped by short segments",
+        );
+    }
+
+    #[test]
+    fn routed_path_matches_each_kind_golden() {
+        let source = EdgeEndpoint {
+            point: Point { x: 0.0, y: 0.0 },
+            side: FlowPosition::Right,
+        };
+        let target = EdgeEndpoint {
+            point: Point { x: 100.0, y: 100.0 },
+            side: FlowPosition::Left,
+        };
+
+        let cases = [
+            (
+                PathKind::Bezier,
+                "M0,0 C50,0 50,100 100,100",
+                "bezier routes through the cubic control offsets",
+            ),
+            (
+                PathKind::Straight,
+                "M 0,0L 100,100",
+                "a straight edge joins the endpoints",
+            ),
+            (
+                PathKind::Step,
+                "M0 0L 50,0Q 50,0 50,0L 50,100Q 50,100 50,100L100 100",
+                "a step is the smoothstep route with square corners",
+            ),
+            (
+                PathKind::SmoothStep,
+                "M0 0L 45,0Q 50,0 50,5L 50,95Q 50,100 55,100L100 100",
+                "a smoothstep rounds its corners at the reference radius",
+            ),
+        ];
+
+        for (kind, path, context) in cases {
+            let routed = routed_path(kind, source, target, PathOptions::default());
+
+            assert_eq!(
+                routed.path.path, path,
+                "{context}: got {}",
+                routed.path.path
+            );
+            assert!(
+                routed.points.len() >= 2,
+                "{context}: a route keeps at least its two endpoints",
+            );
+        }
+
+        let simple = routed_path(
+            PathKind::SimpleBezier,
+            EdgeEndpoint {
+                point: Point { x: 0.0, y: 0.0 },
+                side: FlowPosition::Bottom,
+            },
+            EdgeEndpoint {
+                point: Point { x: 0.0, y: 100.0 },
+                side: FlowPosition::Top,
+            },
+            PathOptions::default(),
+        );
+        assert_eq!(
+            simple.path.path, "M0,0 C0,50 0,50 0,100",
+            "a simple bezier uses midpoint controls",
+        );
+    }
+
+    #[test]
+    fn path_options_only_apply_where_the_kind_uses_them() {
+        let source = EdgeEndpoint {
+            point: Point { x: 0.0, y: 0.0 },
+            side: FlowPosition::Right,
+        };
+        let target = EdgeEndpoint {
+            point: Point { x: 100.0, y: 100.0 },
+            side: FlowPosition::Left,
+        };
+        let options = PathOptions {
+            curvature: Some(0.5),
+            border_radius: Some(10.0),
+            offset: Some(30.0),
+            step_position: Some(0.25),
+            center: None,
+        };
+
+        let close = |kind| {
+            routed_path(
+                kind,
+                EdgeEndpoint {
+                    point: Point { x: 200.0, y: 50.0 },
+                    side: FlowPosition::Left,
+                },
+                EdgeEndpoint {
+                    point: Point { x: 100.0, y: 50.0 },
+                    side: FlowPosition::Left,
+                },
+                options,
+            )
+        };
+        let default_curved = routed_path(
+            PathKind::Bezier,
+            EdgeEndpoint {
+                point: Point { x: 200.0, y: 50.0 },
+                side: FlowPosition::Left,
+            },
+            EdgeEndpoint {
+                point: Point { x: 100.0, y: 50.0 },
+                side: FlowPosition::Left,
+            },
+            PathOptions {
+                curvature: None,
+                ..options
+            },
+        );
+        assert_ne!(
+            close(PathKind::Bezier).path.path,
+            default_curved.path.path,
+            "a negative control distance scales with curvature",
+        );
+
+        let straight = routed_path(PathKind::Straight, source, target, options);
+        assert_eq!(
+            straight.path.path, "M 0,0L 100,100",
+            "a straight edge ignores every route option",
+        );
+
+        let smooth = routed_path(PathKind::SmoothStep, source, target, options);
+        assert_eq!(
+            smooth.path.path, "M0 0L 30,0Q 40,0 40,10L 40,90Q 40,100 50,100L100 100",
+            "border radius, offset and step position shape a smoothstep",
+        );
+    }
+
+    #[test]
+    fn marker_triangle_geometry_at_a_known_direction() {
+        let tip = Point { x: 100.0, y: 0.0 };
+        let direction = Point { x: 1.0, y: 0.0 };
+        let [tip, left, right] = marker_triangle(tip, direction, 12.5, 12.5)
+            .expect("a positive size and direction draw a triangle");
+
+        assert_eq!(tip, Point { x: 100.0, y: 0.0 });
+        assert_eq!(left, Point { x: 87.5, y: 6.25 });
+        assert_eq!(right, Point { x: 87.5, y: -6.25 });
+
+        let reversed = marker_triangle(
+            Point { x: 0.0, y: 0.0 },
+            Point { x: 0.0, y: 1.0 },
+            10.0,
+            20.0,
+        )
+        .expect("a vertical direction draws a triangle");
+        assert_eq!(reversed[0], Point { x: 0.0, y: 0.0 });
+        assert_eq!(reversed[1], Point { x: -10.0, y: -10.0 });
+        assert_eq!(reversed[2], Point { x: 10.0, y: -10.0 });
+
+        assert_eq!(
+            marker_triangle(tip, direction, 0.0, 12.5),
+            None,
+            "a zero width draws nothing",
+        );
+        assert_eq!(
+            marker_triangle(tip, direction, 12.5, -1.0),
+            None,
+            "a negative height draws nothing",
+        );
+        assert_eq!(
+            marker_triangle(tip, Point { x: 0.0, y: 0.0 }, 12.5, 12.5),
+            None,
+            "a zero direction draws nothing",
         );
     }
 

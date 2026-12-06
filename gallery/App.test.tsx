@@ -168,6 +168,8 @@ test('dragging a source handle onto a target connects the nodes', async () => {
 
   expect(app.texts().some((text) => text.includes('connection: c:out → d:in'))).toBe(true);
   expect(app.texts()).toContain(EDGES + ' · nshf-edge__cout-din c:out>d:in');
+  // The connect path stores the defaults, not just the render fallback.
+  expect(app.texts().some((text) => text.includes('nshf-edge__cout-din bezier'))).toBe(true);
 });
 
 test('dropping a connection on empty canvas ends without connecting', async () => {
@@ -231,16 +233,33 @@ test('a target-to-source drag orders the connection by kind', async () => {
   ).toBe(true);
 });
 
-test('reconnecting the selected edge rewrites it and keeps its id', async () => {
+test('reconnecting the selected edge regenerates its id by default', async () => {
   const app = await open('./App.tsx', { width: 900, height: 600 });
   await app.waitUntil(() => app.texts().includes(EDGES));
 
   // The selected a-b edge's target endpoint sits at b's in handle (300,228);
-  // c's in handle is at (560,156).
+  // c's in handle is at (560,128), and the library regenerates the id from
+  // the new connection unless the app asks it to keep the old one.
   await app.drag('label:reconnect a-b target in', { x: 260, y: -100 });
-  await app.waitUntil(() => app.texts().some((text) => text.includes('a-b a:out>c:in*')));
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes('nshf-edge__aout-cin a:out>c:in*')),
+  );
 
-  expect(app.texts()).toContain('a-b a:out>c:in* · b-c b:out>c:in · b-d b:out>d:in');
+  expect(app.texts()).toContain(
+    'b-c b:out>c:in · b-d b:out>d:in · nshf-edge__aout-cin a:out>c:in*',
+  );
+});
+
+test('the edges paint every route kind and both markers', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a-b bezier')));
+
+  const kinds = app.texts().find((text) => text.startsWith('a-b bezier'));
+  expect(kinds).toContain('a-b bezier start arrow end arrowClosed #dc2626');
+  expect(kinds).toContain('b-c straight');
+  expect(kinds).toContain('b-d step');
+  expect(kinds).toContain('e-f smoothStep');
+  expect(kinds).toContain('f-e simpleBezier');
 });
 
 test('dragging a handle does not move its node', async () => {
@@ -435,6 +454,7 @@ test('the overlays appear over the canvas', async () => {
   expect(app.texts()).toContain('nsh-flow');
   expect(app.texts()).toContain('Node actions');
   expect(app.texts()).toContain('Edge actions');
+  expect(app.texts()).toContain('Edge text');
   expect(app.texts()).toContain('Edge label');
   expect(app.texts()).toContain('Portal badge');
 });

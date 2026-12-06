@@ -2,6 +2,7 @@
 //! attribution.
 
 use nsh_base::theme;
+use nsh_core::element::Color;
 use nsh_core::prelude::*;
 
 use crate::bridge::{PanelPosition, node_bounds};
@@ -128,6 +129,132 @@ pub fn NshFlowEdgeLabelRenderer(props: PortalProps) -> impl IntoElement {
     transformed_layer(&scope, props.children.get(), move || {
         label.get().unwrap_or_else(|| labels.get().edge_labels)
     })
+}
+
+/// The default for [`NshFlowEdgeTextProps::show_bg`], matching upstream.
+pub(crate) const DEFAULT_EDGE_TEXT_SHOW_BG: bool = true;
+
+/// The default background padding in flow points.
+pub(crate) const DEFAULT_EDGE_TEXT_BG_PADDING: f64 = 4.0;
+
+/// The default background corner radius in flow points.
+pub(crate) const DEFAULT_EDGE_TEXT_BG_RADIUS: f64 = 2.0;
+
+/// The props of [`NshFlowEdgeText`].
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct NshFlowEdgeTextProps {
+    /// The flow-space x position the label centers on. Required.
+    pub x: Prop<f64>,
+
+    /// The flow-space y position the label centers on. Required.
+    pub y: Prop<f64>,
+
+    /// The text to show. Required.
+    pub label: Prop<String>,
+
+    /// Whether the label paints a background box (default: true).
+    #[prop(default = DEFAULT_EDGE_TEXT_SHOW_BG)]
+    pub show_bg: Prop<bool>,
+
+    /// Background padding in flow points (default: 4).
+    #[prop(default = DEFAULT_EDGE_TEXT_BG_PADDING)]
+    pub bg_padding: Prop<f64>,
+
+    /// Background corner radius in flow points (default: 2).
+    #[prop(default = DEFAULT_EDGE_TEXT_BG_RADIUS)]
+    pub bg_radius: Prop<f64>,
+
+    /// Text color; absent uses `card-foreground`.
+    pub color: Prop<Option<Color>>,
+}
+
+/// Text at a flow-space point, for an edge label or a custom edge's content.
+///
+/// The label centers itself on (`x`, `y`) and follows the canvas's pan and zoom
+/// when it is a child of [`NshFlowView`](crate::NshFlowView). It takes no
+/// presses. The label paints a `card` background box by default; turn
+/// `show_bg` off for bare text.
+#[component]
+pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
+    let x = props.x;
+    let y = props.y;
+    let label = props.label;
+    let show_bg = props.show_bg;
+    let bg_padding = props.bg_padding;
+    let bg_radius = props.bg_radius;
+    let color = props.color;
+    let size = signal((0.0_f64, 0.0_f64));
+    let scope = use_context::<NshFlowViewScope>();
+
+    let content = view()
+        .rounded(move || {
+            px(points(if show_bg.get() {
+                bg_radius.get().max(0.0)
+            } else {
+                0.0
+            }))
+        })
+        .bg(move || {
+            if show_bg.get() {
+                theme().card
+            } else {
+                AdaptiveColor::from(Color::TRANSPARENT)
+            }
+        })
+        .p(move || {
+            px(points(if show_bg.get() {
+                bg_padding.get().max(0.0)
+            } else {
+                0.0
+            }))
+        })
+        .on_layout(move |bounds: &Bounds<Points>| {
+            let measured = (
+                f64::from(bounds.size.width.0),
+                f64::from(bounds.size.height.0),
+            );
+
+            size.update(|current| {
+                if *current != measured {
+                    *current = measured;
+                }
+            });
+        })
+        .child(text(move || label.get()).text_sm().text_color(move || {
+            color
+                .get()
+                .map_or_else(|| theme().card_foreground, AdaptiveColor::from)
+        }));
+
+    let positioned = view()
+        .absolute()
+        .left(move || px(points(x.get() - size.get().0 * 0.5)))
+        .top(move || px(points(y.get() - size.get().1 * 0.5)))
+        .opacity(move || {
+            if label.get().is_empty() {
+                0.0_f32
+            } else {
+                1.0_f32
+            }
+        })
+        .pointer_events(PointerEvents::None)
+        .child(content);
+
+    let mut layer = view()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .origin_top_left()
+        .pointer_events(PointerEvents::None);
+
+    if let Some(scope) = scope {
+        layer = layer
+            .bind_translate_x(&scope.pan_x)
+            .bind_translate_y(&scope.pan_y)
+            .bind_scale(&scope.zoom);
+    }
+
+    layer.child(positioned).into_element()
 }
 
 /// A view over the canvas whose content is translated and scaled like the
@@ -576,6 +703,13 @@ mod tests {
     use super::*;
     use crate::bridge::NodeRender;
     use std::collections::BTreeSet;
+
+    #[test]
+    fn edge_text_defaults_show_its_background() {
+        const { assert!(DEFAULT_EDGE_TEXT_SHOW_BG, "the label box shows by default") };
+        assert_eq!(DEFAULT_EDGE_TEXT_BG_PADDING, 4.0);
+        assert_eq!(DEFAULT_EDGE_TEXT_BG_RADIUS, 2.0);
+    }
 
     #[test]
     fn a_panel_position_maps_to_its_two_alignments() {

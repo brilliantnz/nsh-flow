@@ -8,6 +8,7 @@ use nsh_core::element::{Arg, JsHost, JsIn, JsOwned, PropError, TsTypes};
 use nsh_core::prelude::*;
 
 use crate::core::changes::{EdgePatch, NodePatch};
+use crate::core::edges::{MarkerKind, MarkerSpec, PathKind, PathOptions};
 use crate::core::elements::{Edge, Node, Size};
 use crate::core::hit::{
     ConnectionMode as CoreConnectionMode, ConnectionRule as CoreConnectionRule,
@@ -141,6 +142,234 @@ pub enum ConnectionLineKind {
 
     /// A cubic Bézier curve with midpoint controls.
     SimpleBezier,
+}
+
+/// How an edge is routed.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum EdgeKind {
+    /// A cubic Bézier curve whose control offsets scale with curvature.
+    #[default]
+    Bezier,
+
+    /// A straight line between the endpoints.
+    Straight,
+
+    /// Right-angled segments with square corners.
+    Step,
+
+    /// Right-angled segments with rounded corners.
+    SmoothStep,
+
+    /// A cubic Bézier whose controls sit at the midpoint of each handle's axis.
+    SimpleBezier,
+}
+
+impl From<EdgeKind> for PathKind {
+    fn from(kind: EdgeKind) -> Self {
+        match kind {
+            EdgeKind::Bezier => Self::Bezier,
+            EdgeKind::Straight => Self::Straight,
+            EdgeKind::Step => Self::Step,
+            EdgeKind::SmoothStep => Self::SmoothStep,
+            EdgeKind::SimpleBezier => Self::SimpleBezier,
+        }
+    }
+}
+
+impl From<PathKind> for EdgeKind {
+    fn from(kind: PathKind) -> Self {
+        match kind {
+            PathKind::Bezier => Self::Bezier,
+            PathKind::Straight => Self::Straight,
+            PathKind::Step => Self::Step,
+            PathKind::SmoothStep => Self::SmoothStep,
+            PathKind::SimpleBezier => Self::SimpleBezier,
+        }
+    }
+}
+
+/// The arrow shape an edge marker draws.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum MarkerType {
+    /// An open two-arm arrow.
+    #[default]
+    Arrow,
+
+    /// A closed, filled triangle.
+    ArrowClosed,
+}
+
+impl From<MarkerType> for MarkerKind {
+    fn from(kind: MarkerType) -> Self {
+        match kind {
+            MarkerType::Arrow => Self::Arrow,
+            MarkerType::ArrowClosed => Self::ArrowClosed,
+        }
+    }
+}
+
+impl From<MarkerKind> for MarkerType {
+    fn from(kind: MarkerKind) -> Self {
+        match kind {
+            MarkerKind::Arrow => Self::Arrow,
+            MarkerKind::ArrowClosed => Self::ArrowClosed,
+        }
+    }
+}
+
+/// A marker drawn at one end of an edge.
+///
+/// The size is in flow points; absent width or height uses 12.5. A zero or
+/// negative size draws nothing. The color overrides the canvas default when
+/// set.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct EdgeMarker {
+    /// The arrow shape. Required.
+    pub kind: MarkerType,
+
+    /// The marker's ink; the canvas default when absent.
+    pub color: Option<String>,
+
+    /// The marker's length in flow points (default: 12.5).
+    pub width: Option<f64>,
+
+    /// The marker's width in flow points (default: 12.5).
+    pub height: Option<f64>,
+}
+
+impl From<EdgeMarker> for MarkerSpec {
+    fn from(marker: EdgeMarker) -> Self {
+        Self {
+            kind: marker.kind.into(),
+            color: marker.color,
+            width: marker.width,
+            height: marker.height,
+        }
+    }
+}
+
+impl From<MarkerSpec> for EdgeMarker {
+    fn from(marker: MarkerSpec) -> Self {
+        Self {
+            kind: marker.kind.into(),
+            color: marker.color,
+            width: marker.width,
+            height: marker.height,
+        }
+    }
+}
+
+/// Route options for an edge. Each field applies only to the kinds that use
+/// it, and absent fields take the reference defaults.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct EdgePathOptions {
+    /// Bézier curvature (default: 0.25); bezier only.
+    pub curvature: Option<f64>,
+
+    /// Smoothstep corner radius (default: 5); smoothstep only.
+    pub border_radius: Option<f64>,
+
+    /// How far a step or smoothstep route leaves a handle (default: 20).
+    pub offset: Option<f64>,
+
+    /// Where a smoothstep bends (default: 0.5); smoothstep only.
+    pub step_position: Option<f64>,
+
+    /// Overrides the derived bend center; both coordinates or neither.
+    pub center: Option<Point>,
+}
+
+impl From<EdgePathOptions> for PathOptions {
+    fn from(options: EdgePathOptions) -> Self {
+        Self {
+            curvature: options.curvature,
+            border_radius: options.border_radius,
+            offset: options.offset,
+            step_position: options.step_position,
+            center: options.center,
+        }
+    }
+}
+
+impl From<PathOptions> for EdgePathOptions {
+    fn from(options: PathOptions) -> Self {
+        Self {
+            curvature: options.curvature,
+            border_radius: options.border_radius,
+            offset: options.offset,
+            step_position: options.step_position,
+            center: options.center,
+        }
+    }
+}
+
+/// Defaults for edges that do not set a field themselves.
+///
+/// `animated`, `selectable` and `deletable` are accepted for forward
+/// compatibility; the edge payload does not carry those flags yet, so only
+/// `kind`, `path_options` and the markers affect the canvas today.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct DefaultEdgeOptions {
+    /// The route an edge without a kind uses.
+    pub kind: Option<EdgeKind>,
+
+    /// The route options an edge without its own uses.
+    pub path_options: Option<EdgePathOptions>,
+
+    /// The source marker an edge without its own uses.
+    pub marker_start: Option<EdgeMarker>,
+
+    /// The target marker an edge without its own uses.
+    pub marker_end: Option<EdgeMarker>,
+
+    /// Whether new edges animate (reserved for the payload flags).
+    pub animated: Option<bool>,
+
+    /// Whether new edges are selectable (reserved for the payload flags).
+    pub selectable: Option<bool>,
+
+    /// Whether new edges are deletable (reserved for the payload flags).
+    pub deletable: Option<bool>,
+}
+
+/// The ink and width of the in-progress connection line.
+///
+/// Absent fields keep the canvas look: the `primary` ink, a 2-point stroke,
+/// and a solid line.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct ConnectionLineStyle {
+    /// The line's and end dot's ink; `primary` when absent or unreadable.
+    pub color: Option<String>,
+
+    /// The line's width in flow points, and the end dot's diameter when set;
+    /// 2 points / 6 points otherwise.
+    pub width: Option<f64>,
+
+    /// Whether the line paints as dashes (default: false).
+    #[prop(default)]
+    pub dashed: bool,
+}
+
+/// What a custom in-progress line renderer receives, in flow points.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ConnectionLineRender {
+    /// The fixed handle anchor the line starts at.
+    pub from: Point,
+
+    /// The pointer position at the gesture's start; the built-in line follows
+    /// the pointer natively, a custom renderer receives the start point.
+    pub to: Point,
+
+    /// The line kind the view is configured with.
+    pub kind: ConnectionLineKind,
+
+    /// Whether the gesture's start point resolves to a valid drop target.
+    ///
+    /// The start point sits on the source handle, so this is usually false;
+    /// per-pointer validity needs the live-gestures polling loop.
+    pub valid: bool,
 }
 
 /// A declarative connection rule: what the view and a handle may accept.
@@ -327,7 +556,7 @@ impl NodeRender {
 }
 
 /// An edge rendered between two node ids.
-#[derive(Debug, Clone, PartialEq, JsObject)]
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct EdgeRender {
     /// Stable edge identifier.
     pub id: String,
@@ -348,6 +577,19 @@ pub struct EdgeRender {
     /// endpoints.
     #[prop(default)]
     pub selected: bool,
+
+    /// How the edge is routed; absent uses the view's defaults, then bezier.
+    pub kind: Option<EdgeKind>,
+
+    /// The route's options; absent uses the view's defaults, then the
+    /// reference defaults.
+    pub path_options: Option<EdgePathOptions>,
+
+    /// The marker drawn at the source end; absent uses the view's default.
+    pub marker_start: Option<EdgeMarker>,
+
+    /// The marker drawn at the target end; absent uses the view's default.
+    pub marker_end: Option<EdgeMarker>,
 }
 
 /// The nodes a drag gesture moves, as a single event payload.
@@ -839,12 +1081,23 @@ pub struct ConnectEndEvent {
     pub position: Point,
 }
 
+/// A reconnect gesture started at one end of an edge.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct ReconnectStartEvent {
+    /// The edge being reconnected.
+    pub edge: EdgeRender,
+
+    /// The end being dragged: the source or the target.
+    pub side: HandleType,
+}
+
 /// A reconnect attempt dropped on a handle.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 #[non_exhaustive]
 pub struct ReconnectEvent {
-    /// The edge being reconnected.
-    pub edge: EdgeRender,
+    /// The edge before the reconnect.
+    pub old_edge: EdgeRender,
 
     /// The new connection the drop asks for.
     pub connection: Connection,
@@ -1000,7 +1253,7 @@ pub(crate) fn with_data_label(data: JsonValue, label: &str) -> JsonValue {
 }
 
 /// An edge as apps author and read it.
-#[derive(Debug, Clone, PartialEq, JsObject)]
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct ControllerEdge {
     /// Stable edge identifier.
     pub id: String,
@@ -1020,6 +1273,19 @@ pub struct ControllerEdge {
     /// Whether the edge is selected.
     pub selected: bool,
 
+    /// How the edge is routed; absent uses the view's defaults, then bezier.
+    pub kind: Option<EdgeKind>,
+
+    /// The route's options; absent uses the view's defaults, then the
+    /// reference defaults.
+    pub path_options: Option<EdgePathOptions>,
+
+    /// The marker drawn at the source end; absent uses the view's default.
+    pub marker_start: Option<EdgeMarker>,
+
+    /// The marker drawn at the target end; absent uses the view's default.
+    pub marker_end: Option<EdgeMarker>,
+
     /// Arbitrary JSON carried with the edge; absent is `null`.
     #[prop(default)]
     pub data: JsonValue,
@@ -1035,6 +1301,10 @@ impl From<ControllerEdge> for Edge<JsonValue> {
             target_handle: edge.target_handle,
             data: edge.data,
             selected: edge.selected,
+            kind: edge.kind.map(Into::into),
+            path_options: edge.path_options.map_or_default(PathOptions::from),
+            marker_start: edge.marker_start.map(MarkerSpec::from),
+            marker_end: edge.marker_end.map(MarkerSpec::from),
         }
     }
 }
@@ -1048,6 +1318,14 @@ impl From<Edge<JsonValue>> for ControllerEdge {
             source_handle: edge.source_handle,
             target_handle: edge.target_handle,
             selected: edge.selected,
+            kind: edge.kind.map(Into::into),
+            path_options: if edge.path_options == PathOptions::default() {
+                None
+            } else {
+                Some(EdgePathOptions::from(edge.path_options))
+            },
+            marker_start: edge.marker_start.map(EdgeMarker::from),
+            marker_end: edge.marker_end.map(EdgeMarker::from),
             data: edge.data,
         }
     }
@@ -1129,6 +1407,18 @@ pub struct ControllerEdgePatch {
     /// Selection flag to write, when set.
     pub selected: Option<bool>,
 
+    /// Route to write, when set.
+    pub kind: Option<EdgeKind>,
+
+    /// Route options to write, when set; clearing them needs `Replace`.
+    pub path_options: Option<EdgePathOptions>,
+
+    /// Source marker to write, when set; clearing it needs `Replace`.
+    pub marker_start: Option<EdgeMarker>,
+
+    /// Target marker to write, when set; clearing it needs `Replace`.
+    pub marker_end: Option<EdgeMarker>,
+
     /// Data payload to write, when set; it replaces the edge's data.
     pub data: Option<JsonValue>,
 }
@@ -1142,6 +1432,10 @@ impl ControllerEdgePatch {
             source_handle: self.source_handle,
             target_handle: self.target_handle,
             selected: self.selected,
+            kind: self.kind.map(Into::into),
+            path_options: self.path_options.map(Into::into),
+            marker_start: self.marker_start.map(Into::into),
+            marker_end: self.marker_end.map(Into::into),
             data: self.data,
         }
     }
@@ -1200,6 +1494,26 @@ pub struct Connection {
 
     /// Target handle identifier, when one is given.
     pub target_handle: Option<String>,
+}
+
+/// How a reconnect treats the edge id.
+///
+/// The reference regenerates the id from the new connection by default; set
+/// `should_replace_id` to false to keep the old one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, JsObject)]
+#[non_exhaustive]
+pub struct ReconnectOptions {
+    /// Whether to regenerate the id from the connection (default: true).
+    #[prop(default = true)]
+    pub should_replace_id: bool,
+}
+
+impl Default for ReconnectOptions {
+    fn default() -> Self {
+        Self {
+            should_replace_id: true,
+        }
+    }
 }
 
 /// What a deletion removed.

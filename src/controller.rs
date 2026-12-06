@@ -21,7 +21,7 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     Connection, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
-    ControllerNodePatch, Deletion, Snapshot,
+    ControllerNodePatch, DefaultEdgeOptions, Deletion, ReconnectOptions, Snapshot,
 };
 use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_node_changes};
 use crate::core::elements::{Edge, ElementData, Node, Size};
@@ -769,6 +769,59 @@ impl Controller {
         )
     }
 
+    /// Reconnects the edge `old_id` to `connection`.
+    ///
+    /// The old edge is removed and the new one appended, following the
+    /// reference. It keeps its data, selection, route and markers; its id is
+    /// regenerated from the connection (with the controller's id format and
+    /// separator) unless [`ReconnectOptions::should_replace_id`] is false.
+    /// Listeners hear one change.
+    ///
+    /// Returns whether the edge was found and rewritten.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX member takes its arguments by value"
+    )]
+    pub fn reconnect_edge(
+        &mut self,
+        old_id: String,
+        connection: Connection,
+        options: ReconnectOptions,
+    ) -> bool {
+        if connection.source.is_empty() || connection.target.is_empty() {
+            return false;
+        }
+
+        let Some(index) = self.edges.iter().position(|edge| edge.id == old_id) else {
+            return false;
+        };
+
+        let previous = self.edges.remove(index);
+        let id = if options.should_replace_id {
+            format_edge_id_of(
+                &connection.source,
+                connection.source_handle.as_deref(),
+                &connection.target,
+                connection.target_handle.as_deref(),
+                self.edge_id_separator,
+            )
+        } else {
+            previous.id
+        };
+
+        self.edges.push(Edge {
+            id,
+            source: connection.source,
+            source_handle: connection.source_handle,
+            target: connection.target,
+            target_handle: connection.target_handle,
+            ..previous
+        });
+
+        self.notify_edges();
+        true
+    }
+
     /// Returns a save/restore snapshot of the nodes, edges and viewport.
     pub fn to_snapshot(&self) -> Snapshot {
         Snapshot {
@@ -1163,6 +1216,7 @@ impl Geometry {
             target_handle: connection.target_handle,
             selected: false,
             data: JsonValue::Null,
+            ..ControllerEdge::default()
         };
 
         if edges.iter().any(|existing| same_edge(existing, &edge)) {
@@ -1173,15 +1227,61 @@ impl Geometry {
         edges
     }
 
-    /// Rewrites the edge `old` with `connection`, keeping its identity.
+    /// Adds the connection as an edge, filling the default edge options.
     ///
-    /// The edge's id, data and selection survive; only its endpoints and
-    /// handle ids change. An `old` edge that is not in `edges`, or a
-    /// connection missing its source or target, leaves the list unchanged.
+    /// The same no-op and dedupe rules as [`Geometry::add_edge`] apply. The
+    /// new edge takes the defaults' `kind`, `path_options`, and markers; a
+    /// caller that sets fields on the returned edge afterwards wins. The
+    /// reserved `animated`/`selectable`/`deletable` flags are accepted and
+    /// ignored until the edge payload carries them.
+    pub fn add_edge_with_defaults(
+        connection: Connection,
+        mut edges: Vec<ControllerEdge>,
+        defaults: DefaultEdgeOptions,
+    ) -> Vec<ControllerEdge> {
+        if connection.source.is_empty() || connection.target.is_empty() {
+            return edges;
+        }
+
+        let edge = ControllerEdge {
+            id: format_edge_id(
+                &connection.source,
+                connection.source_handle.as_deref(),
+                &connection.target,
+                connection.target_handle.as_deref(),
+            ),
+            source: connection.source,
+            target: connection.target,
+            source_handle: connection.source_handle,
+            target_handle: connection.target_handle,
+            selected: false,
+            kind: defaults.kind,
+            path_options: defaults.path_options,
+            marker_start: defaults.marker_start,
+            marker_end: defaults.marker_end,
+            data: JsonValue::Null,
+        };
+
+        if edges.iter().any(|existing| same_edge(existing, &edge)) {
+            return edges;
+        }
+
+        edges.push(edge);
+        edges
+    }
+
+    /// Replaces the edge `old` with `connection`.
     ///
-    /// This differs from the reference implementation's default, which
-    /// replaces the edge (and its id); the behaviours contract keeps the id
-    /// so selection, listeners and list keys survive a reconnect.
+    /// The old edge is removed and the new one appended, following the
+    /// reference: its data, selection, route and markers survive, and its id
+    /// is regenerated from the connection unless the options keep it.
+    ///
+    /// The id format here is the default concatenation. An app that enabled
+    /// [`ControllerConfig::edge_id_separator`] should reconnect through
+    /// [`Controller::reconnect_edge`] so the new id uses the same format.
+    ///
+    /// An `old` edge that is not in `edges`, or a connection missing its
+    /// source or target, leaves the list unchanged.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "a TSX module function takes its arguments by value"
@@ -1190,19 +1290,36 @@ impl Geometry {
         old: ControllerEdge,
         connection: Connection,
         mut edges: Vec<ControllerEdge>,
+        options: ReconnectOptions,
     ) -> Vec<ControllerEdge> {
         if connection.source.is_empty() || connection.target.is_empty() {
             return edges;
         }
 
-        let Some(edge) = edges.iter_mut().find(|edge| edge.id == old.id) else {
+        let Some(index) = edges.iter().position(|edge| edge.id == old.id) else {
             return edges;
         };
 
-        edge.source = connection.source;
-        edge.source_handle = connection.source_handle;
-        edge.target = connection.target;
-        edge.target_handle = connection.target_handle;
+        let previous = edges.remove(index);
+        let id = if options.should_replace_id {
+            format_edge_id(
+                &connection.source,
+                connection.source_handle.as_deref(),
+                &connection.target,
+                connection.target_handle.as_deref(),
+            )
+        } else {
+            previous.id
+        };
+
+        edges.push(ControllerEdge {
+            id,
+            source: connection.source,
+            source_handle: connection.source_handle,
+            target: connection.target,
+            target_handle: connection.target_handle,
+            ..previous
+        });
 
         edges
     }
@@ -1321,6 +1438,7 @@ mod tests {
             target_handle: None,
             selected: false,
             data: JsonValue::Null,
+            ..ControllerEdge::default()
         }
     }
 
@@ -2021,6 +2139,81 @@ mod tests {
             object(&[("weight", JsonValue::from(2))]),
             "an edge update replaces its data with the patch's",
         );
+    }
+
+    #[test]
+    fn edge_route_fields_round_trip_through_the_controller() {
+        use crate::bridge::{EdgeKind, EdgeMarker, EdgePathOptions, MarkerType};
+
+        let mut flow = controller(vec![], vec![edge("e", "a", "b")]);
+        let default = flow.get_edge("e".to_owned()).expect("the edge exists");
+        assert_eq!(
+            default.kind, None,
+            "an edge starts without an explicit route",
+        );
+        assert_eq!(default.path_options, None);
+        assert_eq!(default.marker_start, None);
+        assert_eq!(default.marker_end, None);
+
+        flow.update_edge(
+            "e".to_owned(),
+            ControllerEdgePatch {
+                kind: Some(EdgeKind::SmoothStep),
+                path_options: Some(EdgePathOptions {
+                    border_radius: Some(8.0),
+                    offset: Some(24.0),
+                    step_position: Some(0.2),
+                    ..EdgePathOptions::default()
+                }),
+                marker_start: Some(EdgeMarker {
+                    kind: MarkerType::Arrow,
+                    ..EdgeMarker::default()
+                }),
+                marker_end: Some(EdgeMarker {
+                    kind: MarkerType::ArrowClosed,
+                    width: Some(10.0),
+                    ..EdgeMarker::default()
+                }),
+                ..ControllerEdgePatch::default()
+            },
+        );
+
+        let updated = flow.get_edge("e".to_owned()).expect("the edge exists");
+        assert_eq!(updated.kind, Some(EdgeKind::SmoothStep));
+        assert_eq!(
+            updated.path_options,
+            Some(EdgePathOptions {
+                border_radius: Some(8.0),
+                offset: Some(24.0),
+                step_position: Some(0.2),
+                ..EdgePathOptions::default()
+            }),
+        );
+        assert_eq!(
+            updated.marker_start,
+            Some(EdgeMarker {
+                kind: MarkerType::Arrow,
+                ..EdgeMarker::default()
+            }),
+        );
+        assert_eq!(
+            updated.marker_end,
+            Some(EdgeMarker {
+                kind: MarkerType::ArrowClosed,
+                width: Some(10.0),
+                ..EdgeMarker::default()
+            }),
+        );
+    }
+
+    #[test]
+    fn generated_edges_keep_the_default_route() {
+        let edges = Geometry::add_edge(connection("a", "b"), vec![]);
+
+        assert_eq!(edges[0].kind, None);
+        assert_eq!(edges[0].path_options, None);
+        assert_eq!(edges[0].marker_start, None);
+        assert_eq!(edges[0].marker_end, None);
     }
 
     #[test]
@@ -2737,7 +2930,133 @@ mod tests {
         );
     }
     #[test]
-    fn reconnect_edge_rewrites_endpoints_and_keeps_identity() {
+    fn add_edge_with_defaults_fills_the_route_and_markers() {
+        use crate::bridge::{
+            DefaultEdgeOptions, EdgeKind, EdgeMarker, EdgePathOptions, MarkerType,
+        };
+
+        let defaults = DefaultEdgeOptions {
+            kind: Some(EdgeKind::Step),
+            path_options: Some(EdgePathOptions {
+                offset: Some(24.0),
+                ..EdgePathOptions::default()
+            }),
+            marker_start: Some(EdgeMarker {
+                kind: MarkerType::Arrow,
+                ..EdgeMarker::default()
+            }),
+            marker_end: Some(EdgeMarker {
+                kind: MarkerType::ArrowClosed,
+                width: Some(10.0),
+                ..EdgeMarker::default()
+            }),
+            ..DefaultEdgeOptions::default()
+        };
+
+        let edges = Geometry::add_edge_with_defaults(connection("a", "b"), vec![], defaults);
+
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].kind, Some(EdgeKind::Step));
+        assert_eq!(
+            edges[0]
+                .path_options
+                .as_ref()
+                .and_then(|options| options.offset),
+            Some(24.0),
+        );
+        assert_eq!(
+            edges[0].marker_start.as_ref().map(|marker| marker.kind),
+            Some(MarkerType::Arrow),
+        );
+        assert_eq!(
+            edges[0].marker_end.as_ref().and_then(|marker| marker.width),
+            Some(10.0),
+        );
+
+        // The plain helper keeps the old behavior: no kind and no markers.
+        let plain = Geometry::add_edge(connection("a", "b"), vec![]);
+        assert_eq!(plain[0].kind, None);
+        assert!(plain[0].marker_start.is_none());
+    }
+
+    #[test]
+    fn reconnect_edge_regenerates_the_id_by_default() {
+        let old = ControllerEdge {
+            kind: Some(crate::bridge::EdgeKind::Step),
+            data: object(&[("k", JsonValue::from(1))]),
+            selected: true,
+            ..edge("e1", "a", "b")
+        };
+        let next = Geometry::reconnect_edge(
+            old.clone(),
+            Connection {
+                source: "a".into(),
+                source_handle: Some("out".into()),
+                target: "c".into(),
+                target_handle: Some("in".into()),
+            },
+            vec![old, edge("e2", "b", "c")],
+            ReconnectOptions::default(),
+        );
+
+        assert_eq!(next.len(), 2);
+        assert_eq!(
+            next[1].id, "nshf-edge__aout-cin",
+            "the regenerated id is appended last",
+        );
+        assert_eq!(next[1].kind, Some(crate::bridge::EdgeKind::Step));
+        assert!(next[1].selected, "the route and selection survive");
+        assert_eq!(
+            next[1].data,
+            object(&[("k", JsonValue::from(1))]),
+            "the data survives",
+        );
+        assert_eq!(next[0].id, "e2", "the other edge keeps its place");
+    }
+
+    #[test]
+    fn controller_reconnect_edge_appends_and_can_keep_the_id() {
+        let mut flow = controller(vec![], vec![edge("e1", "a", "b"), edge("e2", "b", "c")]);
+
+        assert!(flow.reconnect_edge(
+            "e1".to_owned(),
+            Connection {
+                source: "a".into(),
+                source_handle: None,
+                target: "d".into(),
+                target_handle: None,
+            },
+            ReconnectOptions {
+                should_replace_id: false,
+            },
+        ));
+
+        let edges = flow.get_edges();
+        assert_eq!(edges[0].id, "e2", "the other edge keeps its place");
+        assert_eq!(edges[1].id, "e1", "the reconnected edge is appended");
+        assert_eq!(edges[1].target, "d");
+
+        assert!(flow.reconnect_edge(
+            "e1".to_owned(),
+            Connection {
+                source: "a".into(),
+                source_handle: None,
+                target: "c".into(),
+                target_handle: None,
+            },
+            ReconnectOptions::default(),
+        ));
+        let edges = flow.get_edges();
+        assert_eq!(edges[0].id, "e2");
+        assert_eq!(
+            edges[1].id, "nshf-edge__a-c",
+            "the default regenerates and appends"
+        );
+        assert_eq!(edges[1].target, "c");
+    }
+
+    #[test]
+    fn reconnect_edge_rewrites_endpoints_and_can_keep_identity() {
         let old = ControllerEdge {
             source_handle: Some("out".into()),
             target_handle: Some("in".into()),
@@ -2753,18 +3072,21 @@ mod tests {
                 target_handle: Some("in".into()),
             },
             vec![old, edge("e2", "b", "c")],
+            ReconnectOptions {
+                should_replace_id: false,
+            },
         );
 
         assert_eq!(next.len(), 2, "a reconnect keeps the list's length");
-        assert_eq!(next[0].id, "e1", "the edge keeps its id");
-        assert_eq!(next[0].target, "c", "the target is the new endpoint");
+        assert_eq!(next[0].id, "e2", "other edges keep their place");
+        assert_eq!(next[1].id, "e1", "keeping the id appends the edge last");
+        assert_eq!(next[1].target, "c", "the target is the new endpoint");
         assert_eq!(
-            next[0].target_handle.as_deref(),
+            next[1].target_handle.as_deref(),
             Some("in"),
             "the new target handle is written",
         );
-        assert!(next[0].selected, "the edge keeps its selection");
-        assert_eq!(next[1].id, "e2", "other edges are untouched");
+        assert!(next[1].selected, "the edge keeps its selection");
     }
 
     #[test]
@@ -2773,6 +3095,7 @@ mod tests {
             edge("missing", "a", "b"),
             connection("a", "c"),
             vec![edge("e1", "a", "b")],
+            ReconnectOptions::default(),
         );
 
         assert_eq!(
@@ -2795,12 +3118,22 @@ mod tests {
         };
 
         assert_eq!(
-            Geometry::reconnect_edge(edge("e1", "a", "b"), missing_source, edges.clone()),
+            Geometry::reconnect_edge(
+                edge("e1", "a", "b"),
+                missing_source,
+                edges.clone(),
+                ReconnectOptions::default(),
+            ),
             edges,
             "a connection without a source leaves the list unchanged",
         );
         assert_eq!(
-            Geometry::reconnect_edge(edge("e1", "a", "b"), missing_target, edges.clone()),
+            Geometry::reconnect_edge(
+                edge("e1", "a", "b"),
+                missing_target,
+                edges.clone(),
+                ReconnectOptions::default(),
+            ),
             edges,
             "a connection without a target leaves the list unchanged",
         );
