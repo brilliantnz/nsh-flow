@@ -322,6 +322,57 @@ test('the lock stops node drags until it is released', async () => {
   await app.waitUntil(() => app.texts().some((text) => text.includes('c 600,120*')));
 });
 
+test('a corner drag resizes the node', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
+
+  await app.drag('id:resize-a-handle-bottom-right', { x: 40, y: 20 });
+
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 190x76 · b ')));
+  // The resize reports its committed box and leaves the node where it was.
+  await app.waitUntil(() => app.texts().includes('resize: a 190x76'));
+  expect(app.texts()).toContain('a 60,80* · b 300,200* · c 560,100 · d 300,300');
+});
+
+test('the resizer stops at its minimum size', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
+
+  await app.drag('id:resize-a-handle-bottom-right', { x: -200, y: -200 });
+
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 100x40 · b ')));
+});
+
+test('the resizer keeps the aspect ratio', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
+
+  // The bottom-right handle of `c`, which resizes with `keepAspectRatio`.
+  await app.drag('id:resize-c-handle-bottom-right', { x: 0, y: 20 });
+
+  // 76 points of height at the 150:56 ratio is 203.6, rounded to 204.
+  await app.waitUntil(() => app.texts().some((text) => text.includes('c 204x76')));
+});
+
+test('a locked canvas ignores the resizer', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
+
+  await app.press('label:Lock canvas');
+  await app.drag('id:resize-a-handle-bottom-right', { x: 40, y: 20 });
+  await app.waitUntil(() => app.texts().includes('resize: none'));
+
+  expect(app.texts()).toContain('a 150x56 · b 150x56 · c 150x56 · d 150x56');
+
+  await app.press('label:Unlock canvas');
+  await app.drag('id:resize-a-handle-bottom-right', { x: 40, y: 20 });
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 190x76 · b ')));
+});
+
 test('the minimap commits a drag at its release point', async () => {
   const pressed = await open('./App.tsx', { width: 900, height: 600 });
   await pressed.waitUntil(() => pressed.texts().includes(INITIAL));

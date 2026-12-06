@@ -12,6 +12,9 @@ pub mod minimap;
 /// Panels, toolbars, flow-space portals, and the attribution.
 pub mod overlays;
 
+/// Resize handles and lines around a node.
+pub mod resizer;
+
 /// Connection machinery shared by the flow canvas and its handles.
 pub(crate) mod connect;
 
