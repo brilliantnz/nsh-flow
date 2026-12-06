@@ -26,6 +26,9 @@ pub use bridge::{
     HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, Point, ReconnectEndEvent,
     ReconnectEvent, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
 };
+pub use components::background::{
+    BackgroundVariant, FlowBackground, FlowBackgroundProps, flow_background,
+};
 pub use components::flow_view::{FlowView, FlowViewEvent, FlowViewProps, flow_view};
 pub use components::handle::{Handle, HandleProps};
 pub use controller::{ControllerHandle, FlowController, FlowGeometry};
@@ -57,6 +60,7 @@ use nsh_core::prelude::*;
 fn native(registry: &mut Registry) {
     registry
         .register::<FlowView>()
+        .register::<FlowBackground>()
         .register::<crate::components::handle::Handle>()
         .class::<FlowController>()
         .module::<FlowGeometry>();

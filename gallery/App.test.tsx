@@ -282,3 +282,18 @@ test('the canvas takes its accessible name from the label config', async () => {
 
   expect(app.accessibility('role:region')?.label).toBe('Zone de flux');
 });
+
+test('the grid cycles through its patterns without taking presses', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+
+  expect(app.texts()).toContain('Grid: dots');
+  await app.press('id:grid');
+  await app.waitUntil(() => app.texts().includes('Grid: lines'));
+  await app.press('id:grid');
+  await app.waitUntil(() => app.texts().includes('Grid: cross'));
+
+  // The background is cosmetic: a node press still selects it.
+  await app.press('label:node c');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('c 560,100*')));
+});
