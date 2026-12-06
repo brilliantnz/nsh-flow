@@ -64,6 +64,9 @@ pub struct PanelProps {
     #[prop(default = PanelPosition::TopLeft)]
     pub position: Prop<PanelPosition>,
 
+    /// What screen readers call the panel; none leaves it unnamed.
+    pub label: Prop<Option<String>>,
+
     /// The panel's content.
     pub children: Prop<Children>,
 }
@@ -81,6 +84,7 @@ pub fn Panel(props: PanelProps) -> impl IntoElement {
                 .shadow_sm()
                 .p_2()
                 .role(AccessibilityRole::Group)
+                .optional_label(move || props.label.get().map(Into::into))
                 .child(props.children.get()),
         )
         .into_element()
@@ -105,13 +109,9 @@ pub fn ViewportPortal(props: PortalProps) -> impl IntoElement {
 
     let label = props.label;
     let labels = scope.labels;
-    transformed_layer(
-        &scope,
-        props.children.get(),
-        label
-            .get_untracked()
-            .unwrap_or_else(|| labels.get_untracked().viewport_overlay),
-    )
+    transformed_layer(&scope, props.children.get(), move || {
+        label.get().unwrap_or_else(|| labels.get().viewport_overlay)
+    })
 }
 
 /// App content at flow coordinates above the edges, for edge labels.
@@ -123,18 +123,18 @@ pub fn EdgeLabelRenderer(props: PortalProps) -> impl IntoElement {
 
     let label = props.label;
     let labels = scope.labels;
-    transformed_layer(
-        &scope,
-        props.children.get(),
-        label
-            .get_untracked()
-            .unwrap_or_else(|| labels.get_untracked().edge_labels),
-    )
+    transformed_layer(&scope, props.children.get(), move || {
+        label.get().unwrap_or_else(|| labels.get().edge_labels)
+    })
 }
 
 /// A view over the canvas whose content is translated and scaled like the
 /// graph.
-fn transformed_layer(scope: &FlowViewScope, children: Children, label: String) -> AnyElement {
+fn transformed_layer(
+    scope: &FlowViewScope,
+    children: Children,
+    label: impl Fn() -> String + 'static,
+) -> AnyElement {
     // A zero-size origin: the transform places the children, and the layer
     // itself never covers the canvas or takes a press.
     view()
@@ -146,7 +146,7 @@ fn transformed_layer(scope: &FlowViewScope, children: Children, label: String) -
         .bind_translate_y(&scope.pan_y)
         .bind_scale(&scope.zoom)
         .pointer_events(PointerEvents::BoxNone)
-        .optional_label(Some(label.into()))
+        .label(label)
         .child(children)
         .into_element()
 }
@@ -273,7 +273,7 @@ pub fn NodeToolbar(props: NodeToolbarProps) -> impl IntoElement {
         position,
         align,
         offset,
-        labels.get_untracked().node_toolbar,
+        move || labels.get().node_toolbar,
         props.children.get(),
     )
 }
@@ -356,7 +356,7 @@ pub fn EdgeToolbar(props: EdgeToolbarProps) -> impl IntoElement {
         position,
         align,
         offset,
-        labels.get_untracked().edge_toolbar,
+        move || labels.get().edge_toolbar,
         props.children.get(),
     )
 }
@@ -369,14 +369,10 @@ fn toolbar_layer(
     position: ToolbarPosition,
     align: ToolbarAlign,
     offset: f64,
-    label: String,
+    label: impl Fn() -> String + 'static,
     children: Children,
 ) -> AnyElement {
-    let offset = if offset.is_finite() {
-        offset.max(0.0)
-    } else {
-        8.0
-    };
+    let offset = sanitize_offset(offset);
 
     let left = move || anchor.get().map_or(0.0, |anchor| anchor.x);
     let top = move || anchor.get().map_or(0.0, |anchor| anchor.y);
@@ -459,6 +455,19 @@ fn toolbar_layer(
         .into_element()
 }
 
+/// How far a toolbar sits outside its anchor: a negative offset touches the
+/// anchor, and a non-finite one falls back to the default gap.
+fn sanitize_offset(offset: f64) -> f64 {
+    if offset.is_finite() {
+        offset.max(0.0)
+    } else {
+        DEFAULT_TOOLBAR_OFFSET
+    }
+}
+
+/// The gap a toolbar leaves outside its anchor when the app passes none.
+const DEFAULT_TOOLBAR_OFFSET: f64 = 8.0;
+
 /// The node a toolbar anchors to: the named one, else the first selected.
 fn anchored_node(
     nodes: &[crate::bridge::FlowNodeRender],
@@ -488,11 +497,7 @@ pub struct AttributionProps {
 #[component]
 pub fn Attribution(props: AttributionProps) -> impl IntoElement {
     let label = props.label;
-    let caption = move || {
-        label
-            .get_untracked()
-            .unwrap_or_else(|| "nsh-flow".to_owned())
-    };
+    let caption = move || label.get().unwrap_or_else(|| "nsh-flow".to_owned());
 
     panel_slot(props.position.get_untracked()).child(
         text(caption)
@@ -561,4 +566,94 @@ fn left_handle(bounds: FlowRect) -> FlowPoint {
 )]
 fn points(value: f64) -> f32 {
     value as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::FlowNodeRender;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_panel_position_maps_to_its_two_alignments() {
+        assert!(matches!(
+            panel_aligns(PanelPosition::TopLeft),
+            (Align::Start, Align::Start)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::TopRight),
+            (Align::Start, Align::End)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::BottomCenter),
+            (Align::End, Align::Center)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::BottomRight),
+            (Align::End, Align::End)
+        ));
+    }
+
+    #[test]
+    fn a_horizontal_edge_keeps_the_right_to_left_handles() {
+        let from = FlowPoint { x: 0.0, y: 0.0 };
+        let to = FlowPoint { x: 100.0, y: 10.0 };
+
+        let (start, end, from_side, to_side) = edge_ends(from, to);
+
+        assert_eq!((start, end), (from, to));
+        assert_eq!(
+            (from_side, to_side),
+            (FlowPosition::Right, FlowPosition::Left)
+        );
+    }
+
+    #[test]
+    fn a_vertical_edge_uses_the_bottom_to_top_handles() {
+        let (start, end, from_side, to_side) = edge_ends(
+            FlowPoint { x: 0.0, y: 0.0 },
+            FlowPoint { x: 10.0, y: 100.0 },
+        );
+
+        assert_eq!(from_side, FlowPosition::Bottom);
+        assert_eq!(to_side, FlowPosition::Top);
+        assert!((start.x - 5.0).abs() < f64::EPSILON, "the midpoint on x");
+        assert!((end.x - 5.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn an_offset_below_zero_touches_the_anchor() {
+        assert_eq!(sanitize_offset(-4.0), 0.0);
+        assert_eq!(sanitize_offset(12.0), 12.0);
+        assert_eq!(sanitize_offset(f64::NAN), DEFAULT_TOOLBAR_OFFSET);
+        assert_eq!(sanitize_offset(f64::INFINITY), DEFAULT_TOOLBAR_OFFSET);
+    }
+
+    #[test]
+    fn a_toolbar_anchors_to_the_named_node_or_the_first_selected() {
+        let nodes = [
+            FlowNodeRender::new("a", 0.0, 0.0, "A"),
+            FlowNodeRender::new("b", 100.0, 0.0, "B"),
+        ];
+        let selection = BTreeSet::from(["b".to_owned()]);
+
+        assert_eq!(
+            anchored_node(&nodes, &selection, Some("a")).map(|node| node.id),
+            Some("a".to_owned()),
+            "a named node wins over the selection",
+        );
+        assert_eq!(
+            anchored_node(&nodes, &selection, None).map(|node| node.id),
+            Some("b".to_owned()),
+        );
+        assert_eq!(
+            anchored_node(&nodes, &BTreeSet::new(), None).map(|node| node.id),
+            None,
+            "no selection means no anchor",
+        );
+        assert_eq!(
+            anchored_node(&nodes, &selection, Some("missing")).map(|node| node.id),
+            None,
+        );
+    }
 }

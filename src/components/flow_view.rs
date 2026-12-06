@@ -292,6 +292,9 @@ pub struct FlowViewProps {
     /// Whether the canvas shows its default `nsh-flow` attribution (default:
     /// true). Turn it off to place a custom [`Attribution`](crate::Attribution)
     /// child instead.
+    ///
+    /// The default mark sits bottom-right, behind a default
+    /// [`MiniMap`](crate::MiniMap) there: move one of them when both show.
     #[prop(default = true)]
     pub attribution: Prop<bool>,
 
