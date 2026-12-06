@@ -16,6 +16,7 @@ use crate::components::connect::{
     kind_tag, same_handle,
 };
 use crate::core::hit::{HandleKind, RegisteredHandle};
+use crate::core::viewport::Point;
 
 /// The props of [`NshFlowHandle`].
 ///
@@ -229,13 +230,17 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
             if connectable_start {
                 let start_hub = hub.clone();
                 let start_handle = handle.clone();
-                dot = dot.on_pan_start(move |_event: &PanEvent| {
+                dot = dot.on_pan_start(move |event: &PanEvent| {
                     if !start_hub.input_allowed() {
                         return;
                     }
 
                     let start = crate::core::hit::handle_anchor(&start_handle);
-                    start_hub.begin(start_handle.clone(), start, None, false);
+                    let origin = Point {
+                        x: f64::from(event.origin.x.0),
+                        y: f64::from(event.origin.y.0),
+                    };
+                    start_hub.begin_pan(start_handle.clone(), start, origin, None);
                 });
             }
 

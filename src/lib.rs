@@ -116,12 +116,12 @@ mod tests {
 
     use crate::bridge::{
         AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
-        Connection, ConnectionMode, ConnectionRule, ControllerConfig, ControllerEdge,
-        ControllerNode, ControllerNodePatch, DeleteEvent, DeleteSet, EdgeContextMenuEvent,
-        EdgePointerEvent, EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE, HandleType, InitEvent,
-        MoveEvent, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender,
-        NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, ReconnectEvent, Rect,
-        ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
+        Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControllerConfig,
+        ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent, DeleteSet,
+        EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE,
+        HandleType, InitEvent, MoveEvent, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent,
+        NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, ReconnectEvent,
+        Rect, ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
         SelectionMode, ShouldResize, Viewport,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
@@ -1510,6 +1510,19 @@ mod tests {
                         target_kinds: None,
                     }))
                     .connect_on_click(true)
+                    // These hosts assert connection resolution on a narrow
+                    // canvas, where the target sits inside the auto-pan band;
+                    // auto-pan has its own test.
+                    .auto_pan_on_connect(false)
+                    // The live target a held connection would accept, so a
+                    // test can watch it before the drop.
+                    .connection_line_component(|render: &ConnectionLineRender| {
+                        text(if render.valid {
+                            "line valid"
+                        } else {
+                            "line invalid"
+                        })
+                    })
                     .on_connect_start(move |event: &ConnectStartEvent| {
                         start_text.set(format!(
                             "start {} {} {}",
@@ -1612,6 +1625,123 @@ mod tests {
                     .any(|text| text.contains("nshf-edge__b-c"))
             },
         )?;
+        app.wait_for("end connect b - > c -")?;
+
+        Ok(())
+    }
+
+    /// One node on a small canvas, with the committed pan on screen.
+    fn auto_pan_view(enabled: bool, tracking: bool) -> impl IntoElement {
+        let pan_text = signal("pan 0,0".to_owned());
+        let stop_text = signal("drag -".to_owned());
+        let nodes = vec![NodeRender::new("a", 120.0, 200.0, "Auto")];
+
+        view()
+            .flex_1()
+            .child(text(move || pan_text.get()).test_id("auto-pan"))
+            .child(text(move || stop_text.get()).test_id("auto-pan-stop"))
+            .child(
+                nsh_flow_view()
+                    .nodes(nodes)
+                    .auto_pan_on_node_drag(enabled)
+                    .auto_pan_on_selection(false)
+                    .live_tracking(tracking)
+                    .on_viewport_change(move |next: &Viewport| {
+                        pan_text.set(format!("pan {},{}", next.x.round(), next.y.round()));
+                    })
+                    .on_node_drag_stop(move |event: &NodeDragEvent| {
+                        stop_text.set(format!("drag {}", event.node.id));
+                    })
+                    .render_node(|node: &NodeRender| text(node.label.clone())),
+            )
+    }
+
+    #[component]
+    fn AutoPanHost() -> impl IntoElement {
+        auto_pan_view(true, true)
+    }
+
+    #[component]
+    fn AutoPanOffHost() -> impl IntoElement {
+        auto_pan_view(false, true)
+    }
+
+    #[component]
+    fn LiveOffHost() -> impl IntoElement {
+        auto_pan_view(true, false)
+    }
+
+    #[test]
+    fn the_live_tracking_switch_keeps_the_view_still() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveOffHost>())?;
+        app.wait_for("pan 0,0")?;
+
+        app.drag(
+            "label:node a",
+            point(px(800.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+
+        // The settled drag proves the gesture's deferred events ran, so no
+        // pan folded after this point.
+        app.wait_for("drag a")?;
+        app.wait_for("pan 0,0")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_node_dragged_past_the_edge_pans_the_view() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<AutoPanHost>())?;
+        app.wait_for("pan 0,0")?;
+
+        // The pointer leaves the canvas on the right, so the band pans.
+        app.drag(
+            "label:node a",
+            point(px(800.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_until("the folded auto-pan", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("pan ") && *text != "pan 0,0")
+        })?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn the_auto_pan_switch_keeps_the_view_still() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<AutoPanOffHost>())?;
+        app.wait_for("pan 0,0")?;
+
+        app.drag(
+            "label:node a",
+            point(px(800.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_for("drag a")?;
+        app.wait_for("pan 0,0")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_connection_reports_its_live_target() -> Result<(), String> {
+        let mut app = start_connections()?;
+
+        app.drag_and_hold(
+            "label:handle b source default",
+            point(px(-310.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until("the live valid target", Duration::from_secs(2), |screen| {
+            screen.texts().contains(&"line valid")
+        })?;
+        app.drop_held()?;
         app.wait_for("end connect b - > c -")?;
 
         Ok(())
@@ -2562,6 +2692,8 @@ mod tests {
         a11y: bool,
         /// Whether the canvas accepts gestures.
         interactive: bool,
+        /// Whether a gesture near the edge pans the view.
+        auto_pan: bool,
     }
 
     impl Default for SelectionHostOptions {
@@ -2578,11 +2710,51 @@ mod tests {
                 aria: None,
                 a11y: true,
                 interactive: true,
+                auto_pan: false,
             }
         }
     }
 
     /// A host whose readouts show the selection, its changes, and deletions.
+    #[component]
+    fn SelectionPanHost() -> impl IntoElement {
+        selection_host_inner(
+            selection_controller(),
+            SelectionHostOptions {
+                mode: SelectionMode::Full,
+                drag: true,
+                auto_pan: true,
+                ..SelectionHostOptions::default()
+            },
+        )
+    }
+
+    #[test]
+    fn a_box_dragged_past_the_edge_pans_the_view() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionPanHost>())?;
+        app.wait_for("pan 0,0")?;
+
+        // A box dragged out of the canvas pans, and the pan commits with the
+        // gesture instead of leaving the layers shifted.
+        app.drag(
+            "anchor",
+            point(px(900.0), px(600.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until(
+            "the folded selection pan",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .texts()
+                    .iter()
+                    .any(|text| text.starts_with("pan ") && *text != "pan 0,0")
+            },
+        )?;
+
+        Ok(())
+    }
+
     #[component]
     fn SelectionHost() -> impl IntoElement {
         selection_host_inner(selection_controller(), SelectionHostOptions::default())
@@ -2803,6 +2975,10 @@ mod tests {
             .child(
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
+                    // These hosts assert box geometry; auto-pan has its own
+                    // tests, and panning during a full-canvas box would change
+                    // which nodes the box covers.
+                    .auto_pan_on_selection(options.auto_pan)
                     .selection_on_drag(options.drag)
                     .selection_mode(options.mode)
                     .elements_selectable(options.selectable)

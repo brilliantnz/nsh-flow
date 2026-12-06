@@ -361,17 +361,16 @@ pub struct ConnectionLineRender {
     /// The fixed handle anchor the line starts at.
     pub from: Point,
 
-    /// The pointer position at the gesture's start; the built-in line follows
-    /// the pointer natively, a custom renderer receives the start point.
+    /// The live pointer in flow points, snapped to the target handle's
+    /// anchor when a drop there would connect.
     pub to: Point,
 
     /// The line kind the view is configured with.
     pub kind: ConnectionLineKind,
 
-    /// Whether the gesture's start point resolves to a valid drop target.
+    /// Whether a drop at `to` would connect.
     ///
-    /// The start point sits on the source handle, so this is usually false;
-    /// per-pointer validity needs the live-gestures polling loop.
+    /// False while `live_tracking` is off, when no live target is resolved.
     pub valid: bool,
 }
 

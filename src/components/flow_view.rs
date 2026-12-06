@@ -54,8 +54,8 @@ use crate::core::select::{
     EdgeHit, SelectionMode as CoreSelectionMode, distance_to_edge, nodes_in_box, rect_from_points,
 };
 use crate::core::viewport::{
-    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
-    constrain_viewport, get_viewport_for_bounds,
+    DEFAULT_AUTO_PAN_SPEED, DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect,
+    Viewport, ZoomRange, auto_pan_movement, constrain_viewport, get_viewport_for_bounds,
 };
 
 /// The reference implementation's default snap grid, in flow points.
@@ -240,6 +240,36 @@ pub struct NshFlowViewProps {
     /// rectangle for every node, unlike the reference implementation's
     /// per-node two-corner extent.
     pub node_extent: Prop<Option<Rect>>,
+
+    /// Whether a node drag near the canvas edge pans the view (default:
+    /// true).
+    ///
+    /// The pointer pans the view while it rests within 40 points of an edge,
+    /// and the drag keeps the node under the pointer. The pan commits with
+    /// the drag, inside `translate_extent`.
+    #[prop(default = true)]
+    pub auto_pan_on_node_drag: Prop<bool>,
+
+    /// Whether a connection gesture near the canvas edge pans the view
+    /// (default: true).
+    #[prop(default = true)]
+    pub auto_pan_on_connect: Prop<bool>,
+
+    /// Whether a selection box near the canvas edge pans the view (default:
+    /// true).
+    #[prop(default = true)]
+    pub auto_pan_on_selection: Prop<bool>,
+
+    /// The auto-pan speed in screen points per frame; 15 when unset.
+    pub auto_pan_speed: Prop<Option<f64>>,
+
+    /// Whether gestures track the pointer live (default: true).
+    ///
+    /// Turning it off keeps every gesture's commit, its events, and its
+    /// native follow, and stops the auto-pan loop and the live connection
+    /// target resolution.
+    #[prop(default = true)]
+    pub live_tracking: Prop<bool>,
 
     /// The rule every connection on the canvas must pass (default: strict
     /// pairing, no cap, no cycle).
@@ -686,6 +716,35 @@ struct BoxGesture {
     multi: bool,
 }
 
+/// What a tracking loop follows: the platform's live translation of a
+/// gesture, where it started in canvas-local screen points, and the
+/// connection it resolves each tick.
+#[derive(Clone)]
+struct AutoPanStart {
+    /// The gesture's live screen x translation.
+    value_x: AnimatedValue,
+
+    /// The gesture's live screen y translation.
+    value_y: AnimatedValue,
+
+    /// The pointer's canvas-local screen point when the gesture started.
+    origin: Point,
+
+    /// Whether the pointer's position pans the view.
+    pan: bool,
+
+    /// Where the connection started in flow coordinates, for a connection
+    /// gesture.
+    connection: Option<Point>,
+}
+
+/// The late-bound viewport fold a finished gesture applies, built once
+/// `apply` exists.
+type AutoPanFold = Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Point>>>>;
+
+/// The tracking loop's period: about 60 ticks a second.
+const AUTO_PAN_INTERVAL: Duration = Duration::from_millis(16);
+
 /// A wake-up a controller listener can signal from outside the reactive
 /// runtime, and one task awaits.
 ///
@@ -791,6 +850,11 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let zoom_on_double_click = props.zoom_on_double_click;
     let pan_on_drag = props.pan_on_drag;
     let interactive_prop = props.interactive;
+    let auto_pan_on_node_drag = props.auto_pan_on_node_drag;
+    let auto_pan_on_connect = props.auto_pan_on_connect;
+    let auto_pan_on_selection = props.auto_pan_on_selection;
+    let auto_pan_speed = props.auto_pan_speed;
+    let live_tracking = props.live_tracking;
     let only_render_visible = props.only_render_visible_elements;
     let animate_viewport = props.animate_viewport;
 
@@ -906,10 +970,141 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     // through its own gate, set to 1 for nodes in the drag set and 0 for the
     // others when a gesture starts: a binding changes, no view is rebuilt,
     // and the platform's pan keeps its view.
+    // Auto-pan: while a gesture's pointer rests in the canvas edge band the
+    // view pans under it, and the gesture's own offset is corrected so the
+    // dragged node, the connection line or the selection box stays under the
+    // pointer. The correction lives in animated values until the gesture
+    // ends, when it folds into the committed viewport.
+    let auto_x = animated_value(0.0);
+    let auto_y = animated_value(0.0);
+    let auto_total = stored(Point::default());
+    let auto_generation = stored(0_u64);
+    let live_pointer = signal(None::<Point>);
+    let loop_owner = Owner::current();
+
+    // Folds a finished gesture's offset into the viewport. It needs `apply`,
+    // which is built after the connection hub, so the hub reads it through
+    // this slot.
+    let auto_pan_fold: AutoPanFold = Rc::new(std::cell::RefCell::new(None));
+
+    // At most one tracking loop runs per view: gesture claims are exclusive
+    // (a second pointer is refused at start), so starting a new gesture ends
+    // the previous loop through the generation bump below.
+    //
+    // Starts the gesture's tracking loop: one tick every 16 ms reads the
+    // platform's live translation, resolves the pointer and pans the view
+    // when it enters the edge band. A later gesture bumps the generation, so
+    // the old loop ends without touching the new gesture's offset.
+    let start_auto_pan: Rc<dyn Fn(AutoPanStart)> = {
+        let loop_size = size;
+        let loop_viewport = viewport;
+        let loop_extent = translate_extent;
+        let loop_speed = auto_pan_speed;
+        let loop_tracking = live_tracking;
+
+        Rc::new(move |start| {
+            if !loop_tracking.get_untracked() || (!start.pan && start.connection.is_none()) {
+                return;
+            }
+
+            let speed = loop_speed
+                .get_untracked()
+                .unwrap_or(DEFAULT_AUTO_PAN_SPEED)
+                .max(0.0);
+            let generation = auto_generation.get().wrapping_add(1);
+            auto_generation.replace(generation);
+
+            loop_owner.run(move || {
+                spawn(async move {
+                    loop {
+                        timer(AUTO_PAN_INTERVAL).await;
+
+                        if auto_generation.get() != generation {
+                            break;
+                        }
+
+                        let value_x = f64::from(start.value_x.value().await);
+                        let value_y = f64::from(start.value_y.value().await);
+
+                        // A gesture that ended while the values were read
+                        // must not write its offset.
+                        if auto_generation.get() != generation {
+                            break;
+                        }
+
+                        let pointer = Point {
+                            x: start.origin.x + value_x,
+                            y: start.origin.y + value_y,
+                        };
+                        let (width, height) = loop_size.get_untracked();
+                        let total = auto_total.get();
+
+                        if let Some(start_flow) = start.connection {
+                            let zoom_now = loop_viewport.get_untracked().zoom;
+                            let flow = Point {
+                                x: start_flow.x + (value_x - total.x) / zoom_now,
+                                y: start_flow.y + (value_y - total.y) / zoom_now,
+                            };
+
+                            if live_pointer.get_untracked() != Some(flow) {
+                                live_pointer.set(Some(flow));
+                            }
+                        }
+
+                        if !start.pan {
+                            continue;
+                        }
+
+                        let movement = auto_pan_movement(pointer, width, height, speed);
+                        if movement == Point::default() {
+                            continue;
+                        }
+
+                        let base = loop_viewport.get_untracked();
+                        let candidate = Viewport {
+                            x: base.x + total.x + movement.x,
+                            y: base.y + total.y + movement.y,
+                            zoom: base.zoom,
+                        };
+                        let clamped = constrain_viewport(
+                            candidate,
+                            crate::core::elements::Size { width, height },
+                            loop_extent.get_untracked(),
+                        );
+                        let next = Point {
+                            x: clamped.x - base.x,
+                            y: clamped.y - base.y,
+                        };
+
+                        if next != total {
+                            auto_total.replace(next);
+                            auto_x.set(points(next.x));
+                            auto_y.set(points(next.y));
+                        }
+                    }
+                });
+            });
+        })
+    };
+
+    // Ends the gesture's loop; the next start bumps the generation.
+    let stop_auto_pan: Rc<dyn Fn()> = Rc::new(move || {
+        auto_generation.replace(auto_generation.get().wrapping_add(1));
+    });
+    {
+        // The loop runs under the component's owner, but a task that already
+        // awaits its timer would still tick once: the bump ends it for good.
+        let stop = Rc::clone(&stop_auto_pan);
+        cleanup(move || stop());
+    }
+
     let drag_x = animated_value(0.0);
     let drag_y = animated_value(0.0);
-    let drag_flow_x = drag_x.div(&zoom);
-    let drag_flow_y = drag_y.div(&zoom);
+    // The layers follow the user's pan plus a gesture's auto-pan offset.
+    let auto_gesture_x = auto_x.add(&gesture_offset_x);
+    let auto_gesture_y = auto_y.add(&gesture_offset_y);
+    let drag_flow_x = drag_x.sub(&auto_x).div(&zoom);
+    let drag_flow_y = drag_y.sub(&auto_y).div(&zoom);
     let drag_state = signal(None::<DragState>);
     let dragging = stored(false);
     let gates = stored(BTreeMap::<String, AnimatedValue>::new());
@@ -1001,6 +1196,36 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         },
         input_allowed: Rc::new(move || input_allowed(interactive, interactive_prop)),
         emit,
+        auto_pan_start: {
+            let start = Rc::clone(&start_auto_pan);
+            let hub_origin = page_origin;
+
+            Rc::new(move |origin, flow| {
+                // The band is measured from the canvas edge; the gesture
+                // reports its origin in surface points.
+                let origin = Point {
+                    x: origin.x - hub_origin.with(|page| page.x),
+                    y: origin.y - hub_origin.with(|page| page.y),
+                };
+
+                start(AutoPanStart {
+                    value_x: conn_x,
+                    value_y: conn_y,
+                    origin,
+                    pan: auto_pan_on_connect.get_untracked(),
+                    connection: Some(flow),
+                });
+            })
+        },
+        auto_pan_end: {
+            let fold = Rc::clone(&auto_pan_fold);
+
+            Rc::new(move || {
+                fold.borrow()
+                    .as_ref()
+                    .map_or(Point::default(), |fold| fold())
+            })
+        },
     });
     // A lock also drops an armed click connection: the pane press that would
     // cancel it is gated while the canvas ignores input.
@@ -1284,6 +1509,46 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let apply = move |next: Viewport| apply_with(next, false);
     let apply_animated = move |next: Viewport| apply_with(next, true);
 
+    // Folds a finished gesture's auto-pan offset into the committed
+    // viewport, so the layers stay where the gesture left them. The offset
+    // is read before it is cleared, so a caller can settle the gesture with
+    // the same value.
+    let fold_auto_pan: Rc<dyn Fn() -> Point> = {
+        let finish_apply = apply;
+
+        Rc::new(move || {
+            let total = auto_total.replace(Point::default());
+            auto_x.set(0.0);
+            auto_y.set(0.0);
+            live_pointer.set(None);
+
+            if total == Point::default() {
+                return total;
+            }
+
+            let current = viewport.get_untracked();
+            finish_apply(Viewport {
+                x: current.x + total.x,
+                y: current.y + total.y,
+                zoom: current.zoom,
+            });
+
+            total
+        })
+    };
+    *auto_pan_fold.borrow_mut() = Some(Rc::clone(&fold_auto_pan));
+
+    // Ends a gesture's tracking and returns the offset it folded in.
+    let end_auto_pan: Rc<dyn Fn() -> Point> = {
+        let fold = Rc::clone(&fold_auto_pan);
+        let stop = Rc::clone(&stop_auto_pan);
+
+        Rc::new(move || {
+            stop();
+            fold()
+        })
+    };
+
     // The canvas's API for its overlay children: their own signals and
     // transforms, so a gesture reaches them without a prop or a callback.
     let scope_set_viewport: Rc<dyn Fn(Viewport)> = Rc::new(move |next: Viewport| {
@@ -1476,8 +1741,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             painter = paint_connection(
                 painter,
                 &active,
-                conn_x,
-                conn_y,
+                conn_x.sub(&auto_x),
+                conn_y.sub(&auto_y),
                 zoom,
                 connection_line_kind,
                 paint_line_style.as_ref(),
@@ -1497,22 +1762,23 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             box_gesture,
             box_start_x,
             box_start_y,
-            gesture_x,
-            gesture_y,
+            gesture_x.sub(&auto_x),
+            gesture_y.sub(&auto_y),
             zoom,
         )
     };
 
     // The line's end dot: its position is the fixed anchor, kept current by
     // a style binding of the gesture state, plus the animated offset.
-    let end_offset_x = conn_x.div(&zoom);
-    let end_offset_y = conn_y.div(&zoom);
+    let end_offset_x = conn_x.sub(&auto_x).div(&zoom);
+    let end_offset_y = conn_y.sub(&auto_y).div(&zoom);
     let has_custom_line = connection_line_component.is_some();
     let dot_ink = resolved_connection_line(
         connection_line_style.as_ref(),
         color(theme().primary).into(),
     )
     .0;
+    let dot_hub = connection_hub.clone();
     let dot_size = connection_line_style
         .as_ref()
         .and_then(|style| style.width)
@@ -1522,7 +1788,16 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         .absolute()
         .size(px(points(dot_size)))
         .rounded_full()
-        .bg(move || AdaptiveColor::from(dot_ink))
+        .bg(move || {
+            let valid = live_pointer
+                .get()
+                .and_then(|point| dot_hub.live_connection_at(point));
+
+            match valid {
+                Some(live) if !live.valid => AdaptiveColor::from(color(theme().ring)),
+                _ => AdaptiveColor::from(dot_ink),
+            }
+        })
         .left(move || {
             px(connection_state.get().map_or(0.0, |active| {
                 points(handle_anchor(&active.from).x - dot_size * 0.5)
@@ -1568,11 +1843,18 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 };
 
                 let from = handle_anchor(&active.from);
+                let live = live_pointer
+                    .get()
+                    .and_then(|point| hub.live_connection_at(point));
+                let to = match live {
+                    Some(live) => live.snap.unwrap_or(live.pointer),
+                    None => active.start,
+                };
                 let render = ConnectionLineRender {
                     from,
-                    to: active.start,
+                    to,
                     kind,
-                    valid: hub.valid_at(active.start),
+                    valid: live.is_some_and(|live| live.valid),
                 };
 
                 renderer.render("connection-line", render).into_element()
@@ -1596,6 +1878,9 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let press_focus_ref = root_ref;
     let pan_focus_ref = root_ref;
     let measure_ref = root_ref;
+
+    let pan_start_auto = Rc::clone(&start_auto_pan);
+    let pan_end_auto = Rc::clone(&end_auto_pan);
 
     let mut root = view()
         .flex_1()
@@ -1747,6 +2032,13 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                     NshFlowViewEvent::SelectionStart(PaneEvent { position: flow }),
                 );
                 gesture_gate.set(0.0);
+                pan_start_auto(AutoPanStart {
+                    value_x: gesture_x,
+                    value_y: gesture_y,
+                    origin,
+                    pan: auto_pan_on_selection.get_untracked(),
+                    connection: None,
+                });
                 return;
             }
 
@@ -1764,10 +2056,18 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             }));
         })
         .on_pan_end(move |event: &PanEvent| {
-            if !input_allowed(interactive, interactive_prop) {
-                let started = pan_open.replace(false);
-                let had_box = box_gesture.get_untracked().is_some();
+            let started = pan_open.replace(false);
+            let had_box = box_gesture.get_untracked().is_some();
 
+            // Only a gesture this view claimed owns the auto-pan offset: a
+            // handle's connection gesture ends on its own view.
+            let auto_offset = if started || had_box {
+                pan_end_auto()
+            } else {
+                Point::default()
+            };
+
+            if !input_allowed(interactive, interactive_prop) {
                 batch(|| {
                     box_gesture.set(None);
                     gesture_x.set(0.0);
@@ -1797,14 +2097,14 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 return;
             }
 
-            let started = pan_open.replace(false);
-
             if let Some(boxed) = box_gesture.get_untracked() {
                 let zoom = viewport.get_untracked().zoom;
                 let scale = if zoom > 0.0 { zoom } else { 1.0 };
                 let end = Point {
-                    x: boxed.start.x + f64::from(event.value_x.unwrap_or(0.0)) / scale,
-                    y: boxed.start.y + f64::from(event.value_y.unwrap_or(0.0)) / scale,
+                    x: boxed.start.x
+                        + (f64::from(event.value_x.unwrap_or(0.0)) - auto_offset.x) / scale,
+                    y: boxed.start.y
+                        + (f64::from(event.value_y.unwrap_or(0.0)) - auto_offset.y) / scale,
                 };
 
                 batch(|| {
@@ -2275,8 +2575,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             .absolute()
             .inset_0()
             .origin_top_left()
-            .bind_translate_x(&gesture_offset_x)
-            .bind_translate_y(&gesture_offset_y)
+            .bind_translate_x(&auto_gesture_x)
+            .bind_translate_y(&auto_gesture_y)
             .pointer_events(PointerEvents::None)
             .child(
                 canvas(move || {
@@ -2312,8 +2612,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             .absolute()
             .inset_0()
             .origin_top_left()
-            .bind_translate_x(&gesture_offset_x)
-            .bind_translate_y(&gesture_offset_y)
+            .bind_translate_x(&auto_gesture_x)
+            .bind_translate_y(&auto_gesture_y)
             .child(
                 canvas(paint)
                     .absolute()
@@ -2814,13 +3114,23 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     let start_select = select_nodes_on_drag;
                                     let start_selectable = elements_selectable;
                                     let start_cx = cx;
+                                    let start_auto = Rc::clone(&start_auto_pan);
+                                    let start_auto_origin = page_origin;
+                                    let start_auto_pans = auto_pan_on_node_drag;
 
                                     frame = frame
                                         .pan_values(Some(&drag_x), Some(&drag_y))
                                         .pan_enabled(move || {
                                             input_allowed(interactive, interactive_prop)
                                         })
-                                        .on_pan_start(move |_event: &PanEvent| {
+                                        .on_pan_start(move |event: &PanEvent| {
+                                            // At most one drag runs: a second
+                                            // pointer must not take the state
+                                            // and the end of the first.
+                                            if start_state.get_untracked().is_some() {
+                                                return;
+                                            }
+
                                             if !input_allowed(interactive, interactive_prop) {
                                                 // The platform still tracks the
                                                 // gesture's values: hold this
@@ -2933,6 +3243,22 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                                 items,
                                             }));
 
+                                            // The band is measured from the
+                                            // canvas edge, so the press point
+                                            // loses the canvas's page origin.
+                                            start_auto(AutoPanStart {
+                                                value_x: drag_x,
+                                                value_y: drag_y,
+                                                origin: Point {
+                                                    x: f64::from(event.origin.x.0)
+                                                        - start_auto_origin.with(|origin| origin.x),
+                                                    y: f64::from(event.origin.y.0)
+                                                        - start_auto_origin.with(|origin| origin.y),
+                                                },
+                                                pan: start_auto_pans.get_untracked(),
+                                                connection: None,
+                                            });
+
                                             if payload_nodes.len() > 1 {
                                                 let event = crate::bridge::SelectionDragEvent {
                                                     nodes: payload_nodes.clone(),
@@ -2964,11 +3290,12 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     let end_controller = end_controller.clone();
                                     let end_drag_x = drag_x;
                                     let end_drag_y = drag_y;
+                                    let end_auto = Rc::clone(&end_auto_pan);
 
                                     // The drag announced its start, so every way
                                     // it ends reports the matching stop with the
                                     // positions the nodes hold now.
-                                    let stop_pressed = ended.clone();
+                                    let stop_pressed = ended;
                                     let stop_nodes = nodes;
                                     let stop_selection = selected_ids;
                                     let stop_cx = cx;
@@ -3028,9 +3355,11 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                             return;
                                         };
 
-                                        if state.pressed != ended {
-                                            return;
-                                        }
+                                        // The end may reach a frame other
+                                        // than the pressed one; whichever
+                                        // arrives first settles the gesture,
+                                        // and the next finds no state.
+                                        let auto_offset = end_auto();
 
                                         // A lock that lands mid-drag stops the
                                         // gesture where it is, but the started
@@ -3065,6 +3394,9 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                                 end_nodes,
                                                 end_selection,
                                             );
+                                            // A cancelled drag still reports
+                                            // its stop: the gesture started.
+                                            emit_stop(&state.items);
                                             return;
                                         }
 
@@ -3072,8 +3404,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                         // Both axes are bound, so the platform
                                         // reports their final values; an absent
                                         // one keeps the gesture's start.
-                                        let screen_x = event.value_x.map_or(0.0, f64::from);
-                                        let screen_y = event.value_y.map_or(0.0, f64::from);
+                                        let screen_x =
+                                            event.value_x.map_or(0.0, f64::from) - auto_offset.x;
+                                        let screen_y =
+                                            event.value_y.map_or(0.0, f64::from) - auto_offset.y;
 
                                         let commits = drag_commits(
                                             &state.items,
@@ -3342,8 +3676,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 box_gesture,
                                 box_start_x,
                                 box_start_y,
-                                gesture_x,
-                                gesture_y,
+                                gesture_x.sub(&auto_x),
+                                gesture_y.sub(&auto_y),
                                 zoom,
                             )
                         })
@@ -4369,13 +4703,17 @@ fn reconnect_endpoint_view(
         .pan_enabled(move || pan_hub.input_allowed())
         .role(AccessibilityRole::Button)
         .label(label)
-        .on_pan_start(move |_event: &PanEvent| {
+        .on_pan_start(move |event: &PanEvent| {
             if !start_hub.input_allowed() {
                 return;
             }
 
             start_hub.emit_reconnect_start(&start_edge, start_side);
-            start_hub.begin(start_fixed.clone(), anchor, Some(&start_edge), false);
+            let origin = Point {
+                x: f64::from(event.origin.x.0),
+                y: f64::from(event.origin.y.0),
+            };
+            start_hub.begin_pan(start_fixed.clone(), anchor, origin, Some(&start_edge));
         })
         .on_pan_end(move |event: &PanEvent| {
             if event.cancelled || !end_hub.input_allowed() {
@@ -4413,8 +4751,8 @@ fn resolved_connection_line(style: Option<&ConnectionLineStyle>, primary: Ink) -
 fn paint_connection(
     mut painter: Painter,
     active: &ActiveConnection,
-    conn_x: AnimatedValue,
-    conn_y: AnimatedValue,
+    conn_x: AnimatedNode,
+    conn_y: AnimatedNode,
     zoom: AnimatedValue,
     kind: ConnectionLineKind,
     style: Option<&ConnectionLineStyle>,
@@ -5531,8 +5869,8 @@ fn paint_marquee(
     box_gesture: Signal<Option<BoxGesture>>,
     start_x: AnimatedValue,
     start_y: AnimatedValue,
-    offset_x: AnimatedValue,
-    offset_y: AnimatedValue,
+    offset_x: AnimatedNode,
+    offset_y: AnimatedNode,
     zoom: AnimatedValue,
 ) -> Painter {
     if box_gesture.get().is_none() {
