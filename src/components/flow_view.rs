@@ -1192,11 +1192,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let paint = move || {
         let nodes = nodes.get();
         let visible = visible_rect();
-        let stroke = if dark() {
-            theme().primary.dark
-        } else {
-            theme().primary.light
-        };
+        let stroke = color(theme().primary);
 
         let mut painter = Painter::new()
             .line_width(2.0)
@@ -1247,11 +1243,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             painter = painter.stroke_svg(&path.path);
 
             if focused_edge.get().as_deref() == Some(edge.id.as_str()) {
-                let ring = if dark() {
-                    theme().ring.dark
-                } else {
-                    theme().ring.light
-                };
+                let ring = color(theme().ring);
 
                 painter = painter
                     .stroke_color(ring)
@@ -2180,7 +2172,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                     .border_1()
                                     .border_color(move || {
                                         if selection.get().contains(&border_selected) {
-                                            theme().ring
+                                            theme().primary
                                         } else {
                                             theme().border
                                         }
@@ -4074,16 +4066,8 @@ fn paint_marquee(
     let right = start_x.add(&offset_x.div(&zoom));
     let bottom = start_y.add(&offset_y.div(&zoom));
     // Canvas paints take packed colors, not the adaptive pair.
-    let base = if dark() {
-        theme().primary.dark
-    } else {
-        theme().primary.light
-    };
-    let ring = if dark() {
-        theme().ring.dark
-    } else {
-        theme().ring.light
-    };
+    let base = color(theme().primary);
+    let ring = color(theme().ring);
 
     painter
         .begin_path()

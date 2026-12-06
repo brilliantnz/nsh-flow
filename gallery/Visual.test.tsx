@@ -51,3 +51,28 @@ test('visual: the resize control after a drag', async () => {
     // Headless: the pictures are a real target's.
   }
 });
+
+test('visual: the default and the sample theme across the surfaces', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('theme: default')));
+
+  try {
+    await app.setColorScheme('light');
+    await app.screenshot(`${SHOTS}/branch-17-light.png`);
+
+    await app.press('id:theme');
+    await app.waitUntil(() => app.texts().some((text) => text.startsWith('theme: sample')));
+    await app.screenshot(`${SHOTS}/branch-17-sample-light.png`);
+
+    await app.press('id:theme');
+    await app.waitUntil(() => app.texts().some((text) => text.startsWith('theme: default')));
+    await app.setColorScheme('dark');
+    await app.screenshot(`${SHOTS}/branch-17-dark.png`);
+
+    await app.press('id:theme');
+    await app.waitUntil(() => app.texts().some((text) => text.startsWith('theme: sample')));
+    await app.screenshot(`${SHOTS}/branch-17-sample-dark.png`);
+  } catch {
+    // Headless: the pictures are a real target's.
+  }
+});

@@ -438,3 +438,39 @@ test('the overlays appear over the canvas', async () => {
   expect(app.texts()).toContain('Edge label');
   expect(app.texts()).toContain('Portal badge');
 });
+
+test('the theme switch restyles the surfaces and restores the default', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('theme: default')));
+
+  // The swatch is filled with `card`, so its resolved color proves a token
+  // class followed the theme; the readout names the radius at the same time.
+  const before = app.viewStyle('id:theme-swatch');
+  expect(before?.backgroundColor).toBeDefined();
+  expect(app.texts().some((text) => text.includes('theme: default · radius 10'))).toBe(true);
+
+  // The node box is drawn by the library from `theme().card`, so its resolved
+  // fill proves a Rust-styled surface follows the theme, not just a TSX class.
+  const nodeBefore = app.viewStyle('label:node a')?.backgroundColor;
+  expect(nodeBefore).toBeDefined();
+
+  await app.press('id:theme');
+  await app.waitUntil(
+    () =>
+      app.viewStyle('id:theme-swatch')?.backgroundColor !== before?.backgroundColor &&
+      app.viewStyle('label:node a')?.backgroundColor !== nodeBefore,
+  );
+
+  expect(app.viewStyle('id:theme-swatch')?.backgroundColor).not.toBe(before?.backgroundColor);
+  expect(app.viewStyle('label:node a')?.backgroundColor).not.toBe(nodeBefore);
+  expect(app.texts().some((text) => text.includes('theme: sample · radius 4'))).toBe(true);
+
+  await app.press('id:theme');
+  await app.waitUntil(
+    () =>
+      app.viewStyle('id:theme-swatch')?.backgroundColor === before?.backgroundColor &&
+      app.viewStyle('label:node a')?.backgroundColor === nodeBefore,
+  );
+
+  expect(app.texts().some((text) => text.startsWith('theme: default'))).toBe(true);
+});

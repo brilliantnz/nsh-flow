@@ -201,21 +201,10 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
 
     let paint_scope = scope.clone();
     let picture = canvas(move || {
-        let (background, node_color, viewport_color, mask) = if dark() {
-            (
-                theme().popover.dark,
-                theme().muted_foreground.dark,
-                theme().primary.dark,
-                theme().background.dark,
-            )
-        } else {
-            (
-                theme().popover.light,
-                theme().muted_foreground.light,
-                theme().primary.light,
-                theme().background.light,
-            )
-        };
+        let background = color(theme().popover);
+        let node_color = color(theme().muted_foreground);
+        let viewport_color = color(theme().primary);
+        let mask = color(theme().background);
 
         let mut painter = Painter::new()
             .fill_color(background)

@@ -3037,3 +3037,41 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod theme_tests {
+    use nsh_base::Theme;
+
+    #[test]
+    fn the_baseline_theme_parses_and_leaves_nothing_out() {
+        let (theme, ignored) = Theme::from_json_lenient(include_str!("../themes/default.json"))
+            .expect("the baseline theme is valid JSON");
+
+        assert!(
+            ignored.is_empty(),
+            "the baseline theme sets values NSH cannot read: {ignored:?}",
+        );
+        assert_eq!(
+            theme.radius,
+            nsh_core::geometry::px(8.0),
+            "the baseline theme's radius must apply",
+        );
+
+        // Every role in the file differs from nsh's default, so a deleted
+        // line shows up here; `ignored.is_empty()` alone would not catch it.
+        let baseline = Theme::default();
+        for (role, themed, default) in [
+            ("background", theme.background, baseline.background),
+            ("foreground", theme.foreground, baseline.foreground),
+            ("border", theme.border, baseline.border),
+            ("muted", theme.muted, baseline.muted),
+            (
+                "muted-foreground",
+                theme.muted_foreground,
+                baseline.muted_foreground,
+            ),
+        ] {
+            assert_ne!(themed, default, "the baseline theme must override `{role}`");
+        }
+    }
+}

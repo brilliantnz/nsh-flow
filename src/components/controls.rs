@@ -320,11 +320,7 @@ fn zoomed_by(
 
 /// Paints one icon in the button's foreground color, in a 14-point box.
 fn paint_icon(icon: ControlIcon) -> Painter {
-    let ink = if dark() {
-        theme().foreground.dark
-    } else {
-        theme().foreground.light
-    };
+    let ink = color(theme().foreground);
 
     let mut painter = Painter::new()
         .stroke_color(ink)
