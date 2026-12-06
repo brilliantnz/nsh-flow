@@ -118,6 +118,7 @@ struct EdgeRender
 struct EdgesDeleteEvent
 struct Geometry
 struct InitEvent
+struct KeySpec
 struct MarkerSpec
 struct MoveEvent
 struct Node
