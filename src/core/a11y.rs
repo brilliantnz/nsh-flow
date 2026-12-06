@@ -31,6 +31,9 @@ impl FocusNode<'_> {
 }
 
 /// The direction an arrow key moves the focus.
+///
+/// The set is exhausted by the four arrows today, but the enum stays
+/// non-exhaustive so a diagonal can join it without breaking a caller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Direction {

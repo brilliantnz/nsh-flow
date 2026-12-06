@@ -1507,6 +1507,9 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             press_focus_ref.focus();
             focused_node.set(None);
             focused_edge.set(None);
+            // The pane takes the focus from the node under the pointer, so a
+            // record the node's press left behind must not outlive it.
+            pointer_focus.replace(None);
 
             let flow = viewport.get_untracked().screen_to_flow(FlowPoint {
                 x: f64::from(event.position.x.0),
@@ -3601,7 +3604,6 @@ fn paint_marquee(
         .stroke()
 }
 
-/// Moves the keyboard focus to the nearest node in `(dx, dy)`.
 /// Whether a focus event belongs to the pointer press that preceded it.
 ///
 /// A press focuses its node or edge so the keyboard and the pointer agree on
@@ -3611,9 +3613,10 @@ fn paint_marquee(
 /// clears a stale one when the press raised no focus event because the
 /// element already had it.
 fn pointer_focused(pending: Stored<Option<String>>, id: &str) -> bool {
-    pending.with(|pending| pending.take().is_some_and(|pending| pending == id))
+    pending.with(|slot| slot.take().is_some_and(|recorded| recorded == id))
 }
 
+/// Moves the keyboard focus to the nearest mounted node in `direction`.
 fn move_focus_in_direction(
     refs: &Rc<RefCell<BTreeMap<String, ElementRef>>>,
     focused: Signal<Option<String>>,
