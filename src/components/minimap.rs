@@ -2,10 +2,13 @@
 
 use nsh_base::theme;
 use nsh_core::element::{Painter, Points};
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::bridge::{PanelPosition, node_bounds};
-use crate::components::flow_view::{FlowViewScope, visible_flow_rect, wheel_zoom_target};
+use crate::components::flow_view::{
+    FlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
+};
 use crate::core::viewport::{FlowPoint, FlowRect, FlowViewport, ZoomRange};
 
 /// The props of [`MiniMap`].
@@ -46,6 +49,9 @@ const DEFAULT_PADDING: f64 = 24.0;
 /// How opaque the mask outside the viewport rectangle is.
 const MASK_OPACITY: f32 = 0.6;
 
+/// How opaque a node's box is against the picture's background.
+const NODE_OPACITY: f32 = 0.55;
+
 /// The picture's scale from flow points to picture points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Projection {
@@ -72,6 +78,9 @@ impl Projection {
         }
 
         let scale = (width / bounds.width).min(height / bounds.height);
+        if !scale.is_finite() || scale <= 0.0 {
+            return None;
+        }
 
         Some(Self {
             scale,
@@ -92,7 +101,7 @@ impl Projection {
 
     /// The flow point under a picture point.
     fn to_flow(self, picture: FlowPoint) -> FlowPoint {
-        if self.scale <= 0.0 {
+        if !self.scale.is_finite() || self.scale <= 0.0 {
             return FlowPoint::default();
         }
 
@@ -103,19 +112,34 @@ impl Projection {
     }
 }
 
-/// The union of every node's box, with `padding` flow points of margin.
+/// A node box the picture can fit and paint: finite, with a positive size.
+///
+/// The bridge's node boxes come from the app, so a size can be negative or
+/// non-finite; such a node is skipped rather than shifting the whole fit or
+/// painting a meaningless rectangle.
+fn usable_box(node: &crate::bridge::FlowNodeRender) -> Option<FlowRect> {
+    let node_box = node_bounds(node);
+    if !node_box.x.is_finite()
+        || !node_box.y.is_finite()
+        || !node_box.width.is_finite()
+        || !node_box.height.is_finite()
+        || node_box.width <= 0.0
+        || node_box.height <= 0.0
+    {
+        return None;
+    }
+
+    Some(node_box)
+}
+
+/// The union of every usable node box, with `padding` flow points of margin.
 fn graph_bounds_of(nodes: &[crate::bridge::FlowNodeRender], padding: f64) -> Option<FlowRect> {
     let mut bounds: Option<FlowRect> = None;
 
     for node in nodes {
-        let node_box = node_bounds(node);
-        if !node_box.x.is_finite()
-            || !node_box.y.is_finite()
-            || !node_box.width.is_finite()
-            || !node_box.height.is_finite()
-        {
+        let Some(node_box) = usable_box(node) else {
             continue;
-        }
+        };
         bounds = Some(match bounds {
             None => node_box,
             Some(bounds) => {
@@ -210,14 +234,16 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
         };
 
         for node in &nodes {
-            let node_box = node_bounds(node);
+            let Some(node_box) = usable_box(node) else {
+                continue;
+            };
             let top_left = projection.to_picture(FlowPoint {
                 x: node_box.x,
                 y: node_box.y,
             });
 
             painter = painter
-                .fill_color(node_color.opacity(0.55))
+                .fill_color(node_color.opacity(NODE_OPACITY))
                 .begin_path()
                 .rect(bounds_of(
                     top_left.x,
@@ -229,7 +255,11 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
         }
 
         let visible = visible_flow_rect(viewport, (canvas_width, canvas_height));
-        if visible.width <= 0.0 || visible.height <= 0.0 {
+        if visible.width <= 0.0
+            || visible.height <= 0.0
+            || !visible.x.is_finite()
+            || !visible.y.is_finite()
+        {
             return painter;
         }
 
@@ -282,14 +312,38 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
     .inset_0()
     .accessibility_elements_hidden(true);
 
+    // The press area is the map's touch target, not a second accessible
+    // surface: the labelled `Group` above names the picture, and the canvas
+    // itself is the keyboard path to the viewport.
     let press_scope = scope.clone();
     let drag_scope = scope.clone();
+    let pan_scope = scope.clone();
     let wheel_scope = scope;
     let drag_start = stored(FlowPoint::default());
+    // A drag must be claimed here, or the canvas under the map takes it; the
+    // values are only the gesture's total translation, never a transform.
+    let drag_x = animated_value(0.0);
+    let drag_y = animated_value(0.0);
     let press_area = view()
         .absolute()
         .inset_0()
+        .pan_values(Some(&drag_x), Some(&drag_y))
+        .pan_enabled(move || pannable.get() && pan_scope.input_enabled.get())
+        // With neither gesture on, the map is a picture: it must not swallow
+        // the presses and wheels the canvas would otherwise take.
+        .pointer_events(move || {
+            if pannable.get() || zoomable.get() {
+                PointerEvents::Auto
+            } else {
+                PointerEvents::None
+            }
+        })
         .test_id("minimap-press")
+        .on_pan_start(move |_event: &PanEvent| {
+            // Every drag reports its translation from here.
+            drag_x.set(0.0);
+            drag_y.set(0.0);
+        })
         .on_press_down(move |event: &PressEvent| {
             // A press's position is in this view, so the drag's end is the
             // press plus the gesture's translation, with no measurement.
@@ -299,7 +353,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             });
         })
         .on_press(move |event: &PressEvent| {
-            if !pannable.get_untracked() || !press_scope.interactive.get_untracked() {
+            if !pannable.get_untracked() || !press_scope.input_enabled.get_untracked() {
                 return;
             }
 
@@ -314,7 +368,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             center_on(&press_scope, fit.to_flow(picture_point));
         })
         .on_pan_end(move |event: &PanEvent| {
-            if !pannable.get_untracked() || !drag_scope.interactive.get_untracked() {
+            if !pannable.get_untracked() || !drag_scope.input_enabled.get_untracked() {
                 return;
             }
 
@@ -331,7 +385,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             center_on(&drag_scope, fit.to_flow(picture_point));
         })
         .on_wheel(move |event: &WheelEvent| {
-            if !zoomable.get_untracked() || !wheel_scope.interactive.get_untracked() {
+            if !zoomable.get_untracked() || !wheel_scope.input_enabled.get_untracked() {
                 return;
             }
 
@@ -347,7 +401,14 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
 
             let limits =
                 ZoomRange::try_new(wheel_scope.min_zoom, wheel_scope.max_zoom).unwrap_or_default();
-            let target = wheel_zoom_target(current.zoom, event.delta, false, false);
+            // A Control-wheel is a trackpad pinch on some platforms: the
+            // canvas normalizes it the same way, so the map must too.
+            let target = wheel_zoom_target(
+                current.zoom,
+                event.delta,
+                event.modifiers.ctrl,
+                os() == Os::MacOs,
+            );
             let next = current.zoomed_around(
                 FlowPoint {
                     x: canvas_width / 2.0,
@@ -356,6 +417,12 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
                 target,
                 &limits,
             );
+
+            // A wheel against the limits asks for nothing; it must not
+            // restart the animation or report a change.
+            if !viewport_changed(current, next) {
+                return;
+            }
 
             (wheel_scope.set_viewport)(next);
         });
@@ -429,9 +496,19 @@ fn fit_picture(scope: &FlowViewScope, width: f64, height: f64, padding: f64) -> 
 
 /// Centers the canvas on `flow`, keeping its zoom.
 fn center_on(scope: &FlowViewScope, flow: FlowPoint) {
+    if !flow.x.is_finite() || !flow.y.is_finite() {
+        return;
+    }
+
     let current = scope.viewport.get_untracked();
     let (canvas_width, canvas_height) = scope.size.get_untracked();
-    if canvas_width <= 0.0 || canvas_height <= 0.0 {
+    if canvas_width <= 0.0
+        || canvas_height <= 0.0
+        || !current.x.is_finite()
+        || !current.y.is_finite()
+        || !current.zoom.is_finite()
+        || current.zoom <= 0.0
+    {
         return;
     }
 
@@ -558,5 +635,43 @@ mod tests {
     #[test]
     fn an_empty_graph_has_no_bounds() {
         assert_eq!(graph_bounds_of(&[], 24.0), None);
+    }
+
+    #[test]
+    fn a_node_box_with_no_usable_size_is_skipped() {
+        let good = FlowNodeRender::new("a", 60.0, 80.0, "A");
+        let negative = FlowNodeRender {
+            width: Some(-50.0),
+            ..FlowNodeRender::new("b", 400.0, 80.0, "B")
+        };
+        let nan = FlowNodeRender {
+            x: f64::NAN,
+            ..FlowNodeRender::new("c", 0.0, 80.0, "C")
+        };
+
+        assert_eq!(usable_box(&good), Some(node_bounds(&good)));
+        assert_eq!(usable_box(&negative), None);
+        assert_eq!(usable_box(&nan), None);
+
+        let bounds =
+            graph_bounds_of(&[good, negative, nan], 24.0).expect("one usable node has bounds");
+        assert_eq!(bounds.x, 60.0 - 24.0);
+        assert_eq!(bounds.width, 150.0 + 48.0);
+    }
+
+    #[test]
+    fn a_fit_whose_scale_overflows_has_no_projection() {
+        let bounds = FlowRect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0e-320,
+            height: 1.0e-320,
+        };
+
+        assert_eq!(
+            Projection::fit(bounds, 180.0, 120.0),
+            None,
+            "a subnormal bound width overflows the scale and must not project",
+        );
     }
 }

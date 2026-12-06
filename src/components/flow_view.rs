@@ -3104,7 +3104,7 @@ fn clamp_viewport(viewport: FlowViewport, limits: &ZoomRange) -> FlowViewport {
 }
 
 /// Whether a wheel step changed the viewport enough to report.
-fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
+pub(crate) fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
     (after.x - before.x).abs() >= 1e-9
         || (after.y - before.y).abs() >= 1e-9
         || (after.zoom - before.zoom).abs() >= 1e-9
