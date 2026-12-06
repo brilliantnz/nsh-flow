@@ -144,6 +144,7 @@ pub fn FlowControls(props: FlowControlsProps) -> impl IntoElement {
                 // shows "Unlock canvas" even though the lock itself is on.
                 let lock_enabled = scope.interactive;
                 let lock_effective = scope.input_enabled;
+                let lock_app = scope.input_prop;
                 buttons.push(
                     icon_button(
                         lock_label,
@@ -152,13 +153,17 @@ pub fn FlowControls(props: FlowControlsProps) -> impl IntoElement {
                             lock_enabled.set(false);
                         }),
                     )
-                    .style_when(move || !lock_effective.get(), Styled::hidden)
+                    .style_when(
+                        move || !lock_effective.get() || !lock_app.get(),
+                        Styled::hidden,
+                    )
                     .selected(move || !lock_effective.get())
                     .into_element(),
                 );
 
                 let unlock_enabled = scope.interactive;
                 let unlock_effective = scope.input_enabled;
+                let unlock_app = scope.input_prop;
                 buttons.push(
                     icon_button(
                         unlock_label,
@@ -167,7 +172,10 @@ pub fn FlowControls(props: FlowControlsProps) -> impl IntoElement {
                             unlock_enabled.set(true);
                         }),
                     )
-                    .style_when(move || unlock_effective.get(), Styled::hidden)
+                    .style_when(
+                        move || unlock_effective.get() || !unlock_app.get(),
+                        Styled::hidden,
+                    )
                     .selected(move || !unlock_effective.get())
                     .into_element(),
                 );

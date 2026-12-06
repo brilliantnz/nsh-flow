@@ -1919,6 +1919,30 @@ mod tests {
         )
     }
 
+    /// Subscribes the host's node and edge readouts to the controller, and
+    /// keeps the listeners alive for the host's lifetime.
+    fn watch_selection(
+        flow: &Instance<FlowController>,
+        nodes_view: Signal<Vec<ControllerNode>>,
+        edges_view: Signal<Vec<ControllerEdge>>,
+    ) -> Stored<Vec<crate::controller::NativeStop>> {
+        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+
+        let node_stop = flow.with(|controller| {
+            controller.on_nodes_change_native(move |nodes| nodes_view.set(nodes.to_vec()))
+        });
+        let edge_stop = flow.with(|controller| {
+            controller.on_edges_change_native(move |edges| edges_view.set(edges.to_vec()))
+        });
+
+        stops.with(|stops| {
+            stops.push(node_stop);
+            stops.push(edge_stop);
+        });
+
+        stops
+    }
+
     fn selection_host_inner(
         flow: Instance<FlowController>,
         options: SelectionHostOptions,
@@ -1929,24 +1953,11 @@ mod tests {
         let deleted_text = signal("deleted -".to_owned());
         let zoom_text = signal("zoom 1.00".to_owned());
         let pan_text = signal("pan 0,0".to_owned());
+        let starts_text = signal("starts 0".to_owned());
+        let ends_text = signal("ends 0".to_owned());
 
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
-        let node_stop = {
-            let target = nodes_view;
-            flow.with(|controller| {
-                controller.on_nodes_change_native(move |nodes| target.set(nodes.to_vec()))
-            })
-        };
-        let edge_stop = {
-            let target = edges_view;
-            flow.with(|controller| {
-                controller.on_edges_change_native(move |edges| target.set(edges.to_vec()))
-            })
-        };
-        stops.with(|stops| {
-            stops.push(node_stop);
-            stops.push(edge_stop);
-        });
+        // The stops live with the owner, so the binding only records intent.
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
 
         view()
             .flex_1()
@@ -1967,6 +1978,8 @@ mod tests {
             .child(text(move || deleted_text.get()).text_color(move || theme().foreground))
             .child(text(move || zoom_text.get()).text_color(move || theme().foreground))
             .child(text(move || pan_text.get()).text_color(move || theme().foreground))
+            .child(text(move || starts_text.get()).text_color(move || theme().foreground))
+            .child(text(move || ends_text.get()).text_color(move || theme().foreground))
             .child(
                 flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
@@ -1997,6 +2010,12 @@ mod tests {
                             *text = format!("changes {}", count + 1);
                         });
                     })
+                    .on_move_start(move |_event: &MoveEvent| {
+                        starts_text.update(|text| *text = count_up(text, "starts"));
+                    })
+                    .on_move_end(move |_event: &MoveEvent| {
+                        ends_text.update(|text| *text = count_up(text, "ends"));
+                    })
                     .on_viewport_change(move |viewport: &Viewport| {
                         zoom_text.set(format!("zoom {:.2}", viewport.zoom));
                         pan_text.set(format!("pan {:.0},{:.0}", viewport.x, viewport.y));
@@ -2018,6 +2037,16 @@ mod tests {
                             .test_id("anchor"),
                     ),
             )
+    }
+
+    /// The next readout of a `"<label> <count>"` line.
+    fn count_up(text: &str, label: &str) -> String {
+        let count = text
+            .strip_prefix(label)
+            .and_then(|rest| rest.trim().parse::<u32>().ok())
+            .unwrap_or(0);
+
+        format!("{label} {}", count + 1)
     }
 
     fn start_selection(root: Root) -> Result<Headless, String> {
@@ -2547,6 +2576,11 @@ mod tests {
 
         app.drag("flow", point(px(-100.0), px(0.0)), DragOptions::default())?;
         app.wait_for("pan 0,0")?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+
+        // No gesture opened, so no move or drag event pair was ever reported.
+        app.wait_for("starts 0")?;
+        app.wait_for("ends 0")?;
 
         Ok(())
     }

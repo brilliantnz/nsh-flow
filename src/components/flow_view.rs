@@ -381,6 +381,10 @@ pub(crate) struct FlowViewScope {
     /// prop together. A lock button reads this, not the lock alone.
     pub(crate) input_enabled: Signal<bool>,
 
+    /// The app's own input switch. A lock control cannot change it, so it
+    /// hides itself while the app holds the gate shut.
+    pub(crate) input_prop: Prop<bool>,
+
     /// The accessible strings.
     pub(crate) labels: Signal<AriaStrings>,
 
@@ -760,7 +764,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
     // The same gate as overlays see it: a lock button reads this so its label
     // matches whether gestures actually run.
-    let input_enabled = signal(true);
+    let input_enabled = signal(input_gate(
+        interactive.get_untracked(),
+        interactive_prop.get_untracked(),
+    ));
     effect(move || {
         input_enabled.set(interactive.get() && interactive_prop.get());
     });
@@ -1105,6 +1112,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         background,
         interactive,
         input_enabled,
+        input_prop: interactive_prop,
         labels: aria,
         controller: controller.clone(),
         set_viewport: scope_set_viewport,
@@ -1480,7 +1488,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 return;
             }
 
-            pan_open.replace(false);
+            let started = pan_open.replace(false);
 
             if let Some(boxed) = box_gesture.get_untracked() {
                 let zoom = viewport.get_untracked().zoom;
@@ -1531,6 +1539,15 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             }
 
             if !pan_on_drag.get_untracked() {
+                gesture_x.set(0.0);
+                gesture_y.set(0.0);
+                gesture_gate.set(1.0);
+                return;
+            }
+
+            // A gesture that began while the canvas was locked never announced
+            // a start, so it reports nothing, not even an end.
+            if !started {
                 gesture_x.set(0.0);
                 gesture_y.set(0.0);
                 gesture_gate.set(1.0);
@@ -1688,7 +1705,11 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 return;
             }
 
-            pinch_open.replace(false);
+            if !pinch_open.replace(false) {
+                // The pinch began while the canvas was locked: it never
+                // announced a start, so it reports nothing.
+                return;
+            }
 
             let final_viewport = apply(pinch_end_viewport(
                 pinch_start.get_untracked(),
@@ -2422,7 +2443,6 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                     let end_snap_grid = snap_grid;
                                     let end_extent = node_extent;
                                     let end_controller = end_controller.clone();
-                                    let end_cx = cx;
                                     let end_drag_x = drag_x;
                                     let end_drag_y = drag_y;
 
