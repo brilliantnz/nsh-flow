@@ -8,7 +8,7 @@ use nsh_core::element::{Arg, JsHost, JsIn, JsOwned, PropError, TsTypes};
 use nsh_core::prelude::*;
 
 use crate::core::changes::{EdgePatch, NodePatch};
-use crate::core::edges::{MarkerKind, MarkerSpec, PathKind, PathOptions};
+use crate::core::edges::{FlowPosition, MarkerKind, MarkerSpec, PathKind, PathOptions};
 use crate::core::elements::{Edge, Node, Size};
 use crate::core::hit::{
     ConnectionMode as CoreConnectionMode, ConnectionRule as CoreConnectionRule,
@@ -307,9 +307,9 @@ impl From<PathOptions> for EdgePathOptions {
 
 /// Defaults for edges that do not set a field themselves.
 ///
-/// `animated`, `selectable` and `deletable` are accepted for forward
-/// compatibility; the edge payload does not carry those flags yet, so only
-/// `kind`, `path_options` and the markers affect the canvas today.
+/// `kind`, `path_options` and the markers resolve the same way as `animated`,
+/// `selectable` and `deletable`: a per-edge value wins, otherwise the default
+/// applies.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct DefaultEdgeOptions {
     /// The route an edge without a kind uses.
@@ -324,13 +324,14 @@ pub struct DefaultEdgeOptions {
     /// The target marker an edge without its own uses.
     pub marker_end: Option<EdgeMarker>,
 
-    /// Whether new edges animate (reserved for the payload flags).
+    /// Whether edges without their own value animate. This ORs with a
+    /// per-edge `animated: true`; a per-edge `false` does not suppress it.
     pub animated: Option<bool>,
 
-    /// Whether new edges are selectable (reserved for the payload flags).
+    /// Whether edges without their own value are selectable.
     pub selectable: Option<bool>,
 
-    /// Whether new edges are deletable (reserved for the payload flags).
+    /// Whether edges without their own value are deletable.
     pub deletable: Option<bool>,
 }
 
@@ -507,6 +508,11 @@ pub struct AriaLabelConfig {
 
 /// The node payload passed to `render_node` and drawn by the fallback box.
 #[derive(Debug, Clone, PartialEq, JsObject)]
+#[cfg_attr(test, derive(Default))]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the reference node payload has independent flags"
+)]
 pub struct NodeRender {
     /// Stable node identifier, used by edges to refer to this node.
     pub id: String,
@@ -536,6 +542,46 @@ pub struct NodeRender {
     /// The node's kind, matching the reference's node `type`: a free-form
     /// string connection rules may restrict.
     pub kind: Option<String>,
+
+    /// Arbitrary JSON payload shown to custom renderers; absent is `null`.
+    #[prop(default)]
+    pub data: JsonValue,
+
+    /// Whether the node is left out of paint, hit testing and focus stops.
+    #[prop(default)]
+    pub hidden: bool,
+
+    /// Per-node connection gate; absent follows `nodes_connectable`.
+    pub connectable: Option<bool>,
+
+    /// Per-node selection gate; absent follows `elements_selectable`.
+    pub selectable: Option<bool>,
+
+    /// Whether the delete key removes this node (default: true).
+    pub deletable: Option<bool>,
+
+    /// Whether the node is a focus stop; absent follows `nodes_focusable`.
+    pub focusable: Option<bool>,
+
+    /// Whether the node is currently being dragged.
+    #[prop(default)]
+    pub dragging: bool,
+
+    /// Whether a resize gesture is currently changing the node.
+    #[prop(default)]
+    pub resizing: bool,
+
+    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    pub z_index: Option<i32>,
+
+    /// Fallback source handle side for edges that name no handle.
+    pub source_position: Option<HandleSide>,
+
+    /// Fallback target handle side for edges that name no handle.
+    pub target_position: Option<HandleSide>,
+
+    /// Accessible name override; absent uses the label.
+    pub aria_label: Option<String>,
 }
 
 impl NodeRender {
@@ -551,6 +597,18 @@ impl NodeRender {
             selected: false,
             draggable: None,
             kind: None,
+            data: JsonValue::Null,
+            hidden: false,
+            connectable: None,
+            selectable: None,
+            deletable: None,
+            focusable: None,
+            dragging: false,
+            resizing: false,
+            z_index: None,
+            source_position: None,
+            target_position: None,
+            aria_label: None,
         }
     }
 }
@@ -590,6 +648,55 @@ pub struct EdgeRender {
 
     /// The marker drawn at the target end; absent uses the view's default.
     pub marker_end: Option<EdgeMarker>,
+
+    /// Arbitrary JSON carried with the edge; absent is `null`.
+    #[prop(default)]
+    pub data: JsonValue,
+
+    /// Text label; absent falls back to `data.label`.
+    pub label: Option<String>,
+
+    /// Whether the label paints a background box; absent uses the default.
+    pub label_show_bg: Option<bool>,
+
+    /// Label background padding in flow points.
+    pub label_bg_padding: Option<f64>,
+
+    /// Label background corner radius in flow points.
+    pub label_bg_radius: Option<f64>,
+
+    /// Whether the edge is left out of paint, hit testing and focus stops.
+    #[prop(default)]
+    pub hidden: bool,
+
+    /// Per-edge selection gate; absent uses the edge defaults, then
+    /// `elements_selectable`.
+    pub selectable: Option<bool>,
+
+    /// Whether the delete key removes this edge; absent uses the edge
+    /// defaults, then true.
+    pub deletable: Option<bool>,
+
+    /// Whether the edge is a focus stop; absent uses `edges_focusable`.
+    pub focusable: Option<bool>,
+
+    /// Per-edge reconnect gate; absent uses `edges_reconnectable`.
+    pub reconnectable: Option<bool>,
+
+    /// Hit width override in flow points; absent uses the view prop.
+    pub interaction_width: Option<f64>,
+
+    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    pub z_index: Option<i32>,
+
+    /// Whether the stroke marches with dashes. Defaults OR in: a
+    /// `default_edge_options.animated = true` animates this edge even when
+    /// this is false.
+    #[prop(default)]
+    pub animated: bool,
+
+    /// Accessible name override; absent uses the label or id.
+    pub aria_label: Option<String>,
 }
 
 /// The nodes a drag gesture moves, as a single event payload.
@@ -1141,6 +1248,11 @@ pub fn node_bounds(node: &NodeRender) -> Rect {
 /// A node as apps author and read it: position, optional explicit size,
 /// selection flag, optional label, and arbitrary JSON data.
 #[derive(Debug, Clone, PartialEq, JsObject)]
+#[cfg_attr(test, derive(Default))]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the reference node payload has independent flags"
+)]
 pub struct ControllerNode {
     /// Stable node identifier, used by edges to refer to this node.
     pub id: String,
@@ -1175,6 +1287,42 @@ pub struct ControllerNode {
     /// Arbitrary JSON carried with the node; absent is `null`.
     #[prop(default)]
     pub data: JsonValue,
+
+    /// Whether the node is left out of paint, hit testing and focus stops.
+    #[prop(default)]
+    pub hidden: bool,
+
+    /// Per-node connection gate; absent follows `nodes_connectable`.
+    pub connectable: Option<bool>,
+
+    /// Per-node selection gate; absent follows `elements_selectable`.
+    pub selectable: Option<bool>,
+
+    /// Whether the delete key removes this node (default: true).
+    pub deletable: Option<bool>,
+
+    /// Whether the node is a focus stop; absent follows `nodes_focusable`.
+    pub focusable: Option<bool>,
+
+    /// Whether the node is currently being dragged.
+    #[prop(default)]
+    pub dragging: bool,
+
+    /// Whether a resize gesture is currently changing the node.
+    #[prop(default)]
+    pub resizing: bool,
+
+    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    pub z_index: Option<i32>,
+
+    /// Fallback source handle side for edges that name no handle.
+    pub source_position: Option<HandleSide>,
+
+    /// Fallback target handle side for edges that name no handle.
+    pub target_position: Option<HandleSide>,
+
+    /// Accessible name override; absent uses the label.
+    pub aria_label: Option<String>,
 }
 
 impl From<ControllerNode> for Node<JsonValue> {
@@ -1194,11 +1342,20 @@ impl From<ControllerNode> for Node<JsonValue> {
             },
             data,
             selected: node.selected,
-            dragging: false,
-            resizing: false,
+            dragging: node.dragging,
+            resizing: node.resizing,
             measured: None,
             width: node.width,
             height: node.height,
+            hidden: node.hidden,
+            connectable: node.connectable,
+            selectable: node.selectable,
+            deletable: node.deletable,
+            focusable: node.focusable,
+            z_index: node.z_index,
+            source_position: node.source_position.map(flow_side),
+            target_position: node.target_position.map(flow_side),
+            aria_label: node.aria_label,
         }
     }
 }
@@ -1218,12 +1375,23 @@ impl From<Node<JsonValue>> for ControllerNode {
             draggable: None,
             kind: None,
             data: node.data,
+            hidden: node.hidden,
+            connectable: node.connectable,
+            selectable: node.selectable,
+            deletable: node.deletable,
+            focusable: node.focusable,
+            dragging: node.dragging,
+            resizing: node.resizing,
+            z_index: node.z_index,
+            source_position: node.source_position.map(handle_side),
+            target_position: node.target_position.map(handle_side),
+            aria_label: node.aria_label,
         }
     }
 }
 
 /// A node's `data.label` string, when it is non-empty.
-fn data_label(data: &JsonValue) -> Option<String> {
+pub(crate) fn data_label(data: &JsonValue) -> Option<String> {
     data.get("label")
         .and_then(JsonValue::as_str)
         .filter(|label| !label.is_empty())
@@ -1289,6 +1457,51 @@ pub struct ControllerEdge {
     /// Arbitrary JSON carried with the edge; absent is `null`.
     #[prop(default)]
     pub data: JsonValue,
+
+    /// Text label; absent falls back to `data.label`.
+    pub label: Option<String>,
+
+    /// Whether the label paints a background box; absent uses the default.
+    pub label_show_bg: Option<bool>,
+
+    /// Label background padding in flow points.
+    pub label_bg_padding: Option<f64>,
+
+    /// Label background corner radius in flow points.
+    pub label_bg_radius: Option<f64>,
+
+    /// Whether the edge is left out of paint, hit testing and focus stops.
+    #[prop(default)]
+    pub hidden: bool,
+
+    /// Per-edge selection gate; absent uses the edge defaults, then
+    /// `elements_selectable`.
+    pub selectable: Option<bool>,
+
+    /// Whether the delete key removes this edge; absent uses the edge
+    /// defaults, then true.
+    pub deletable: Option<bool>,
+
+    /// Whether the edge is a focus stop; absent uses `edges_focusable`.
+    pub focusable: Option<bool>,
+
+    /// Per-edge reconnect gate; absent uses `edges_reconnectable`.
+    pub reconnectable: Option<bool>,
+
+    /// Hit width override in flow points; absent uses the view prop.
+    pub interaction_width: Option<f64>,
+
+    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    pub z_index: Option<i32>,
+
+    /// Whether the stroke marches with dashes. Defaults OR in: a
+    /// `default_edge_options.animated = true` animates this edge even when
+    /// this is false.
+    #[prop(default)]
+    pub animated: bool,
+
+    /// Accessible name override; absent uses the label or id.
+    pub aria_label: Option<String>,
 }
 
 impl From<ControllerEdge> for Edge<JsonValue> {
@@ -1305,6 +1518,19 @@ impl From<ControllerEdge> for Edge<JsonValue> {
             path_options: edge.path_options.map_or_default(PathOptions::from),
             marker_start: edge.marker_start.map(MarkerSpec::from),
             marker_end: edge.marker_end.map(MarkerSpec::from),
+            hidden: edge.hidden,
+            selectable: edge.selectable,
+            deletable: edge.deletable,
+            focusable: edge.focusable,
+            reconnectable: edge.reconnectable,
+            interaction_width: edge.interaction_width,
+            z_index: edge.z_index,
+            animated: edge.animated,
+            aria_label: edge.aria_label,
+            label: edge.label,
+            label_show_bg: edge.label_show_bg,
+            label_bg_padding: edge.label_bg_padding,
+            label_bg_radius: edge.label_bg_radius,
         }
     }
 }
@@ -1327,6 +1553,19 @@ impl From<Edge<JsonValue>> for ControllerEdge {
             marker_start: edge.marker_start.map(EdgeMarker::from),
             marker_end: edge.marker_end.map(EdgeMarker::from),
             data: edge.data,
+            label: edge.label,
+            label_show_bg: edge.label_show_bg,
+            label_bg_padding: edge.label_bg_padding,
+            label_bg_radius: edge.label_bg_radius,
+            hidden: edge.hidden,
+            selectable: edge.selectable,
+            deletable: edge.deletable,
+            focusable: edge.focusable,
+            reconnectable: edge.reconnectable,
+            interaction_width: edge.interaction_width,
+            z_index: edge.z_index,
+            animated: edge.animated,
+            aria_label: edge.aria_label,
         }
     }
 }
@@ -1362,6 +1601,39 @@ pub struct ControllerNodePatch {
 
     /// Data payload to write, when set; it replaces the node's data.
     pub data: Option<JsonValue>,
+
+    /// Hidden flag to write, when set.
+    pub hidden: Option<bool>,
+
+    /// Connection gate to write, when set.
+    pub connectable: Option<bool>,
+
+    /// Selection gate to write, when set.
+    pub selectable: Option<bool>,
+
+    /// Delete gate to write, when set.
+    pub deletable: Option<bool>,
+
+    /// Focus gate to write, when set.
+    pub focusable: Option<bool>,
+
+    /// Dragging flag to write, when set.
+    pub dragging: Option<bool>,
+
+    /// Resizing flag to write, when set.
+    pub resizing: Option<bool>,
+
+    /// Paint order to write, when set.
+    pub z_index: Option<i32>,
+
+    /// Fallback source handle side to write, when set.
+    pub source_position: Option<HandleSide>,
+
+    /// Fallback target handle side to write, when set.
+    pub target_position: Option<HandleSide>,
+
+    /// Accessible name to write, when set.
+    pub aria_label: Option<String>,
 }
 
 impl ControllerNodePatch {
@@ -1379,12 +1651,22 @@ impl ControllerNodePatch {
 
         NodePatch {
             position,
-            dragging: None,
+            dragging: self.dragging,
             selected: self.selected,
             width: self.width,
             height: self.height,
             measured: None,
             data: self.data,
+            hidden: self.hidden,
+            connectable: self.connectable,
+            selectable: self.selectable,
+            deletable: self.deletable,
+            focusable: self.focusable,
+            resizing: self.resizing,
+            z_index: self.z_index,
+            source_position: self.source_position.map(flow_side),
+            target_position: self.target_position.map(flow_side),
+            aria_label: self.aria_label,
         }
     }
 }
@@ -1421,6 +1703,45 @@ pub struct ControllerEdgePatch {
 
     /// Data payload to write, when set; it replaces the edge's data.
     pub data: Option<JsonValue>,
+
+    /// Text label to write, when set.
+    pub label: Option<String>,
+
+    /// Label background flag to write, when set.
+    pub label_show_bg: Option<bool>,
+
+    /// Label background padding to write, when set.
+    pub label_bg_padding: Option<f64>,
+
+    /// Label background radius to write, when set.
+    pub label_bg_radius: Option<f64>,
+
+    /// Hidden flag to write, when set.
+    pub hidden: Option<bool>,
+
+    /// Selection gate to write, when set.
+    pub selectable: Option<bool>,
+
+    /// Delete gate to write, when set.
+    pub deletable: Option<bool>,
+
+    /// Focus gate to write, when set.
+    pub focusable: Option<bool>,
+
+    /// Reconnect gate to write, when set.
+    pub reconnectable: Option<bool>,
+
+    /// Hit width to write, when set.
+    pub interaction_width: Option<f64>,
+
+    /// Paint order to write, when set.
+    pub z_index: Option<i32>,
+
+    /// Dash animation flag to write, when set.
+    pub animated: Option<bool>,
+
+    /// Accessible name to write, when set.
+    pub aria_label: Option<String>,
 }
 
 impl ControllerEdgePatch {
@@ -1437,6 +1758,19 @@ impl ControllerEdgePatch {
             marker_start: self.marker_start.map(Into::into),
             marker_end: self.marker_end.map(Into::into),
             data: self.data,
+            hidden: self.hidden,
+            selectable: self.selectable,
+            deletable: self.deletable,
+            focusable: self.focusable,
+            reconnectable: self.reconnectable,
+            interaction_width: self.interaction_width,
+            z_index: self.z_index,
+            animated: self.animated,
+            aria_label: self.aria_label,
+            label: self.label,
+            label_show_bg: self.label_show_bg,
+            label_bg_padding: self.label_bg_padding,
+            label_bg_radius: self.label_bg_radius,
         }
     }
 }
@@ -1631,6 +1965,26 @@ impl JsValue for Viewport {
         host.set_field(raw, "zoom", zoom)?;
 
         Ok(JsOwned::new(host, raw))
+    }
+}
+
+/// The core side for a TSX handle side.
+pub(crate) fn flow_side(side: HandleSide) -> FlowPosition {
+    match side {
+        HandleSide::Left => FlowPosition::Left,
+        HandleSide::Right => FlowPosition::Right,
+        HandleSide::Top => FlowPosition::Top,
+        HandleSide::Bottom => FlowPosition::Bottom,
+    }
+}
+
+/// The TSX side for a core handle side.
+fn handle_side(side: FlowPosition) -> HandleSide {
+    match side {
+        FlowPosition::Left => HandleSide::Left,
+        FlowPosition::Right => HandleSide::Right,
+        FlowPosition::Top => HandleSide::Top,
+        FlowPosition::Bottom => HandleSide::Bottom,
     }
 }
 

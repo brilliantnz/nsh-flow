@@ -126,6 +126,7 @@ const initialEdges: ControllerEdge[] = [
     targetHandle: 'in',
     selected: false,
     kind: 'straight',
+    label: 'Approved',
     data: null,
   },
   {
@@ -148,6 +149,7 @@ const initialEdges: ControllerEdge[] = [
     selected: false,
     kind: 'smoothStep',
     pathOptions: { borderRadius: 10, offset: 24, stepPosition: 0.3 },
+    animated: true,
     data: null,
   },
   {
@@ -299,7 +301,10 @@ function edgeKindsText(edges: ControllerEdge[]): string {
         .filter(Boolean)
         .join(' ');
 
-      return `${edge.id} ${edge.kind ?? 'default'}${markers ? ` ${markers}` : ''}`;
+      const label = edge.label ? ` label ${edge.label}` : '';
+      const animated = edge.animated ? ' animated' : '';
+
+      return `${edge.id} ${edge.kind ?? 'default'}${label}${animated}${markers ? ` ${markers}` : ''}`;
     })
     .join(' · ');
 }

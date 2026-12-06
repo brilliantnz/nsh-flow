@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::core::edges::{MarkerSpec, PathKind, PathOptions};
+use crate::core::edges::{FlowPosition, MarkerSpec, PathKind, PathOptions};
 use crate::core::elements::{Edge, ElementData, Node, Size};
 use crate::core::viewport::Point;
 
@@ -197,6 +197,36 @@ pub struct NodePatch<T> {
 
     /// Payload to write, when set.
     pub data: Option<T>,
+
+    /// Hidden flag to write, when set.
+    pub hidden: Option<bool>,
+
+    /// Connection gate to write, when set.
+    pub connectable: Option<bool>,
+
+    /// Selection gate to write, when set.
+    pub selectable: Option<bool>,
+
+    /// Delete gate to write, when set.
+    pub deletable: Option<bool>,
+
+    /// Focus gate to write, when set.
+    pub focusable: Option<bool>,
+
+    /// Resizing flag to write, when set.
+    pub resizing: Option<bool>,
+
+    /// Paint order to write, when set.
+    pub z_index: Option<i32>,
+
+    /// Fallback source handle side to write, when set.
+    pub source_position: Option<FlowPosition>,
+
+    /// Fallback target handle side to write, when set.
+    pub target_position: Option<FlowPosition>,
+
+    /// Accessible name to write, when set.
+    pub aria_label: Option<String>,
 }
 
 /// Partial edge update (reference `UpdateChange.item` partial).
@@ -231,6 +261,45 @@ pub struct EdgePatch<T> {
 
     /// Target marker to write, when set.
     pub marker_end: Option<MarkerSpec>,
+
+    /// Hidden flag to write, when set.
+    pub hidden: Option<bool>,
+
+    /// Selection gate to write, when set.
+    pub selectable: Option<bool>,
+
+    /// Delete gate to write, when set.
+    pub deletable: Option<bool>,
+
+    /// Focus gate to write, when set.
+    pub focusable: Option<bool>,
+
+    /// Reconnect gate to write, when set.
+    pub reconnectable: Option<bool>,
+
+    /// Hit width to write, when set.
+    pub interaction_width: Option<f64>,
+
+    /// Paint order to write, when set.
+    pub z_index: Option<i32>,
+
+    /// Dash animation flag to write, when set.
+    pub animated: Option<bool>,
+
+    /// Accessible name to write, when set.
+    pub aria_label: Option<String>,
+
+    /// Label to write, when set.
+    pub label: Option<String>,
+
+    /// Label background flag to write, when set.
+    pub label_show_bg: Option<bool>,
+
+    /// Label background padding to write, when set.
+    pub label_bg_padding: Option<f64>,
+
+    /// Label background radius to write, when set.
+    pub label_bg_radius: Option<f64>,
 }
 
 /// Applies a flat slice of node changes, the way a changeset does.
@@ -969,6 +1038,46 @@ impl<T: ElementData> ElementChange for NodeChange<T> {
                 if let Some(data) = &patch.data {
                     element.data = data.clone();
                 }
+
+                if let Some(hidden) = patch.hidden {
+                    element.hidden = hidden;
+                }
+
+                if let Some(connectable) = patch.connectable {
+                    element.connectable = Some(connectable);
+                }
+
+                if let Some(selectable) = patch.selectable {
+                    element.selectable = Some(selectable);
+                }
+
+                if let Some(deletable) = patch.deletable {
+                    element.deletable = Some(deletable);
+                }
+
+                if let Some(focusable) = patch.focusable {
+                    element.focusable = Some(focusable);
+                }
+
+                if let Some(resizing) = patch.resizing {
+                    element.resizing = resizing;
+                }
+
+                if let Some(z_index) = patch.z_index {
+                    element.z_index = Some(z_index);
+                }
+
+                if let Some(source_position) = patch.source_position {
+                    element.source_position = Some(source_position);
+                }
+
+                if let Some(target_position) = patch.target_position {
+                    element.target_position = Some(target_position);
+                }
+
+                if let Some(aria_label) = &patch.aria_label {
+                    element.aria_label = Some(aria_label.clone());
+                }
             }
 
             Self::Data { data, replace, .. } => {
@@ -1067,6 +1176,58 @@ impl<T: ElementData> ElementChange for EdgeChange<T> {
 
                 if let Some(marker_end) = &patch.marker_end {
                     element.marker_end = Some(marker_end.clone());
+                }
+
+                if let Some(hidden) = patch.hidden {
+                    element.hidden = hidden;
+                }
+
+                if let Some(selectable) = patch.selectable {
+                    element.selectable = Some(selectable);
+                }
+
+                if let Some(deletable) = patch.deletable {
+                    element.deletable = Some(deletable);
+                }
+
+                if let Some(focusable) = patch.focusable {
+                    element.focusable = Some(focusable);
+                }
+
+                if let Some(reconnectable) = patch.reconnectable {
+                    element.reconnectable = Some(reconnectable);
+                }
+
+                if let Some(interaction_width) = patch.interaction_width {
+                    element.interaction_width = Some(interaction_width);
+                }
+
+                if let Some(z_index) = patch.z_index {
+                    element.z_index = Some(z_index);
+                }
+
+                if let Some(animated) = patch.animated {
+                    element.animated = animated;
+                }
+
+                if let Some(aria_label) = &patch.aria_label {
+                    element.aria_label = Some(aria_label.clone());
+                }
+
+                if let Some(label) = &patch.label {
+                    element.label = Some(label.clone());
+                }
+
+                if let Some(label_show_bg) = patch.label_show_bg {
+                    element.label_show_bg = Some(label_show_bg);
+                }
+
+                if let Some(label_bg_padding) = patch.label_bg_padding {
+                    element.label_bg_padding = Some(label_bg_padding);
+                }
+
+                if let Some(label_bg_radius) = patch.label_bg_radius {
+                    element.label_bg_radius = Some(label_bg_radius);
                 }
             }
 

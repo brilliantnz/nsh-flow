@@ -4,7 +4,7 @@
 //! [`ElementData`](crate::core::elements::ElementData), so changes can describe
 //! partial data updates without tying the core to a single payload type.
 
-use crate::core::edges::{MarkerSpec, PathKind, PathOptions};
+use crate::core::edges::{FlowPosition, MarkerSpec, PathKind, PathOptions};
 use crate::core::viewport::Point;
 
 /// Width and height in flow coordinates.
@@ -31,6 +31,10 @@ impl ElementData for () {
 
 /// A node in the flow graph, generic over its data payload.
 #[derive(Debug, Clone, PartialEq)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the reference node payload has independent flags"
+)]
 pub struct Node<T> {
     /// Stable identifier used by changes to refer to this node.
     pub id: String,
@@ -58,6 +62,34 @@ pub struct Node<T> {
 
     /// Explicit height in flow coordinates, when set.
     pub height: Option<f64>,
+
+    /// Whether the node is left out of paint, hit testing and focus stops.
+    pub hidden: bool,
+
+    /// Per-node connection gate; absent follows the view's `nodes_connectable`.
+    pub connectable: Option<bool>,
+
+    /// Per-node selection gate; absent follows `elements_selectable`.
+    pub selectable: Option<bool>,
+
+    /// Whether the delete key removes this node (default: true).
+    pub deletable: Option<bool>,
+
+    /// Whether the node is a keyboard focus stop; absent follows
+    /// `nodes_focusable`.
+    pub focusable: Option<bool>,
+
+    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    pub z_index: Option<i32>,
+
+    /// Fallback source handle side for edges that name no handle.
+    pub source_position: Option<FlowPosition>,
+
+    /// Fallback target handle side for edges that name no handle.
+    pub target_position: Option<FlowPosition>,
+
+    /// Accessible name override; absent uses the label.
+    pub aria_label: Option<String>,
 }
 
 impl<T: Default> Default for Node<T> {
@@ -72,6 +104,15 @@ impl<T: Default> Default for Node<T> {
             measured: None,
             width: None,
             height: None,
+            hidden: false,
+            connectable: None,
+            selectable: None,
+            deletable: None,
+            focusable: None,
+            z_index: None,
+            source_position: None,
+            target_position: None,
+            aria_label: None,
         }
     }
 }
@@ -112,6 +153,47 @@ pub struct Edge<T> {
 
     /// Whether the edge is currently selected.
     pub selected: bool,
+
+    /// Whether the edge is left out of paint, hit testing and focus stops.
+    pub hidden: bool,
+
+    /// Per-edge selection gate; absent follows `elements_selectable`.
+    pub selectable: Option<bool>,
+
+    /// Whether the delete key removes this edge (default: true).
+    pub deletable: Option<bool>,
+
+    /// Whether the edge is a keyboard focus stop; absent follows
+    /// `edges_focusable`.
+    pub focusable: Option<bool>,
+
+    /// Per-edge reconnect gate; absent follows `edges_reconnectable`.
+    pub reconnectable: Option<bool>,
+
+    /// Hit width override in flow points; absent uses the view prop.
+    pub interaction_width: Option<f64>,
+
+    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    pub z_index: Option<i32>,
+
+    /// Whether the stroke marches with dashes.
+    pub animated: bool,
+
+    /// Accessible name override; absent uses the label or id.
+    pub aria_label: Option<String>,
+
+    /// Text label; absent falls back to `data.label`.
+    pub label: Option<String>,
+
+    /// Whether the label paints a background box; absent uses the reference
+    /// default (true).
+    pub label_show_bg: Option<bool>,
+
+    /// Label background padding in flow points.
+    pub label_bg_padding: Option<f64>,
+
+    /// Label background corner radius in flow points.
+    pub label_bg_radius: Option<f64>,
 }
 
 impl<T: Default> Default for Edge<T> {
@@ -128,6 +210,19 @@ impl<T: Default> Default for Edge<T> {
             marker_start: None,
             marker_end: None,
             selected: false,
+            hidden: false,
+            selectable: None,
+            deletable: None,
+            focusable: None,
+            reconnectable: None,
+            interaction_width: None,
+            z_index: None,
+            animated: false,
+            aria_label: None,
+            label: None,
+            label_show_bg: None,
+            label_bg_padding: None,
+            label_bg_radius: None,
         }
     }
 }

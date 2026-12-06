@@ -245,6 +245,7 @@ struct ConnectionInner {
     rule: CoreConnectionRule,
     radius: f64,
     connect_on_click: bool,
+    node_connectable: Rc<dyn Fn(&str) -> bool>,
     input_allowed: Rc<dyn Fn() -> bool>,
     emit: Rc<dyn Fn(NshFlowViewEvent)>,
 }
@@ -270,6 +271,7 @@ pub(crate) struct ConnectionParts<'a> {
     pub rule: &'a ConnectionRule,
     pub radius: Option<f64>,
     pub connect_on_click: bool,
+    pub node_connectable: Rc<dyn Fn(&str) -> bool>,
     pub input_allowed: Rc<dyn Fn() -> bool>,
     pub emit: Rc<dyn Fn(NshFlowViewEvent)>,
 }
@@ -288,6 +290,7 @@ impl ConnectionContext {
             rule: parts.rule.to_core(),
             radius: parts.radius.unwrap_or(DEFAULT_CONNECTION_RADIUS),
             connect_on_click: parts.connect_on_click,
+            node_connectable: parts.node_connectable,
             input_allowed: parts.input_allowed,
             emit: parts.emit,
         }))
@@ -296,6 +299,12 @@ impl ConnectionContext {
     /// The shared handle registry.
     pub(crate) fn registry(&self) -> &HandleRegistry {
         &self.0.registry
+    }
+
+    /// Whether the node's payload allows connections (global switch when the
+    /// node has no override).
+    pub(crate) fn node_connectable(&self, node: &str) -> bool {
+        (self.0.node_connectable)(node)
     }
 
     /// The gesture's screen-space x value.
@@ -361,6 +370,10 @@ impl ConnectionContext {
             return;
         }
 
+        if reconnect.is_none() && !self.node_connectable(&from.node_id) {
+            return;
+        }
+
         self.0.conn_x.set(0.0);
         self.0.conn_y.set(0.0);
         self.0.state.set(Some(ActiveConnection {
@@ -391,6 +404,7 @@ impl ConnectionContext {
     pub(crate) fn press(&self, entry: &RegisteredEntry) {
         if !self.input_allowed()
             || !self.0.connect_on_click
+            || !self.node_connectable(&entry.handle.node_id)
             || !entry.connectable
             || !entry.connectable_start
         {
@@ -481,6 +495,10 @@ impl ConnectionContext {
         const HANDLE_SLOP: f64 = 19.0;
 
         self.0.registry.handles().iter().any(|handle| {
+            if !self.node_connectable(&handle.node_id) {
+                return false;
+            }
+
             let rect = handle.rect;
             flow.x >= rect.x - HANDLE_SLOP
                 && flow.x <= rect.x + rect.width + HANDLE_SLOP
@@ -492,6 +510,10 @@ impl ConnectionContext {
     /// Whether `flow` lies inside any node's drawn box.
     pub(crate) fn point_on_node(&self, flow: Point) -> bool {
         self.0.nodes.get_untracked().iter().any(|node| {
+            if node.hidden {
+                return false;
+            }
+
             let rect = crate::bridge::node_bounds(node);
             flow.x >= rect.x
                 && flow.x <= rect.x + rect.width
@@ -547,6 +569,12 @@ impl ConnectionContext {
             });
 
         target.and_then(|entry| {
+            if !self.node_connectable(&active.from.node_id)
+                || !self.node_connectable(&entry.handle.node_id)
+            {
+                return None;
+            }
+
             if !entry.connectable || !entry.connectable_end {
                 return None;
             }

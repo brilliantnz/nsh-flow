@@ -100,17 +100,23 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
         })
     });
 
+    let connectable_node = hub.as_ref().is_none_or(|hub| hub.node_connectable(&node));
+
     if let (Some(hub), Some(handle)) = (&hub, &handle) {
-        hub.registry().insert(
-            key.clone(),
-            RegisteredEntry {
-                handle: handle.clone(),
-                rule: rule.clone(),
-                connectable,
-                connectable_start,
-                connectable_end,
-            },
-        );
+        if connectable_node {
+            hub.registry().insert(
+                key.clone(),
+                RegisteredEntry {
+                    handle: handle.clone(),
+                    rule: rule.clone(),
+                    connectable,
+                    connectable_start,
+                    connectable_end,
+                },
+            );
+        } else {
+            hub.registry().remove(&key);
+        }
     }
 
     if let Some(hub) = hub.clone() {
@@ -182,10 +188,17 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
         let layout_handle = handle.clone();
         let layout_key = key;
         let layout_rule = rule.clone();
+        // A layout write is intentionally last-render-wins: a prop change
+        // rebuilds the handle (and this closure) before the next layout.
         dot = dot.on_layout(move |_bounds: &Bounds<Points>| {
             let Some(bounds) = layout_hub.node_bounds_untracked(&layout_handle.node_id) else {
                 return;
             };
+
+            if !layout_hub.node_connectable(&layout_handle.node_id) {
+                layout_hub.registry().remove(&layout_key);
+                return;
+            }
 
             layout_hub.registry().insert(
                 layout_key.clone(),

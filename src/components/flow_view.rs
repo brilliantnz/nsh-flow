@@ -19,7 +19,6 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use nsh_base::theme;
-use nsh_core::JsonValue;
 use nsh_core::WheelDelta;
 use nsh_core::element::{CanvasArg, Color as Ink, EdgeInsets};
 use nsh_core::keymap::Modifiers;
@@ -31,13 +30,14 @@ use crate::bridge::{
     ConnectionLineRender, ConnectionLineStyle, ConnectionRule, ControllerEdge, ControllerNode,
     DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, HandleSide, HandleType,
     MarkerType, MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent,
-    SelectionEvent, SelectionMode, node_bounds,
+    SelectionEvent, SelectionMode, data_label, flow_side, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, DEFAULT_RECONNECT_RADIUS, HandleRegistry,
 };
 use crate::components::handle::nsh_flow_handle;
+use crate::components::overlays::nsh_flow_edge_text;
 use crate::components::resizer::{ResizeLayerParts, ResizeSpec, resize_layer};
 use crate::controller::{Controller, ControllerHandle};
 use crate::core::edges::{
@@ -49,7 +49,7 @@ use crate::core::graph::{
 };
 use crate::core::hit::{HandleKind, RegisteredHandle, handle_anchor};
 use crate::core::select::{
-    EdgeHit, SelectionMode as CoreSelectionMode, closest_edge, nodes_in_box, rect_from_points,
+    EdgeHit, SelectionMode as CoreSelectionMode, distance_to_edge, nodes_in_box, rect_from_points,
 };
 use crate::core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
@@ -86,6 +86,17 @@ const CONNECTION_GAP: Points = Points(4.0);
 
 /// Width of an open marker's arms, in screen points.
 const MARKER_ARM_WIDTH: f32 = 2.0_f32;
+
+/// Dash pattern of an animated edge, in flow points.
+const ANIMATED_DASH: Points = Points(6.0);
+const ANIMATED_DASH_GAP: Points = Points(4.0);
+
+/// How far one dash tick moves the pattern, and its wrap length.
+const ANIMATED_DASH_SHIFT: f64 = 1.0;
+const ANIMATED_DASH_PERIOD: f64 = 10.0;
+
+/// How often an animated edge advances its dash phase.
+const ANIMATED_DASH_STEP_MS: u64 = 50;
 
 /// Fraction of the live pointer offset used for the in-progress line's control
 /// points. Animation arithmetic has no square root; committed edges use the
@@ -203,6 +214,11 @@ pub struct NshFlowViewProps {
     /// override wins over this global switch.
     #[prop(default = true)]
     pub nodes_draggable: Prop<bool>,
+
+    /// Whether handles may start connections (default: true). A node's own
+    /// `connectable` override wins over this global switch.
+    #[prop(default = true)]
+    pub nodes_connectable: Prop<bool>,
 
     /// Whether pressing an unselected node selects it before dragging it.
     #[prop(default = true)]
@@ -714,6 +730,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let pan_activation_key_code = props.pan_activation_key_code;
     let nodes_focusable = props.nodes_focusable;
     let edges_focusable = props.edges_focusable;
+    let nodes_connectable = props.nodes_connectable;
     let disable_keyboard_a11y = props.disable_keyboard_a11y;
     let auto_pan_on_node_focus = props.auto_pan_on_node_focus;
 
@@ -825,6 +842,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let connection_rule = props.connection_rule.get().unwrap_or_default();
     let connection_line_kind = props.connection_line_kind.get();
     let default_edge_options = props.default_edge_options.get();
+    let label_defaults = default_edge_options.clone();
+    let delete_defaults = default_edge_options.clone();
     let default_marker_color = props.default_marker_color.get();
     let connection_line_style = props.connection_line_style.get();
     let connection_line_component = props.connection_line_component.get();
@@ -879,6 +898,18 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         rule: &connection_rule,
         radius: connection_radius,
         connect_on_click,
+        node_connectable: {
+            let connectable_nodes = nodes;
+            let connectable_prop = nodes_connectable;
+            Rc::new(move |id: &str| {
+                connectable_nodes
+                    .get_untracked()
+                    .iter()
+                    .find(|node| node.id == id)
+                    .and_then(|node| node.connectable)
+                    .unwrap_or_else(|| connectable_prop.get_untracked())
+            })
+        },
         input_allowed: Rc::new(move || input_allowed(interactive, interactive_prop)),
         emit,
     });
@@ -893,6 +924,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         });
     }
     provide_context(connection_hub.clone());
+    let label_hub = connection_hub.clone();
 
     let pending_nodes = Rc::new(RefCell::new(None::<Vec<ControllerNode>>));
     let pending_edges = Rc::new(RefCell::new(None::<Vec<ControllerEdge>>));
@@ -1225,6 +1257,23 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         Some(visible_flow_rect(viewport.get(), (width, height)))
     };
 
+    // Animated edges march their dashes: a phase signal ticks only while an
+    // animated edge exists and the user accepts motion.
+    let dash_phase = signal(0.0_f64);
+    {
+        let ticking_edges = edges;
+        effect(move || {
+            if ticking_edges.get().iter().any(|edge| edge.animated) && !reduce_motion() {
+                let task = set_interval(Duration::from_millis(ANIMATED_DASH_STEP_MS), move || {
+                    dash_phase.update(|phase| {
+                        *phase = (*phase + ANIMATED_DASH_SHIFT) % ANIMATED_DASH_PERIOD;
+                    });
+                });
+                cleanup(move || task.cancel());
+            }
+        });
+    }
+
     // The canvas paints edges in flow coordinates; its transform follows the
     // same animated values as the node layer, so an edge endpoint and its
     // handle never drift apart.
@@ -1274,6 +1323,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 continue;
             };
 
+            if edge_hidden(edge, source_node, target_node) {
+                continue;
+            }
+
             if let Some(visible) = visible
                 && (!rect_has_area(visible) || !edge_overlaps(source_node, target_node, visible))
             {
@@ -1287,10 +1340,23 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             };
             let resolved = resolved_edge_options(edge, paint_defaults.as_ref());
 
-            painter = painter
-                .stroke_color(stroke)
-                .line_width(2.0)
-                .stroke_svg(&routed.path.path);
+            painter = painter.stroke_color(stroke).line_width(2.0);
+
+            if resolved.animated {
+                let offset = if reduce_motion() {
+                    0.0
+                } else {
+                    dash_phase.get()
+                };
+
+                painter = painter
+                    .line_dash(&[ANIMATED_DASH, ANIMATED_DASH_GAP])
+                    .line_dash_offset(points(offset));
+            } else {
+                painter = painter.line_dash(&[]);
+            }
+
+            painter = painter.stroke_svg(&routed.path.path);
 
             if focused_edge.get().as_deref() == Some(edge.id.as_str()) {
                 let ring = color(theme().ring);
@@ -1497,16 +1563,16 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         for key in keys {
             let key_controller = key_controller.clone();
             let key_emit = Rc::clone(&key_emit);
+            let delete_defaults = delete_defaults.clone();
 
             on_key(&key, move |_keys: &str| {
-                if !elements_selectable.get_untracked() {
-                    return;
-                }
-
+                // Upstream deletes whatever is selected; delete_set applies
+                // the per-item deletable gates.
                 let set = delete_set(
                     &nodes.get_untracked(),
                     &edges.get_untracked(),
                     &selected_ids.get_untracked(),
+                    delete_defaults.as_ref(),
                 );
 
                 if set.nodes.is_empty() && set.edges.is_empty() {
@@ -1643,7 +1709,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 }
 
                 let rect = rect_from_points(boxed.start, end);
-                let core = render_core_nodes(&nodes.get_untracked());
+                let core =
+                    render_core_nodes(&nodes.get_untracked(), elements_selectable.get_untracked());
                 let mode: CoreSelectionMode = selection_mode.get_untracked().into();
                 let covered: BTreeSet<String> = nodes_in_box(&core, rect, Point::default(), mode)
                     .into_iter()
@@ -1890,23 +1957,22 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             // An edge under the pointer takes the press: it selects (or
             // toggles with a multi modifier) even on a double press, which
             // only zooms over empty pane.
-            let hit_edge = if elements_selectable.get_untracked() {
-                let width = edge_interaction_width
-                    .get_untracked()
-                    .filter(|width| width.is_finite() && *width >= 0.0)
-                    .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
+            // Per-item selectability wins over the view switch, so the
+            // resolver runs even when the global gate is off.
+            let width = edge_interaction_width
+                .get_untracked()
+                .filter(|width| width.is_finite() && *width >= 0.0)
+                .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
 
-                edge_at_flow_point(
-                    &nodes.get_untracked(),
-                    &edges.get_untracked(),
-                    press_hub.registry(),
-                    press_defaults.as_ref(),
-                    flow,
-                    width,
-                )
-            } else {
-                None
-            };
+            let hit_edge = edge_at_flow_point(
+                &nodes.get_untracked(),
+                &edges.get_untracked(),
+                press_hub.registry(),
+                press_defaults.as_ref(),
+                flow,
+                width,
+                elements_selectable.get_untracked(),
+            );
 
             if let Some(edge_id) = hit_edge {
                 let multi = multi_modifier(
@@ -2115,6 +2181,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
                         move || {
                             let renderer = render_node.get();
+                            let _connectable_global = nodes_connectable.get();
                             let global_draggable = nodes_draggable.get();
                             let current = nodes.get();
                             let visible = culling();
@@ -2125,9 +2192,9 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                             // each end; dragging one reconnects that end while
                             // the other stays fixed.
                             if edges_reconnectable {
-                                for edge in
-                                    reconnect_edges.get().iter().filter(|edge| edge.selected)
-                                {
+                                for edge in reconnect_edges.get().iter().filter(|edge| {
+                                    edge.selected && edge_reconnectable(edge, edges_reconnectable)
+                                }) {
                                     let source = reconnect_hub.reconnect_endpoint(
                                         &edge.source,
                                         HandleKind::Source,
@@ -2171,9 +2238,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                             let visible_nodes: Vec<&NodeRender> = current
                                 .iter()
                                 .filter(|node| {
-                                    visible.is_none_or(|rect| {
-                                        rect_has_area(rect) && node_visible(node, rect)
-                                    })
+                                    !node.hidden
+                                        && visible.is_none_or(|rect| {
+                                            rect_has_area(rect) && node_visible(node, rect)
+                                        })
                                 })
                                 .collect();
 
@@ -2222,8 +2290,14 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 // selects the node, recreating the views the native
                                 // pan claimed and orphaning the gesture. The border
                                 // and the a11y state track `selection` themselves.
-                                let label = aria.get().node_label(&node_id);
+                                let label = accessible_label(
+                                    node.aria_label.as_deref(),
+                                    aria.get().node_label(&node_id),
+                                );
                                 let draggable = node_draggable(node, global_draggable);
+                                let ref_label = label.clone();
+                                let node_gates = node.clone();
+                                let focus_gates = node_gates.clone();
 
                                 // This run's gate; a committed drag makes the
                                 // region run again with every gate at zero.
@@ -2282,7 +2356,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     // move the focus, Space toggles the node.
                                     .focusable(move || {
                                         !disable_keyboard_a11y.get_untracked()
-                                            && nodes_focusable.get_untracked()
+                                            && node_focusable(
+                                                &focus_gates,
+                                                nodes_focusable.get_untracked(),
+                                            )
                                     })
                                     .element_ref(&node_ref)
                                     .focus_visible(|style| {
@@ -2309,8 +2386,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                             return;
                                         }
 
-                                        let spoken =
-                                            aria.with(|aria| aria.node_label(&ref_node_id));
+                                        let spoken = ref_label.clone();
                                         announce_for_accessibility(spoken);
 
                                         if !auto_pan_on_node_focus.get_untracked() {
@@ -2354,7 +2430,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                         pointer_focus.replace(Some(press_ref_id.clone()));
                                         node_ref.focus();
 
-                                        if !selectable.get_untracked() {
+                                        if !node_selectable(&node_gates, selectable.get_untracked())
+                                        {
                                             return;
                                         }
 
@@ -2434,6 +2511,9 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     .h(px(points(bounds.height)))
                                     .key(node.id.clone());
 
+                                let drag_select_override = node.selectable;
+                                let drag_hidden = node.hidden;
+
                                 if draggable {
                                     let pressed = node.id.clone();
                                     let start_nodes = nodes;
@@ -2467,8 +2547,11 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                                 return;
                                             }
 
-                                            let select_on_drag = start_select.get_untracked()
-                                                && start_selectable.get_untracked();
+                                            let drag_selectable = !drag_hidden
+                                                && drag_select_override
+                                                    .unwrap_or(start_selectable.get_untracked());
+                                            let select_on_drag =
+                                                start_select.get_untracked() && drag_selectable;
                                             let current = start_nodes.get_untracked();
                                             let pressed_selected =
                                                 start_selection.get_untracked().contains(&pressed);
@@ -2776,7 +2859,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                         let visible = visible_rect();
                         let mut stops: Vec<AnyElement> = Vec::new();
 
-                        if !disable_keyboard_a11y.get() && edges_focusable.get() {
+                        if !disable_keyboard_a11y.get() {
                             for edge in &edge_list {
                                 let (Some(source), Some(target)) = (
                                     node_list.iter().find(|node| node.id == edge.source),
@@ -2784,6 +2867,15 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 ) else {
                                     continue;
                                 };
+
+                                if !edge_focusable(edge, edges_focusable.get())
+                                    || source.hidden
+                                    || target.hidden
+                                {
+                                    continue;
+                                }
+
+                                let focus_gates = edge.clone();
 
                                 // A culled edge has no painted line to focus,
                                 // so it keeps no stop either.
@@ -2811,9 +2903,16 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 let focus_id = edge.id.clone();
                                 let press_id = edge.id.clone();
                                 let pointer_id = edge.id.clone();
-                                let label = aria.get().edge_label(&edge_id);
+                                let label = accessible_label(
+                                    edge.aria_label.as_deref(),
+                                    aria.get().edge_label(&edge_id),
+                                );
+                                let focus_label = label.clone();
                                 let stop_ref = element_ref();
                                 let press_controller = edge_controller.clone();
+                                let press_selectable =
+                                    resolved_edge_options(edge, focus_defaults.as_ref()).selectable;
+                                let press_hidden_edge = edge.hidden;
 
                                 stops.push(
                                     view()
@@ -2825,7 +2924,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                         .element_ref(&stop_ref)
                                         .focusable(move || {
                                             !disable_keyboard_a11y.get_untracked()
-                                                && edges_focusable.get_untracked()
+                                                && edge_focusable(
+                                                    &focus_gates,
+                                                    edges_focusable.get_untracked(),
+                                                )
                                         })
                                         .role(AccessibilityRole::Button)
                                         .label(label)
@@ -2849,7 +2951,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                                 return;
                                             }
 
-                                            let spoken = aria.get_untracked().edge_label(&focus_id);
+                                            let spoken = focus_label.clone();
                                             announce_for_accessibility(spoken);
                                         })
                                         .on_press(move |event: &PressEvent| {
@@ -2860,7 +2962,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                             pointer_focus.replace(Some(pointer_id.clone()));
                                             stop_ref.focus();
 
-                                            if !elements_selectable.get_untracked() {
+                                            if press_hidden_edge
+                                                || !press_selectable
+                                                    .unwrap_or(elements_selectable.get_untracked())
+                                            {
                                                 return;
                                             }
 
@@ -2933,6 +3038,64 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                     ),
             ),
     )
+    // Edge labels are flow-space views above the canvas, so they measure
+    // their own text and follow the pan/zoom transform.
+    .child(dynamic({
+        let label_edges = edges;
+        let label_nodes = nodes;
+
+        move || {
+            let node_list = label_nodes.get();
+            let edge_list = label_edges.get();
+            let visible = visible_rect();
+            let mut labels: Vec<AnyElement> = Vec::new();
+
+            for edge in &edge_list {
+                let Some(label) = edge_label(edge) else {
+                    continue;
+                };
+
+                let (Some(source), Some(target)) = (
+                    node_list.iter().find(|node| node.id == edge.source),
+                    node_list.iter().find(|node| node.id == edge.target),
+                ) else {
+                    continue;
+                };
+
+                if edge_hidden(edge, source, target) {
+                    continue;
+                }
+
+                if let Some(rect) = visible
+                    && (!rect_has_area(rect) || !edge_overlaps(source, target, rect))
+                {
+                    continue;
+                }
+
+                let Some(routed) = route_edge(
+                    edge,
+                    &node_list,
+                    label_hub.registry(),
+                    label_defaults.as_ref(),
+                ) else {
+                    continue;
+                };
+
+                labels.push(
+                    nsh_flow_edge_text()
+                        .x(routed.path.label_x)
+                        .y(routed.path.label_y)
+                        .label(label)
+                        .show_bg(edge.label_show_bg.unwrap_or(true))
+                        .bg_padding(edge.label_bg_padding.unwrap_or(4.0))
+                        .bg_radius(edge.label_bg_radius.unwrap_or(2.0))
+                        .into_element(),
+                );
+            }
+
+            view().children(labels).into_element()
+        }
+    }))
     .child(
         crate::components::overlays::default_attribution()
             .style_when(move || !props.attribution.get(), Styled::hidden),
@@ -2953,6 +3116,18 @@ fn render_controller_node(node: &ControllerNode) -> NodeRender {
         selected: node.selected,
         draggable: node.draggable,
         kind: node.kind.clone(),
+        data: node.data.clone(),
+        hidden: node.hidden,
+        connectable: node.connectable,
+        selectable: node.selectable,
+        deletable: node.deletable,
+        focusable: node.focusable,
+        dragging: node.dragging,
+        resizing: node.resizing,
+        z_index: node.z_index,
+        source_position: node.source_position,
+        target_position: node.target_position,
+        aria_label: node.aria_label.clone(),
     }
 }
 
@@ -2969,21 +3144,89 @@ fn render_controller_edge(edge: &ControllerEdge) -> EdgeRender {
         path_options: edge.path_options.clone(),
         marker_start: edge.marker_start.clone(),
         marker_end: edge.marker_end.clone(),
+        data: edge.data.clone(),
+        label: edge.label.clone(),
+        label_show_bg: edge.label_show_bg,
+        label_bg_padding: edge.label_bg_padding,
+        label_bg_radius: edge.label_bg_radius,
+        hidden: edge.hidden,
+        selectable: edge.selectable,
+        deletable: edge.deletable,
+        focusable: edge.focusable,
+        reconnectable: edge.reconnectable,
+        interaction_width: edge.interaction_width,
+        z_index: edge.z_index,
+        animated: edge.animated,
+        aria_label: edge.aria_label.clone(),
     }
 }
 
-/// A node's non-empty `data.label` string, when it has one.
-fn data_label(data: &JsonValue) -> Option<String> {
-    data.get("label")
-        .and_then(JsonValue::as_str)
+/// The accessible name: an explicit non-empty override, else the fallback.
+fn accessible_label(override_label: Option<&str>, fallback: String) -> String {
+    override_label
         .filter(|label| !label.is_empty())
-        .map(str::to_owned)
+        .map_or(fallback, str::to_owned)
 }
 
 /// Whether `node` may be dragged: its own override wins, else the global
 /// switch.
 fn node_draggable(node: &NodeRender, global: bool) -> bool {
     node.draggable.unwrap_or(global)
+}
+
+/// Whether `node` takes selection presses: its own gate wins, else the global
+/// switch, and a hidden node never does.
+fn node_selectable(node: &NodeRender, global: bool) -> bool {
+    !node.hidden && node.selectable.unwrap_or(global)
+}
+
+/// Whether `node` is a focus stop: its own gate wins, else the global switch,
+/// and a hidden node never is.
+fn node_focusable(node: &NodeRender, global: bool) -> bool {
+    !node.hidden && node.focusable.unwrap_or(global)
+}
+
+/// Whether the delete key may remove `node` (default: yes).
+fn node_deletable(node: &NodeRender) -> bool {
+    node.deletable.unwrap_or(true)
+}
+
+/// Whether `edge` is a focus stop: its own gate wins, else the global switch,
+/// and a hidden edge never is.
+fn edge_focusable(edge: &EdgeRender, global: bool) -> bool {
+    !edge.hidden && edge.focusable.unwrap_or(global)
+}
+
+/// Whether the delete key may remove `edge` (default: yes).
+fn edge_deletable(edge: &EdgeRender, defaults: Option<&DefaultEdgeOptions>) -> bool {
+    resolved_edge_options(edge, defaults)
+        .deletable
+        .unwrap_or(true)
+}
+
+/// Whether an edge's endpoints may be dragged to new handles.
+fn edge_reconnectable(edge: &EdgeRender, global: bool) -> bool {
+    !edge.hidden && edge.reconnectable.unwrap_or(global)
+}
+
+/// The hit width of an edge: its own override, else the view's.
+fn edge_hit_width(edge: &EdgeRender, global: f64) -> f64 {
+    edge.interaction_width
+        .filter(|width| width.is_finite() && *width >= 0.0)
+        .unwrap_or(global)
+}
+
+/// Whether an edge or one of its endpoint nodes is hidden.
+fn edge_hidden(edge: &EdgeRender, source: &NodeRender, target: &NodeRender) -> bool {
+    edge.hidden || source.hidden || target.hidden
+}
+
+/// The edge's text label: its own, else a non-empty `data.label`.
+fn edge_label(edge: &EdgeRender) -> Option<String> {
+    edge.label
+        .clone()
+        .or_else(|| data_label(&edge.data))
+        .filter(|label| !label.is_empty())
 }
 
 /// The ids of the selected controller nodes.
@@ -3514,22 +3757,6 @@ fn edge_overlaps(source: &NodeRender, target: &NodeRender, visible: Rect) -> boo
     get_overlapping_area(union, visible) > 0.0
 }
 
-/// The point an edge leaves a node: its right edge, centered vertically.
-fn right_handle(bounds: Rect) -> Point {
-    Point {
-        x: bounds.x + bounds.width,
-        y: bounds.y + bounds.height * 0.5,
-    }
-}
-
-/// The point an edge reaches a node: its left edge, centered vertically.
-fn left_handle(bounds: Rect) -> Point {
-    Point {
-        x: bounds.x,
-        y: bounds.y + bounds.height * 0.5,
-    }
-}
-
 /// The endpoint an edge uses at one node: its registered handle when the view
 /// has one for the edge's handle id, else the node's side midpoint.
 ///
@@ -3552,16 +3779,39 @@ fn edge_endpoint(
     let node = nodes.iter().find(|node| node.id == edge_node)?;
     let bounds = node_bounds(node);
 
-    Some(match kind {
-        HandleKind::Source => EdgeEndpoint {
-            point: right_handle(bounds),
-            side: FlowPosition::Right,
-        },
-        HandleKind::Target => EdgeEndpoint {
-            point: left_handle(bounds),
-            side: FlowPosition::Left,
-        },
+    // A node's declared fallback side wins over the reference default:
+    // source-right / target-left.
+    let side = match kind {
+        HandleKind::Source => node.source_position.map_or(FlowPosition::Right, flow_side),
+        HandleKind::Target => node.target_position.map_or(FlowPosition::Left, flow_side),
+    };
+
+    Some(EdgeEndpoint {
+        point: side_midpoint(bounds, side),
+        side,
     })
+}
+
+/// The midpoint of one node side, in flow coordinates.
+fn side_midpoint(bounds: Rect, side: FlowPosition) -> Point {
+    match side {
+        FlowPosition::Left => Point {
+            x: bounds.x,
+            y: bounds.y + bounds.height * 0.5,
+        },
+        FlowPosition::Right => Point {
+            x: bounds.x + bounds.width,
+            y: bounds.y + bounds.height * 0.5,
+        },
+        FlowPosition::Top => Point {
+            x: bounds.x + bounds.width * 0.5,
+            y: bounds.y,
+        },
+        FlowPosition::Bottom => Point {
+            x: bounds.x + bounds.width * 0.5,
+            y: bounds.y + bounds.height,
+        },
+    }
 }
 
 /// Both endpoints of an edge, resolved through the handle registry.
@@ -3594,6 +3844,9 @@ struct ResolvedEdgeOptions {
     path_options: PathOptions,
     marker_start: Option<EdgeMarker>,
     marker_end: Option<EdgeMarker>,
+    animated: bool,
+    selectable: Option<bool>,
+    deletable: Option<bool>,
 }
 
 /// Resolves an edge's per-edge values over the view defaults over the
@@ -3624,6 +3877,16 @@ fn resolved_edge_options(
             .marker_end
             .clone()
             .or_else(|| defaults.and_then(|defaults| defaults.marker_end.clone())),
+        animated: edge.animated
+            || defaults
+                .and_then(|defaults| defaults.animated)
+                .unwrap_or(false),
+        selectable: edge
+            .selectable
+            .or_else(|| defaults.and_then(|defaults| defaults.selectable)),
+        deletable: edge
+            .deletable
+            .or_else(|| defaults.and_then(|defaults| defaults.deletable)),
     }
 }
 
@@ -4180,9 +4443,10 @@ fn selected_edge_ids(edges: &[EdgeRender]) -> BTreeSet<String> {
 /// Render nodes carry their own boxes; the core's box tests take
 /// [`Node`] values, so the boxes are rebuilt around the same positions and
 /// sizes the layers draw.
-fn render_core_nodes(nodes: &[NodeRender]) -> Vec<Node<()>> {
+fn render_core_nodes(nodes: &[NodeRender], global_selectable: bool) -> Vec<Node<()>> {
     nodes
         .iter()
+        .filter(|node| node_selectable(node, global_selectable))
         .map(|node| {
             let bounds = node_bounds(node);
 
@@ -4272,10 +4536,11 @@ fn delete_set(
     nodes: &[NodeRender],
     edges: &[EdgeRender],
     selection: &BTreeSet<String>,
+    defaults: Option<&DefaultEdgeOptions>,
 ) -> DeleteSet {
     let selected_nodes: Vec<NodeRender> = nodes
         .iter()
-        .filter(|node| selection.contains(&node.id))
+        .filter(|node| selection.contains(&node.id) && node_deletable(node))
         .cloned()
         .map(|node| NodeRender {
             selected: true,
@@ -4287,9 +4552,10 @@ fn delete_set(
     let removed_edges: Vec<EdgeRender> = edges
         .iter()
         .filter(|edge| {
-            edge.selected
-                || node_ids.contains(edge.source.as_str())
-                || node_ids.contains(edge.target.as_str())
+            edge_deletable(edge, defaults)
+                && (edge.selected
+                    || node_ids.contains(edge.source.as_str())
+                    || node_ids.contains(edge.target.as_str()))
         })
         .cloned()
         .collect();
@@ -4444,24 +4710,53 @@ fn edge_at_flow_point(
     defaults: Option<&DefaultEdgeOptions>,
     point: Point,
     width: f64,
+    global_selectable: bool,
 ) -> Option<String> {
-    let candidates: Vec<EdgeHit<'_>> = edges
-        .iter()
-        .filter_map(|edge| {
-            let (source, target) = edge_endpoints(edge, nodes, registry)?;
-            let resolved = resolved_edge_options(edge, defaults);
+    let mut nearest: Option<(&str, f64)> = None;
 
-            Some(EdgeHit {
+    for edge in edges {
+        let resolved = resolved_edge_options(edge, defaults);
+
+        if edge.hidden || !resolved.selectable.unwrap_or(global_selectable) {
+            continue;
+        }
+
+        let (Some(source_node), Some(target_node)) = (
+            nodes.iter().find(|node| node.id == edge.source),
+            nodes.iter().find(|node| node.id == edge.target),
+        ) else {
+            continue;
+        };
+
+        if source_node.hidden || target_node.hidden {
+            continue;
+        }
+
+        let Some((source, target)) = edge_endpoints(edge, nodes, registry) else {
+            continue;
+        };
+        let distance = distance_to_edge(
+            point,
+            EdgeHit {
                 id: edge.id.as_str(),
                 source,
                 target,
                 kind: resolved.kind,
                 options: resolved.path_options,
-            })
-        })
-        .collect();
+            },
+        );
+        let allowed = edge_hit_width(edge, width);
 
-    closest_edge(point, candidates.into_iter(), width).map(str::to_owned)
+        if distance > allowed {
+            continue;
+        }
+
+        if nearest.is_none_or(|(_, best)| distance < best) {
+            nearest = Some((edge.id.as_str(), distance));
+        }
+    }
+
+    nearest.map(|(id, _)| id.to_owned())
 }
 
 /// Paints the selection marquee in flow coordinates.
@@ -4520,6 +4815,24 @@ fn pointer_focused(pending: Stored<Option<String>>, id: &str) -> bool {
 mod tests {
     use super::*;
     use crate::bridge::EdgeKind;
+    use nsh_core::JsonValue;
+
+    /// A JSON object from key/value pairs, for payload fixtures.
+    #[expect(
+        clippy::default_trait_access,
+        reason = "serde_json's map type is not nameable from this crate"
+    )]
+    fn json_object(entries: &[(&str, JsonValue)]) -> JsonValue {
+        let mut value = JsonValue::Object(Default::default());
+
+        if let JsonValue::Object(map) = &mut value {
+            for (key, item) in entries {
+                map.insert((*key).to_owned(), item.clone());
+            }
+        }
+
+        value
+    }
 
     #[test]
     fn input_needs_both_the_scope_and_the_prop() {
@@ -4563,12 +4876,12 @@ mod tests {
         };
 
         assert_eq!(
-            right_handle(bounds),
+            side_midpoint(bounds, FlowPosition::Right),
             Point { x: 160.0, y: 48.0 },
             "the source handle must be the right edge midpoint",
         );
         assert_eq!(
-            left_handle(bounds),
+            side_midpoint(bounds, FlowPosition::Left),
             Point { x: 10.0, y: 48.0 },
             "the target handle must be the left edge midpoint",
         );
@@ -4658,6 +4971,44 @@ mod tests {
             source.point,
             Point { x: 150.0, y: 28.0 },
             "an unregistered handle id falls back to the source midpoint",
+        );
+    }
+
+    #[test]
+    fn declared_node_sides_choose_the_fallback_endpoints() {
+        use crate::bridge::HandleSide;
+
+        let registry = HandleRegistry::default();
+        let mut source_node = NodeRender::new("a", 0.0, 0.0, "A");
+        source_node.source_position = Some(HandleSide::Top);
+        let mut target_node = NodeRender::new("b", 200.0, 0.0, "B");
+        target_node.target_position = Some(HandleSide::Bottom);
+
+        let nodes = vec![source_node, target_node];
+        let edge = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+
+        let (source, target) = edge_endpoints(&edge, &nodes, &registry).expect("both nodes exist");
+
+        assert_eq!(
+            source.side,
+            FlowPosition::Top,
+            "the node's source_position is the fallback side",
+        );
+        assert_eq!(
+            source.point,
+            Point { x: 75.0, y: 0.0 },
+            "the top fallback uses the top midpoint",
+        );
+        assert_eq!(target.side, FlowPosition::Bottom);
+        assert_eq!(
+            target.point,
+            Point { x: 275.0, y: 56.0 },
+            "the bottom fallback uses the bottom midpoint",
         );
     }
 
@@ -4982,6 +5333,9 @@ mod tests {
             filled.marker_start.as_ref().map(|marker| marker.kind),
             Some(MarkerType::Arrow),
         );
+        assert!(filled.animated, "the default animation fills an unset edge");
+        assert_eq!(filled.selectable, Some(false));
+        assert_eq!(filled.deletable, Some(true));
 
         let explicit = EdgeRender {
             kind: Some(EdgeKind::Straight),
@@ -4993,6 +5347,8 @@ mod tests {
                 kind: MarkerType::ArrowClosed,
                 ..EdgeMarker::default()
             }),
+            selectable: Some(true),
+            deletable: Some(false),
             ..bare.clone()
         };
         let overridden = resolved_edge_options(&explicit, Some(&defaults));
@@ -5007,6 +5363,16 @@ mod tests {
             overridden.marker_end.as_ref().map(|marker| marker.kind),
             Some(MarkerType::ArrowClosed),
             "an unset per-edge marker takes the default",
+        );
+        assert_eq!(
+            overridden.selectable,
+            Some(true),
+            "a per-edge selectable gate wins over the default",
+        );
+        assert_eq!(
+            overridden.deletable,
+            Some(false),
+            "a per-edge deletable gate wins over the default",
         );
 
         let no_defaults = resolved_edge_options(&bare, None);
@@ -5043,6 +5409,210 @@ mod tests {
             (fraction - control.x).abs() > 1.0,
             "the animated fraction must not silently equal the exact offset",
         );
+    }
+
+    #[test]
+    fn render_payloads_carry_data_and_item_flags() {
+        use crate::bridge::{ControllerEdge, ControllerNode, HandleSide};
+        use nsh_core::JsonValue;
+
+        let data = json_object(&[("label", JsonValue::from("Payload"))]);
+
+        let node = render_controller_node(&ControllerNode {
+            aria_label: Some("Spoken".to_owned()),
+            source_position: Some(HandleSide::Top),
+            hidden: false,
+            data,
+            ..ControllerNode::default()
+        });
+        assert_eq!(
+            node.data,
+            json_object(&[("label", JsonValue::from("Payload"))]),
+        );
+        assert_eq!(node.aria_label.as_deref(), Some("Spoken"));
+        assert_eq!(node.source_position, Some(HandleSide::Top));
+
+        let edge = render_controller_edge(&ControllerEdge {
+            id: "e".to_owned(),
+            label: Some("Approved".to_owned()),
+            animated: true,
+            aria_label: Some("Approval link".to_owned()),
+            ..ControllerEdge::default()
+        });
+        assert_eq!(edge.label.as_deref(), Some("Approved"));
+        assert!(edge.animated);
+        assert_eq!(edge.aria_label.as_deref(), Some("Approval link"));
+    }
+
+    #[test]
+    fn item_flags_resolve_over_the_view_switches() {
+        let mut visible = NodeRender::new("a", 0.0, 0.0, "A");
+        assert!(
+            !node_selectable(&visible, false),
+            "the global switch applies without a node override"
+        );
+        assert!(node_selectable(&visible, true));
+        assert!(node_deletable(&visible), "a node deletes by default");
+        assert!(!node_focusable(&visible, false));
+
+        visible.selectable = Some(true);
+        assert!(
+            node_selectable(&visible, false),
+            "an explicit per-node opt-in beats a false view switch",
+        );
+        visible.focusable = Some(true);
+        assert!(
+            node_focusable(&visible, false),
+            "an explicit per-node focus opt-in beats a false view switch",
+        );
+        visible.focusable = Some(false);
+        visible.deletable = Some(false);
+        visible.hidden = true;
+
+        assert!(
+            !node_selectable(&visible, true),
+            "a hidden node is not selectable"
+        );
+        assert!(
+            !node_focusable(&visible, true),
+            "a hidden node is not focusable"
+        );
+        assert!(!node_deletable(&visible), "the per-node delete gate wins");
+    }
+
+    #[test]
+    fn edge_flags_resolve_over_the_view_switches() {
+        let mut edge = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+        assert!(edge_deletable(&edge, None));
+        assert!(!edge_reconnectable(&edge, false));
+        assert_eq!(edge_hit_width(&edge, 20.0), 20.0);
+
+        edge.selectable = Some(true);
+        edge.focusable = Some(true);
+        assert!(edge_focusable(&edge, false));
+        edge.selectable = Some(false);
+        edge.focusable = Some(false);
+        edge.deletable = Some(false);
+        edge.reconnectable = Some(false);
+        edge.interaction_width = Some(31.0);
+        edge.hidden = true;
+
+        assert!(!edge_deletable(&edge, None));
+        assert!(!edge_reconnectable(&edge, true));
+        assert_eq!(edge_hit_width(&edge, 20.0), 31.0);
+    }
+
+    #[test]
+    fn delete_set_skips_elements_that_forbid_deletion() {
+        let mut first = NodeRender::new("a", 0.0, 0.0, "A");
+        first.deletable = Some(false);
+        let second = NodeRender::new("b", 100.0, 0.0, "B");
+
+        let mut blocked = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            selected: true,
+            ..EdgeRender::default()
+        };
+        blocked.deletable = Some(false);
+        let removable = EdgeRender {
+            id: "e2".to_owned(),
+            source: "b".to_owned(),
+            target: "c".to_owned(),
+            selected: true,
+            ..EdgeRender::default()
+        };
+
+        let selection = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+        let set = delete_set(&[first, second], &[blocked, removable], &selection, None);
+
+        assert_eq!(
+            set.nodes
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b"],
+            "a node with deletable: false stays",
+        );
+        assert_eq!(
+            set.edges
+                .iter()
+                .map(|edge| edge.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e2"],
+            "the selected deletable edge is removed, the blocked one is not",
+        );
+    }
+
+    #[test]
+    fn accessible_labels_prefer_a_non_empty_override() {
+        assert_eq!(
+            accessible_label(Some("Spoken"), "edge e".to_owned()),
+            "Spoken",
+        );
+        assert_eq!(
+            accessible_label(Some(""), "edge e".to_owned()),
+            "edge e",
+            "an empty override falls back to the template",
+        );
+        assert_eq!(accessible_label(None, "edge e".to_owned()), "edge e");
+    }
+
+    #[test]
+    fn hidden_endpoints_hide_an_edge() {
+        let mut source = NodeRender::new("a", 0.0, 0.0, "A");
+        let target = NodeRender::new("b", 100.0, 0.0, "B");
+        let edge = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+
+        assert!(!edge_hidden(&edge, &source, &target));
+        source.hidden = true;
+        assert!(edge_hidden(&edge, &source, &target));
+    }
+
+    #[test]
+    fn edge_labels_fall_back_to_the_payload() {
+        use nsh_core::JsonValue;
+
+        let data = json_object(&[("label", JsonValue::from("from data"))]);
+
+        let mut edge = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            data,
+            ..EdgeRender::default()
+        };
+        assert_eq!(edge_label(&edge).as_deref(), Some("from data"));
+
+        edge.label = Some("explicit".to_owned());
+        assert_eq!(edge_label(&edge).as_deref(), Some("explicit"));
+    }
+
+    #[test]
+    fn box_targets_skip_hidden_and_unselectable_nodes() {
+        let mut selected = NodeRender::new("a", 0.0, 0.0, "A");
+        let mut hidden = NodeRender::new("b", 10.0, 10.0, "B");
+        hidden.hidden = true;
+        let mut unselectable = NodeRender::new("c", 20.0, 20.0, "C");
+        unselectable.selectable = Some(false);
+        selected.selectable = Some(true);
+
+        let ids: Vec<String> = render_core_nodes(&[selected, hidden, unselectable], true)
+            .into_iter()
+            .map(|node| node.id)
+            .collect();
+        assert_eq!(ids, ["a"]);
     }
 
     #[test]
@@ -5170,6 +5740,7 @@ mod tests {
             draggable: None,
             kind: None,
             data,
+            ..Default::default()
         };
         assert_eq!(render_controller_node(&node).label, "From data");
 
