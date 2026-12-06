@@ -24,7 +24,7 @@ pub use bridge::{
     ConnectionRule, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
     ControllerNodePatch, DefaultEdgeOptions, DeleteDecision, DeleteEvent, DeleteRequest, DeleteSet,
     Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker, EdgePathOptions, EdgePointerEvent,
-    EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE, HandleSide, HandleType, InitEvent,
+    EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE, HandleSide, HandleType, InitEvent, KeySpec,
     MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent,
     NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent,
     PanelPosition, ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent,
@@ -119,10 +119,10 @@ mod tests {
         Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControllerConfig,
         ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent, DeleteSet,
         EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE,
-        HandleType, InitEvent, MoveEvent, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent,
-        NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, ReconnectEvent,
-        Rect, ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
-        SelectionMode, ShouldResize, Viewport,
+        HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent, NodeDragEvent,
+        NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
+        PaneScrollEvent, ReconnectEvent, Rect, ResizeHandler, SelectionContextMenuEvent,
+        SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize, Viewport,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::{nsh_flow_node_resizer, nsh_flow_view};
@@ -2677,6 +2677,8 @@ mod tests {
         mode: SelectionMode,
         /// Whether the delete key is configured.
         delete_key: bool,
+        /// The delete shortcuts, when the host lists several.
+        delete_keys: Option<KeySpec>,
         /// Whether a background drag box-selects.
         drag: bool,
         /// The multi-selection key; `None` leaves the default and an empty
@@ -2703,6 +2705,7 @@ mod tests {
                 selectable: true,
                 mode: SelectionMode::Partial,
                 delete_key: true,
+                delete_keys: None,
                 drag: true,
                 multi_key: None,
                 zoom_key: None,
@@ -2716,6 +2719,72 @@ mod tests {
     }
 
     /// A host whose readouts show the selection, its changes, and deletions.
+    #[component]
+    fn DeleteAlternativesHost() -> impl IntoElement {
+        selection_host_inner(
+            selection_controller(),
+            SelectionHostOptions {
+                delete_keys: Some(KeySpec::from(vec![
+                    "shift+backspace".to_owned(),
+                    "backspace".to_owned(),
+                ])),
+                ..SelectionHostOptions::default()
+            },
+        )
+    }
+
+    /// Two nodes with an explicit role, one known and one not.
+    #[component]
+    fn AriaRoleHost() -> impl IntoElement {
+        let mut first = NodeRender::new("a", 40.0, 60.0, "A");
+        first.aria_role = Some("region".to_owned());
+        let mut second = NodeRender::new("b", 300.0, 60.0, "B");
+        second.aria_role = Some("widget".to_owned());
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![first, second])
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[test]
+    fn an_aria_role_maps_to_the_platform_role() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<AriaRoleHost>())?;
+        app.wait_for("A")?;
+
+        let screen = app.screen();
+        if screen.accessibility(Some("role:region[node a]"))?.is_none() {
+            return Err("a region role did not map".to_owned());
+        }
+
+        // An unmapped name keeps the built-in group role.
+        if screen.accessibility(Some("role:group[node b]"))?.is_none() {
+            return Err("an unknown role must keep the built-in role".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_shortcut_takes_any_of_its_alternatives() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<DeleteAlternativesHost>())?;
+
+        // The second alternative alone fires the shortcut.
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.press_key("backspace")?;
+        app.wait_for("deleted a,e1")?;
+
+        // And so does the first.
+        app.press("label:node b")?;
+        app.wait_for("sel b / -")?;
+        app.press_key("shift+backspace")?;
+        app.wait_for("deleted b,e2")?;
+
+        Ok(())
+    }
+
     #[component]
     fn SelectionPanHost() -> impl IntoElement {
         selection_host_inner(
@@ -2982,14 +3051,15 @@ mod tests {
                     .selection_on_drag(options.drag)
                     .selection_mode(options.mode)
                     .elements_selectable(options.selectable)
-                    .delete_key_code(if options.delete_key {
-                        Some("Backspace".to_owned())
-                    } else {
-                        None
-                    })
-                    .multi_selection_key_code(options.multi_key.clone())
-                    .zoom_activation_key_code(options.zoom_key.clone())
-                    .pan_activation_key_code(options.pan_key.clone())
+                    .delete_key_code(
+                        options
+                            .delete_keys
+                            .clone()
+                            .or_else(|| options.delete_key.then(|| KeySpec::single("Backspace"))),
+                    )
+                    .multi_selection_key_code(options.multi_key.clone().map(KeySpec::from))
+                    .zoom_activation_key_code(options.zoom_key.clone().map(KeySpec::from))
+                    .pan_activation_key_code(options.pan_key.clone().map(KeySpec::from))
                     .pan_on_scroll(options.pan_key.is_some())
                     .zoom_on_scroll(options.pan_key.is_none())
                     .aria_label_config(options.aria.clone())
@@ -3425,6 +3495,33 @@ mod tests {
             return Err(format!(
                 "a deletion announced {spoken:?}, the clear must stay silent",
             ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_arrow_key_moves_the_selection_and_announces_it() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.clear_commands();
+
+        app.press_key("up")?;
+
+        app.wait_for("a* 40,55; b 300,60; c 40,240")?;
+        let spoken = announcements(&app);
+        if spoken != ["Moved selected node up. New position, x: 40, y: 55"] {
+            return Err(format!("a move announced {spoken:?}"));
+        }
+
+        app.clear_commands();
+        app.press_key("shift+right")?;
+
+        app.wait_for("a* 60,55; b 300,60; c 40,240")?;
+        let spoken = announcements(&app);
+        if spoken != ["Moved selected node right. New position, x: 60, y: 55"] {
+            return Err(format!("a shift move announced {spoken:?}"));
         }
 
         Ok(())

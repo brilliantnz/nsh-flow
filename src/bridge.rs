@@ -440,6 +440,79 @@ pub enum PanelPosition {
     /// The bottom-right corner.
     BottomRight,
 }
+/// One or more keystrokes that trigger an action, as alternatives: pressing
+/// any one fires it.
+///
+/// A shortcut takes a single keystroke string or a list of alternatives.
+/// `null` or an empty list disables the action. Keystrokes follow the
+/// platform's grammar: `"backspace"`, `"shift+up"`, `"mod+k"`. The
+/// activation and selection keys read modifiers only, so their entries are
+/// bare names: `"Shift"`, `"Meta"`, `"Control"`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct KeySpec(Vec<String>);
+
+impl KeySpec {
+    /// A shortcut with one keystroke.
+    pub fn single(code: impl Into<String>) -> Self {
+        Self(vec![code.into()])
+    }
+
+    /// The keystrokes, in order.
+    pub fn codes(&self) -> &[String] {
+        &self.0
+    }
+
+    /// Whether no keystroke is left, which disables the action.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+impl From<&str> for KeySpec {
+    fn from(code: &str) -> Self {
+        Self::single(code)
+    }
+}
+
+impl From<String> for KeySpec {
+    fn from(code: String) -> Self {
+        Self::single(code)
+    }
+}
+
+impl From<Vec<String>> for KeySpec {
+    fn from(codes: Vec<String>) -> Self {
+        Self(codes)
+    }
+}
+
+impl<const N: usize> From<[&str; N]> for KeySpec {
+    fn from(codes: [&str; N]) -> Self {
+        Self(codes.iter().map(|code| (*code).to_owned()).collect())
+    }
+}
+
+impl JsValue for KeySpec {
+    fn ts_type(_types: &mut TsTypes) -> String {
+        "string | string[]".to_owned()
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        if let Ok(single) = <String as JsValue>::from_js(value) {
+            return Ok(Self::single(single));
+        }
+
+        <Vec<String> as JsValue>::from_js(value).map(Self)
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        // One keystroke keeps the string form it was written in.
+        match self.0.as_slice() {
+            [only] => <String as JsValue>::to_js(only, host),
+            codes => <Vec<String> as JsValue>::to_js(&codes.to_vec(), host),
+        }
+    }
+}
 
 /// The strings assistive technologies read, overridable per app.
 ///
@@ -462,6 +535,10 @@ pub struct AriaLabelConfig {
     /// The announcement after a selection change (default:
     /// `"{nodes} and {edges} selected"`).
     pub selection: Option<String>,
+
+    /// The announcement after an arrow key moves the selection; `{direction}`,
+    /// `{x}` and `{y}` are filled in.
+    pub move_: Option<String>,
 
     /// The announcement after the delete key removes the selection
     /// (default: `"{nodes} and {edges} deleted"`).
@@ -583,6 +660,10 @@ pub struct NodeRender {
 
     /// Accessible name override; absent uses the label.
     pub aria_label: Option<String>,
+
+    /// Accessible role override (`group`, `list`, `listitem`, `region`,
+    /// `button`); absent keeps the built-in role.
+    pub aria_role: Option<String>,
 }
 
 impl NodeRender {
@@ -610,6 +691,7 @@ impl NodeRender {
             source_position: None,
             target_position: None,
             aria_label: None,
+            aria_role: None,
         }
     }
 }
@@ -698,6 +780,10 @@ pub struct EdgeRender {
 
     /// Accessible name override; absent uses the label or id.
     pub aria_label: Option<String>,
+
+    /// Accessible role override (`group`, `list`, `listitem`, `region`,
+    /// `button`); absent keeps the built-in role.
+    pub aria_role: Option<String>,
 }
 
 /// The nodes a drag gesture moves, as a single event payload.
@@ -1494,6 +1580,10 @@ pub struct ControllerNode {
 
     /// Accessible name override; absent uses the label.
     pub aria_label: Option<String>,
+
+    /// Accessible role override (`group`, `list`, `listitem`, `region`,
+    /// `button`); absent keeps the built-in role.
+    pub aria_role: Option<String>,
 }
 
 impl From<ControllerNode> for Node<JsonValue> {
@@ -1527,6 +1617,7 @@ impl From<ControllerNode> for Node<JsonValue> {
             source_position: node.source_position.map(flow_side),
             target_position: node.target_position.map(flow_side),
             aria_label: node.aria_label,
+            aria_role: node.aria_role,
             kind: node.kind,
             draggable: node.draggable,
         }
@@ -1557,6 +1648,7 @@ impl From<NodeRender> for ControllerNode {
             source_position: node.source_position,
             target_position: node.target_position,
             aria_label: node.aria_label,
+            aria_role: node.aria_role,
         }
     }
 }
@@ -1587,6 +1679,7 @@ impl From<Node<JsonValue>> for ControllerNode {
             source_position: node.source_position.map(handle_side),
             target_position: node.target_position.map(handle_side),
             aria_label: node.aria_label,
+            aria_role: node.aria_role,
         }
     }
 }
@@ -1703,6 +1796,10 @@ pub struct ControllerEdge {
 
     /// Accessible name override; absent uses the label or id.
     pub aria_label: Option<String>,
+
+    /// Accessible role override (`group`, `list`, `listitem`, `region`,
+    /// `button`); absent keeps the built-in role.
+    pub aria_role: Option<String>,
 }
 
 impl From<ControllerEdge> for Edge<JsonValue> {
@@ -1728,6 +1825,7 @@ impl From<ControllerEdge> for Edge<JsonValue> {
             z_index: edge.z_index,
             animated: edge.animated,
             aria_label: edge.aria_label,
+            aria_role: edge.aria_role,
             label: edge.label,
             label_show_bg: edge.label_show_bg,
             label_bg_padding: edge.label_bg_padding,
@@ -1763,6 +1861,7 @@ impl From<EdgeRender> for ControllerEdge {
             z_index: edge.z_index,
             animated: edge.animated,
             aria_label: edge.aria_label,
+            aria_role: edge.aria_role,
         }
     }
 }
@@ -1798,6 +1897,7 @@ impl From<Edge<JsonValue>> for ControllerEdge {
             z_index: edge.z_index,
             animated: edge.animated,
             aria_label: edge.aria_label,
+            aria_role: edge.aria_role,
         }
     }
 }
@@ -1866,6 +1966,9 @@ pub struct ControllerNodePatch {
 
     /// Accessible name to write, when set.
     pub aria_label: Option<String>,
+
+    /// Accessible role override to write, when set.
+    pub aria_role: Option<String>,
 }
 
 impl ControllerNodePatch {
@@ -1899,6 +2002,7 @@ impl ControllerNodePatch {
             source_position: self.source_position.map(flow_side),
             target_position: self.target_position.map(flow_side),
             aria_label: self.aria_label,
+            aria_role: self.aria_role,
         }
     }
 }
@@ -1974,6 +2078,9 @@ pub struct ControllerEdgePatch {
 
     /// Accessible name to write, when set.
     pub aria_label: Option<String>,
+
+    /// Accessible role override to write, when set.
+    pub aria_role: Option<String>,
 }
 
 impl ControllerEdgePatch {
@@ -1999,6 +2106,7 @@ impl ControllerEdgePatch {
             z_index: self.z_index,
             animated: self.animated,
             aria_label: self.aria_label,
+            aria_role: self.aria_role,
             label: self.label,
             label_show_bg: self.label_show_bg,
             label_bg_padding: self.label_bg_padding,
@@ -2416,6 +2524,9 @@ fn node_patch_js(patch: &NodePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRa
     if let Some(aria_label) = &patch.aria_label {
         entries.push(("ariaLabel", js_string(host, aria_label)?));
     }
+    if let Some(aria_role) = &patch.aria_role {
+        entries.push(("ariaRole", js_string(host, aria_role)?));
+    }
 
     js_object(host, entries)
 }
@@ -2489,6 +2600,9 @@ fn edge_patch_js(patch: &EdgePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRa
     }
     if let Some(aria_label) = &patch.aria_label {
         entries.push(("ariaLabel", js_string(host, aria_label)?));
+    }
+    if let Some(aria_role) = &patch.aria_role {
+        entries.push(("ariaRole", js_string(host, aria_role)?));
     }
     if let Some(label) = &patch.label {
         entries.push(("label", js_string(host, label)?));

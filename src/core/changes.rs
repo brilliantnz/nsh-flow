@@ -227,6 +227,9 @@ pub struct NodePatch<T> {
 
     /// Accessible name to write, when set.
     pub aria_label: Option<String>,
+
+    /// Accessible role override to write, when set.
+    pub aria_role: Option<String>,
 }
 
 /// Partial edge update (reference `UpdateChange.item` partial).
@@ -288,6 +291,9 @@ pub struct EdgePatch<T> {
 
     /// Accessible name to write, when set.
     pub aria_label: Option<String>,
+
+    /// Accessible role override to write, when set.
+    pub aria_role: Option<String>,
 
     /// Label to write, when set.
     pub label: Option<String>,
@@ -968,6 +974,7 @@ impl<T: ElementData> ElementChange for NodeChange<T> {
         }
     }
 
+    #[expect(clippy::too_many_lines, reason = "one write per patch field")]
     fn merge_into(&self, element: &mut Self::Element) {
         match self {
             Self::Select { selected, .. } => element.selected = *selected,
@@ -1076,6 +1083,10 @@ impl<T: ElementData> ElementChange for NodeChange<T> {
 
                 if let Some(target_position) = patch.target_position {
                     element.target_position = Some(target_position);
+                }
+
+                if let Some(aria_role) = &patch.aria_role {
+                    element.aria_role = Some(aria_role.clone());
                 }
 
                 if let Some(aria_label) = &patch.aria_label {
@@ -1211,6 +1222,10 @@ impl<T: ElementData> ElementChange for EdgeChange<T> {
 
                 if let Some(animated) = patch.animated {
                     element.animated = animated;
+                }
+
+                if let Some(aria_role) = &patch.aria_role {
+                    element.aria_role = Some(aria_role.clone());
                 }
 
                 if let Some(aria_label) = &patch.aria_label {

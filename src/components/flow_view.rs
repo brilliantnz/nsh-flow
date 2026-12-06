@@ -30,8 +30,8 @@ use crate::bridge::{
     AriaLabelConfig, BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind,
     ConnectionLineRender, ConnectionLineStyle, ConnectionRule, ControllerEdge, ControllerNode,
     DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, HandleSide, HandleType,
-    MarkerType, MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent,
-    SelectionEvent, SelectionMode, data_label, flow_side, node_bounds,
+    KeySpec, MarkerType, MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode,
+    PaneEvent, SelectionEvent, SelectionMode, data_label, flow_side, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
@@ -328,21 +328,21 @@ pub struct NshFlowViewProps {
 
     /// The key that turns a background drag into a box selection while it is
     /// held at the press (default: `"Shift"`). `None` turns the key off.
-    #[prop(default = Some(DEFAULT_SELECTION_KEY.to_owned()))]
-    pub selection_key_code: Prop<Option<String>>,
+    #[prop(default = Some(KeySpec::single(DEFAULT_SELECTION_KEY)))]
+    pub selection_key_code: Prop<Option<KeySpec>>,
 
     /// The modifier that toggles membership instead of replacing it (default:
     /// Meta on Apple platforms, Control elsewhere; an empty string disables
     /// it). It applies to node and edge presses and to box selection.
-    pub multi_selection_key_code: Prop<Option<String>>,
+    pub multi_selection_key_code: Prop<Option<KeySpec>>,
 
     /// When set, the wheel only zooms while this modifier is held. Unset
     /// leaves zooming always available.
-    pub zoom_activation_key_code: Prop<Option<String>>,
+    pub zoom_activation_key_code: Prop<Option<KeySpec>>,
 
     /// When set, the wheel only pans while this modifier is held. Unset
     /// leaves panning always available.
-    pub pan_activation_key_code: Prop<Option<String>>,
+    pub pan_activation_key_code: Prop<Option<KeySpec>>,
 
     /// Whether nodes are focusable stops for the keyboard and assistive
     /// technologies (default: true).
@@ -403,8 +403,8 @@ pub struct NshFlowViewProps {
 
     /// The key that deletes the selected nodes and edges (default:
     /// `"Backspace"`; `"Delete"` is accepted too). `None` turns the key off.
-    #[prop(default = Some(DEFAULT_DELETE_KEY.to_owned()))]
-    pub delete_key_code: Prop<Option<String>>,
+    #[prop(default = Some(KeySpec::single(DEFAULT_DELETE_KEY)))]
+    pub delete_key_code: Prop<Option<KeySpec>>,
 
     /// A guard asked before the delete key removes the selection; absent
     /// allows every delete. A JSX app returns `false` to veto; a Rust host
@@ -1901,7 +1901,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             input_allowed(interactive, interactive_prop)
                 && (pan_on_drag.get()
                     || (elements_selectable.get()
-                        && (selection_on_drag.get() || selection_key_code.get().is_some())))
+                        && (selection_on_drag.get()
+                            || selection_key_code.get().is_some_and(|spec| {
+                                spec.codes().iter().any(|code| !code.is_empty())
+                            }))))
         })
         .on_layout(move |_bounds: &Bounds<Points>| {
             // A pan reports its origin in the surface's points; the canvas's
@@ -1922,19 +1925,42 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             press_modifiers.replace(event.modifiers);
             press_multi.replace(multi_modifier(
                 event.modifiers,
-                multi_selection_key_code.get_untracked().as_deref(),
+                multi_selection_key_code.get_untracked().as_ref(),
             ));
         });
 
     // The delete key is a global shortcut, the way the reference's
     // `deleteKeyCode` is: it fires with the canvas in view whatever holds
     // the keyboard focus. The default Backspace also accepts Delete.
-    if let Some(code) = delete_key_code.get() {
-        let keys: Vec<String> = if code.eq_ignore_ascii_case("backspace") {
-            vec!["backspace".to_owned(), "delete".to_owned()]
-        } else {
-            vec![code]
-        };
+    if let Some(spec) = delete_key_code.get() {
+        let mut keys: Vec<String> = Vec::new();
+        for code in spec.codes() {
+            if code.is_empty() {
+                continue;
+            }
+
+            keys.push(code.clone());
+
+            // The default Backspace also accepts Delete.
+            if code.eq_ignore_ascii_case("backspace") {
+                keys.push("delete".to_owned());
+            }
+        }
+
+        // An app can name any keystroke: skip the ones the platform cannot
+        // bind instead of panicking the view, and register each once.
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let keys: Vec<String> = keys
+            .into_iter()
+            .filter(|key| seen.insert(key.clone()))
+            .filter(|key| {
+                let Ok(stroke) = nsh_core::keymap::Keystroke::parse(key, os()) else {
+                    return false;
+                };
+
+                stroke.reserved(os()).is_none()
+            })
+            .collect();
 
         for key in keys {
             let key_controller = key_controller.clone();
@@ -1979,6 +2005,64 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         }
     }
 
+    // The arrow keys move the selection: five flow points, four times that
+    // with Shift, and one grid cell per press when snapping. A text field
+    // keeps its own arrows (the platform's key guard).
+    if !disable_keyboard_a11y.get() {
+        let arrows = [
+            ("up", 0.0, -5.0, "up"),
+            ("down", 0.0, 5.0, "down"),
+            ("left", -5.0, 0.0, "left"),
+            ("right", 5.0, 0.0, "right"),
+        ];
+        let move_snap = props.snap_to_grid;
+        let move_draggable = props.nodes_draggable;
+        let move_grid = props.snap_grid;
+        let move_extent = props.node_extent;
+
+        for (key, dx, dy, direction) in arrows {
+            for (shifted, factor) in [(false, 1.0), (true, 4.0)] {
+                let stroke = if shifted {
+                    format!("shift+{key}")
+                } else {
+                    key.to_owned()
+                };
+                let move_controller = key_controller.clone();
+                let move_aria = aria;
+
+                on_key(&stroke, move |_keys: &str| {
+                    // A gesture's own commit owns the positions while it runs.
+                    if drag_state.get_untracked().is_some() || box_gesture.get_untracked().is_some()
+                    {
+                        return;
+                    }
+
+                    let target = MoveTarget {
+                        controller: move_controller.clone(),
+                        nodes,
+                        selection: selected_ids,
+                        draggable: move_draggable.get_untracked(),
+                        snap: move_snap.get_untracked(),
+                        grid: move_grid.get_untracked(),
+                        extent: move_extent.get_untracked(),
+                    };
+
+                    let Some(commit) = target.move_selected(dx, dy, factor) else {
+                        return;
+                    };
+
+                    if !disable_keyboard_a11y.get_untracked() {
+                        announce_for_accessibility(
+                            move_aria
+                                .get_untracked()
+                                .move_text(direction, commit.x, commit.y),
+                        );
+                    }
+                });
+            }
+        }
+    }
+
     // A native pinch multiplies the bound value, so it must not be bound at
     // all when zoom_on_pinch is off.
     if zoom_on_pinch.get() {
@@ -2015,7 +2099,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             let boxed = input_allowed(interactive, interactive_prop)
                 && elements_selectable.get_untracked()
                 && (selection_on_drag.get_untracked()
-                    || selection_modifier(held, selection_key.as_deref()))
+                    || selection_modifier(held, selection_key.as_ref()))
                 && box_gesture.get_untracked().is_none()
                 && !pan_hub.point_on_node(flow)
                 && !pan_hub.point_on_handle(flow);
@@ -2215,12 +2299,12 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             // always available, set requires the named modifier on the event.
             let zooming = zoom_activation_key_code
                 .get_untracked()
-                .as_deref()
-                .is_none_or(|code| modifier_matches(event.modifiers, code));
+                .as_ref()
+                .is_none_or(|spec| spec_matches(event.modifiers, spec));
             let panning = pan_activation_key_code
                 .get_untracked()
-                .as_deref()
-                .is_none_or(|code| modifier_matches(event.modifiers, code));
+                .as_ref()
+                .is_none_or(|spec| spec_matches(event.modifiers, spec));
 
             // A Control-wheel is a trackpad pinch on some platforms, so it
             // zooms even when the wheel otherwise pans.
@@ -2429,7 +2513,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
                 let multi = multi_modifier(
                     event.modifiers,
-                    multi_selection_key_code.get_untracked().as_deref(),
+                    multi_selection_key_code.get_untracked().as_ref(),
                 );
                 let current: BTreeSet<String> = selected_edge_ids(&edges.get_untracked());
                 let next = if multi {
@@ -2887,6 +2971,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 let press_entry_selection = press_selection;
                                 let press_entry_controller = press_controller.clone();
                                 let accessibility_selected = node_id;
+                                let node_role = node.aria_role.clone();
                                 let box_view = view()
                                     .absolute()
                                     .inset_0()
@@ -2900,7 +2985,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                         }
                                     })
                                     .bg(move || theme().card)
-                                    .role(AccessibilityRole::Group)
+                                    .role(accessible_role(
+                                        node_role.as_deref(),
+                                        AccessibilityRole::Group,
+                                    ))
                                     .label(label)
                                     .accessibility_state(move || AccessibilityState {
                                         selected: selection.get().contains(&accessibility_selected),
@@ -3050,7 +3138,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
                                         let multi = multi_modifier(
                                             event.modifiers,
-                                            multi_selection_key_code.get_untracked().as_deref(),
+                                            multi_selection_key_code.get_untracked().as_ref(),
                                         );
                                         let selected = press_entry_selection.get_untracked();
                                         let is_selected = selected.contains(&press);
@@ -3557,6 +3645,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     aria.get().edge_label(&edge_id),
                                 );
                                 let focus_label = label.clone();
+                                let edge_role = edge.aria_role.clone();
                                 let stop_ref = element_ref();
                                 let press_controller = edge_controller.clone();
                                 let press_selectable =
@@ -3578,7 +3667,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                                     edges_focusable.get_untracked(),
                                                 )
                                         })
-                                        .role(AccessibilityRole::Button)
+                                        .role(accessible_role(
+                                            edge_role.as_deref(),
+                                            AccessibilityRole::Button,
+                                        ))
                                         .label(label)
                                         .focus_visible(|style| {
                                             style
@@ -3640,7 +3732,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
                                             let multi = multi_modifier(
                                                 event.modifiers,
-                                                multi_selection_key_code.get_untracked().as_deref(),
+                                                multi_selection_key_code.get_untracked().as_ref(),
                                             );
                                             let current = selected_edge_ids(&edges.get_untracked());
                                             let next = if multi {
@@ -3777,6 +3869,7 @@ fn render_controller_node(node: &ControllerNode) -> NodeRender {
         source_position: node.source_position,
         target_position: node.target_position,
         aria_label: node.aria_label.clone(),
+        aria_role: node.aria_role.clone(),
     }
 }
 
@@ -3807,6 +3900,27 @@ fn render_controller_edge(edge: &ControllerEdge) -> EdgeRender {
         z_index: edge.z_index,
         animated: edge.animated,
         aria_label: edge.aria_label.clone(),
+        aria_role: edge.aria_role.clone(),
+    }
+}
+
+/// The platform role an accessible-role name asks for, or `fallback` when it
+/// names none of the mapped roles.
+///
+/// The reference's `ariaRole` takes a DOM role; the platform has a subset, so
+/// only `group`, `list`, `listitem`, `region` and `button` map, and anything
+/// else keeps the built-in role.
+fn accessible_role(name: Option<&str>, fallback: AccessibilityRole) -> AccessibilityRole {
+    let Some(name) = name else {
+        return fallback;
+    };
+
+    match name.trim().to_ascii_lowercase().as_str() {
+        "group" => AccessibilityRole::Group,
+        "list" | "listitem" => AccessibilityRole::List,
+        "region" => AccessibilityRole::Region,
+        "button" => AccessibilityRole::Button,
+        _ => fallback,
     }
 }
 
@@ -4025,14 +4139,11 @@ fn drag_commits(
 /// The keyboard branch builds one of these and calls
 /// [`MoveTarget::move_selected`] with a flow-space delta; drawing the commit
 /// through the controller keeps the same path a drag uses.
-#[expect(
-    dead_code,
-    reason = "the keyboard-a11y branch binds the move keys to this target"
-)]
 struct MoveTarget {
     controller: Option<ControllerHandle>,
     nodes: Signal<Vec<NodeRender>>,
     selection: Signal<BTreeSet<String>>,
+    draggable: bool,
     snap: bool,
     grid: Option<Point>,
     extent: Option<Rect>,
@@ -4044,43 +4155,50 @@ impl MoveTarget {
     /// With snapping on, one press moves by whole grid cells; the committed
     /// position also snaps, so a node already off the grid lands on it. The
     /// whole node box stays inside `extent`.
-    #[expect(
-        dead_code,
-        reason = "the keyboard-a11y branch binds the move keys to this method"
-    )]
-    fn move_selected(&self, dx: f64, dy: f64, factor: f64) {
+    fn move_selected(&self, dx: f64, dy: f64, factor: f64) -> Option<NodeBoxCommit> {
         let commits = move_commits(
             &self.nodes.get_untracked(),
             &self.selection.get_untracked(),
-            dx * factor,
-            dy * factor,
+            dx,
+            dy,
+            factor,
             self.snap,
             self.grid,
             self.extent,
+            self.draggable,
         );
 
-        if commits.is_empty() {
-            return;
+        let first = commits.first().cloned();
+
+        if !commits.is_empty() {
+            commit_boxes(self.controller.as_ref(), self.nodes, &commits);
         }
 
-        commit_boxes(self.controller.as_ref(), self.nodes, &commits);
+        first
     }
 }
 
 /// The commits a keyboard move writes: the selected nodes shifted by the
 /// delta, snapped and clamped like a drag commit.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a move carries its base step, factor, and commit switches"
+)]
 fn move_commits(
     nodes: &[NodeRender],
     selection: &BTreeSet<String>,
     dx: f64,
     dy: f64,
+    factor: f64,
     snap: bool,
     grid: Option<Point>,
     extent: Option<Rect>,
+    global_draggable: bool,
 ) -> Vec<NodeBoxCommit> {
     let items: Vec<DragItem> = nodes
         .iter()
         .filter(|node| selection.contains(&node.id))
+        .filter(|node| node_draggable(node, global_draggable))
         .map(|node| DragItem {
             id: node.id.clone(),
             x: node.x,
@@ -4101,12 +4219,13 @@ fn move_commits(
             DEFAULT_SNAP_GRID.y
         };
 
+        // One press is a whole cell, and Shift multiplies the cells.
         (
-            snap_move(dx, step_x) * step_x,
-            snap_move(dy, step_y) * step_y,
+            snap_move(dx, step_x) * step_x * factor,
+            snap_move(dy, step_y) * step_y * factor,
         )
     } else {
-        (dx, dy)
+        (dx * factor, dy * factor)
     };
 
     drag_commits(
@@ -4904,14 +5023,21 @@ fn modifier_matches(modifiers: Modifiers, code: &str) -> bool {
     false
 }
 
+/// Whether any alternative in `spec` matches the press's modifiers.
+fn spec_matches(modifiers: Modifiers, spec: &KeySpec) -> bool {
+    spec.codes()
+        .iter()
+        .any(|code| !code.is_empty() && modifier_matches(modifiers, code))
+}
+
 /// Whether the press's modifiers ask for a multi selection.
 ///
 /// `None` keeps the platform default (Meta on Apple platforms, Control
-/// elsewhere); an empty string turns multi selection off.
-fn multi_modifier(modifiers: Modifiers, code: Option<&str>) -> bool {
-    match code {
-        Some("") => false,
-        Some(code) => modifier_matches(modifiers, code),
+/// elsewhere); an empty list turns multi selection off.
+fn multi_modifier(modifiers: Modifiers, spec: Option<&KeySpec>) -> bool {
+    match spec {
+        Some(spec) if spec.is_empty() => false,
+        Some(spec) => spec_matches(modifiers, spec),
         None => {
             if os() == Os::MacOs {
                 modifiers.cmd
@@ -4923,8 +5049,8 @@ fn multi_modifier(modifiers: Modifiers, code: Option<&str>) -> bool {
 }
 
 /// Whether the press's modifiers hold the box-selection key.
-fn selection_modifier(modifiers: Modifiers, code: Option<&str>) -> bool {
-    code.is_some_and(|code| modifier_matches(modifiers, code))
+fn selection_modifier(modifiers: Modifiers, spec: Option<&KeySpec>) -> bool {
+    spec.is_some_and(|spec| spec_matches(modifiers, spec))
 }
 
 /// The strings assistive technologies read, with their English defaults
@@ -4942,6 +5068,9 @@ pub(crate) struct AriaStrings {
 
     /// The selection announcement template.
     pub(crate) selection: String,
+
+    /// The move announcement template.
+    pub(crate) move_node: String,
 
     /// The deletion announcement template.
     pub(crate) deletion: String,
@@ -4999,6 +5128,11 @@ impl AriaStrings {
             selection: config
                 .and_then(|config| config.selection.clone())
                 .unwrap_or_else(|| "{nodes} and {edges} selected".to_owned()),
+            move_node: config
+                .and_then(|config| config.move_.clone())
+                .unwrap_or_else(|| {
+                    "Moved selected node {direction}. New position, x: {x}, y: {y}".to_owned()
+                }),
             deletion: config
                 .and_then(|config| config.deletion.clone())
                 .unwrap_or_else(|| "{nodes} and {edges} deleted".to_owned()),
@@ -5061,6 +5195,15 @@ impl AriaStrings {
         self.selection
             .replace("{nodes}", &count_phrase(nodes, "node"))
             .replace("{edges}", &count_phrase(edges, "edge"))
+    }
+
+    /// The move announcement for a selection moved `direction`, landing at
+    /// (`x`, `y`).
+    pub(crate) fn move_text(&self, direction: &str, x: f64, y: f64) -> String {
+        self.move_node
+            .replace("{direction}", direction)
+            .replace("{x}", &format!("{}", x.round()))
+            .replace("{y}", &format!("{}", y.round()))
     }
 
     /// The deletion announcement for `nodes` deleted nodes and `edges`
@@ -5169,7 +5312,8 @@ fn node_changes_between(old: &[NodeRender], new: &[NodeRender]) -> NodeChangeset
             || cleared(&previous.z_index, &node.z_index)
             || cleared(&previous.source_position, &node.source_position)
             || cleared(&previous.target_position, &node.target_position)
-            || cleared(&previous.aria_label, &node.aria_label);
+            || cleared(&previous.aria_label, &node.aria_label)
+            || cleared(&previous.aria_role, &node.aria_role);
 
         if cleared {
             changes.replace_change(Node::from(ControllerNode::from(node.clone())));
@@ -5243,6 +5387,9 @@ fn node_changes_between(old: &[NodeRender], new: &[NodeRender]) -> NodeChangeset
         if previous.aria_label != node.aria_label {
             patch.aria_label.clone_from(&node.aria_label);
         }
+        if previous.aria_role != node.aria_role {
+            patch.aria_role.clone_from(&node.aria_role);
+        }
 
         if patch.dragging.is_some()
             || patch.resizing.is_some()
@@ -5255,6 +5402,7 @@ fn node_changes_between(old: &[NodeRender], new: &[NodeRender]) -> NodeChangeset
             || patch.source_position.is_some()
             || patch.target_position.is_some()
             || patch.aria_label.is_some()
+            || patch.aria_role.is_some()
         {
             changes.update_change(node.id.clone(), patch);
         }
@@ -5305,6 +5453,7 @@ fn edge_changes_between(old: &[EdgeRender], new: &[EdgeRender]) -> EdgeChangeset
             || cleared(&previous.interaction_width, &edge.interaction_width)
             || cleared(&previous.z_index, &edge.z_index)
             || cleared(&previous.aria_label, &edge.aria_label)
+            || cleared(&previous.aria_role, &edge.aria_role)
             || cleared(&previous.label, &edge.label)
             || cleared(&previous.label_show_bg, &edge.label_show_bg)
             || cleared(&previous.label_bg_padding, &edge.label_bg_padding)
@@ -5377,6 +5526,9 @@ fn edge_changes_between(old: &[EdgeRender], new: &[EdgeRender]) -> EdgeChangeset
         if previous.aria_label != edge.aria_label {
             patch.aria_label.clone_from(&edge.aria_label);
         }
+        if previous.aria_role != edge.aria_role {
+            patch.aria_role.clone_from(&edge.aria_role);
+        }
         if previous.label != edge.label {
             patch.label.clone_from(&edge.label);
         }
@@ -5407,6 +5559,7 @@ fn edge_changes_between(old: &[EdgeRender], new: &[EdgeRender]) -> EdgeChangeset
             || patch.z_index.is_some()
             || patch.animated.is_some()
             || patch.aria_label.is_some()
+            || patch.aria_role.is_some()
             || patch.label.is_some()
             || patch.label_show_bg.is_some()
             || patch.label_bg_padding.is_some()
@@ -7003,11 +7156,56 @@ mod tests {
         ];
         let selection = BTreeSet::from(["a".to_owned()]);
 
-        let commits = move_commits(&nodes, &selection, 5.0, 5.0, false, None, None);
+        let commits = move_commits(&nodes, &selection, 5.0, 5.0, 1.0, false, None, None, true);
 
         assert_eq!(commits.len(), 1, "only the selected node moves");
         assert_eq!(commits[0].id, "a");
         assert_eq!((commits[0].x, commits[0].y), (45.0, 65.0));
+    }
+
+    #[test]
+    fn a_shifted_snap_move_takes_four_cells() {
+        let nodes = vec![NodeRender::new("a", 40.0, 60.0, "A")];
+        let selection = BTreeSet::from(["a".to_owned()]);
+        let grid = Point { x: 20.0, y: 20.0 };
+
+        let commits = move_commits(
+            &nodes,
+            &selection,
+            5.0,
+            0.0,
+            4.0,
+            true,
+            Some(grid),
+            None,
+            true,
+        );
+
+        assert_eq!(
+            (commits[0].x, commits[0].y),
+            (120.0, 60.0),
+            "a shifted press takes four cells, not one",
+        );
+    }
+
+    #[test]
+    fn a_keyboard_move_respects_the_drag_gates() {
+        let mut locked = NodeRender::new("a", 40.0, 60.0, "A");
+        locked.draggable = Some(false);
+        let open = NodeRender::new("b", 300.0, 60.0, "B");
+        let nodes = vec![locked, open];
+        let selection = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+
+        let commits = move_commits(&nodes, &selection, 5.0, 0.0, 1.0, false, None, None, true);
+        assert_eq!(commits.len(), 1, "a node that forbids dragging stays");
+        assert_eq!(commits[0].id, "b");
+
+        let locked_globally =
+            move_commits(&nodes, &selection, 5.0, 0.0, 1.0, false, None, None, false);
+        assert!(
+            locked_globally.is_empty(),
+            "a view that forbids dragging moves nothing",
+        );
     }
 
     #[test]
@@ -7016,7 +7214,17 @@ mod tests {
         let selection = BTreeSet::from(["a".to_owned()]);
         let grid = Point { x: 20.0, y: 20.0 };
 
-        let commits = move_commits(&nodes, &selection, 5.0, 5.0, true, Some(grid), None);
+        let commits = move_commits(
+            &nodes,
+            &selection,
+            5.0,
+            5.0,
+            1.0,
+            true,
+            Some(grid),
+            None,
+            true,
+        );
 
         assert_eq!(
             (commits[0].x, commits[0].y),
@@ -7024,7 +7232,17 @@ mod tests {
             "a press snaps the position to the next grid cell",
         );
 
-        let commits = move_commits(&nodes, &selection, 0.0, 0.0, true, Some(grid), None);
+        let commits = move_commits(
+            &nodes,
+            &selection,
+            0.0,
+            0.0,
+            1.0,
+            true,
+            Some(grid),
+            None,
+            true,
+        );
         assert_eq!(
             (commits[0].x, commits[0].y),
             (40.0, 60.0),
@@ -7043,7 +7261,17 @@ mod tests {
             height: 200.0,
         };
 
-        let commits = move_commits(&nodes, &selection, 200.0, 200.0, false, None, Some(extent));
+        let commits = move_commits(
+            &nodes,
+            &selection,
+            200.0,
+            200.0,
+            1.0,
+            false,
+            None,
+            Some(extent),
+            true,
+        );
 
         assert_eq!(
             (commits[0].x, commits[0].y),

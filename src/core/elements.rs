@@ -91,6 +91,9 @@ pub struct Node<T> {
     /// Accessible name override; absent uses the label.
     pub aria_label: Option<String>,
 
+    /// Accessible role override, as the platform role's name.
+    pub aria_role: Option<String>,
+
     /// App-defined node kind, selecting the component that renders it.
     pub kind: Option<String>,
 
@@ -119,6 +122,7 @@ impl<T: Default> Default for Node<T> {
             source_position: None,
             target_position: None,
             aria_label: None,
+            aria_role: None,
             kind: None,
             draggable: None,
         }
@@ -190,6 +194,9 @@ pub struct Edge<T> {
     /// Accessible name override; absent uses the label or id.
     pub aria_label: Option<String>,
 
+    /// Accessible role override, as the platform role's name.
+    pub aria_role: Option<String>,
+
     /// Text label; absent falls back to `data.label`.
     pub label: Option<String>,
 
@@ -227,6 +234,7 @@ impl<T: Default> Default for Edge<T> {
             z_index: None,
             animated: false,
             aria_label: None,
+            aria_role: None,
             label: None,
             label_show_bg: None,
             label_bg_padding: None,
