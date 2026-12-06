@@ -1741,6 +1741,8 @@ mod tests {
         aria: Option<AriaLabelConfig>,
         /// Whether keyboard accessibility is on.
         a11y: bool,
+        /// Whether the canvas accepts gestures.
+        interactive: bool,
     }
 
     impl Default for SelectionHostOptions {
@@ -1756,6 +1758,7 @@ mod tests {
                 pan_key: None,
                 aria: None,
                 a11y: true,
+                interactive: true,
             }
         }
     }
@@ -1854,6 +1857,19 @@ mod tests {
             selection_controller(),
             SelectionHostOptions {
                 zoom_key: Some("Shift".to_owned()),
+                ..SelectionHostOptions::default()
+            },
+        )
+    }
+
+    /// The same host with the canvas locked against gestures.
+    #[component]
+    fn SelectionLockedHost() -> impl IntoElement {
+        selection_host_inner(
+            selection_controller(),
+            SelectionHostOptions {
+                drag: false,
+                interactive: false,
                 ..SelectionHostOptions::default()
             },
         )
@@ -1969,6 +1985,7 @@ mod tests {
                     .zoom_on_scroll(options.pan_key.is_none())
                     .aria_label_config(options.aria.clone())
                     .disable_keyboard_a11y(!options.a11y)
+                    .interactive(options.interactive)
                     .before_delete(options.guard)
                     .render_node(|node: &FlowNodeRender| text(node.label.clone()))
                     .on_selection_change(move |_event: &SelectionEvent| {
@@ -2509,6 +2526,27 @@ mod tests {
         app.wheel("flow", point(px(0.0), px(-16.0)))?;
         app.wait_for("pan 0,16")?;
         app.hold_keys("shift", false)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_locked_canvas_ignores_presses_and_the_wheel() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionLockedHost>())?;
+
+        // Node and edge presses are selection presses: both are gated.
+        app.press("label:node a")?;
+        app.wait_for("sel - / -")?;
+        app.press("label:edge e1")?;
+        app.wait_for("sel - / -")?;
+
+        // So are the wheel and a background drag.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("zoom 1.00")?;
+        app.wait_for("pan 0,0")?;
+
+        app.drag("flow", point(px(-100.0), px(0.0)), DragOptions::default())?;
+        app.wait_for("pan 0,0")?;
 
         Ok(())
     }
