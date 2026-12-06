@@ -38,7 +38,7 @@ use crate::components::connect::{
 };
 use crate::components::handle::handle;
 use crate::controller::{ControllerHandle, FlowController};
-use crate::core::a11y::{FocusNode, next_node_in_direction};
+use crate::core::a11y::{Direction, FocusNode, next_node_in_direction};
 use crate::core::edges::{
     DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points, bezier_path,
 };
@@ -375,11 +375,21 @@ pub(crate) struct FlowViewScope {
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
 
-    /// The grid a mounted [`FlowBackground`](crate::FlowBackground) asks for.
-    pub(crate) background: Signal<Option<BackgroundSpec>>,
+    /// The grids mounted [`FlowBackground`](crate::FlowBackground)s ask for,
+    /// oldest first: the newest wins, so a background that unmounts leaves a
+    /// sibling's registration in place.
+    pub(crate) background: Signal<Vec<BackgroundSpec>>,
 
     /// Whether the canvas accepts input; the controls' lock toggles it.
     pub(crate) interactive: Signal<bool>,
+
+    /// Whether gestures actually run: the lock and the app's `interactive`
+    /// prop together. A lock button reads this, not the lock alone.
+    pub(crate) input_enabled: Signal<bool>,
+
+    /// The app's own input switch. A lock control cannot change it, so it
+    /// hides itself while the app holds the gate shut.
+    pub(crate) input_prop: Prop<bool>,
 
     /// The accessible strings.
     pub(crate) labels: Signal<AriaStrings>,
@@ -393,10 +403,10 @@ pub(crate) struct FlowViewScope {
     /// Fits the nodes into the view.
     pub(crate) fit_view: Rc<dyn Fn()>,
 
-    /// The smallest zoom.
+    /// The smallest zoom, read once at mount like the canvas's own limit.
     pub(crate) min_zoom: f64,
 
-    /// The largest zoom.
+    /// The largest zoom, read once at mount like the canvas's own limit.
     pub(crate) max_zoom: f64,
 }
 
@@ -679,6 +689,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let box_start_x = animated_value(0.0);
     let box_start_y = animated_value(0.0);
     let box_gesture = signal(None::<BoxGesture>);
+    // The gestures that announce a start, so a lock that lands mid-gesture
+    // still reports the matching end.
+    let pan_open = stored(false);
+    let pinch_open = stored(false);
 
     // The root's page origin, measured once laid out: a pan reports where the
     // pointer went down in the surface's points, and the flow point of the
@@ -746,12 +760,23 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
     // Every handle below this owner finds the registry, the shared values,
     // and the rules through this one context.
-    // The grid a mounted `FlowBackground` registers; absent paints nothing.
-    let background = signal(None::<BackgroundSpec>);
+    // The grids mounted `FlowBackground`s register, oldest first: absent
+    // paints nothing, and the newest wins.
+    let background = signal(Vec::<BackgroundSpec>::new());
 
     // Whether the canvas accepts input. The app's prop and the controls'
     // lock both gate it; either one off turns every gesture off.
     let interactive = signal(true);
+
+    // The same gate as overlays see it: a lock button reads this so its label
+    // matches whether gestures actually run.
+    let input_enabled = signal(input_gate(
+        interactive.get_untracked(),
+        interactive_prop.get_untracked(),
+    ));
+    effect(move || {
+        input_enabled.set(interactive.get() && interactive_prop.get());
+    });
 
     let connection_hub = ConnectionContext::new(ConnectionParts {
         registry,
@@ -767,6 +792,16 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         input_allowed: Rc::new(move || input_allowed(interactive, interactive_prop)),
         emit,
     });
+    // A lock also drops an armed click connection: the pane press that would
+    // cancel it is gated while the canvas ignores input.
+    {
+        let armed_hub = connection_hub.clone();
+        effect(move || {
+            if !interactive.get() || !interactive_prop.get() {
+                armed_hub.cancel_armed();
+            }
+        });
+    }
     provide_context(connection_hub.clone());
 
     let pending_nodes = Rc::new(RefCell::new(None::<Vec<ControllerNode>>));
@@ -930,7 +965,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             })
             .collect();
 
-        if !disable_keyboard_a11y.get_untracked() {
+        // A deletion already announced itself once; the selection clear that
+        // follows it must not add "Nothing selected" on top.
+        let deleted = deletion_announced.with(|announced| std::mem::replace(announced, false));
+        if !deleted && !disable_keyboard_a11y.get_untracked() {
             let spoken =
                 aria.with(|aria| aria.selection_text(payload_nodes.len(), payload_edges.len()));
             announce_for_accessibility(spoken);
@@ -940,6 +978,32 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             nodes: payload_nodes,
             edges: payload_edges,
         }));
+    });
+
+    // A node or edge that left the graph cannot keep the focus: arrows would
+    // navigate from a box that no longer exists and the focus state would be
+    // stuck. This covers every removal path, the delete key and an app's own
+    // writes alike. A merely culled element stays, so arrows still leave it
+    // for a mounted neighbor.
+    effect(move || {
+        let node_list = nodes.get();
+        let edge_list = edges.get();
+
+        let node_gone = focused_node
+            .get_untracked()
+            .as_deref()
+            .is_some_and(|id| !node_list.iter().any(|node| node.id == id));
+        if node_gone {
+            focused_node.set(None);
+        }
+
+        let edge_gone = focused_edge
+            .get_untracked()
+            .as_deref()
+            .is_some_and(|id| !edge_list.iter().any(|edge| edge.id == id));
+        if edge_gone {
+            focused_edge.set(None);
+        }
     });
 
     // The `viewport` prop is the app's source of truth when no controller
@@ -1014,8 +1078,6 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let apply = move |next: FlowViewport| apply_with(next, false);
     let apply_animated = move |next: FlowViewport| apply_with(next, true);
 
-    // The grid a mounted `FlowBackground` registers; absent paints nothing.
-
     // The canvas's API for its overlay children: their own signals and
     // transforms, so a gesture reaches them without a prop or a callback.
     let scope_set_viewport: Rc<dyn Fn(FlowViewport)> = Rc::new(move |next: FlowViewport| {
@@ -1055,6 +1117,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         selection: selected_ids,
         background,
         interactive,
+        input_enabled,
+        input_prop: interactive_prop,
         labels: aria,
         controller: controller.clone(),
         set_viewport: scope_set_viewport,
@@ -1321,57 +1385,26 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         }
     }
 
-    // Arrow navigation and Space are window shortcuts, like the delete key:
-    // the platform's raw key events do not reach a focused view on every
-    // target, and the reference binds these to the canvas the same way. They
-    // act only while a node or an edge has the focus.
-    {
+    // Arrow navigation uses window shortcuts, like the delete key: the
+    // platform's raw key events do not reach a focused view on every target,
+    // and the reference binds these to the canvas the same way. They act only
+    // while a node has the focus. Space needs no shortcut: it activates the
+    // focused stop itself (`clicks == 0`).
+    for (key, direction) in [
+        ("ArrowLeft", Direction::Left),
+        ("ArrowRight", Direction::Right),
+        ("ArrowUp", Direction::Up),
+        ("ArrowDown", Direction::Down),
+    ] {
         let nav_refs = Rc::clone(&node_refs);
-        on_key("ArrowLeft", move |_keys: &str| {
+        on_key(key, move |_keys: &str| {
             move_focus_in_direction(
                 &nav_refs,
                 focused_node,
                 nodes,
                 disable_keyboard_a11y,
                 nodes_focusable,
-                -1.0,
-                0.0,
-            );
-        });
-        let nav_refs = Rc::clone(&node_refs);
-        on_key("ArrowRight", move |_keys: &str| {
-            move_focus_in_direction(
-                &nav_refs,
-                focused_node,
-                nodes,
-                disable_keyboard_a11y,
-                nodes_focusable,
-                1.0,
-                0.0,
-            );
-        });
-        let nav_refs = Rc::clone(&node_refs);
-        on_key("ArrowUp", move |_keys: &str| {
-            move_focus_in_direction(
-                &nav_refs,
-                focused_node,
-                nodes,
-                disable_keyboard_a11y,
-                nodes_focusable,
-                0.0,
-                -1.0,
-            );
-        });
-        let nav_refs = Rc::clone(&node_refs);
-        on_key("ArrowDown", move |_keys: &str| {
-            move_focus_in_direction(
-                &nav_refs,
-                focused_node,
-                nodes,
-                disable_keyboard_a11y,
-                nodes_focusable,
-                0.0,
-                1.0,
+                direction,
             );
         });
     }
@@ -1384,6 +1417,13 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
     root = root
         .on_pan_start(move |event: &PanEvent| {
+            // A locked canvas never opens a pan: no live translation, no
+            // `MoveStart`.
+            if !input_allowed(interactive, interactive_prop) {
+                gesture_gate.set(0.0);
+                return;
+            }
+
             pan_focus_ref.focus();
 
             let origin = FlowPoint {
@@ -1429,20 +1469,32 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             }
 
             gesture_gate.set(1.0);
+            pan_open.replace(true);
             cx.emit(FlowViewEvent::MoveStart(MoveEvent {
                 viewport: Viewport::from(viewport.get_untracked()),
             }));
         })
         .on_pan_end(move |event: &PanEvent| {
             if !input_allowed(interactive, interactive_prop) {
+                let started = pan_open.replace(false);
                 batch(|| {
                     box_gesture.set(None);
                     gesture_x.set(0.0);
                     gesture_y.set(0.0);
                     gesture_gate.set(1.0);
                 });
+
+                // The pan announced its start before the lock landed, so it
+                // still reports its end at the viewport it reached.
+                if started {
+                    cx.emit(FlowViewEvent::MoveEnd(MoveEvent {
+                        viewport: Viewport::from(viewport.get_untracked()),
+                    }));
+                }
                 return;
             }
+
+            let started = pan_open.replace(false);
 
             if let Some(boxed) = box_gesture.get_untracked() {
                 let zoom = viewport.get_untracked().zoom;
@@ -1493,6 +1545,15 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             }
 
             if !pan_on_drag.get_untracked() {
+                gesture_x.set(0.0);
+                gesture_y.set(0.0);
+                gesture_gate.set(1.0);
+                return;
+            }
+
+            // A gesture that began while the canvas was locked never announced
+            // a start, so it reports nothing, not even an end.
+            if !started {
                 gesture_x.set(0.0);
                 gesture_y.set(0.0);
                 gesture_gate.set(1.0);
@@ -1628,17 +1689,31 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             }));
         })
         .on_pinch_start(move |_event: &GestureEvent| {
-            if !zoom_on_pinch.get_untracked() {
+            if !zoom_on_pinch.get_untracked() || !input_allowed(interactive, interactive_prop) {
                 return;
             }
 
             pinch_start.set(viewport.get_untracked());
+            pinch_open.replace(true);
             cx.emit(FlowViewEvent::MoveStart(MoveEvent {
                 viewport: Viewport::from(viewport.get_untracked()),
             }));
         })
         .on_pinch_end(move |event: &GestureEvent| {
             if !zoom_on_pinch.get_untracked() || !input_allowed(interactive, interactive_prop) {
+                // A pinch that started before the lock still reports its end,
+                // so the pair stays balanced.
+                if pinch_open.replace(false) {
+                    cx.emit(FlowViewEvent::MoveEnd(MoveEvent {
+                        viewport: Viewport::from(viewport.get_untracked()),
+                    }));
+                }
+                return;
+            }
+
+            if !pinch_open.replace(false) {
+                // The pinch began while the canvas was locked: it never
+                // announced a start, so it reports nothing.
                 return;
             }
 
@@ -1663,6 +1738,9 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             press_focus_ref.focus();
             focused_node.set(None);
             focused_edge.set(None);
+            // The pane takes the focus from the node under the pointer, so a
+            // record the node's press left behind must not outlive it.
+            pointer_focus.replace(None);
 
             let flow = viewport.get_untracked().screen_to_flow(FlowPoint {
                 x: f64::from(event.position.x.0),
@@ -1788,7 +1866,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             .pointer_events(PointerEvents::None)
             .child(
                 canvas(move || {
-                    let Some(spec) = background.get() else {
+                    let Some(spec) = background.get().last().copied() else {
                         return Painter::new();
                     };
 
@@ -1958,11 +2036,6 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                             let current_ids: BTreeSet<String> =
                                 current.iter().map(|node| node.id.clone()).collect();
                             gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
-                            // A culled or deleted node must not leave a stale
-                            // focus handle behind.
-                            keyboard_node_refs
-                                .borrow_mut()
-                                .retain(|id, _| current_ids.contains(id));
 
                             let visible_nodes: Vec<&FlowNodeRender> = current
                                 .iter()
@@ -1972,6 +2045,16 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                     })
                                 })
                                 .collect();
+
+                            // Only a mounted node has a focus stop, so only it
+                            // keeps a focus handle: a culled or deleted node must
+                            // not leave a stale one behind, and arrow navigation
+                            // must not target a stop that is not there.
+                            let mounted_ids: BTreeSet<&str> =
+                                visible_nodes.iter().map(|node| node.id.as_str()).collect();
+                            keyboard_node_refs
+                                .borrow_mut()
+                                .retain(|id, _| mounted_ids.contains(id.as_str()));
                             // Selected nodes build last, so a selection is never
                             // buried under another node. The selection signal is read
                             // untracked here for the same reason the border binding
@@ -2078,11 +2161,22 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                             .outline_offset(px(1.0))
                                     })
                                     .on_focus(move |_focused: &()| {
+                                        let from_pointer =
+                                            pointer_focused(pointer_focus, &ref_node_id);
                                         if disable_keyboard_a11y.get_untracked() {
                                             return;
                                         }
 
                                         focused_node.set(Some(ref_node_id.clone()));
+                                        focused_edge.set(None);
+
+                                        // A pointer press focuses so the keyboard and
+                                        // the pointer agree; it reports through the
+                                        // selection change, so it neither announces
+                                        // the focus nor moves the viewport.
+                                        if from_pointer {
+                                            return;
+                                        }
 
                                         let spoken =
                                             aria.with(|aria| aria.node_label(&ref_node_id));
@@ -2355,11 +2449,61 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                     let end_snap_grid = snap_grid;
                                     let end_extent = node_extent;
                                     let end_controller = end_controller.clone();
-                                    let end_cx = cx;
                                     let end_drag_x = drag_x;
                                     let end_drag_y = drag_y;
 
+                                    // The drag announced its start, so every way
+                                    // it ends reports the matching stop with the
+                                    // positions the nodes hold now.
+                                    let stop_pressed = ended.clone();
+                                    let stop_nodes = nodes;
+                                    let stop_selection = selected_ids;
+                                    let stop_cx = cx;
+                                    let emit_stop = move |items: &[DragItem]| {
+                                        let current = stop_nodes.get_untracked();
+                                        let selected = stop_selection.get_untracked();
+                                        let payload_nodes: Vec<FlowNodeRender> = items
+                                            .iter()
+                                            .filter_map(|item| {
+                                                current
+                                                    .iter()
+                                                    .find(|node| node.id == item.id)
+                                                    .cloned()
+                                                    .map(|node| FlowNodeRender {
+                                                        selected: selected.contains(&node.id),
+                                                        ..node
+                                                    })
+                                            })
+                                            .collect();
+
+                                        let Some(node) = payload_nodes
+                                            .iter()
+                                            .find(|node| node.id == stop_pressed)
+                                            .cloned()
+                                        else {
+                                            return;
+                                        };
+
+                                        stop_cx.emit(FlowViewEvent::NodeDragStop(NodeDragEvent {
+                                            node,
+                                            nodes: payload_nodes,
+                                        }));
+                                    };
+
                                     frame = frame.on_pan_end(move |event: &PanEvent| {
+                                        let Some(state) = end_state.get_untracked() else {
+                                            end_drag_x.set(0.0);
+                                            end_drag_y.set(0.0);
+                                            return;
+                                        };
+
+                                        if state.pressed != ended {
+                                            return;
+                                        }
+
+                                        // A lock that lands mid-drag stops the
+                                        // gesture where it is, but the started
+                                        // drag still reports its stop.
                                         if !input_allowed(interactive, interactive_prop) {
                                             reset_drag(
                                                 end_drag_x,
@@ -2368,16 +2512,12 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                                 end_gates,
                                                 end_dragging,
                                             );
-                                            return;
-                                        }
-
-                                        let Some(state) = end_state.get_untracked() else {
-                                            end_drag_x.set(0.0);
-                                            end_drag_y.set(0.0);
-                                            return;
-                                        };
-
-                                        if state.pressed != ended {
+                                            refresh_nodes(
+                                                end_controller.as_ref(),
+                                                end_nodes,
+                                                end_selection,
+                                            );
+                                            emit_stop(&state.items);
                                             return;
                                         }
 
@@ -2436,35 +2576,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                             end_selection,
                                         );
 
-                                        let current = end_nodes.get_untracked();
-                                        let selected = end_selection.get_untracked();
-                                        let payload_nodes: Vec<FlowNodeRender> = state
-                                            .items
-                                            .iter()
-                                            .filter_map(|item| {
-                                                current
-                                                    .iter()
-                                                    .find(|node| node.id == item.id)
-                                                    .cloned()
-                                                    .map(|node| FlowNodeRender {
-                                                        selected: selected.contains(&node.id),
-                                                        ..node
-                                                    })
-                                            })
-                                            .collect();
-
-                                        let Some(node) = payload_nodes
-                                            .iter()
-                                            .find(|node| node.id == ended)
-                                            .cloned()
-                                        else {
-                                            return;
-                                        };
-
-                                        end_cx.emit(FlowViewEvent::NodeDragStop(NodeDragEvent {
-                                            node,
-                                            nodes: payload_nodes,
-                                        }));
+                                        emit_stop(&state.items);
                                     });
                                 }
 
@@ -2518,6 +2630,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                     .child(dynamic(move || {
                         let edge_list = edges.get();
                         let node_list = nodes.get();
+                        let visible = visible_rect();
                         let mut stops: Vec<AnyElement> = Vec::new();
 
                         if !disable_keyboard_a11y.get() && edges_focusable.get() {
@@ -2528,6 +2641,15 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                 ) else {
                                     continue;
                                 };
+
+                                // A culled edge has no painted line to focus,
+                                // so it keeps no stop either.
+                                if let Some(rect) = visible
+                                    && (!rect_has_area(rect)
+                                        || !edge_overlaps(source, target, rect))
+                                {
+                                    continue;
+                                }
 
                                 let from = right_handle(node_bounds(source));
                                 let to = left_handle(node_bounds(target));
@@ -2576,16 +2698,27 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                                 .outline_offset(px(1.0))
                                         })
                                         .on_focus(move |_focused: &()| {
+                                            let from_pointer =
+                                                pointer_focused(pointer_focus, &focus_id);
                                             if disable_keyboard_a11y.get_untracked() {
                                                 return;
                                             }
 
                                             focused_edge.set(Some(focus_id.clone()));
                                             focused_node.set(None);
+
+                                            if from_pointer {
+                                                return;
+                                            }
+
                                             let spoken = aria.get_untracked().edge_label(&focus_id);
                                             announce_for_accessibility(spoken);
                                         })
                                         .on_press(move |event: &PressEvent| {
+                                            if !input_allowed(interactive, interactive_prop) {
+                                                return;
+                                            }
+
                                             pointer_focus.replace(Some(pointer_id.clone()));
                                             stop_ref.focus();
 
@@ -2981,7 +3114,7 @@ fn clamp_viewport(viewport: FlowViewport, limits: &ZoomRange) -> FlowViewport {
 }
 
 /// Whether a wheel step changed the viewport enough to report.
-fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
+pub(crate) fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
     (after.x - before.x).abs() >= 1e-9
         || (after.y - before.y).abs() >= 1e-9
         || (after.zoom - before.zoom).abs() >= 1e-9
@@ -3175,6 +3308,7 @@ fn reconnect_endpoint_view(
     let start_fixed = fixed.clone();
     let start_edge = edge.clone();
     let end_hub = hub.clone();
+    let pan_hub = hub.clone();
     let label = format!(
         "reconnect {} {} {}",
         edge.id,
@@ -3189,6 +3323,8 @@ fn reconnect_endpoint_view(
         .size(px(points(diameter)))
         .hit_slop(EdgeInsets::all(px(points(radius))))
         .pan_values(Some(&conn_x), Some(&conn_y))
+        // A locked canvas must not have the dot swallow the gesture.
+        .pan_enabled(move || pan_hub.input_allowed())
         .role(AccessibilityRole::Button)
         .label(label)
         .on_pan_start(move |_event: &PanEvent| {
@@ -3889,15 +4025,26 @@ fn paint_marquee(
         .stroke()
 }
 
-/// Moves the keyboard focus to the nearest node in `(dx, dy)`.
+/// Whether a focus event belongs to the pointer press that preceded it.
+///
+/// A press focuses its node or edge so the keyboard and the pointer agree on
+/// what is current, but the press reports through the selection change: it
+/// neither announces the focus nor moves the viewport. The press records
+/// itself in `pending`; the focus event consumes the record, which also
+/// clears a stale one when the press raised no focus event because the
+/// element already had it.
+fn pointer_focused(pending: Stored<Option<String>>, id: &str) -> bool {
+    pending.with(|slot| slot.take().is_some_and(|recorded| recorded == id))
+}
+
+/// Moves the keyboard focus to the nearest mounted node in `direction`.
 fn move_focus_in_direction(
     refs: &Rc<RefCell<BTreeMap<String, ElementRef>>>,
     focused: Signal<Option<String>>,
     nodes: Signal<Vec<FlowNodeRender>>,
     disabled: Prop<bool>,
     focusable: Prop<bool>,
-    dx: f64,
-    dy: f64,
+    direction: Direction,
 ) {
     if disabled.get_untracked() || !focusable.get_untracked() {
         return;
@@ -3907,24 +4054,33 @@ fn move_focus_in_direction(
         return;
     };
 
-    let list = nodes.get_untracked();
-    let boxes: Vec<FocusNode<'_>> = list
-        .iter()
-        .map(|node| {
-            let bounds = node_bounds(node);
-            FocusNode {
-                id: node.id.as_str(),
-                x: bounds.x,
-                y: bounds.y,
-                width: bounds.width,
-                height: bounds.height,
-            }
-        })
-        .collect();
+    // Only a mounted node has a focus stop, so only it is a candidate: an
+    // arrow must land on a stop that exists, even when the nearest node on
+    // that side is culled. The borrow ends before the focus runs, which may
+    // rebuild the stops.
+    let target = {
+        let mounted = refs.borrow();
+        let list = nodes.get_untracked();
+        let boxes: Vec<FocusNode<'_>> = list
+            .iter()
+            .filter(|node| mounted.contains_key(node.id.as_str()))
+            .map(|node| {
+                let bounds = node_bounds(node);
+                FocusNode {
+                    id: node.id.as_str(),
+                    x: bounds.x,
+                    y: bounds.y,
+                    width: bounds.width,
+                    height: bounds.height,
+                }
+            })
+            .collect();
 
-    if let Some(next) = next_node_in_direction(&boxes, &current, dx, dy)
-        && let Some(target) = refs.borrow().get(next).copied()
-    {
+        next_node_in_direction(&boxes, &current, direction)
+            .and_then(|next| mounted.get(next).copied())
+    };
+
+    if let Some(target) = target {
         target.focus();
     }
 }

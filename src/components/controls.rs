@@ -8,7 +8,7 @@ use nsh_core::prelude::*;
 
 use crate::bridge::PanelPosition;
 use crate::components::flow_view::FlowViewScope;
-use crate::core::viewport::{FlowPoint, ZoomRange};
+use crate::core::viewport::{FlowPoint, FlowViewport, ZoomRange};
 
 /// How the controls stack.
 #[non_exhaustive]
@@ -138,7 +138,13 @@ pub fn FlowControls(props: FlowControlsProps) -> impl IntoElement {
                 // Two buttons rather than one relabelled one: the platform reads
                 // a button's accessible name when it is built, so the pair is
                 // hidden and shown reactively instead.
+                //
+                // The label follows the effective gate (the lock and the app's
+                // `interactive` prop), so an app that mounts a locked canvas
+                // shows "Unlock canvas" even though the lock itself is on.
                 let lock_enabled = scope.interactive;
+                let lock_effective = scope.input_enabled;
+                let lock_app = scope.input_prop;
                 buttons.push(
                     icon_button(
                         lock_label,
@@ -147,12 +153,17 @@ pub fn FlowControls(props: FlowControlsProps) -> impl IntoElement {
                             lock_enabled.set(false);
                         }),
                     )
-                    .style_when(move || !lock_enabled.get(), Styled::hidden)
-                    .selected(move || !lock_enabled.get())
+                    .style_when(
+                        move || !lock_effective.get() || !lock_app.get(),
+                        Styled::hidden,
+                    )
+                    .selected(move || !lock_effective.get())
                     .into_element(),
                 );
 
                 let unlock_enabled = scope.interactive;
+                let unlock_effective = scope.input_enabled;
+                let unlock_app = scope.input_prop;
                 buttons.push(
                     icon_button(
                         unlock_label,
@@ -161,8 +172,11 @@ pub fn FlowControls(props: FlowControlsProps) -> impl IntoElement {
                             unlock_enabled.set(true);
                         }),
                     )
-                    .style_when(move || unlock_enabled.get(), Styled::hidden)
-                    .selected(move || !unlock_enabled.get())
+                    .style_when(
+                        move || unlock_effective.get() || !unlock_app.get(),
+                        Styled::hidden,
+                    )
+                    .selected(move || !unlock_effective.get())
                     .into_element(),
                 );
             }
@@ -269,21 +283,39 @@ fn icon_button(
 }
 
 /// Zooms the canvas by `factor` around the viewport center.
+///
+/// Zoom and fit stay live while the canvas is locked: they are how an app
+/// moves a locked view.
 fn zoom_by(scope: &FlowViewScope, factor: f64) {
     let current = scope.viewport.get_untracked();
     let (width, height) = scope.size.get_untracked();
-    if width <= 0.0 || height <= 0.0 {
-        return;
+    let limits = ZoomRange::try_new(scope.min_zoom, scope.max_zoom).unwrap_or_default();
+
+    if let Some(next) = zoomed_by(current, (width, height), factor, &limits) {
+        (scope.set_viewport)(next);
+    }
+}
+
+/// The viewport one zoom step from `current`, centered on a canvas of `size`.
+///
+/// `None` before the canvas has a size: an unsized canvas has no center to
+/// zoom around.
+fn zoomed_by(
+    current: FlowViewport,
+    size: (f64, f64),
+    factor: f64,
+    limits: &ZoomRange,
+) -> Option<FlowViewport> {
+    if size.0 <= 0.0 || size.1 <= 0.0 || !factor.is_finite() || factor <= 0.0 {
+        return None;
     }
 
-    let limits = ZoomRange::try_new(scope.min_zoom, scope.max_zoom).unwrap_or_default();
     let anchor = FlowPoint {
-        x: width / 2.0,
-        y: height / 2.0,
+        x: size.0 / 2.0,
+        y: size.1 / 2.0,
     };
-    let next = current.zoomed_around(anchor, current.zoom * factor, &limits);
 
-    (scope.set_viewport)(next);
+    Some(current.zoomed_around(anchor, current.zoom * factor, limits))
 }
 
 /// Paints one icon in the button's foreground color, in a 14-point box.
@@ -366,5 +398,63 @@ mod tests {
     #[test]
     fn the_zoom_step_is_the_reference_s_factor() {
         assert!((ZOOM_STEP - 1.2).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn a_zoom_step_is_clamped_and_anchored_at_the_center() {
+        let limits = ZoomRange::try_new(0.5, 2.0).expect("a valid range");
+        let current = FlowViewport::default();
+        let center = FlowPoint { x: 450.0, y: 300.0 };
+
+        let next =
+            zoomed_by(current, (900.0, 600.0), ZOOM_STEP, &limits).expect("a sized canvas zooms");
+        assert!(
+            (next.zoom - 1.2).abs() < 1e-9,
+            "the step multiplies the zoom"
+        );
+
+        let before = current.screen_to_flow(center);
+        let after = next.screen_to_flow(center);
+        assert!(
+            (before.x - after.x).abs() < 1e-6 && (before.y - after.y).abs() < 1e-6,
+            "the viewport center keeps its flow point",
+        );
+    }
+
+    #[test]
+    fn a_zoom_step_stops_at_the_range() {
+        let limits = ZoomRange::try_new(0.5, 2.0).expect("a valid range");
+        let at_max = FlowViewport {
+            zoom: 2.0,
+            ..FlowViewport::default()
+        };
+
+        let next =
+            zoomed_by(at_max, (900.0, 600.0), ZOOM_STEP, &limits).expect("a sized canvas zooms");
+        assert!(
+            (next.zoom - 2.0).abs() < 1e-9,
+            "the step must not pass the max"
+        );
+
+        let at_min = FlowViewport {
+            zoom: 0.5,
+            ..FlowViewport::default()
+        };
+        let next = zoomed_by(at_min, (900.0, 600.0), 1.0 / ZOOM_STEP, &limits)
+            .expect("a sized canvas zooms");
+        assert!(
+            (next.zoom - 0.5).abs() < 1e-9,
+            "the step must not pass the min"
+        );
+    }
+
+    #[test]
+    fn an_unsized_canvas_has_no_zoom_center() {
+        let limits = ZoomRange::try_new(0.5, 2.0).expect("a valid range");
+
+        assert_eq!(
+            zoomed_by(FlowViewport::default(), (0.0, 0.0), ZOOM_STEP, &limits),
+            None,
+        );
     }
 }

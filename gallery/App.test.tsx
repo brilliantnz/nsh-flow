@@ -322,6 +322,44 @@ test('the lock stops node drags until it is released', async () => {
   await app.waitUntil(() => app.texts().some((text) => text.includes('c 600,120*')));
 });
 
+test('the minimap commits a drag at its release point', async () => {
+  const pressed = await open('./App.tsx', { width: 900, height: 600 });
+  await pressed.waitUntil(() => pressed.texts().includes(INITIAL));
+  await pressed.press('id:minimap-press');
+  await pressed.waitUntil(() =>
+    pressed
+      .texts()
+      .some(
+        (text) =>
+          text.startsWith('x ') && text.includes('zoom 1.00') && !text.includes('x 0 · y 0'),
+      ),
+  );
+  const afterPress = pressed
+    .texts()
+    .find((text) => text.startsWith('x ') && text.includes('zoom 1.00'));
+  expect(afterPress).toBeDefined();
+
+  const dragged = await open('./App.tsx', { width: 900, height: 600 });
+  await dragged.waitUntil(() => dragged.texts().includes(INITIAL));
+  await dragged.drag('id:minimap-press', { x: 30, y: 0 });
+  await dragged.waitUntil(() =>
+    dragged
+      .texts()
+      .some((text) => text.startsWith('x ') && text.includes('zoom 1.00') && text !== afterPress),
+  );
+
+  // The release sits to the right of the press, so the canvas centers on a
+  // point further right and its translation moves left.
+  const viewportX = (text: string | undefined) => {
+    const x = text?.match(/^x (-?\d+(?:\.\d+)?)/)?.[1];
+    return x === undefined ? Number.NaN : Number(x);
+  };
+  const released = dragged
+    .texts()
+    .find((text) => text.startsWith('x ') && text.includes('zoom 1.00'));
+  expect(viewportX(released)).toBeLessThan(viewportX(afterPress));
+});
+
 test('the minimap centers the canvas on the pressed point', async () => {
   const app = await open('./App.tsx', { width: 900, height: 600 });
   await app.waitUntil(() => app.texts().includes(INITIAL));

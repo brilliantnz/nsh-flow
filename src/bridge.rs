@@ -212,10 +212,10 @@ pub struct AriaLabelConfig {
     /// The canvas landmark's name (default: `"Flow canvas"`).
     pub flow: Option<String>,
 
-    /// One node's name; `{id}` is replaced (default: `"Node {id}"`).
+    /// One node's name; `{id}` is replaced (default: `"node {id}"`).
     pub node: Option<String>,
 
-    /// One edge's name; `{id}` is replaced (default: `"Edge {id}"`).
+    /// One edge's name; `{id}` is replaced (default: `"edge {id}"`).
     pub edge: Option<String>,
 
     /// The announcement after a selection change (default:
