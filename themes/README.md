@@ -1,9 +1,9 @@
 # Themes
 
-`default.json` is an optional starting point: the look `docs/visual.md`
-describes, written in the theme file format NSH reads. It is not installed by
-the library and no component depends on it; the library draws with the app's
-theme, which defaults to NSH's own `neutral` theme when the app sets none.
+`default.json` is an optional starting point: a neutral look written in the
+theme file format NSH reads. It is not installed by the library and no
+component depends on it; the library draws with the app's theme, which
+defaults to NSH's own `neutral` theme when the app sets none.
 
 ## Point `nsh.json` at it
 
@@ -51,8 +51,8 @@ The file is shadcn's `cssVars`, the form shadcn and tweakcn export:
   `muted-foreground`, `accent`, `accent-foreground`, `destructive`, `border`,
   `input`, `ring` and `radius`.
 - Values are CSS values: colors (`#rrggbb`, `oklch(...)`, `var(--ring)`), and
-  lengths in `rem` or `px` for `radius`. An app may add its own names; the
-  components of this library only read the roles `docs/visual.md` lists.
+  lengths in `rem` or `px` for `radius`. An app may add its own names; this
+  library only reads the roles listed above.
 
 Everything in the file is optional and applies over NSH's default theme, so a
 file with only `{ "cssVars": { "light": { "primary": "#2563eb" } } }` changes
