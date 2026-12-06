@@ -250,6 +250,15 @@ test('reconnecting the selected edge regenerates its id by default', async () =>
   );
 });
 
+test('the gallery reports pointer and lifecycle events', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('init 1.00')));
+  await app.waitUntil(() => app.texts().some((text) => text.includes('a 60,80*')));
+
+  await app.press('label:node b');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('node click b')));
+});
+
 test('the edges paint every route kind and both markers', async () => {
   const app = await open('./App.tsx', { width: 900, height: 600 });
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a-b bezier')));

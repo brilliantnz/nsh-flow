@@ -19,15 +19,18 @@ pub mod controller;
 pub mod core;
 
 pub use bridge::{
-    AriaLabelConfig, BeforeDelete, ConnectEndEvent, ConnectStartEvent, Connection,
-    ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, ConnectionMode, ConnectionRule,
-    ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch,
-    DefaultEdgeOptions, DeleteEvent, DeleteRequest, DeleteSet, Deletion, EdgeKind, EdgeMarker,
-    EdgePathOptions, EdgeRender, FALLBACK_NODE_SIZE, HandleSide, HandleType, MarkerType, MoveEvent,
-    NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent, PanelPosition,
+    AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
+    Connection, ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, ConnectionMode,
+    ConnectionRule, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
+    ControllerNodePatch, DefaultEdgeOptions, DeleteEvent, DeleteRequest, DeleteSet, Deletion,
+    EdgeContextMenuEvent, EdgeKind, EdgeMarker, EdgePathOptions, EdgePointerEvent, EdgeRender,
+    EdgesDeleteEvent, FALLBACK_NODE_SIZE, HandleSide, HandleType, InitEvent, MarkerType, MoveEvent,
+    NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodeResizeEvent,
+    NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
     ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
     ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
-    SelectionEvent, SelectionMode, ShouldResize, Snapshot, node_bounds,
+    SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
+    Snapshot, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -112,11 +115,14 @@ mod tests {
     use nsh_testing::{DragOptions, Headless};
 
     use crate::bridge::{
-        AriaLabelConfig, BeforeDelete, ConnectEndEvent, ConnectStartEvent, Connection,
-        ConnectionMode, ConnectionRule, ControllerConfig, ControllerEdge, ControllerNode,
-        ControllerNodePatch, DeleteEvent, DeleteSet, EdgeRender, FALLBACK_NODE_SIZE, HandleType,
-        MoveEvent, NodeDragEvent, NodeRender, PanOnScrollMode, PaneEvent, ReconnectEvent, Rect,
-        ResizeHandler, SelectionEvent, SelectionMode, ShouldResize, Viewport,
+        AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
+        Connection, ConnectionMode, ConnectionRule, ControllerConfig, ControllerEdge,
+        ControllerNode, ControllerNodePatch, DeleteEvent, DeleteSet, EdgeContextMenuEvent,
+        EdgePointerEvent, EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE, HandleType, InitEvent,
+        MoveEvent, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender,
+        NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, ReconnectEvent, Rect,
+        ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
+        SelectionMode, ShouldResize, Viewport,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::{nsh_flow_node_resizer, nsh_flow_view};
@@ -342,6 +348,301 @@ mod tests {
 
     /// A canvas with an `EdgeText` child, to prove the label mounts and
     /// reads its props.
+    #[component]
+    fn EventLogHost() -> impl IntoElement {
+        let log = signal("events -".to_owned());
+        let push = move |line: String| {
+            log.update(|text| {
+                text.push_str(" · ");
+                text.push_str(&line);
+            });
+        };
+
+        let mut nodes = sample_nodes();
+        for node in &mut nodes {
+            if node.id == "a" || node.id == "b" {
+                node.selected = true;
+            }
+        }
+
+        view()
+            .flex_1()
+            .child(text(move || log.get()).test_id("event-log"))
+            .child(
+                nsh_flow_view()
+                    .nodes(nodes)
+                    .edges(sample_edges())
+                    .connect_on_click(true)
+                    .selection_on_drag(true)
+                    .on_init(move |event: &InitEvent| {
+                        push(format!("init {}", event.viewport.zoom));
+                    })
+                    .on_node_click(move |event: &NodePointerEvent| {
+                        push(format!("nodeclick {}", event.node.id));
+                    })
+                    .on_node_double_click(move |event: &NodePointerEvent| {
+                        push(format!("nodedbl {}", event.node.id));
+                    })
+                    .on_edge_click(move |event: &EdgePointerEvent| {
+                        push(format!("edgeclick {}", event.edge.id));
+                    })
+                    .on_edge_double_click(move |event: &EdgePointerEvent| {
+                        push(format!("edgedbl {}", event.edge.id));
+                    })
+                    .on_pane_scroll(move |event: &PaneScrollEvent| {
+                        push(format!("scroll {:.0}", event.delta.y));
+                    })
+                    .on_selection_start(move |event: &PaneEvent| {
+                        push(format!("selstart {:.0}", event.position.x));
+                    })
+                    .on_selection_end(move |event: &PaneEvent| {
+                        push(format!("selend {:.0}", event.position.x));
+                    })
+                    .on_selection_drag_start(move |event: &SelectionDragEvent| {
+                        push(format!("seldragstart {}", event.nodes.len()));
+                    })
+                    .on_selection_drag(move |event: &SelectionDragEvent| {
+                        push(format!("seldrag {}", event.nodes.len()));
+                    })
+                    .on_selection_drag_stop(move |event: &SelectionDragEvent| {
+                        push(format!("seldragstop {}", event.nodes.len()));
+                    })
+                    .on_node_drag_stop(move |event: &NodeDragEvent| {
+                        push(format!("nodedragstop {}", event.nodes.len()));
+                    })
+                    .on_nodes_delete(move |event: &NodesDeleteEvent| {
+                        push(format!("nodesdelete {}", event.nodes.len()));
+                    })
+                    .on_delete(move |event: &DeleteEvent| {
+                        push(format!(
+                            "delete {} {}",
+                            event.nodes.len(),
+                            event.edges.len()
+                        ));
+                    })
+                    .on_edges_delete(move |event: &EdgesDeleteEvent| {
+                        push(format!("edgesdelete {}", event.edges.len()));
+                    })
+                    .on_pane_context_menu(move |_event: &PaneEvent| {
+                        push("panecontext".to_owned());
+                    })
+                    .on_node_context_menu(move |event: &NodeContextMenuEvent| {
+                        push(format!("nodecontext {}", event.node.id));
+                    })
+                    .on_edge_context_menu(move |event: &EdgeContextMenuEvent| {
+                        push(format!("edgecontext {}", event.edge.id));
+                    })
+                    .on_selection_context_menu(move |event: &SelectionContextMenuEvent| {
+                        push(format!("selcontext {}", event.nodes.len()));
+                    })
+                    .on_click_connect_start(move |event: &ConnectStartEvent| {
+                        push(format!("clickconnectstart {}", event.node));
+                    })
+                    .on_click_connect_end(move |event: &ClickConnectEndEvent| {
+                        push(format!("clickconnectend {}", event.connection.is_some()));
+                    }),
+            )
+    }
+
+    #[test]
+    fn node_and_init_events_carry_their_payloads() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.press("label:node a")?;
+        wait_log(&mut app, "nodeclick a")?;
+        app.press("label:node a")?;
+        wait_log(&mut app, "nodedbl a")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn edge_and_pane_scroll_events_carry_their_payloads() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.press_at("flow", point(px(145.0), px(118.0)))?;
+        wait_log(&mut app, "edgeclick e1")?;
+        app.press_at("flow", point(px(145.0), px(118.0)))?;
+        wait_log(&mut app, "edgedbl e1")?;
+
+        app.wheel("flow", point(px(0.0), px(-10.0)))?;
+        wait_log(&mut app, "scroll -10")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn selection_events_follow_the_marquee() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.drag("flow", point(px(120.0), px(120.0)), DragOptions::default())?;
+        wait_log(&mut app, "selstart")?;
+        wait_log(&mut app, "selend")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn selection_drag_events_follow_a_multi_node_drag() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.drag(
+            "label:node a",
+            { point(px(20.0), px(20.0)) },
+            DragOptions::default(),
+        )?;
+        wait_log(&mut app, "seldragstart 2")?;
+        wait_log(&mut app, "nodedragstop 2")?;
+        wait_log(&mut app, "seldrag 2")?;
+        wait_log(&mut app, "seldragstop 2")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn delete_events_report_each_kind() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.press("label:node c")?;
+        app.press_key("Backspace")?;
+        wait_log(&mut app, "edgesdelete 1")?;
+        wait_log(&mut app, "nodesdelete 1")?;
+        wait_log(&mut app, "delete 1 1")?;
+
+        let log = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.contains("edgesdelete"))
+            .unwrap_or_default();
+        let edges_at = log.find("edgesdelete").unwrap_or(usize::MAX);
+        let nodes_at = log.find("nodesdelete").unwrap_or(0);
+        let delete_at = log.find("delete 1 1").unwrap_or(0);
+
+        if !(edges_at < nodes_at && nodes_at < delete_at) {
+            return Err(format!("delete event order was {log}"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn context_menu_events_name_the_target() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.right_click("label:node a")?;
+        wait_log(&mut app, "nodecontext a")?;
+        wait_log(&mut app, "selcontext 2")?;
+
+        app.right_click("label:edge e1")?;
+        wait_log(&mut app, "edgecontext e1")?;
+
+        app.right_click("flow")?;
+        wait_log(&mut app, "selcontext 2")?;
+        wait_log(&mut app, "panecontext")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_edge_only_delete_skips_the_node_event() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.press_at("flow", point(px(145.0), px(118.0)))?;
+        wait_log(&mut app, "edgeclick e1")?;
+        app.press_key("Backspace")?;
+        wait_log(&mut app, "edgesdelete 1")?;
+        wait_log(&mut app, "delete 0 1")?;
+
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("nodesdelete"))
+        {
+            return Err("an edge-only delete emitted NodesDelete".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn context_on_an_unselected_node_skips_the_selection_menu() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.right_click("label:node c")?;
+        wait_log(&mut app, "nodecontext c")?;
+
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("selcontext"))
+        {
+            return Err("an unselected node reported a selection context menu".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn context_on_empty_pane_with_no_selection_reports_only_the_pane() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.press_at("flow", point(px(700.0), px(500.0)))?;
+        app.right_click("flow")?;
+        wait_log(&mut app, "panecontext")?;
+
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("selcontext"))
+        {
+            return Err("an empty selection reported a selection context menu".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn click_connect_events_bracket_the_gesture() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<EventLogHost>())?;
+        wait_log(&mut app, "init 1")?;
+
+        app.press("label:handle b source default")?;
+        wait_log(&mut app, "clickconnectstart b")?;
+        app.press("label:handle c target default")?;
+        wait_log(&mut app, "clickconnectend true")?;
+
+        // Pressing the armed handle again cancels with a null connection.
+        app.press("label:handle b source default")?;
+        wait_log(&mut app, "clickconnectstart b")?;
+        app.press("label:handle b source default")?;
+        wait_log(&mut app, "clickconnectend false")?;
+
+        // A node press while armed cancels the connection too.
+        app.press("label:handle b source default")?;
+        app.press("label:node a")?;
+        app.wait_until("second cancel", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.matches("clickconnectend false").count() >= 2)
+        })?;
+
+        Ok(())
+    }
+
     #[component]
     fn EdgeLabelHost() -> impl IntoElement {
         let mut edges = sample_edges();
@@ -1465,6 +1766,13 @@ mod tests {
     /// headless default is a phone. `Web` plus the desktop idiom reports a
     /// desktop while the root stays the screen, unlike a native desktop
     /// app whose root is a hidden host window.
+    /// Waits until any on-screen text contains `needle`.
+    fn wait_log(app: &mut Headless, needle: &str) -> Result<(), String> {
+        app.wait_until(needle, Duration::from_secs(2), |screen| {
+            screen.texts().iter().any(|text| text.contains(needle))
+        })
+    }
+
     fn start_desktop(root: Root) -> Result<Headless, String> {
         let mut config = EngineConfig::new(root);
         config.viewport = nsh_core::Size::new(Points(900.0), Points(600.0));

@@ -8,6 +8,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use nsh_core::prelude::*;
 
@@ -307,6 +308,15 @@ impl ConnectionContext {
         (self.0.node_connectable)(node)
     }
 
+    /// Emits `event` after the current input batch, so the host delivers it
+    /// as its own event.
+    fn emit_later(&self, event: NshFlowViewEvent) {
+        let emit = Rc::clone(&self.0.emit);
+        Owner::detached().run(move || {
+            set_timeout(Duration::ZERO, move || emit(event));
+        });
+    }
+
     /// The gesture's screen-space x value.
     pub(crate) fn conn_x(&self) -> AnimatedValue {
         self.0.conn_x
@@ -426,6 +436,12 @@ impl ConnectionContext {
 
         let start = crate::core::hit::handle_anchor(&entry.handle);
         self.begin(entry.handle.clone(), start, None, true);
+
+        self.emit_later(NshFlowViewEvent::ClickConnectStart(ConnectStartEvent {
+            node: entry.handle.node_id.clone(),
+            handle: entry.handle.id.clone(),
+            kind: bridge_kind(entry.handle.kind),
+        }));
     }
 
     /// Finishes a pan gesture at the pointer's flow point.
@@ -499,6 +515,16 @@ impl ConnectionContext {
                 return false;
             }
 
+            if self
+                .0
+                .nodes
+                .get_untracked()
+                .iter()
+                .any(|node| node.id == handle.node_id && node.hidden)
+            {
+                return false;
+            }
+
             let rect = handle.rect;
             flow.x >= rect.x - HANDLE_SLOP
                 && flow.x <= rect.x + rect.width + HANDLE_SLOP
@@ -538,6 +564,12 @@ impl ConnectionContext {
                 connection: None,
                 position: point,
             }));
+
+            if active.click {
+                self.emit_later(NshFlowViewEvent::ClickConnectEnd(
+                    crate::bridge::ClickConnectEndEvent { connection: None },
+                ));
+            }
         }
 
         self.clear();
@@ -637,9 +669,17 @@ impl ConnectionContext {
             }));
         } else {
             (self.0.emit)(NshFlowViewEvent::ConnectEnd(ConnectEndEvent {
-                connection: accepted,
+                connection: accepted.clone(),
                 position: point,
             }));
+
+            if active.click {
+                self.emit_later(NshFlowViewEvent::ClickConnectEnd(
+                    crate::bridge::ClickConnectEndEvent {
+                        connection: accepted,
+                    },
+                ));
+            }
         }
 
         self.clear();
