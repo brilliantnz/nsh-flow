@@ -1,5 +1,5 @@
 //! TSX-facing mirrors of the pure core types, plus the render payloads
-//! `FlowView` exchanges with apps. Conversions are lossless.
+//! `NshFlowView` exchanges with apps. Conversions are lossless.
 
 use std::rc::Rc;
 
@@ -8,12 +8,12 @@ use nsh_core::element::{Arg, JsHost, JsIn, JsOwned, PropError, TsTypes};
 use nsh_core::prelude::*;
 
 use crate::core::changes::{EdgePatch, NodePatch};
-use crate::core::elements::{FlowEdge, FlowNode, FlowSize};
+use crate::core::elements::{Edge, Node, Size};
 use crate::core::hit::{
     ConnectionMode as CoreConnectionMode, ConnectionRule as CoreConnectionRule,
 };
 use crate::core::select::SelectionMode as CoreSelectionMode;
-use crate::core::viewport::{FlowPoint, FlowRect, FlowViewport};
+pub use crate::core::viewport::{Point, Rect, Viewport};
 
 pub use crate::core::resize::{ResizeDirection, ResizePosition};
 
@@ -37,10 +37,10 @@ pub enum HandleSide {
     Left,
 
     /// The right edge.
-    #[default]
     Right,
 
     /// The top edge.
+    #[default]
     Top,
 
     /// The bottom edge.
@@ -97,10 +97,10 @@ pub enum PanOnScrollMode {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
 pub enum SelectionMode {
     /// Any overlap between the selection box and the node counts.
-    #[default]
     Partial,
 
     /// The node's whole box must be inside the selection box.
+    #[default]
     Full,
 }
 
@@ -138,6 +138,9 @@ pub enum ConnectionLineKind {
 
     /// Right-angled segments with rounded corners.
     SmoothStep,
+
+    /// A cubic Bézier curve with midpoint controls.
+    SimpleBezier,
 }
 
 /// A declarative connection rule: what the view and a handle may accept.
@@ -180,7 +183,7 @@ impl ConnectionRule {
 
 /// Where an overlay sits over the canvas.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
 pub enum PanelPosition {
     /// The top-left corner.
     TopLeft,
@@ -191,8 +194,13 @@ pub enum PanelPosition {
     /// The top-right corner.
     TopRight,
 
-    /// The bottom-left corner (the default, matching the controls).
-    #[default]
+    /// The left edge's vertical center.
+    CenterLeft,
+
+    /// The right edge's vertical center.
+    CenterRight,
+
+    /// The bottom-left corner.
     BottomLeft,
 
     /// The bottom edge's center.
@@ -268,53 +276,9 @@ pub struct AriaLabelConfig {
     pub edge_toolbar: Option<String>,
 }
 
-/// The viewport as apps see it from TSX: translation in points plus zoom.
-#[derive(Debug, Clone, Copy, PartialEq, JsObject)]
-pub struct Viewport {
-    /// Horizontal translation in screen points.
-    pub x: f64,
-
-    /// Vertical translation in screen points.
-    pub y: f64,
-
-    /// Scale applied to flow coordinates before translation.
-    pub zoom: f64,
-}
-
-impl Default for Viewport {
-    /// The identity viewport: no translation and unit zoom.
-    fn default() -> Self {
-        Self {
-            x: 0.0,
-            y: 0.0,
-            zoom: 1.0,
-        }
-    }
-}
-
-impl From<FlowViewport> for Viewport {
-    fn from(viewport: FlowViewport) -> Self {
-        Self {
-            x: viewport.x,
-            y: viewport.y,
-            zoom: viewport.zoom,
-        }
-    }
-}
-
-impl From<Viewport> for FlowViewport {
-    fn from(viewport: Viewport) -> Self {
-        Self {
-            x: viewport.x,
-            y: viewport.y,
-            zoom: viewport.zoom,
-        }
-    }
-}
-
 /// The node payload passed to `render_node` and drawn by the fallback box.
 #[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct FlowNodeRender {
+pub struct NodeRender {
     /// Stable node identifier, used by edges to refer to this node.
     pub id: String,
 
@@ -345,7 +309,7 @@ pub struct FlowNodeRender {
     pub kind: Option<String>,
 }
 
-impl FlowNodeRender {
+impl NodeRender {
     /// Creates a node at flow position (`x`, `y`) with the fallback box size.
     pub fn new(id: impl Into<String>, x: f64, y: f64, label: impl Into<String>) -> Self {
         Self {
@@ -364,7 +328,7 @@ impl FlowNodeRender {
 
 /// An edge rendered between two node ids.
 #[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct FlowEdgeRender {
+pub struct EdgeRender {
     /// Stable edge identifier.
     pub id: String,
 
@@ -395,10 +359,10 @@ pub struct FlowEdgeRender {
 #[non_exhaustive]
 pub struct NodeDragEvent {
     /// The node the pointer pressed, at the gesture's start or end position.
-    pub node: FlowNodeRender,
+    pub node: NodeRender,
 
     /// Every node the gesture moved, in graph order, including `node`.
-    pub nodes: Vec<FlowNodeRender>,
+    pub nodes: Vec<NodeRender>,
 }
 
 /// How a resize control is drawn.
@@ -522,7 +486,7 @@ pub struct ResizeParams {
 impl ResizeParams {
     /// The params of a flow-space rectangle.
     #[must_use]
-    pub fn from_rect(rect: FlowRect) -> Self {
+    pub fn from_rect(rect: Rect) -> Self {
         Self {
             x: rect.x,
             y: rect.y,
@@ -532,7 +496,7 @@ impl ResizeParams {
     }
 }
 
-impl From<ResizeParams> for FlowRect {
+impl From<ResizeParams> for Rect {
     fn from(params: ResizeParams) -> Self {
         Self {
             x: params.x,
@@ -569,7 +533,7 @@ pub struct ResizeParamsWithDirection {
 impl ResizeParamsWithDirection {
     /// The params of `rect`, with the pointer's direction.
     #[must_use]
-    pub fn new(rect: FlowRect, direction: FlowPoint) -> Self {
+    pub fn new(rect: Rect, direction: Point) -> Self {
         Self {
             x: rect.x,
             y: rect.y,
@@ -656,13 +620,13 @@ impl JsValue for ShouldResize {
 #[non_exhaustive]
 pub struct NodeResizeEvent {
     /// The resized node, at the reported box.
-    pub node: FlowNodeRender,
+    pub node: NodeRender,
 
     /// The node's box in flow points.
     pub params: ResizeParams,
 
     /// Every node the canvas draws, in graph order, including `node`.
-    pub nodes: Vec<FlowNodeRender>,
+    pub nodes: Vec<NodeRender>,
 }
 
 /// A resize lifecycle callback: start, one commit, or end.
@@ -741,10 +705,10 @@ pub struct PaneEvent {
 #[non_exhaustive]
 pub struct SelectionEvent {
     /// The selected nodes, in graph order.
-    pub nodes: Vec<FlowNodeRender>,
+    pub nodes: Vec<NodeRender>,
 
     /// The selected edges, in graph order.
-    pub edges: Vec<FlowEdgeRender>,
+    pub edges: Vec<EdgeRender>,
 }
 
 /// The elements a delete removed.
@@ -752,11 +716,11 @@ pub struct SelectionEvent {
 #[non_exhaustive]
 pub struct DeleteEvent {
     /// The removed nodes, in graph order.
-    pub nodes: Vec<FlowNodeRender>,
+    pub nodes: Vec<NodeRender>,
 
     /// The removed edges, in graph order, including edges that only touched a
     /// removed node.
-    pub edges: Vec<FlowEdgeRender>,
+    pub edges: Vec<EdgeRender>,
 }
 
 /// The elements a delete would remove, offered to the veto guard.
@@ -767,10 +731,10 @@ pub struct DeleteEvent {
 #[non_exhaustive]
 pub struct DeleteSet {
     /// The nodes that would be removed, in graph order.
-    pub nodes: Vec<FlowNodeRender>,
+    pub nodes: Vec<NodeRender>,
 
     /// The edges that would be removed, in graph order.
-    pub edges: Vec<FlowEdgeRender>,
+    pub edges: Vec<EdgeRender>,
 }
 
 /// The veto guard's argument: the same payload as [`DeleteSet`], named for the
@@ -869,7 +833,7 @@ pub struct ConnectStartEvent {
 #[non_exhaustive]
 pub struct ConnectEndEvent {
     /// The accepted connection, or `None` when the attempt did not connect.
-    pub connection: Option<FlowConnection>,
+    pub connection: Option<Connection>,
 
     /// The flow point under the pointer at release.
     pub position: Point,
@@ -880,10 +844,10 @@ pub struct ConnectEndEvent {
 #[non_exhaustive]
 pub struct ReconnectEvent {
     /// The edge being reconnected.
-    pub edge: FlowEdgeRender,
+    pub edge: EdgeRender,
 
     /// The new connection the drop asks for.
-    pub connection: FlowConnection,
+    pub connection: Connection,
 }
 
 /// A reconnect attempt ended, whether it changed the edge or not.
@@ -891,17 +855,17 @@ pub struct ReconnectEvent {
 #[non_exhaustive]
 pub struct ReconnectEndEvent {
     /// The edge being reconnected.
-    pub edge: FlowEdgeRender,
+    pub edge: EdgeRender,
 
     /// The accepted connection, or `None` when the attempt did not connect.
-    pub connection: Option<FlowConnection>,
+    pub connection: Option<Connection>,
 }
 
 /// Fallback node box size in flow points when a node has no explicit size.
 ///
 /// The default box is 150 by 56 flow points, matching the built-in node size
 /// of the reference implementation.
-pub const FALLBACK_NODE_SIZE: FlowSize = FlowSize {
+pub const FALLBACK_NODE_SIZE: Size = Size {
     width: 150.0,
     height: 56.0,
 };
@@ -912,8 +876,8 @@ pub const FALLBACK_NODE_SIZE: FlowSize = FlowSize {
 /// Painting, fitting, and handle placement all use this box so an edge
 /// endpoint and its handle dot land at the same point.
 #[must_use]
-pub fn node_bounds(node: &FlowNodeRender) -> FlowRect {
-    FlowRect {
+pub fn node_bounds(node: &NodeRender) -> Rect {
+    Rect {
         x: node.x,
         y: node.y,
         width: node.width.unwrap_or(FALLBACK_NODE_SIZE.width),
@@ -960,17 +924,25 @@ pub struct ControllerNode {
     pub data: JsonValue,
 }
 
-impl From<ControllerNode> for FlowNode<JsonValue> {
+impl From<ControllerNode> for Node<JsonValue> {
     fn from(node: ControllerNode) -> Self {
+        let data = match node.label {
+            Some(label) if !label.is_empty() && data_label(&node.data).is_none() => {
+                with_data_label(node.data, &label)
+            }
+            _ => node.data,
+        };
+
         Self {
             id: node.id,
-            position: FlowPoint {
+            position: Point {
                 x: node.x,
                 y: node.y,
             },
-            data: node.data,
+            data,
             selected: node.selected,
             dragging: false,
+            resizing: false,
             measured: None,
             width: node.width,
             height: node.height,
@@ -978,8 +950,10 @@ impl From<ControllerNode> for FlowNode<JsonValue> {
     }
 }
 
-impl From<FlowNode<JsonValue>> for ControllerNode {
-    fn from(node: FlowNode<JsonValue>) -> Self {
+impl From<Node<JsonValue>> for ControllerNode {
+    fn from(node: Node<JsonValue>) -> Self {
+        let label = data_label(&node.data);
+
         Self {
             id: node.id,
             x: node.position.x,
@@ -987,14 +961,42 @@ impl From<FlowNode<JsonValue>> for ControllerNode {
             width: node.width,
             height: node.height,
             selected: node.selected,
-            // The core node has no label or drag override; the controller
-            // keeps both beside it.
-            label: None,
+            label,
             draggable: None,
             kind: None,
             data: node.data,
         }
     }
+}
+
+/// A node's `data.label` string, when it is non-empty.
+fn data_label(data: &JsonValue) -> Option<String> {
+    data.get("label")
+        .and_then(JsonValue::as_str)
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
+}
+
+/// `data` with its `label` key set to `label`.
+///
+/// A null payload becomes an object; a payload that is not an object keeps
+/// its value, because a JSON scalar has no keys to add.
+#[expect(
+    clippy::default_trait_access,
+    reason = "serde_json's map type is not nameable from this crate"
+)]
+pub(crate) fn with_data_label(data: JsonValue, label: &str) -> JsonValue {
+    let mut value = match data {
+        JsonValue::Object(object) => JsonValue::Object(object),
+        JsonValue::Null => JsonValue::Object(Default::default()),
+        other => return other,
+    };
+
+    if let Some(object) = value.as_object_mut() {
+        object.insert("label".to_owned(), JsonValue::from(label));
+    }
+
+    value
 }
 
 /// An edge as apps author and read it.
@@ -1023,7 +1025,7 @@ pub struct ControllerEdge {
     pub data: JsonValue,
 }
 
-impl From<ControllerEdge> for FlowEdge<JsonValue> {
+impl From<ControllerEdge> for Edge<JsonValue> {
     fn from(edge: ControllerEdge) -> Self {
         Self {
             id: edge.id,
@@ -1037,8 +1039,8 @@ impl From<ControllerEdge> for FlowEdge<JsonValue> {
     }
 }
 
-impl From<FlowEdge<JsonValue>> for ControllerEdge {
-    fn from(edge: FlowEdge<JsonValue>) -> Self {
+impl From<Edge<JsonValue>> for ControllerEdge {
+    fn from(edge: Edge<JsonValue>) -> Self {
         Self {
             id: edge.id,
             source: edge.source,
@@ -1069,7 +1071,8 @@ pub struct ControllerNodePatch {
     /// Selection flag to write, when set.
     pub selected: Option<bool>,
 
-    /// Label to write, when set; unset keeps the current label.
+    /// Label to write into the node's `label` data key, when set; unset keeps
+    /// the current label.
     pub label: Option<String>,
 
     /// Per-node drag override to write, when set; unset keeps the current
@@ -1086,11 +1089,11 @@ pub struct ControllerNodePatch {
 impl ControllerNodePatch {
     /// Builds the core patch, combining `x` and `y` over `origin` so a
     /// single-axis update keeps the other coordinate.
-    pub(crate) fn into_node_patch(self, origin: FlowPoint) -> NodePatch<JsonValue> {
+    pub(crate) fn into_node_patch(self, origin: Point) -> NodePatch<JsonValue> {
         let position = if self.x.is_none() && self.y.is_none() {
             None
         } else {
-            Some(FlowPoint {
+            Some(Point {
                 x: self.x.unwrap_or(origin.x),
                 y: self.y.unwrap_or(origin.y),
             })
@@ -1146,7 +1149,7 @@ impl ControllerEdgePatch {
 
 /// Constructor config: the initial graph plus viewport and zoom limits.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
-pub struct FlowControllerConfig {
+pub struct ControllerConfig {
     /// Nodes the controller starts with; empty when absent.
     #[prop(default)]
     pub initial_nodes: Vec<ControllerNode>,
@@ -1169,11 +1172,23 @@ pub struct FlowControllerConfig {
     /// The flow-space rectangle the visible view stays inside; absent means
     /// no limit.
     pub translate_extent: Option<Rect>,
+
+    /// Whether generated edge ids separate their parts (default: false).
+    ///
+    /// With it on, an id reads `nshf-edge__{source}[{sourceHandle}]->{target}
+    /// [{targetHandle}]`, so endpoint and handle concatenations cannot
+    /// collide. The default keeps the reference's concatenation.
+    ///
+    /// The flag is read by [`Controller::edge_id`](crate::Controller::edge_id);
+    /// apps that mint ids with [`Geometry::add_edge`](crate::Geometry::add_edge)
+    /// keep the default format.
+    #[prop(default)]
+    pub edge_id_separator: bool,
 }
 
 /// A connection to turn into an edge (no id needed).
 #[derive(Debug, Clone, PartialEq, JsObject)]
-pub struct FlowConnection {
+pub struct Connection {
     /// Identifier of the node the edge leaves.
     pub source: String,
 
@@ -1190,7 +1205,7 @@ pub struct FlowConnection {
 /// What a deletion removed.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 #[non_exhaustive]
-pub struct FlowDeletion {
+pub struct Deletion {
     /// Nodes that were removed, in graph order.
     pub deleted_nodes: Vec<ControllerNode>,
 
@@ -1201,7 +1216,7 @@ pub struct FlowDeletion {
 /// Save/restore snapshot (reference `toObject` shape).
 #[derive(Debug, Clone, PartialEq, JsObject)]
 #[non_exhaustive]
-pub struct FlowSnapshot {
+pub struct Snapshot {
     /// Every node, in graph order.
     pub nodes: Vec<ControllerNode>,
 
@@ -1212,69 +1227,96 @@ pub struct FlowSnapshot {
     pub viewport: Viewport,
 }
 
-/// A point in flow or screen coordinates crossing to TSX.
-#[derive(Debug, Clone, Copy, PartialEq, JsObject)]
-pub struct Point {
-    /// Horizontal coordinate in the chosen space.
-    pub x: f64,
+/// TS: an object with `x` and `y` numbers.
+impl JsValue for Point {
+    fn ts_type(types: &mut TsTypes) -> String {
+        types.declare("Point", |_| {
+            "export interface Point {\n  /** Horizontal coordinate in the chosen space. */\n  x: number;\n  /** Vertical coordinate in the chosen space. */\n  y: number;\n}"
+                .to_owned()
+        })
+    }
 
-    /// Vertical coordinate in the chosen space.
-    pub y: f64,
-}
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        Ok(Self {
+            x: <f64 as JsValue>::from_js(value.field("x")?.get())?,
+            y: <f64 as JsValue>::from_js(value.field("y")?.get())?,
+        })
+    }
 
-impl From<FlowPoint> for Point {
-    fn from(point: FlowPoint) -> Self {
-        Self {
-            x: point.x,
-            y: point.y,
-        }
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        let raw = host.new_object()?;
+        let x = self.x.to_js(host)?.into_raw();
+        let y = self.y.to_js(host)?.into_raw();
+
+        host.set_field(raw, "x", x)?;
+        host.set_field(raw, "y", y)?;
+
+        Ok(JsOwned::new(host, raw))
     }
 }
 
-impl From<Point> for FlowPoint {
-    fn from(point: Point) -> Self {
-        Self {
-            x: point.x,
-            y: point.y,
-        }
+/// TS: an object with `x`, `y`, `width` and `height` numbers.
+impl JsValue for Rect {
+    fn ts_type(types: &mut TsTypes) -> String {
+        types.declare("Rect", |_| {
+            "export interface Rect {\n  /** Horizontal coordinate of the rectangle's left edge. */\n  x: number;\n  /** Vertical coordinate of the rectangle's top edge. */\n  y: number;\n  /** Extent of the rectangle along the x axis. */\n  width: number;\n  /** Extent of the rectangle along the y axis. */\n  height: number;\n}"
+                .to_owned()
+        })
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        Ok(Self {
+            x: <f64 as JsValue>::from_js(value.field("x")?.get())?,
+            y: <f64 as JsValue>::from_js(value.field("y")?.get())?,
+            width: <f64 as JsValue>::from_js(value.field("width")?.get())?,
+            height: <f64 as JsValue>::from_js(value.field("height")?.get())?,
+        })
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        let raw = host.new_object()?;
+        let x = self.x.to_js(host)?.into_raw();
+        let y = self.y.to_js(host)?.into_raw();
+        let width = self.width.to_js(host)?.into_raw();
+        let height = self.height.to_js(host)?.into_raw();
+
+        host.set_field(raw, "x", x)?;
+        host.set_field(raw, "y", y)?;
+        host.set_field(raw, "width", width)?;
+        host.set_field(raw, "height", height)?;
+
+        Ok(JsOwned::new(host, raw))
     }
 }
 
-/// A rectangle crossing to TSX.
-#[derive(Debug, Clone, Copy, PartialEq, JsObject)]
-pub struct Rect {
-    /// Horizontal coordinate of the rectangle's left edge.
-    pub x: f64,
-
-    /// Vertical coordinate of the rectangle's top edge.
-    pub y: f64,
-
-    /// Extent of the rectangle along the x axis.
-    pub width: f64,
-
-    /// Extent of the rectangle along the y axis.
-    pub height: f64,
-}
-
-impl From<FlowRect> for Rect {
-    fn from(rect: FlowRect) -> Self {
-        Self {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-        }
+/// TS: an object with `x`, `y` and `zoom` numbers.
+impl JsValue for Viewport {
+    fn ts_type(types: &mut TsTypes) -> String {
+        types.declare("Viewport", |_| {
+            "export interface Viewport {\n  /** Horizontal translation in screen points. */\n  x: number;\n  /** Vertical translation in screen points. */\n  y: number;\n  /** Scale applied to flow coordinates before translation. */\n  zoom: number;\n}"
+                .to_owned()
+        })
     }
-}
 
-impl From<Rect> for FlowRect {
-    fn from(rect: Rect) -> Self {
-        Self {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-        }
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        Ok(Self {
+            x: <f64 as JsValue>::from_js(value.field("x")?.get())?,
+            y: <f64 as JsValue>::from_js(value.field("y")?.get())?,
+            zoom: <f64 as JsValue>::from_js(value.field("zoom")?.get())?,
+        })
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        let raw = host.new_object()?;
+        let x = self.x.to_js(host)?.into_raw();
+        let y = self.y.to_js(host)?.into_raw();
+        let zoom = self.zoom.to_js(host)?.into_raw();
+
+        host.set_field(raw, "x", x)?;
+        host.set_field(raw, "y", y)?;
+        host.set_field(raw, "zoom", zoom)?;
+
+        Ok(JsOwned::new(host, raw))
     }
 }
 
@@ -1283,17 +1325,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn upstream_defaults_are_selected() {
+        assert_eq!(
+            HandleSide::default(),
+            HandleSide::Top,
+            "a handle defaults to the top side",
+        );
+        assert_eq!(
+            SelectionMode::default(),
+            SelectionMode::Full,
+            "box selection defaults to full containment",
+        );
+        assert_eq!(
+            ConnectionLineKind::default(),
+            ConnectionLineKind::Bezier,
+            "the connection line keeps the bezier default",
+        );
+    }
+
+    #[test]
     fn viewport_conversions_round_trip() {
         let viewport = Viewport {
             x: -12.5,
             y: 30.25,
             zoom: 1.75,
         };
-        let core = FlowViewport::from(viewport);
+        let core = viewport;
 
         assert_eq!(
-            Viewport::from(core),
-            viewport,
+            core, viewport,
             "the viewport must survive both conversions unchanged",
         );
     }
@@ -1313,10 +1373,10 @@ mod tests {
 
     #[test]
     fn node_bounds_uses_explicit_size_per_axis() {
-        let mut node = FlowNodeRender::new("a", 10.0, 20.0, "A");
+        let mut node = NodeRender::new("a", 10.0, 20.0, "A");
         assert_eq!(
             node_bounds(&node),
-            FlowRect {
+            Rect {
                 x: 10.0,
                 y: 20.0,
                 width: FALLBACK_NODE_SIZE.width,
@@ -1328,7 +1388,7 @@ mod tests {
         node.width = Some(200.0);
         assert_eq!(
             node_bounds(&node),
-            FlowRect {
+            Rect {
                 x: 10.0,
                 y: 20.0,
                 width: 200.0,

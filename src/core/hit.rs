@@ -1,4 +1,4 @@
-//! Handle registration, hit-testing, and declarative connection rules.
+//! NshFlowHandle registration, hit-testing, and declarative connection rules.
 //!
 //! Pure geometry and rule evaluation: no NSH types and no controller. The
 //! view measures handles into [`RegisteredHandle`](crate::core::hit::RegisteredHandle)
@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use super::edges::FlowPosition;
-use super::viewport::{FlowPoint, FlowRect};
+use super::viewport::{Point, Rect};
 
 /// Which end of an edge a handle serves.
 #[non_exhaustive]
@@ -50,21 +50,21 @@ pub struct RegisteredHandle {
     pub position: FlowPosition,
 
     /// The handle's box in flow coordinates.
-    pub rect: FlowRect,
+    pub rect: Rect,
 }
 
 impl RegisteredHandle {
     /// The connection point of the handle: its box center.
     #[must_use]
-    pub fn anchor(&self) -> FlowPoint {
+    pub fn anchor(&self) -> Point {
         handle_anchor(self)
     }
 }
 
 /// The connection point of a handle: its box center.
 #[must_use]
-pub fn handle_anchor(handle: &RegisteredHandle) -> FlowPoint {
-    FlowPoint {
+pub fn handle_anchor(handle: &RegisteredHandle) -> Point {
+    Point {
         x: handle.rect.x + handle.rect.width * 0.5,
         y: handle.rect.y + handle.rect.height * 0.5,
     }
@@ -76,7 +76,7 @@ fn same_handle(a: &RegisteredHandle, b: &RegisteredHandle) -> bool {
 }
 
 /// The squared Euclidean distance between two points.
-fn distance_squared(a: FlowPoint, b: FlowPoint) -> f64 {
+fn distance_squared(a: Point, b: Point) -> f64 {
     let dx = a.x - b.x;
     let dy = a.y - b.y;
 
@@ -94,7 +94,7 @@ fn distance_squared(a: FlowPoint, b: FlowPoint) -> f64 {
     reason = "an exact tie is the reference's rule; a margin would merge distinct distances"
 )]
 pub fn get_closest_handle<'a>(
-    point: FlowPoint,
+    point: Point,
     radius: f64,
     handles: &'a [RegisteredHandle],
     from: &RegisteredHandle,
@@ -344,7 +344,7 @@ mod tests {
                 HandleKind::Source => FlowPosition::Right,
                 HandleKind::Target => FlowPosition::Left,
             },
-            rect: FlowRect {
+            rect: Rect {
                 x: x - 3.0,
                 y: y - 3.0,
                 width: 6.0,
@@ -367,7 +367,7 @@ mod tests {
 
         assert_eq!(
             handle_anchor(&handle),
-            FlowPoint { x: 10.0, y: 20.0 },
+            Point { x: 10.0, y: 20.0 },
             "the anchor must be the center of the handle box",
         );
     }
@@ -380,19 +380,19 @@ mod tests {
         let inside_list = [inside];
         let outside_list = [outside];
 
-        let found = get_closest_handle(FlowPoint { x: 10.0, y: 0.0 }, 20.0, &inside_list, &from);
+        let found = get_closest_handle(Point { x: 10.0, y: 0.0 }, 20.0, &inside_list, &from);
         assert!(
             found.is_some(),
             "a handle exactly on the radius boundary must be found",
         );
 
-        let missing = get_closest_handle(FlowPoint { x: 0.0, y: 0.0 }, 9.0, &inside_list, &from);
+        let missing = get_closest_handle(Point { x: 0.0, y: 0.0 }, 9.0, &inside_list, &from);
         assert!(
             missing.is_none(),
             "a handle farther than the radius must be ignored",
         );
 
-        let far = get_closest_handle(FlowPoint { x: 0.0, y: 0.0 }, 10.0, &outside_list, &from);
+        let far = get_closest_handle(Point { x: 0.0, y: 0.0 }, 10.0, &outside_list, &from);
         assert!(
             far.is_none(),
             "a handle outside the radius must not be picked",
@@ -405,7 +405,7 @@ mod tests {
         let other = target("b", 100.0, 0.0);
 
         let found = get_closest_handle(
-            FlowPoint { x: 3.0, y: 3.0 },
+            Point { x: 3.0, y: 3.0 },
             100.0,
             &[from.clone(), other],
             &from,
@@ -424,7 +424,7 @@ mod tests {
         let from = source("a", 0.0, 0.0);
 
         assert!(
-            get_closest_handle(FlowPoint { x: 0.0, y: 0.0 }, 100.0, &[], &from).is_none(),
+            get_closest_handle(Point { x: 0.0, y: 0.0 }, 100.0, &[], &from).is_none(),
             "an empty registry has no handle to pick",
         );
     }
@@ -436,7 +436,7 @@ mod tests {
         let opposite = target("c", 0.0, 10.0);
 
         let found = get_closest_handle(
-            FlowPoint { x: 0.0, y: 0.0 },
+            Point { x: 0.0, y: 0.0 },
             100.0,
             &[same_kind, opposite],
             &from,
@@ -457,8 +457,7 @@ mod tests {
         let second = source("c", 0.0, 10.0);
 
         let found =
-            get_closest_handle(FlowPoint { x: 0.0, y: 0.0 }, 100.0, &[first, second], &from)
-                .cloned();
+            get_closest_handle(Point { x: 0.0, y: 0.0 }, 100.0, &[first, second], &from).cloned();
 
         assert_eq!(
             found.map(|handle| handle.node_id),

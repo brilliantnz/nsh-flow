@@ -1,7 +1,7 @@
 //! Graph utilities: bounds, overlap, intersecting nodes, and connectivity.
 
-use crate::core::elements::{FlowEdge, FlowNode, FlowSize};
-use crate::core::viewport::{FlowPoint, FlowRect};
+use crate::core::elements::{Edge, Node, Size};
+use crate::core::viewport::{Point, Rect};
 use std::collections::HashSet;
 
 /// How much overlap counts as an intersection.
@@ -16,22 +16,22 @@ pub enum IntersectionMode {
 }
 
 /// Returns a node's measured size, or its declared size, or zero per axis.
-fn node_dimensions<T>(node: &FlowNode<T>) -> FlowSize {
-    node.measured.unwrap_or_else(|| FlowSize {
+fn node_dimensions<T>(node: &Node<T>) -> Size {
+    node.measured.unwrap_or_else(|| Size {
         width: node.width.unwrap_or(0.0),
         height: node.height.unwrap_or(0.0),
     })
 }
 
 /// Returns the top-left and bottom-right corners of a node's box.
-fn node_box<T>(node: &FlowNode<T>, node_origin: FlowPoint) -> (FlowPoint, FlowPoint) {
+fn node_box<T>(node: &Node<T>, node_origin: Point) -> (Point, Point) {
     let size = node_dimensions(node);
 
-    let top_left = FlowPoint {
+    let top_left = Point {
         x: node.position.x - size.width * node_origin.x,
         y: node.position.y - size.height * node_origin.y,
     };
-    let bottom_right = FlowPoint {
+    let bottom_right = Point {
         x: top_left.x + size.width,
         y: top_left.y + size.height,
     };
@@ -40,13 +40,13 @@ fn node_box<T>(node: &FlowNode<T>, node_origin: FlowPoint) -> (FlowPoint, FlowPo
 }
 
 /// Returns the component-wise union of two boxes.
-fn bounds_of_boxes(a: (FlowPoint, FlowPoint), b: (FlowPoint, FlowPoint)) -> (FlowPoint, FlowPoint) {
+fn bounds_of_boxes(a: (Point, Point), b: (Point, Point)) -> (Point, Point) {
     (
-        FlowPoint {
+        Point {
             x: a.0.x.min(b.0.x),
             y: a.0.y.min(b.0.y),
         },
-        FlowPoint {
+        Point {
             x: a.1.x.max(b.1.x),
             y: a.1.y.max(b.1.y),
         },
@@ -54,8 +54,8 @@ fn bounds_of_boxes(a: (FlowPoint, FlowPoint), b: (FlowPoint, FlowPoint)) -> (Flo
 }
 
 /// Converts a box into a rectangle.
-fn box_to_rect((top_left, bottom_right): (FlowPoint, FlowPoint)) -> FlowRect {
-    FlowRect {
+fn box_to_rect((top_left, bottom_right): (Point, Point)) -> Rect {
+    Rect {
         x: top_left.x,
         y: top_left.y,
         width: bottom_right.x - top_left.x,
@@ -64,13 +64,13 @@ fn box_to_rect((top_left, bottom_right): (FlowPoint, FlowPoint)) -> FlowRect {
 }
 
 /// Converts a rectangle into a box.
-fn rect_to_box(rect: FlowRect) -> (FlowPoint, FlowPoint) {
+fn rect_to_box(rect: Rect) -> (Point, Point) {
     (
-        FlowPoint {
+        Point {
             x: rect.x,
             y: rect.y,
         },
-        FlowPoint {
+        Point {
             x: rect.x + rect.width,
             y: rect.y + rect.height,
         },
@@ -79,11 +79,15 @@ fn rect_to_box(rect: FlowRect) -> (FlowPoint, FlowPoint) {
 
 /// Reports whether the overlap between two rectangles satisfies `mode`.
 ///
-/// The reference always evaluates the containment terms, so a zero-area
-/// rectangle intersects everything in both modes (`0 >= 0`).
-fn rects_intersect(node: FlowRect, area: FlowRect, mode: IntersectionMode) -> bool {
+/// Only a positive overlap counts, or a contained positive-area rectangle on
+/// either side: a zero-area rectangle (an unmeasured node) never intersects.
+/// This is a deliberate fix of the reference's `0 >= 0` containment quirk.
+fn rects_intersect(node: Rect, area: Rect, mode: IntersectionMode) -> bool {
     let overlap = get_overlapping_area(node, area);
-    let contained = overlap >= node.width * node.height || overlap >= area.width * area.height;
+    let node_area = node.width * node.height;
+    let area_area = area.width * area.height;
+    let contained =
+        (node_area > 0.0 && overlap >= node_area) || (area_area > 0.0 && overlap >= area_area);
 
     match mode {
         IntersectionMode::Partial => overlap > 0.0 || contained,
@@ -93,46 +97,78 @@ fn rects_intersect(node: FlowRect, area: FlowRect, mode: IntersectionMode) -> bo
 
 /// Returns the rectangle of one node in flow coordinates (reference `nodeToRect`).
 #[must_use]
-pub fn node_rect<T>(node: &FlowNode<T>, node_origin: FlowPoint) -> FlowRect {
+pub fn node_rect<T>(node: &Node<T>, node_origin: Point) -> Rect {
     box_to_rect(node_box(node, node_origin))
 }
 
 /// Bounding box of nodes (reference `getNodesBounds`): position offset by
 /// `node_origin` fractions of the node size, size = measured, else width/height, else zero.
 #[must_use]
-pub fn get_nodes_bounds<T>(nodes: &[FlowNode<T>], node_origin: FlowPoint) -> FlowRect {
+pub fn get_nodes_bounds<T>(nodes: &[Node<T>], node_origin: Point) -> Rect {
     if nodes.is_empty() {
-        return FlowRect::default();
+        return Rect::default();
     }
 
-    let mut accumulated = (
-        FlowPoint {
+    bounds_of(nodes.iter(), node_origin)
+}
+
+/// Bounding box of the nodes named by `ids` (reference `getNodesBounds`
+/// accepting ids).
+///
+/// Unknown ids contribute nothing, and an empty list or no matching id
+/// returns a zero rectangle, like the node slice form. The ids are resolved
+/// against `nodes` without a separate lookup.
+#[must_use]
+pub fn get_nodes_bounds_for_ids<T>(ids: &[String], nodes: &[Node<T>], node_origin: Point) -> Rect {
+    if ids.is_empty() {
+        return Rect::default();
+    }
+
+    let requested: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let mut selected = nodes
+        .iter()
+        .filter(|node| requested.contains(node.id.as_str()))
+        .peekable();
+
+    if selected.peek().is_none() {
+        return Rect::default();
+    }
+
+    bounds_of(selected, node_origin)
+}
+
+/// The union of the node boxes in `nodes` as a rectangle.
+///
+/// Every node in `nodes` is measured; the caller guarantees at least one.
+fn bounds_of<'a, T: 'a>(nodes: impl Iterator<Item = &'a Node<T>>, node_origin: Point) -> Rect {
+    let initial = (
+        Point {
             x: f64::INFINITY,
             y: f64::INFINITY,
         },
-        FlowPoint {
+        Point {
             x: f64::NEG_INFINITY,
             y: f64::NEG_INFINITY,
         },
     );
 
-    for node in nodes {
-        accumulated = bounds_of_boxes(accumulated, node_box(node, node_origin));
-    }
+    let accumulated = nodes.fold(initial, |accumulated, node| {
+        bounds_of_boxes(accumulated, node_box(node, node_origin))
+    });
 
     box_to_rect(accumulated)
 }
 
 /// Union of two rectangles (reference `getBoundsOfRects`).
 #[must_use]
-pub fn get_bounds_of_rects(a: FlowRect, b: FlowRect) -> FlowRect {
+pub fn get_bounds_of_rects(a: Rect, b: Rect) -> Rect {
     box_to_rect(bounds_of_boxes(rect_to_box(a), rect_to_box(b)))
 }
 
 /// Overlapping area of two rectangles (reference `getOverlappingArea`),
 /// rounded up like the reference (`Math.ceil` on the product).
 #[must_use]
-pub fn get_overlapping_area(a: FlowRect, b: FlowRect) -> f64 {
+pub fn get_overlapping_area(a: Rect, b: Rect) -> f64 {
     let x_overlap = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
     let y_overlap = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
 
@@ -146,11 +182,11 @@ pub fn get_overlapping_area(a: FlowRect, b: FlowRect) -> f64 {
 /// formula is: partial-overlap OR overlap >= node-rect-area OR overlap >= query-area.
 #[must_use]
 pub fn get_intersecting_nodes<T>(
-    rect: FlowRect,
-    nodes: &[FlowNode<T>],
-    node_origin: FlowPoint,
+    rect: Rect,
+    nodes: &[Node<T>],
+    node_origin: Point,
     mode: IntersectionMode,
-) -> Vec<&FlowNode<T>> {
+) -> Vec<&Node<T>> {
     nodes
         .iter()
         .filter(|node| rects_intersect(node_rect(node, node_origin), rect, mode))
@@ -161,9 +197,9 @@ pub fn get_intersecting_nodes<T>(
 /// (reference `isNodeIntersecting`).
 #[must_use]
 pub fn is_node_intersecting<T>(
-    node: &FlowNode<T>,
-    area: FlowRect,
-    node_origin: FlowPoint,
+    node: &Node<T>,
+    area: Rect,
+    node_origin: Point,
     mode: IntersectionMode,
 ) -> bool {
     rects_intersect(node_rect(node, node_origin), area, mode)
@@ -174,9 +210,9 @@ pub fn is_node_intersecting<T>(
 #[must_use]
 pub fn get_outgoers<'a, T>(
     node_id: &str,
-    nodes: &'a [FlowNode<T>],
-    edges: &[FlowEdge<T>],
-) -> Vec<&'a FlowNode<T>> {
+    nodes: &'a [Node<T>],
+    edges: &[Edge<T>],
+) -> Vec<&'a Node<T>> {
     if node_id.is_empty() {
         return Vec::new();
     }
@@ -197,9 +233,9 @@ pub fn get_outgoers<'a, T>(
 #[must_use]
 pub fn get_incomers<'a, T>(
     node_id: &str,
-    nodes: &'a [FlowNode<T>],
-    edges: &[FlowEdge<T>],
-) -> Vec<&'a FlowNode<T>> {
+    nodes: &'a [Node<T>],
+    edges: &[Edge<T>],
+) -> Vec<&'a Node<T>> {
     if node_id.is_empty() {
         return Vec::new();
     }
@@ -218,10 +254,7 @@ pub fn get_incomers<'a, T>(
 
 /// Edges touching any of `nodes`, in input order (reference `getConnectedEdges`).
 #[must_use]
-pub fn get_connected_edges<'a, T>(
-    nodes: &[FlowNode<T>],
-    edges: &'a [FlowEdge<T>],
-) -> Vec<&'a FlowEdge<T>> {
+pub fn get_connected_edges<'a, T>(nodes: &[Node<T>], edges: &'a [Edge<T>]) -> Vec<&'a Edge<T>> {
     let node_ids: HashSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
 
     edges
@@ -236,27 +269,27 @@ pub fn get_connected_edges<'a, T>(
 mod tests {
     use super::*;
 
-    fn sized_node(id: &str, x: f64, y: f64, width: f64, height: f64) -> FlowNode<()> {
-        FlowNode {
+    fn sized_node(id: &str, x: f64, y: f64, width: f64, height: f64) -> Node<()> {
+        Node {
             id: id.into(),
-            position: FlowPoint { x, y },
-            measured: Some(FlowSize { width, height }),
+            position: Point { x, y },
+            measured: Some(Size { width, height }),
             ..Default::default()
         }
     }
 
-    fn declared_node(id: &str, x: f64, y: f64, width: f64, height: f64) -> FlowNode<()> {
-        FlowNode {
+    fn declared_node(id: &str, x: f64, y: f64, width: f64, height: f64) -> Node<()> {
+        Node {
             id: id.into(),
-            position: FlowPoint { x, y },
+            position: Point { x, y },
             width: Some(width),
             height: Some(height),
             ..Default::default()
         }
     }
 
-    fn edge(id: &str, source: &str, target: &str) -> FlowEdge<()> {
-        FlowEdge {
+    fn edge(id: &str, source: &str, target: &str) -> Edge<()> {
+        Edge {
             id: id.into(),
             source: source.into(),
             target: target.into(),
@@ -266,11 +299,11 @@ mod tests {
 
     #[test]
     fn nodes_bounds_empty() {
-        let bounds = get_nodes_bounds::<()>(&[], FlowPoint::default());
+        let bounds = get_nodes_bounds::<()>(&[], Point::default());
 
         assert_eq!(
             bounds,
-            FlowRect {
+            Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 0.0,
@@ -287,11 +320,11 @@ mod tests {
             declared_node("b", 100.0, 100.0, 50.0, 25.0),
         ];
 
-        let bounds = get_nodes_bounds(&nodes, FlowPoint::default());
+        let bounds = get_nodes_bounds(&nodes, Point::default());
 
         assert_eq!(
             bounds,
-            FlowRect {
+            Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 150.0,
@@ -303,10 +336,10 @@ mod tests {
 
     #[test]
     fn nodes_bounds_measured_wins() {
-        let nodes = [FlowNode::<()> {
+        let nodes = [Node::<()> {
             id: "a".into(),
-            position: FlowPoint { x: 10.0, y: 20.0 },
-            measured: Some(FlowSize {
+            position: Point { x: 10.0, y: 20.0 },
+            measured: Some(Size {
                 width: 30.0,
                 height: 40.0,
             }),
@@ -315,11 +348,11 @@ mod tests {
             ..Default::default()
         }];
 
-        let bounds = get_nodes_bounds(&nodes, FlowPoint::default());
+        let bounds = get_nodes_bounds(&nodes, Point::default());
 
         assert_eq!(
             bounds,
-            FlowRect {
+            Rect {
                 x: 10.0,
                 y: 20.0,
                 width: 30.0,
@@ -333,11 +366,11 @@ mod tests {
     fn nodes_bounds_center_origin() {
         let nodes = [sized_node("a", 100.0, 100.0, 50.0, 50.0)];
 
-        let bounds = get_nodes_bounds(&nodes, FlowPoint { x: 0.5, y: 0.5 });
+        let bounds = get_nodes_bounds(&nodes, Point { x: 0.5, y: 0.5 });
 
         assert_eq!(
             bounds,
-            FlowRect {
+            Rect {
                 x: 75.0,
                 y: 75.0,
                 width: 50.0,
@@ -349,17 +382,17 @@ mod tests {
 
     #[test]
     fn nodes_bounds_without_size() {
-        let nodes = [FlowNode::<()> {
+        let nodes = [Node::<()> {
             id: "a".into(),
-            position: FlowPoint { x: 7.0, y: 9.0 },
+            position: Point { x: 7.0, y: 9.0 },
             ..Default::default()
         }];
 
-        let bounds = get_nodes_bounds(&nodes, FlowPoint::default());
+        let bounds = get_nodes_bounds(&nodes, Point::default());
 
         assert_eq!(
             bounds,
-            FlowRect {
+            Rect {
                 x: 7.0,
                 y: 9.0,
                 width: 0.0,
@@ -373,12 +406,12 @@ mod tests {
     fn node_rect_offsets_origin() {
         let rect = node_rect(
             &sized_node("a", 10.0, 20.0, 30.0, 40.0),
-            FlowPoint { x: 0.25, y: 0.5 },
+            Point { x: 0.25, y: 0.5 },
         );
 
         assert_eq!(
             rect,
-            FlowRect {
+            Rect {
                 x: 2.5,
                 y: 0.0,
                 width: 30.0,
@@ -391,13 +424,13 @@ mod tests {
     #[test]
     fn bounds_of_rects_unions() {
         let rect = get_bounds_of_rects(
-            FlowRect {
+            Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 10.0,
                 height: 10.0,
             },
-            FlowRect {
+            Rect {
                 x: 5.0,
                 y: 5.0,
                 width: 10.0,
@@ -407,7 +440,7 @@ mod tests {
 
         assert_eq!(
             rect,
-            FlowRect {
+            Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 15.0,
@@ -419,7 +452,7 @@ mod tests {
 
     #[test]
     fn overlapping_area_cases() {
-        let a = FlowRect {
+        let a = Rect {
             x: 0.0,
             y: 0.0,
             width: 10.0,
@@ -434,7 +467,7 @@ mod tests {
 
         let partial = get_overlapping_area(
             a,
-            FlowRect {
+            Rect {
                 x: 5.0,
                 y: 5.0,
                 width: 10.0,
@@ -448,7 +481,7 @@ mod tests {
 
         let disjoint = get_overlapping_area(
             a,
-            FlowRect {
+            Rect {
                 x: 20.0,
                 y: 20.0,
                 width: 5.0,
@@ -469,19 +502,15 @@ mod tests {
             sized_node("n3", 20.0, 20.0, 5.0, 5.0),
             sized_node("n4", -5.0, -5.0, 20.0, 20.0),
         ];
-        let query = FlowRect {
+        let query = Rect {
             x: 0.0,
             y: 0.0,
             width: 10.0,
             height: 10.0,
         };
 
-        let found = get_intersecting_nodes(
-            query,
-            &nodes,
-            FlowPoint::default(),
-            IntersectionMode::Partial,
-        );
+        let found =
+            get_intersecting_nodes(query, &nodes, Point::default(), IntersectionMode::Partial);
         let ids: Vec<&str> = found.iter().map(|node| node.id.as_str()).collect();
 
         assert_eq!(
@@ -499,19 +528,15 @@ mod tests {
             sized_node("n3", 20.0, 20.0, 5.0, 5.0),
             sized_node("n4", -5.0, -5.0, 20.0, 20.0),
         ];
-        let query = FlowRect {
+        let query = Rect {
             x: 0.0,
             y: 0.0,
             width: 10.0,
             height: 10.0,
         };
 
-        let found = get_intersecting_nodes(
-            query,
-            &nodes,
-            FlowPoint::default(),
-            IntersectionMode::Contained,
-        );
+        let found =
+            get_intersecting_nodes(query, &nodes, Point::default(), IntersectionMode::Contained);
         let ids: Vec<&str> = found.iter().map(|node| node.id.as_str()).collect();
 
         assert_eq!(
@@ -523,7 +548,7 @@ mod tests {
 
     #[test]
     fn is_node_intersecting_modes() {
-        let query = FlowRect {
+        let query = Rect {
             x: 0.0,
             y: 0.0,
             width: 10.0,
@@ -533,69 +558,54 @@ mod tests {
         let n2 = sized_node("n2", 5.0, 5.0, 10.0, 10.0);
 
         assert!(
-            is_node_intersecting(&n2, query, FlowPoint::default(), IntersectionMode::Partial),
+            is_node_intersecting(&n2, query, Point::default(), IntersectionMode::Partial),
             "a partially overlapping node must intersect in partial mode",
         );
         assert!(
-            !is_node_intersecting(
-                &n2,
-                query,
-                FlowPoint::default(),
-                IntersectionMode::Contained
-            ),
+            !is_node_intersecting(&n2, query, Point::default(), IntersectionMode::Contained),
             "a partially overlapping node must not intersect in contained mode",
         );
         assert!(
-            is_node_intersecting(&n1, query, FlowPoint::default(), IntersectionMode::Partial),
+            is_node_intersecting(&n1, query, Point::default(), IntersectionMode::Partial),
             "an identical node must intersect in partial mode",
         );
         assert!(
-            is_node_intersecting(
-                &n1,
-                query,
-                FlowPoint::default(),
-                IntersectionMode::Contained
-            ),
+            is_node_intersecting(&n1, query, Point::default(), IntersectionMode::Contained),
             "an identical node must intersect in contained mode",
         );
     }
 
     #[test]
-    fn intersection_zero_area_quirk() {
-        // The reference evaluates containment unconditionally, so a
-        // zero-area rectangle (an unmeasured node, say) matches any query.
-        let query = FlowRect {
+    fn zero_size_node_does_not_intersect() {
+        // A zero-area node hit everything in the reference (`0 >= 0`); a
+        // positive overlap or the containment of a positive-area rectangle is
+        // required now.
+        let query = Rect {
             x: 0.0,
             y: 0.0,
             width: 10.0,
             height: 10.0,
         };
         let zero_size = sized_node("z", 50.0, 50.0, 0.0, 0.0);
+        let zero_inside = sized_node("zi", 2.0, 2.0, 0.0, 0.0);
         let real_size = sized_node("r", 50.0, 50.0, 5.0, 5.0);
 
-        assert!(
-            is_node_intersecting(
-                &zero_size,
-                query,
-                FlowPoint::default(),
-                IntersectionMode::Partial
-            ),
-            "a zero-area node must intersect in partial mode (0 >= 0)",
-        );
-        assert!(
-            is_node_intersecting(
-                &zero_size,
-                query,
-                FlowPoint::default(),
-                IntersectionMode::Contained
-            ),
-            "a zero-area node must intersect in contained mode (0 >= 0)",
-        );
+        for node in [&zero_size, &zero_inside] {
+            assert!(
+                !is_node_intersecting(node, query, Point::default(), IntersectionMode::Partial),
+                "a zero-area node must not intersect in partial mode",
+            );
+            assert!(
+                !is_node_intersecting(node, query, Point::default(), IntersectionMode::Contained),
+                "a zero-area node must not intersect in contained mode",
+            );
+        }
+
         assert!(
             !is_node_intersecting(
                 &real_size,
                 query,
-                FlowPoint::default(),
+                Point::default(),
                 IntersectionMode::Partial
             ),
             "a disjoint node with area must not intersect in partial mode",
@@ -604,7 +614,7 @@ mod tests {
             !is_node_intersecting(
                 &real_size,
                 query,
-                FlowPoint::default(),
+                Point::default(),
                 IntersectionMode::Contained
             ),
             "a disjoint node with area must not intersect in contained mode",
@@ -612,17 +622,53 @@ mod tests {
     }
 
     #[test]
+    fn nodes_bounds_from_ids_resolves_known_ids() {
+        let nodes = [
+            sized_node("a", 10.0, 20.0, 100.0, 50.0),
+            sized_node("b", -5.0, 40.0, 20.0, 10.0),
+            sized_node("c", 500.0, 500.0, 10.0, 10.0),
+        ];
+
+        let bounds = get_nodes_bounds_for_ids(
+            &["b".to_owned(), "a".to_owned(), "missing".to_owned()],
+            &nodes,
+            Point::default(),
+        );
+        assert_eq!(
+            bounds,
+            Rect {
+                x: -5.0,
+                y: 20.0,
+                width: 115.0,
+                height: 50.0,
+            },
+            "the ids resolve to the same union as the node slice",
+        );
+
+        assert_eq!(
+            get_nodes_bounds_for_ids(&[], &nodes, Point::default()),
+            Rect::default(),
+            "an empty id list has no bounds",
+        );
+        assert_eq!(
+            get_nodes_bounds_for_ids(&["missing".to_owned()], &nodes, Point::default()),
+            Rect::default(),
+            "an unknown id contributes nothing",
+        );
+    }
+
+    #[test]
     fn outgoers_and_incomers() {
         let nodes = [
-            FlowNode::<()> {
+            Node::<()> {
                 id: "a".into(),
                 ..Default::default()
             },
-            FlowNode::<()> {
+            Node::<()> {
                 id: "b".into(),
                 ..Default::default()
             },
-            FlowNode::<()> {
+            Node::<()> {
                 id: "c".into(),
                 ..Default::default()
             },
@@ -667,11 +713,11 @@ mod tests {
     #[test]
     fn connected_edges() {
         let nodes = [
-            FlowNode::<()> {
+            Node::<()> {
                 id: "a".into(),
                 ..Default::default()
             },
-            FlowNode::<()> {
+            Node::<()> {
                 id: "b".into(),
                 ..Default::default()
             },

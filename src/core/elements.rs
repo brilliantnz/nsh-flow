@@ -1,14 +1,14 @@
 //! Element data model for the flow graph.
 //!
 //! Nodes and edges are generic over a data payload implementing
-//! [`FlowData`](crate::core::elements::FlowData), so changes can describe
+//! [`ElementData`](crate::core::elements::ElementData), so changes can describe
 //! partial data updates without tying the core to a single payload type.
 
-use crate::core::viewport::FlowPoint;
+use crate::core::viewport::Point;
 
 /// Width and height in flow coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct FlowSize {
+pub struct Size {
     /// Extent along the flow x-axis.
     pub width: f64,
 
@@ -17,25 +17,25 @@ pub struct FlowSize {
 }
 
 /// Data payload of a node or edge that supports partial updates.
-pub trait FlowData: Clone {
+pub trait ElementData: Clone {
     /// Returns a new value combining this one with `patch`; the
     /// implementation decides which parts of `patch` count as set.
     #[must_use = "merging returns a new payload and leaves both inputs unchanged"]
     fn merge(&self, patch: &Self) -> Self;
 }
 
-impl FlowData for () {
+impl ElementData for () {
     fn merge(&self, _patch: &Self) -> Self {}
 }
 
 /// A node in the flow graph, generic over its data payload.
 #[derive(Debug, Clone, PartialEq)]
-pub struct FlowNode<T> {
+pub struct Node<T> {
     /// Stable identifier used by changes to refer to this node.
     pub id: String,
 
     /// Position of the node's top-left corner in flow coordinates.
-    pub position: FlowPoint,
+    pub position: Point,
 
     /// Caller-defined payload carried by this node.
     pub data: T,
@@ -46,8 +46,11 @@ pub struct FlowNode<T> {
     /// Whether the node is currently being dragged.
     pub dragging: bool,
 
+    /// Whether a resize gesture is currently changing the node.
+    pub resizing: bool,
+
     /// Last measured size in flow coordinates, when known.
-    pub measured: Option<FlowSize>,
+    pub measured: Option<Size>,
 
     /// Explicit width in flow coordinates, when set.
     pub width: Option<f64>,
@@ -56,14 +59,15 @@ pub struct FlowNode<T> {
     pub height: Option<f64>,
 }
 
-impl<T: Default> Default for FlowNode<T> {
+impl<T: Default> Default for Node<T> {
     fn default() -> Self {
         Self {
             id: String::new(),
-            position: FlowPoint { x: 0.0, y: 0.0 },
+            position: Point { x: 0.0, y: 0.0 },
             data: T::default(),
             selected: false,
             dragging: false,
+            resizing: false,
             measured: None,
             width: None,
             height: None,
@@ -73,7 +77,7 @@ impl<T: Default> Default for FlowNode<T> {
 
 /// An edge in the flow graph, generic over its data payload.
 #[derive(Debug, Clone, PartialEq)]
-pub struct FlowEdge<T> {
+pub struct Edge<T> {
     /// Stable identifier used by changes to refer to this edge.
     pub id: String,
 
@@ -96,7 +100,7 @@ pub struct FlowEdge<T> {
     pub selected: bool,
 }
 
-impl<T: Default> Default for FlowEdge<T> {
+impl<T: Default> Default for Edge<T> {
     fn default() -> Self {
         Self {
             id: String::new(),
@@ -116,12 +120,12 @@ mod tests {
 
     #[test]
     fn defaults_are_empty() {
-        let node = FlowNode::<()>::default();
+        let node = Node::<()>::default();
 
         assert_eq!(node.id, "", "default node id was {:?}", node.id);
         assert_eq!(
             node.position,
-            FlowPoint { x: 0.0, y: 0.0 },
+            Point { x: 0.0, y: 0.0 },
             "default node position was {:?}",
             node.position
         );
@@ -135,6 +139,11 @@ mod tests {
             "default node dragging was {}",
             node.dragging
         );
+        assert!(
+            !node.resizing,
+            "default node resizing was {}",
+            node.resizing
+        );
         assert_eq!(
             node.measured, None,
             "default node measured was {:?}",
@@ -147,7 +156,7 @@ mod tests {
             node.height
         );
 
-        let edge = FlowEdge::<()>::default();
+        let edge = Edge::<()>::default();
 
         assert_eq!(edge.id, "", "default edge id was {:?}", edge.id);
         assert_eq!(edge.source, "", "default edge source was {:?}", edge.source);
@@ -172,7 +181,7 @@ mod tests {
     #[test]
     fn unit_payload_merge_is_a_no_op() {
         assert_eq!(
-            <() as FlowData>::merge(&(), &()),
+            <() as ElementData>::merge(&(), &()),
             (),
             "unit merge changed the payload"
         );

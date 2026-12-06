@@ -1,4 +1,4 @@
-//! `FlowView`: one canvas component used from TSX and Rust.
+//! `NshFlowView`: one canvas component used from TSX and Rust.
 //!
 //! Two layers share the same animated pan and zoom values: a canvas paints
 //! the edges, and a view layer holds the nodes and their handles. Because
@@ -28,22 +28,21 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     AriaLabelConfig, BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind,
-    ConnectionRule, ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, FlowEdgeRender,
-    FlowNodeRender, HandleSide, HandleType, MoveEvent, NodeDragEvent, NodeResizeEvent,
-    PanOnScrollMode, PaneEvent, Point, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
+    ConnectionRule, ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, EdgeRender, HandleSide,
+    HandleType, MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent,
+    SelectionEvent, SelectionMode, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, DEFAULT_RECONNECT_RADIUS, HandleRegistry,
 };
-use crate::components::handle::handle;
+use crate::components::handle::nsh_flow_handle;
 use crate::components::resizer::{ResizeLayerParts, ResizeSpec, resize_layer};
-use crate::controller::{ControllerHandle, FlowController};
-use crate::core::a11y::{Direction, FocusNode, next_node_in_direction};
+use crate::controller::{Controller, ControllerHandle};
 use crate::core::edges::{
     DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points, bezier_path,
 };
-use crate::core::elements::FlowNode;
+use crate::core::elements::Node;
 use crate::core::graph::{
     IntersectionMode, get_bounds_of_rects, get_overlapping_area, is_node_intersecting,
 };
@@ -52,8 +51,8 @@ use crate::core::select::{
     SelectionMode as CoreSelectionMode, closest_edge, nodes_in_box, rect_from_points,
 };
 use crate::core::viewport::{
-    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
-    ZoomRange, constrain_viewport, get_viewport_for_bounds,
+    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
+    constrain_viewport, get_viewport_for_bounds,
 };
 
 /// The reference implementation's default snap grid, in flow points.
@@ -87,9 +86,9 @@ const SELECTION_FILL_OPACITY: f32 = 0.12;
 /// The key that deletes the selection unless an app overrides it.
 const DEFAULT_DELETE_KEY: &str = "Backspace";
 
-/// The props of [`FlowView`].
+/// The props of [`NshFlowView`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct FlowViewProps {
+pub struct NshFlowViewProps {
     /// The controller that owns the graph. When present it is the source of
     /// truth: the view mirrors its nodes, edges and viewport, reports its
     /// layout size, and writes gestures and fits back through it.
@@ -97,11 +96,11 @@ pub struct FlowViewProps {
 
     /// The nodes to draw when no controller is given; empty when left out.
     #[prop(default)]
-    pub nodes: Prop<Vec<FlowNodeRender>>,
+    pub nodes: Prop<Vec<NodeRender>>,
 
     /// The edges to draw when no controller is given; empty when left out.
     #[prop(default)]
-    pub edges: Prop<Vec<FlowEdgeRender>>,
+    pub edges: Prop<Vec<EdgeRender>>,
 
     /// The viewport to show when no controller is given. Changing it moves
     /// both layers; gestures report their result through `onViewportChange`.
@@ -161,7 +160,7 @@ pub struct FlowViewProps {
     ///
     /// The platform has no portable right-button drag, so this is one switch
     /// for the primary button; a right press reports
-    /// [`FlowViewEvent::PaneContextMenu`] instead of panning.
+    /// [`NshFlowViewEvent::PaneContextMenu`] instead of panning.
     #[prop(default = true)]
     pub pan_on_drag: Prop<bool>,
 
@@ -291,11 +290,11 @@ pub struct FlowViewProps {
     pub aria_label_config: Prop<Option<AriaLabelConfig>>,
 
     /// Whether the canvas shows its default `nsh-flow` attribution (default:
-    /// true). Turn it off to place a custom [`Attribution`](crate::Attribution)
+    /// true). Turn it off to place a custom [`NshFlowAttribution`](crate::NshFlowAttribution)
     /// child instead.
     ///
     /// The default mark sits bottom-right, behind a default
-    /// [`MiniMap`](crate::MiniMap) there: move one of them when both show.
+    /// [`NshFlowMiniMap`](crate::NshFlowMiniMap) there: move one of them when both show.
     #[prop(default = true)]
     pub attribution: Prop<bool>,
 
@@ -336,14 +335,14 @@ pub struct FlowViewProps {
 
     /// Content the app draws for each node. Without it the fallback box
     /// shows the node's label.
-    pub render_node: Prop<Option<Renderer<FlowNodeRender>>>,
+    pub render_node: Prop<Option<Renderer<NodeRender>>>,
 
     /// The app's overlay content (controls, a minimap, a panel) above the
     /// canvas.
     pub children: Prop<Children>,
 }
 
-/// What [`FlowView`] provides to the overlay components it holds.
+/// What [`NshFlowView`] provides to the overlay components it holds.
 ///
 /// A background, controls, minimap or panel reads the canvas through this
 /// context instead of a prop: the values are the canvas's own signals and
@@ -354,9 +353,9 @@ pub struct FlowViewProps {
     dead_code,
     reason = "the overlay components of the following branches read these fields"
 )]
-pub(crate) struct FlowViewScope {
+pub(crate) struct NshFlowViewScope {
     /// The committed viewport.
-    pub(crate) viewport: Signal<FlowViewport>,
+    pub(crate) viewport: Signal<Viewport>,
 
     /// The live horizontal translation.
     pub(crate) pan_x: AnimatedValue,
@@ -371,15 +370,15 @@ pub(crate) struct FlowViewScope {
     pub(crate) size: Signal<(f64, f64)>,
 
     /// The nodes the canvas draws.
-    pub(crate) nodes: Signal<Vec<FlowNodeRender>>,
+    pub(crate) nodes: Signal<Vec<NodeRender>>,
 
     /// The edges the canvas draws.
-    pub(crate) edges: Signal<Vec<FlowEdgeRender>>,
+    pub(crate) edges: Signal<Vec<EdgeRender>>,
 
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
 
-    /// The grids mounted [`FlowBackground`](crate::FlowBackground)s ask for,
+    /// The grids mounted [`NshFlowBackground`](crate::NshFlowBackground)s ask for,
     /// oldest first: the newest wins, so a background that unmounts leaves a
     /// sibling's registration in place.
     pub(crate) background: Signal<Vec<BackgroundSpec>>,
@@ -405,7 +404,7 @@ pub(crate) struct FlowViewScope {
     pub(crate) controller: Option<ControllerHandle>,
 
     /// Moves the viewport with the canvas's animation and constraints.
-    pub(crate) set_viewport: Rc<dyn Fn(FlowViewport)>,
+    pub(crate) set_viewport: Rc<dyn Fn(Viewport)>,
 
     /// Fits the nodes into the view.
     pub(crate) fit_view: Rc<dyn Fn()>,
@@ -417,10 +416,10 @@ pub(crate) struct FlowViewScope {
     pub(crate) max_zoom: f64,
 }
 
-/// The events of [`FlowView`].
+/// The events of [`NshFlowView`].
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Event)]
-pub enum FlowViewEvent {
+pub enum NshFlowViewEvent {
     /// The viewport changed because of a pan, a wheel, a pinch, or the
     /// initial fit.
     #[args(viewport)]
@@ -473,7 +472,7 @@ pub enum FlowViewEvent {
 
     /// A connection gesture was accepted.
     #[args(connection)]
-    Connect(crate::bridge::FlowConnection),
+    Connect(crate::bridge::Connection),
 
     /// A connection gesture ended, whether it connected or not.
     #[args(event)]
@@ -545,7 +544,7 @@ pub(crate) struct NodeBoxCommit {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct BoxGesture {
     /// The gesture's start in flow coordinates.
-    start: FlowPoint,
+    start: Point,
 
     /// Whether the gesture's start press held a multi modifier.
     multi: bool,
@@ -611,11 +610,11 @@ impl Future for WakeWait {
 /// With a `controller`, the view mirrors the controller's nodes, edges and
 /// viewport and writes gestures and fits back through it. Without one, it
 /// draws the `nodes`, `edges` and `viewport` props it is given and asks for
-/// viewport changes with [`FlowViewEvent::ViewportChange`]. Two layers share
+/// viewport changes with [`NshFlowViewEvent::ViewportChange`]. Two layers share
 /// the same animated translation and zoom, so the painted edges stay
 /// attached to the node handles.
 #[component]
-pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElement {
+pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl IntoElement {
     let limits = ZoomRange::try_new(
         props.min_zoom.get().unwrap_or(DEFAULT_MIN_ZOOM),
         props.max_zoom.get().unwrap_or(DEFAULT_MAX_ZOOM),
@@ -629,11 +628,11 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             props
                 .viewport
                 .get()
-                .map_or_else(FlowViewport::default, |viewport| {
-                    clamp_viewport(FlowViewport::from(viewport), &limits)
+                .map_or_else(Viewport::default, |viewport| {
+                    clamp_viewport(viewport, &limits)
                 })
         },
-        |handle| handle.with(|flow| FlowViewport::from(flow.get_viewport())),
+        |handle| handle.with(Controller::get_viewport),
     );
 
     let pan_x = animated_value(points(initial.x));
@@ -706,8 +705,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     // The render payloads both layers draw. A controller fills them through
     // its listeners; without one, the props are mirrored into them so a
     // committed drag can update the nodes locally.
-    let nodes = signal(Vec::<FlowNodeRender>::new());
-    let edges = signal(Vec::<FlowEdgeRender>::new());
+    let nodes = signal(Vec::<NodeRender>::new());
+    let edges = signal(Vec::<EdgeRender>::new());
 
     // Selection is separate from the node list so selecting on a drag does
     // not rebuild the node views while their native pan is running.
@@ -737,7 +736,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     // pointer went down in the surface's points, and the flow point of the
     // box's start needs the canvas's own origin.
     let root_ref = element_ref();
-    let page_origin = stored(FlowPoint::default());
+    let page_origin = stored(Point::default());
 
     // The modifiers held when the last press went down. Pan events carry no
     // modifiers on this platform, so the gesture's start press supplies them
@@ -794,13 +793,13 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         .get()
         .unwrap_or(DEFAULT_RECONNECT_RADIUS);
 
-    let emit: Rc<dyn Fn(FlowViewEvent)> = Rc::new(move |event: FlowViewEvent| cx.emit(event));
+    let emit: Rc<dyn Fn(NshFlowViewEvent)> = Rc::new(move |event: NshFlowViewEvent| cx.emit(event));
     let emit_timer = Rc::clone(&emit);
     let resize_emit = Rc::clone(&emit);
 
     // Every handle below this owner finds the registry, the shared values,
     // and the rules through this one context.
-    // The grids mounted `FlowBackground`s register, oldest first: absent
+    // The grids mounted `NshFlowBackground`s register, oldest first: absent
     // paints nothing, and the newest wins.
     let background = signal(Vec::<BackgroundSpec>::new());
 
@@ -854,12 +853,12 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let wake = Wake::default();
 
     if let Some(handle) = &controller {
-        let initial_nodes: Vec<_> = handle.with(FlowController::get_nodes);
+        let initial_nodes: Vec<_> = handle.with(Controller::get_nodes);
         nodes.set(initial_nodes.iter().map(render_controller_node).collect());
         selected_ids.set(selected_node_ids(&initial_nodes));
         edges.set(
             handle
-                .with(FlowController::get_edges)
+                .with(Controller::get_edges)
                 .iter()
                 .map(render_controller_edge)
                 .collect(),
@@ -929,14 +928,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                     let from_self = self_write_task.replace(false);
                     let animate = animate_viewport.get_untracked() && !from_self;
 
-                    apply_visuals(
-                        pan_x,
-                        pan_y,
-                        zoom,
-                        viewport_target,
-                        FlowViewport::from(next),
-                        animate,
-                    );
+                    apply_visuals(pan_x, pan_y, zoom, viewport_target, next, animate);
                 }
             }
         });
@@ -990,20 +982,20 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
         last_selection.replace((node_ids.clone(), edge_ids.clone()));
 
-        let payload_nodes: Vec<FlowNodeRender> = current_nodes
+        let payload_nodes: Vec<NodeRender> = current_nodes
             .iter()
             .filter(|node| node_ids.contains(&node.id))
             .cloned()
-            .map(|node| FlowNodeRender {
+            .map(|node| NodeRender {
                 selected: true,
                 ..node
             })
             .collect();
-        let payload_edges: Vec<FlowEdgeRender> = current_edges
+        let payload_edges: Vec<EdgeRender> = current_edges
             .iter()
             .filter(|edge| edge_ids.contains(&edge.id))
             .cloned()
-            .map(|edge| FlowEdgeRender {
+            .map(|edge| EdgeRender {
                 selected: true,
                 ..edge
             })
@@ -1018,7 +1010,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             announce_for_accessibility(spoken);
         }
 
-        emit_selection(FlowViewEvent::SelectionChange(SelectionEvent {
+        emit_selection(NshFlowViewEvent::SelectionChange(SelectionEvent {
             nodes: payload_nodes,
             edges: payload_edges,
         }));
@@ -1060,7 +1052,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         }
 
         if let Some(next) = props.viewport.get() {
-            let next = clamp_viewport(FlowViewport::from(next), &limits);
+            let next = clamp_viewport(next, &limits);
             apply_visuals(
                 pan_x,
                 pan_y,
@@ -1076,15 +1068,15 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     // the app. Pan, wheel, pinch, and the initial fit all go through here.
     // `animate` is used for discrete changes (a double press, a controller
     // write); a gesture always applies its values directly.
-    let apply_with = move |next: FlowViewport, animate: bool| -> FlowViewport {
-        let finalize = |viewport: FlowViewport| {
+    let apply_with = move |next: Viewport, animate: bool| -> Viewport {
+        let finalize = |viewport: Viewport| {
             let clamped = clamp_viewport(viewport, &limits);
             let (width, height) = size.get_untracked();
 
             constrain_viewport(
                 clamped,
-                crate::core::elements::FlowSize { width, height },
-                translate_extent.get_untracked().map(FlowRect::from),
+                crate::core::elements::Size { width, height },
+                translate_extent.get_untracked(),
             )
         };
 
@@ -1095,36 +1087,36 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             self_write.replace(true);
 
             let stored = handle.with_mut(|flow| {
-                flow.set_viewport(Viewport::from(next));
+                flow.set_viewport(next);
                 flow.get_viewport()
             });
 
-            let stored = finalize(FlowViewport::from(stored));
+            let stored = finalize(stored);
 
             // The controller constrains with its own extent; when the view's
             // extent is tighter, the constrained value goes back so the one
             // source of truth holds what the layers show.
-            if stored != FlowViewport::from(stored_controller_value(&handle)) {
-                handle.with_mut(|flow| flow.set_viewport(Viewport::from(stored)));
+            if stored != stored_controller_value(&handle) {
+                handle.with_mut(|flow| flow.set_viewport(stored));
             }
 
             apply_visuals(pan_x, pan_y, zoom, viewport, stored, animate);
-            cx.emit(FlowViewEvent::ViewportChange(Viewport::from(stored)));
+            cx.emit(NshFlowViewEvent::ViewportChange(stored));
             return stored;
         }
 
         let next = finalize(next);
         apply_visuals(pan_x, pan_y, zoom, viewport, next, animate);
-        cx.emit(FlowViewEvent::ViewportChange(Viewport::from(next)));
+        cx.emit(NshFlowViewEvent::ViewportChange(next));
         next
     };
 
-    let apply = move |next: FlowViewport| apply_with(next, false);
-    let apply_animated = move |next: FlowViewport| apply_with(next, true);
+    let apply = move |next: Viewport| apply_with(next, false);
+    let apply_animated = move |next: Viewport| apply_with(next, true);
 
     // The canvas's API for its overlay children: their own signals and
     // transforms, so a gesture reaches them without a prop or a callback.
-    let scope_set_viewport: Rc<dyn Fn(FlowViewport)> = Rc::new(move |next: FlowViewport| {
+    let scope_set_viewport: Rc<dyn Fn(Viewport)> = Rc::new(move |next: Viewport| {
         apply_animated(next);
     });
     let scope_fit_view: Rc<dyn Fn()> = {
@@ -1150,7 +1142,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         })
     };
 
-    provide_context(FlowViewScope {
+    provide_context(NshFlowViewScope {
         viewport,
         pan_x,
         pan_y,
@@ -1177,7 +1169,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     // per commit and never per frame. Before the canvas has a size the
     // rectangle is empty, so culling starts blank rather than mounting
     // everything for one frame.
-    let visible_rect = move || -> Option<FlowRect> {
+    let visible_rect = move || -> Option<Rect> {
         if !only_render_visible.get() {
             return None;
         }
@@ -1204,7 +1196,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         // Selected edges paint last, so a selection is never buried under
         // another edge at a crossing.
         let elevate = elevate_edges_on_select.get();
-        let ordered: Vec<&FlowEdgeRender> = if elevate {
+        let ordered: Vec<&EdgeRender> = if elevate {
             current_edges
                 .iter()
                 .filter(|edge| !edge.selected)
@@ -1354,7 +1346,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             let measure_ref = measure_ref;
             spawn(async move {
                 if let Some(measured) = measure_ref.measure().await {
-                    page_origin.replace(FlowPoint {
+                    page_origin.replace(Point {
                         x: f64::from(measured.page.x.0),
                         y: f64::from(measured.page.y.0),
                     });
@@ -1423,30 +1415,6 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         }
     }
 
-    // Arrow navigation uses window shortcuts, like the delete key: the
-    // platform's raw key events do not reach a focused view on every target,
-    // and the reference binds these to the canvas the same way. They act only
-    // while a node has the focus. Space needs no shortcut: it activates the
-    // focused stop itself (`clicks == 0`).
-    for (key, direction) in [
-        ("ArrowLeft", Direction::Left),
-        ("ArrowRight", Direction::Right),
-        ("ArrowUp", Direction::Up),
-        ("ArrowDown", Direction::Down),
-    ] {
-        let nav_refs = Rc::clone(&node_refs);
-        on_key(key, move |_keys: &str| {
-            move_focus_in_direction(
-                &nav_refs,
-                focused_node,
-                nodes,
-                disable_keyboard_a11y,
-                nodes_focusable,
-                direction,
-            );
-        });
-    }
-
     // A native pinch multiplies the bound value, so it must not be bound at
     // all when zoom_on_pinch is off.
     if zoom_on_pinch.get() {
@@ -1464,7 +1432,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
             pan_focus_ref.focus();
 
-            let origin = FlowPoint {
+            let origin = Point {
                 x: f64::from(event.origin.x.0) - page_origin.with(|origin| origin.x),
                 y: f64::from(event.origin.y.0) - page_origin.with(|origin| origin.y),
             };
@@ -1508,8 +1476,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
             gesture_gate.set(1.0);
             pan_open.replace(true);
-            cx.emit(FlowViewEvent::MoveStart(MoveEvent {
-                viewport: Viewport::from(viewport.get_untracked()),
+            cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
+                viewport: viewport.get_untracked(),
             }));
         })
         .on_pan_end(move |event: &PanEvent| {
@@ -1525,8 +1493,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 // The pan announced its start before the lock landed, so it
                 // still reports its end at the viewport it reached.
                 if started {
-                    cx.emit(FlowViewEvent::MoveEnd(MoveEvent {
-                        viewport: Viewport::from(viewport.get_untracked()),
+                    cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
+                        viewport: viewport.get_untracked(),
                     }));
                 }
                 return;
@@ -1537,7 +1505,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             if let Some(boxed) = box_gesture.get_untracked() {
                 let zoom = viewport.get_untracked().zoom;
                 let scale = if zoom > 0.0 { zoom } else { 1.0 };
-                let end = FlowPoint {
+                let end = Point {
                     x: boxed.start.x + f64::from(event.value_x.unwrap_or(0.0)) / scale,
                     y: boxed.start.y + f64::from(event.value_y.unwrap_or(0.0)) / scale,
                 };
@@ -1556,11 +1524,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 let rect = rect_from_points(boxed.start, end);
                 let core = render_core_nodes(&nodes.get_untracked());
                 let mode: CoreSelectionMode = selection_mode.get_untracked().into();
-                let covered: BTreeSet<String> =
-                    nodes_in_box(&core, rect, FlowPoint::default(), mode)
-                        .into_iter()
-                        .map(|node| node.id.clone())
-                        .collect();
+                let covered: BTreeSet<String> = nodes_in_box(&core, rect, Point::default(), mode)
+                    .into_iter()
+                    .map(|node| node.id.clone())
+                    .collect();
                 let next_nodes = if boxed.multi {
                     selected_ids
                         .get_untracked()
@@ -1601,7 +1568,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             let current = viewport.get_untracked();
             let offset_x = f64::from(event.value_x.unwrap_or(0.0));
             let offset_y = f64::from(event.value_y.unwrap_or(0.0));
-            let final_viewport = apply(FlowViewport {
+            let final_viewport = apply(Viewport {
                 x: current.x + offset_x,
                 y: current.y + offset_y,
                 zoom: current.zoom,
@@ -1613,10 +1580,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             gesture_y.set(0.0);
 
             let event = MoveEvent {
-                viewport: Viewport::from(final_viewport),
+                viewport: final_viewport,
             };
-            cx.emit(FlowViewEvent::Move(event.clone()));
-            cx.emit(FlowViewEvent::MoveEnd(event));
+            cx.emit(NshFlowViewEvent::Move(event.clone()));
+            cx.emit(NshFlowViewEvent::MoveEnd(event));
         })
         .on_wheel(move |event: &WheelEvent| {
             if !input_allowed(interactive, interactive_prop) {
@@ -1624,7 +1591,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             }
 
             let current = viewport.get_untracked();
-            let anchor = FlowPoint {
+            let anchor = Point {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             };
@@ -1654,7 +1621,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                     wheel_pan_delta(event.delta, pan_on_scroll_mode.get_untracked());
                 let speed = pan_on_scroll_speed.get_untracked();
 
-                FlowViewport {
+                Viewport {
                     x: current.x - (delta_x / current.zoom) * speed,
                     y: current.y - (delta_y / current.zoom) * speed,
                     zoom: current.zoom,
@@ -1672,14 +1639,14 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
             let final_viewport = apply(next);
             let event = MoveEvent {
-                viewport: Viewport::from(final_viewport),
+                viewport: final_viewport,
             };
 
             if !wheel_active.replace(true) {
-                cx.emit(FlowViewEvent::MoveStart(event.clone()));
+                cx.emit(NshFlowViewEvent::MoveStart(event.clone()));
             }
 
-            cx.emit(FlowViewEvent::Move(event));
+            cx.emit(NshFlowViewEvent::Move(event));
 
             // One timer per wheel; only the newest generation reports the
             // end, so a stale timer ends quietly and its task ends with it.
@@ -1696,8 +1663,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 }
 
                 active.replace(false);
-                emit(FlowViewEvent::MoveEnd(MoveEvent {
-                    viewport: Viewport::from(target.get_untracked()),
+                emit(NshFlowViewEvent::MoveEnd(MoveEvent {
+                    viewport: target.get_untracked(),
                 }));
             });
         })
@@ -1717,13 +1684,13 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 return;
             }
 
-            let anchor = FlowPoint {
+            let anchor = Point {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             };
             let final_viewport = apply(current.zoomed_around(anchor, next_zoom, &limits));
-            cx.emit(FlowViewEvent::Move(MoveEvent {
-                viewport: Viewport::from(final_viewport),
+            cx.emit(NshFlowViewEvent::Move(MoveEvent {
+                viewport: final_viewport,
             }));
         })
         .on_pinch_start(move |_event: &GestureEvent| {
@@ -1733,8 +1700,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
             pinch_start.set(viewport.get_untracked());
             pinch_open.replace(true);
-            cx.emit(FlowViewEvent::MoveStart(MoveEvent {
-                viewport: Viewport::from(viewport.get_untracked()),
+            cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
+                viewport: viewport.get_untracked(),
             }));
         })
         .on_pinch_end(move |event: &GestureEvent| {
@@ -1742,8 +1709,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 // A pinch that started before the lock still reports its end,
                 // so the pair stays balanced.
                 if pinch_open.replace(false) {
-                    cx.emit(FlowViewEvent::MoveEnd(MoveEvent {
-                        viewport: Viewport::from(viewport.get_untracked()),
+                    cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
+                        viewport: viewport.get_untracked(),
                     }));
                 }
                 return;
@@ -1763,10 +1730,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             ));
 
             let event = MoveEvent {
-                viewport: Viewport::from(final_viewport),
+                viewport: final_viewport,
             };
-            cx.emit(FlowViewEvent::Move(event.clone()));
-            cx.emit(FlowViewEvent::MoveEnd(event));
+            cx.emit(NshFlowViewEvent::Move(event.clone()));
+            cx.emit(NshFlowViewEvent::MoveEnd(event));
         })
         .on_press(move |event: &PressEvent| {
             if !input_allowed(interactive, interactive_prop) {
@@ -1780,7 +1747,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             // record the node's press left behind must not outlive it.
             pointer_focus.replace(None);
 
-            let flow = viewport.get_untracked().screen_to_flow(FlowPoint {
+            let flow = viewport.get_untracked().screen_to_flow(Point {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             });
@@ -1843,7 +1810,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 if zoom_on_double_click.get_untracked() {
                     let current = viewport.get_untracked();
                     apply_animated(current.zoomed_around(
-                        FlowPoint {
+                        Point {
                             x: f64::from(event.position.x.0),
                             y: f64::from(event.position.y.0),
                         },
@@ -1868,22 +1835,20 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 );
             }
 
-            cx.emit(FlowViewEvent::PanePress(PaneEvent {
-                position: Point::from(flow),
-            }));
+            cx.emit(NshFlowViewEvent::PanePress(PaneEvent { position: flow }));
         })
         .on_context_menu(move |event: &ContextMenuEvent| {
             if !input_allowed(interactive, interactive_prop) {
                 return;
             }
 
-            let flow = viewport.get_untracked().screen_to_flow(FlowPoint {
+            let flow = viewport.get_untracked().screen_to_flow(Point {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             });
 
-            cx.emit(FlowViewEvent::PaneContextMenu(PaneEvent {
-                position: Point::from(flow),
+            cx.emit(NshFlowViewEvent::PaneContextMenu(PaneEvent {
+                position: flow,
             }));
         });
 
@@ -2075,7 +2040,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                 current.iter().map(|node| node.id.clone()).collect();
                             gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
 
-                            let visible_nodes: Vec<&FlowNodeRender> = current
+                            let visible_nodes: Vec<&NodeRender> = current
                                 .iter()
                                 .filter(|node| {
                                     visible.is_none_or(|rect| {
@@ -2098,7 +2063,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                             // untracked here for the same reason the border binding
                             // is: a tracked read would re-run this island at a drag
                             // start and orphan the claimed pan.
-                            let ordered_nodes: Vec<&FlowNodeRender> = if elevate_nodes.get() {
+                            let ordered_nodes: Vec<&NodeRender> = if elevate_nodes.get() {
                                 let selected = selection.get_untracked();
                                 visible_nodes
                                     .iter()
@@ -2237,8 +2202,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                             return;
                                         }
 
-                                        let target = FlowViewport::centered_on(
-                                            FlowPoint {
+                                        let target = Viewport::centered_on(
+                                            Point {
                                                 x: bounds.x + bounds.width / 2.0,
                                                 y: bounds.y + bounds.height / 2.0,
                                             },
@@ -2436,14 +2401,14 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                                 return;
                                             }
 
-                                            let payload_nodes: Vec<FlowNodeRender> = items
+                                            let payload_nodes: Vec<NodeRender> = items
                                                 .iter()
                                                 .filter_map(|item| {
                                                     current
                                                         .iter()
                                                         .find(|node| node.id == item.id)
                                                         .cloned()
-                                                        .map(|node| FlowNodeRender {
+                                                        .map(|node| NodeRender {
                                                             selected: selected.contains(&node.id),
                                                             ..node
                                                         })
@@ -2468,7 +2433,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                                 items,
                                             }));
 
-                                            start_cx.emit(FlowViewEvent::NodeDragStart(
+                                            start_cx.emit(NshFlowViewEvent::NodeDragStart(
                                                 NodeDragEvent {
                                                     node,
                                                     nodes: payload_nodes,
@@ -2500,14 +2465,14 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                     let emit_stop = move |items: &[DragItem]| {
                                         let current = stop_nodes.get_untracked();
                                         let selected = stop_selection.get_untracked();
-                                        let payload_nodes: Vec<FlowNodeRender> = items
+                                        let payload_nodes: Vec<NodeRender> = items
                                             .iter()
                                             .filter_map(|item| {
                                                 current
                                                     .iter()
                                                     .find(|node| node.id == item.id)
                                                     .cloned()
-                                                    .map(|node| FlowNodeRender {
+                                                    .map(|node| NodeRender {
                                                         selected: selected.contains(&node.id),
                                                         ..node
                                                     })
@@ -2522,10 +2487,12 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                             return;
                                         };
 
-                                        stop_cx.emit(FlowViewEvent::NodeDragStop(NodeDragEvent {
-                                            node,
-                                            nodes: payload_nodes,
-                                        }));
+                                        stop_cx.emit(NshFlowViewEvent::NodeDragStop(
+                                            NodeDragEvent {
+                                                node,
+                                                nodes: payload_nodes,
+                                            },
+                                        ));
                                     };
 
                                     frame = frame.on_pan_end(move |event: &PanEvent| {
@@ -2585,7 +2552,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                         let commits = drag_commits(
                                             &state.items,
                                             &end_nodes.get_untracked(),
-                                            FlowPoint {
+                                            Point {
                                                 x: screen_x,
                                                 y: screen_y,
                                             },
@@ -2629,7 +2596,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                                 .w(px(points(6.0)))
                                                 .h(px(points(6.0)))
                                                 .child(
-                                                    handle()
+                                                    nsh_flow_handle()
                                                         .node(handle_node.clone())
                                                         .kind(HandleType::Source)
                                                         .position(HandleSide::Right),
@@ -2643,7 +2610,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                                 .w(px(points(6.0)))
                                                 .h(px(points(6.0)))
                                                 .child(
-                                                    handle()
+                                                    nsh_flow_handle()
                                                         .node(handle_node)
                                                         .kind(HandleType::Target)
                                                         .position(HandleSide::Left),
@@ -2712,7 +2679,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                     },
                                     DEFAULT_CURVATURE,
                                 );
-                                let middle = FlowPoint {
+                                let middle = Point {
                                     x: (from.x + 3.0 * first.x + 3.0 * second.x + to.x) / 8.0,
                                     y: (from.y + 3.0 * first.y + 3.0 * second.y + to.y) / 8.0,
                                 };
@@ -2850,19 +2817,15 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 }
 
 /// Maps a controller node to the render payload, deriving its label from the
-/// node's label, its data's `label` string, or its id, in that order.
-fn render_controller_node(node: &ControllerNode) -> FlowNodeRender {
-    FlowNodeRender {
+/// node's data `label` string when it is non-empty, else its id.
+fn render_controller_node(node: &ControllerNode) -> NodeRender {
+    NodeRender {
         id: node.id.clone(),
         x: node.x,
         y: node.y,
         width: node.width,
         height: node.height,
-        label: node
-            .label
-            .clone()
-            .or_else(|| data_label(&node.data))
-            .unwrap_or_else(|| node.id.clone()),
+        label: data_label(&node.data).unwrap_or_else(|| node.id.clone()),
         selected: node.selected,
         draggable: node.draggable,
         kind: node.kind.clone(),
@@ -2870,8 +2833,8 @@ fn render_controller_node(node: &ControllerNode) -> FlowNodeRender {
 }
 
 /// Maps a controller edge to the render payload.
-fn render_controller_edge(edge: &ControllerEdge) -> FlowEdgeRender {
-    FlowEdgeRender {
+fn render_controller_edge(edge: &ControllerEdge) -> EdgeRender {
+    EdgeRender {
         id: edge.id.clone(),
         source: edge.source.clone(),
         source_handle: edge.source_handle.clone(),
@@ -2881,16 +2844,17 @@ fn render_controller_edge(edge: &ControllerEdge) -> FlowEdgeRender {
     }
 }
 
-/// A node's `data.label` string, when it has one.
+/// A node's non-empty `data.label` string, when it has one.
 fn data_label(data: &JsonValue) -> Option<String> {
     data.get("label")
         .and_then(JsonValue::as_str)
+        .filter(|label| !label.is_empty())
         .map(str::to_owned)
 }
 
 /// Whether `node` may be dragged: its own override wins, else the global
 /// switch.
-fn node_draggable(node: &FlowNodeRender, global: bool) -> bool {
+fn node_draggable(node: &NodeRender, global: bool) -> bool {
     node.draggable.unwrap_or(global)
 }
 
@@ -2904,7 +2868,7 @@ fn selected_node_ids(nodes: &[ControllerNode]) -> BTreeSet<String> {
 }
 
 /// The ids of the selected render nodes.
-fn selected_render_ids(nodes: &[FlowNodeRender]) -> BTreeSet<String> {
+fn selected_render_ids(nodes: &[NodeRender]) -> BTreeSet<String> {
     nodes
         .iter()
         .filter(|node| node.selected)
@@ -2921,7 +2885,7 @@ fn selected_render_ids(nodes: &[FlowNodeRender]) -> BTreeSet<String> {
 fn select_pressed_node(
     controller: Option<&ControllerHandle>,
     selection: Signal<BTreeSet<String>>,
-    current: &[FlowNodeRender],
+    current: &[NodeRender],
     pressed: &str,
     select: bool,
 ) {
@@ -2984,8 +2948,8 @@ fn select_pressed_node(
 /// gesture's flow-space offset, snapped and clamped.
 fn drag_commits(
     items: &[DragItem],
-    nodes: &[FlowNodeRender],
-    screen: FlowPoint,
+    nodes: &[NodeRender],
+    screen: Point,
     zoom: f64,
     snap: bool,
     grid: Option<Point>,
@@ -3036,6 +3000,118 @@ fn drag_commits(
         .collect()
 }
 
+/// The nodes a keyboard move targets, and the switches it commits with.
+///
+/// The keyboard branch builds one of these and calls
+/// [`MoveTarget::move_selected`] with a flow-space delta; drawing the commit
+/// through the controller keeps the same path a drag uses.
+#[expect(
+    dead_code,
+    reason = "the keyboard-a11y branch binds the move keys to this target"
+)]
+struct MoveTarget {
+    controller: Option<ControllerHandle>,
+    nodes: Signal<Vec<NodeRender>>,
+    selection: Signal<BTreeSet<String>>,
+    snap: bool,
+    grid: Option<Point>,
+    extent: Option<Rect>,
+}
+
+impl MoveTarget {
+    /// Moves the selected nodes by (`dx`, `dy`) flow points times `factor`.
+    ///
+    /// With snapping on, one press moves by whole grid cells; the committed
+    /// position also snaps, so a node already off the grid lands on it. The
+    /// whole node box stays inside `extent`.
+    #[expect(
+        dead_code,
+        reason = "the keyboard-a11y branch binds the move keys to this method"
+    )]
+    fn move_selected(&self, dx: f64, dy: f64, factor: f64) {
+        let commits = move_commits(
+            &self.nodes.get_untracked(),
+            &self.selection.get_untracked(),
+            dx * factor,
+            dy * factor,
+            self.snap,
+            self.grid,
+            self.extent,
+        );
+
+        if commits.is_empty() {
+            return;
+        }
+
+        commit_boxes(self.controller.as_ref(), self.nodes, &commits);
+    }
+}
+
+/// The commits a keyboard move writes: the selected nodes shifted by the
+/// delta, snapped and clamped like a drag commit.
+fn move_commits(
+    nodes: &[NodeRender],
+    selection: &BTreeSet<String>,
+    dx: f64,
+    dy: f64,
+    snap: bool,
+    grid: Option<Point>,
+    extent: Option<Rect>,
+) -> Vec<NodeBoxCommit> {
+    let items: Vec<DragItem> = nodes
+        .iter()
+        .filter(|node| selection.contains(&node.id))
+        .map(|node| DragItem {
+            id: node.id.clone(),
+            x: node.x,
+            y: node.y,
+        })
+        .collect();
+
+    let grid = grid.unwrap_or(DEFAULT_SNAP_GRID);
+    let (dx, dy) = if snap {
+        let step_x = if grid.x > 0.0 {
+            grid.x
+        } else {
+            DEFAULT_SNAP_GRID.x
+        };
+        let step_y = if grid.y > 0.0 {
+            grid.y
+        } else {
+            DEFAULT_SNAP_GRID.y
+        };
+
+        (
+            snap_move(dx, step_x) * step_x,
+            snap_move(dy, step_y) * step_y,
+        )
+    } else {
+        (dx, dy)
+    };
+
+    drag_commits(
+        &items,
+        nodes,
+        Point { x: dx, y: dy },
+        1.0,
+        snap,
+        Some(grid),
+        extent,
+    )
+}
+
+/// The number of grid cells a move takes: the nearest whole step, at least
+/// one cell for any non-zero request.
+fn snap_move(delta: f64, step: f64) -> f64 {
+    if delta == 0.0 {
+        return 0.0;
+    }
+
+    let steps = (delta / step).round();
+
+    if steps == 0.0 { delta.signum() } else { steps }
+}
+
 /// Writes committed boxes through the controller, or into the local nodes
 /// signal when the view has none.
 ///
@@ -3043,7 +3119,7 @@ fn drag_commits(
 /// they are; a resize sets them.
 pub(crate) fn commit_boxes(
     controller: Option<&ControllerHandle>,
-    nodes: Signal<Vec<FlowNodeRender>>,
+    nodes: Signal<Vec<NodeRender>>,
     commits: &[NodeBoxCommit],
 ) {
     if let Some(handle) = controller {
@@ -3122,11 +3198,11 @@ fn reset_drag(
 /// selection flags, once a gesture is over.
 pub(crate) fn refresh_nodes(
     controller: Option<&ControllerHandle>,
-    nodes: Signal<Vec<FlowNodeRender>>,
+    nodes: Signal<Vec<NodeRender>>,
     selection: Signal<BTreeSet<String>>,
 ) {
     if let Some(handle) = controller {
-        let next = handle.with(FlowController::get_nodes);
+        let next = handle.with(Controller::get_nodes);
         selection.set(selected_node_ids(&next));
         nodes.set(next.iter().map(render_controller_node).collect());
         return;
@@ -3150,8 +3226,8 @@ fn apply_visuals(
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
     zoom: AnimatedValue,
-    viewport: Signal<FlowViewport>,
-    next: FlowViewport,
+    viewport: Signal<Viewport>,
+    next: Viewport,
     animate: bool,
 ) {
     if animate {
@@ -3169,19 +3245,19 @@ fn apply_visuals(
 
 /// The controller's current viewport.
 fn stored_controller_value(handle: &ControllerHandle) -> Viewport {
-    handle.with(FlowController::get_viewport)
+    handle.with(Controller::get_viewport)
 }
 
 /// Clamps a viewport's zoom to `limits`, leaving its translation alone.
-fn clamp_viewport(viewport: FlowViewport, limits: &ZoomRange) -> FlowViewport {
-    FlowViewport {
+fn clamp_viewport(viewport: Viewport, limits: &ZoomRange) -> Viewport {
+    Viewport {
         zoom: limits.clamp_zoom(viewport.zoom),
         ..viewport
     }
 }
 
 /// Whether a wheel step changed the viewport enough to report.
-pub(crate) fn viewport_changed(before: FlowViewport, after: FlowViewport) -> bool {
+pub(crate) fn viewport_changed(before: Viewport, after: Viewport) -> bool {
     (after.x - before.x).abs() >= 1e-9
         || (after.y - before.y).abs() >= 1e-9
         || (after.zoom - before.zoom).abs() >= 1e-9
@@ -3234,12 +3310,12 @@ fn pinch_step_zoom(current: f64, delta: f64) -> f64 {
 /// The viewport a settled pinch leaves: the starting zoom times the
 /// gesture's scale factor, zoomed around the view's center.
 fn pinch_end_viewport(
-    start: FlowViewport,
+    start: Viewport,
     scale: f64,
     size: (f64, f64),
     limits: &ZoomRange,
-) -> FlowViewport {
-    let center = FlowPoint {
+) -> Viewport {
+    let center = Point {
         x: size.0 * 0.5,
         y: size.1 * 0.5,
     };
@@ -3248,13 +3324,13 @@ fn pinch_end_viewport(
 }
 
 /// The flow-space bounds of every render node, unioned.
-fn render_bounds(nodes: &[FlowNodeRender]) -> Option<FlowRect> {
+fn render_bounds(nodes: &[NodeRender]) -> Option<Rect> {
     nodes.iter().map(node_bounds).reduce(get_bounds_of_rects)
 }
 
 /// The flow rectangle the canvas shows; empty before the canvas has a usable
 /// size or zoom.
-pub(crate) fn visible_flow_rect(viewport: FlowViewport, size: (f64, f64)) -> FlowRect {
+pub(crate) fn visible_flow_rect(viewport: Viewport, size: (f64, f64)) -> Rect {
     if !size.0.is_finite()
         || !size.1.is_finite()
         || !viewport.zoom.is_finite()
@@ -3262,16 +3338,16 @@ pub(crate) fn visible_flow_rect(viewport: FlowViewport, size: (f64, f64)) -> Flo
         || size.1 <= 0.0
         || viewport.zoom <= 0.0
     {
-        return FlowRect::default();
+        return Rect::default();
     }
 
-    let top_left = viewport.screen_to_flow(FlowPoint { x: 0.0, y: 0.0 });
-    let bottom_right = viewport.screen_to_flow(FlowPoint {
+    let top_left = viewport.screen_to_flow(Point { x: 0.0, y: 0.0 });
+    let bottom_right = viewport.screen_to_flow(Point {
         x: size.0,
         y: size.1,
     });
 
-    FlowRect {
+    Rect {
         x: top_left.x,
         y: top_left.y,
         width: bottom_right.x - top_left.x,
@@ -3282,50 +3358,45 @@ pub(crate) fn visible_flow_rect(viewport: FlowViewport, size: (f64, f64)) -> Flo
 /// Whether a visible rectangle has an area worth testing. A zero-area
 /// rectangle matches every node under the partial-intersection quirk, so an
 /// unsized canvas hides everything instead.
-fn rect_has_area(rect: FlowRect) -> bool {
+fn rect_has_area(rect: Rect) -> bool {
     rect.width > 0.0 && rect.height > 0.0
 }
 
 /// Whether a render node's drawn box intersects `visible` in partial mode.
-fn node_visible(node: &FlowNodeRender, visible: FlowRect) -> bool {
+fn node_visible(node: &NodeRender, visible: Rect) -> bool {
     let bounds = node_bounds(node);
-    let core = FlowNode::<()> {
+    let core = Node::<()> {
         id: node.id.clone(),
-        position: FlowPoint {
+        position: Point {
             x: bounds.x,
             y: bounds.y,
         },
         width: Some(bounds.width),
         height: Some(bounds.height),
-        ..FlowNode::default()
+        ..Node::default()
     };
 
-    is_node_intersecting(
-        &core,
-        visible,
-        FlowPoint::default(),
-        IntersectionMode::Partial,
-    )
+    is_node_intersecting(&core, visible, Point::default(), IntersectionMode::Partial)
 }
 
 /// Whether the union of two endpoint boxes overlaps `visible`.
-fn edge_overlaps(source: &FlowNodeRender, target: &FlowNodeRender, visible: FlowRect) -> bool {
+fn edge_overlaps(source: &NodeRender, target: &NodeRender, visible: Rect) -> bool {
     let union = get_bounds_of_rects(node_bounds(source), node_bounds(target));
 
     get_overlapping_area(union, visible) > 0.0
 }
 
 /// The point an edge leaves a node: its right edge, centered vertically.
-fn right_handle(bounds: FlowRect) -> FlowPoint {
-    FlowPoint {
+fn right_handle(bounds: Rect) -> Point {
+    Point {
         x: bounds.x + bounds.width,
         y: bounds.y + bounds.height * 0.5,
     }
 }
 
 /// The point an edge reaches a node: its left edge, centered vertically.
-fn left_handle(bounds: FlowRect) -> FlowPoint {
-    FlowPoint {
+fn left_handle(bounds: Rect) -> Point {
+    Point {
         x: bounds.x,
         y: bounds.y + bounds.height * 0.5,
     }
@@ -3337,7 +3408,7 @@ fn left_handle(bounds: FlowRect) -> FlowPoint {
 /// resolves from the fixed endpoint, which is never a candidate itself.
 fn reconnect_endpoint_view(
     hub: &ConnectionContext,
-    edge: &FlowEdgeRender,
+    edge: &EdgeRender,
     fixed: &RegisteredHandle,
     moved: &RegisteredHandle,
     radius: f64,
@@ -3352,19 +3423,19 @@ fn reconnect_endpoint_view(
     let anchor = handle_anchor(moved);
     let offset = radius + moved.rect.width * 0.5;
     let center = match moved.position {
-        crate::core::edges::FlowPosition::Left => FlowPoint {
+        crate::core::edges::FlowPosition::Left => Point {
             x: anchor.x - offset,
             y: anchor.y,
         },
-        crate::core::edges::FlowPosition::Right => FlowPoint {
+        crate::core::edges::FlowPosition::Right => Point {
             x: anchor.x + offset,
             y: anchor.y,
         },
-        crate::core::edges::FlowPosition::Top => FlowPoint {
+        crate::core::edges::FlowPosition::Top => Point {
             x: anchor.x,
             y: anchor.y - offset,
         },
-        crate::core::edges::FlowPosition::Bottom => FlowPoint {
+        crate::core::edges::FlowPosition::Bottom => Point {
             x: anchor.x,
             y: anchor.y + offset,
         },
@@ -3466,7 +3537,7 @@ fn paint_connection(
                 }
             }
         }
-        ConnectionLineKind::Bezier => {
+        ConnectionLineKind::Bezier | ConnectionLineKind::SimpleBezier => {
             let dx = to_x.sub(ax).mul(0.25);
             let dy = to_y.sub(ay).mul(0.25);
             let to = |x: CanvasArg, y: CanvasArg| nsh_core::Point { x, y };
@@ -3745,7 +3816,7 @@ fn count_phrase(count: usize, noun: &str) -> String {
 }
 
 /// The ids of the selected render edges.
-fn selected_edge_ids(edges: &[FlowEdgeRender]) -> BTreeSet<String> {
+fn selected_edge_ids(edges: &[EdgeRender]) -> BTreeSet<String> {
     edges
         .iter()
         .filter(|edge| edge.selected)
@@ -3756,23 +3827,23 @@ fn selected_edge_ids(edges: &[FlowEdgeRender]) -> BTreeSet<String> {
 /// The core node boxes a selection box tests.
 ///
 /// Render nodes carry their own boxes; the core's box tests take
-/// [`FlowNode`] values, so the boxes are rebuilt around the same positions and
+/// [`Node`] values, so the boxes are rebuilt around the same positions and
 /// sizes the layers draw.
-fn render_core_nodes(nodes: &[FlowNodeRender]) -> Vec<FlowNode<()>> {
+fn render_core_nodes(nodes: &[NodeRender]) -> Vec<Node<()>> {
     nodes
         .iter()
         .map(|node| {
             let bounds = node_bounds(node);
 
-            FlowNode {
+            Node {
                 id: node.id.clone(),
-                position: FlowPoint {
+                position: Point {
                     x: bounds.x,
                     y: bounds.y,
                 },
                 width: Some(bounds.width),
                 height: Some(bounds.height),
-                ..FlowNode::default()
+                ..Node::default()
             }
         })
         .collect()
@@ -3786,8 +3857,8 @@ fn render_core_nodes(nodes: &[FlowNodeRender]) -> Vec<FlowNode<()>> {
 /// flags a turn later. It is only called outside a native gesture.
 fn apply_selection(
     controller: Option<&ControllerHandle>,
-    nodes: Signal<Vec<FlowNodeRender>>,
-    edges: Signal<Vec<FlowEdgeRender>>,
+    nodes: Signal<Vec<NodeRender>>,
+    edges: Signal<Vec<EdgeRender>>,
     selection: Signal<BTreeSet<String>>,
     next_nodes: BTreeSet<String>,
     next_edges: &BTreeSet<String>,
@@ -3847,22 +3918,22 @@ fn toggle_id(mut set: BTreeSet<String>, id: String) -> BTreeSet<String> {
 /// The elements a delete would remove: every selected node, and every selected
 /// edge plus the edges touching a selected node.
 fn delete_set(
-    nodes: &[FlowNodeRender],
-    edges: &[FlowEdgeRender],
+    nodes: &[NodeRender],
+    edges: &[EdgeRender],
     selection: &BTreeSet<String>,
 ) -> DeleteSet {
-    let selected_nodes: Vec<FlowNodeRender> = nodes
+    let selected_nodes: Vec<NodeRender> = nodes
         .iter()
         .filter(|node| selection.contains(&node.id))
         .cloned()
-        .map(|node| FlowNodeRender {
+        .map(|node| NodeRender {
             selected: true,
             ..node
         })
         .collect();
     let node_ids: BTreeSet<&str> = selected_nodes.iter().map(|node| node.id.as_str()).collect();
 
-    let removed_edges: Vec<FlowEdgeRender> = edges
+    let removed_edges: Vec<EdgeRender> = edges
         .iter()
         .filter(|edge| {
             edge.selected
@@ -3882,11 +3953,11 @@ fn delete_set(
 /// the delete.
 fn perform_delete(
     controller: Option<ControllerHandle>,
-    nodes: Signal<Vec<FlowNodeRender>>,
-    edges: Signal<Vec<FlowEdgeRender>>,
+    nodes: Signal<Vec<NodeRender>>,
+    edges: Signal<Vec<EdgeRender>>,
     selection: Signal<BTreeSet<String>>,
     announce: &DeleteAnnouncement,
-    emit: &Rc<dyn Fn(FlowViewEvent)>,
+    emit: &Rc<dyn Fn(NshFlowViewEvent)>,
     set: DeleteSet,
 ) {
     let node_ids: Vec<String> = set.nodes.iter().map(|node| node.id.clone()).collect();
@@ -3914,7 +3985,7 @@ fn perform_delete(
         announce_for_accessibility(aria.deletion_text(set.nodes.len(), set.edges.len()));
     }
 
-    emit(FlowViewEvent::Delete(DeleteEvent {
+    emit(NshFlowViewEvent::Delete(DeleteEvent {
         nodes: set.nodes,
         edges: set.edges,
     }));
@@ -3956,11 +4027,11 @@ struct DeleteAnnouncement {
 /// the selection moved still deletes the elements the press selected.
 fn request_delete(
     controller: Option<ControllerHandle>,
-    nodes: Signal<Vec<FlowNodeRender>>,
-    edges: Signal<Vec<FlowEdgeRender>>,
+    nodes: Signal<Vec<NodeRender>>,
+    edges: Signal<Vec<EdgeRender>>,
     selection: Signal<BTreeSet<String>>,
     guard: DeleteGuard,
-    emit: &Rc<dyn Fn(FlowViewEvent)>,
+    emit: &Rc<dyn Fn(NshFlowViewEvent)>,
     set: DeleteSet,
 ) {
     let DeleteGuard {
@@ -4016,9 +4087,9 @@ fn request_delete(
 
 /// The id of the painted edge nearest `point`, within `width`.
 fn edge_at_flow_point(
-    nodes: &[FlowNodeRender],
-    edges: &[FlowEdgeRender],
-    point: FlowPoint,
+    nodes: &[NodeRender],
+    edges: &[EdgeRender],
+    point: Point,
     width: f64,
 ) -> Option<String> {
     let candidates: Vec<(&str, EdgeEndpoint, EdgeEndpoint)> = edges
@@ -4096,54 +4167,6 @@ fn pointer_focused(pending: Stored<Option<String>>, id: &str) -> bool {
     pending.with(|slot| slot.take().is_some_and(|recorded| recorded == id))
 }
 
-/// Moves the keyboard focus to the nearest mounted node in `direction`.
-fn move_focus_in_direction(
-    refs: &Rc<RefCell<BTreeMap<String, ElementRef>>>,
-    focused: Signal<Option<String>>,
-    nodes: Signal<Vec<FlowNodeRender>>,
-    disabled: Prop<bool>,
-    focusable: Prop<bool>,
-    direction: Direction,
-) {
-    if disabled.get_untracked() || !focusable.get_untracked() {
-        return;
-    }
-
-    let Some(current) = focused.get_untracked() else {
-        return;
-    };
-
-    // Only a mounted node has a focus stop, so only it is a candidate: an
-    // arrow must land on a stop that exists, even when the nearest node on
-    // that side is culled. The borrow ends before the focus runs, which may
-    // rebuild the stops.
-    let target = {
-        let mounted = refs.borrow();
-        let list = nodes.get_untracked();
-        let boxes: Vec<FocusNode<'_>> = list
-            .iter()
-            .filter(|node| mounted.contains_key(node.id.as_str()))
-            .map(|node| {
-                let bounds = node_bounds(node);
-                FocusNode {
-                    id: node.id.as_str(),
-                    x: bounds.x,
-                    y: bounds.y,
-                    width: bounds.width,
-                    height: bounds.height,
-                }
-            })
-            .collect();
-
-        next_node_in_direction(&boxes, &current, direction)
-            .and_then(|next| mounted.get(next).copied())
-    };
-
-    if let Some(target) = target {
-        target.focus();
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4159,13 +4182,13 @@ mod tests {
     #[test]
     fn render_bounds_unions_every_node() {
         let nodes = [
-            FlowNodeRender::new("a", 0.0, 0.0, "A"),
-            FlowNodeRender::new("b", 300.0, 200.0, "B"),
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 300.0, 200.0, "B"),
         ];
 
         assert_eq!(
             render_bounds(&nodes),
-            Some(FlowRect {
+            Some(Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 450.0,
@@ -4182,7 +4205,7 @@ mod tests {
 
     #[test]
     fn handles_sit_on_the_side_midpoints() {
-        let bounds = FlowRect {
+        let bounds = Rect {
             x: 10.0,
             y: 20.0,
             width: 150.0,
@@ -4191,12 +4214,12 @@ mod tests {
 
         assert_eq!(
             right_handle(bounds),
-            FlowPoint { x: 160.0, y: 48.0 },
+            Point { x: 160.0, y: 48.0 },
             "the source handle must be the right edge midpoint",
         );
         assert_eq!(
             left_handle(bounds),
-            FlowPoint { x: 10.0, y: 48.0 },
+            Point { x: 10.0, y: 48.0 },
             "the target handle must be the left edge midpoint",
         );
     }
@@ -4266,7 +4289,7 @@ mod tests {
     #[test]
     fn visible_flow_rect_follows_the_viewport() {
         let rect = visible_flow_rect(
-            FlowViewport {
+            Viewport {
                 x: 40.0,
                 y: -20.0,
                 zoom: 2.0,
@@ -4276,7 +4299,7 @@ mod tests {
 
         assert_eq!(
             rect,
-            FlowRect {
+            Rect {
                 x: -20.0,
                 y: 10.0,
                 width: 400.0,
@@ -4286,26 +4309,26 @@ mod tests {
         );
 
         assert_eq!(
-            visible_flow_rect(FlowViewport::default(), (0.0, 600.0)),
-            FlowRect::default(),
+            visible_flow_rect(Viewport::default(), (0.0, 600.0)),
+            Rect::default(),
             "a canvas without a size has an empty visible rectangle",
         );
         assert!(
-            !rect_has_area(FlowRect::default()),
+            !rect_has_area(Rect::default()),
             "an empty rectangle hides everything under culling",
         );
     }
 
     #[test]
     fn culling_keeps_intersecting_nodes_and_edges() {
-        let visible = FlowRect {
+        let visible = Rect {
             x: 0.0,
             y: 0.0,
             width: 800.0,
             height: 600.0,
         };
-        let inside = FlowNodeRender::new("a", 100.0, 100.0, "A");
-        let far = FlowNodeRender::new("b", 2000.0, 2000.0, "B");
+        let inside = NodeRender::new("a", 100.0, 100.0, "A");
+        let far = NodeRender::new("b", 2000.0, 2000.0, "B");
 
         assert!(
             node_visible(&inside, visible),
@@ -4343,7 +4366,7 @@ mod tests {
     #[test]
     fn pinch_end_scales_the_start_around_the_center() {
         let limits = ZoomRange::default();
-        let start = FlowViewport {
+        let start = Viewport {
             x: -10.0,
             y: 8.0,
             zoom: 1.0,
@@ -4353,7 +4376,7 @@ mod tests {
         let settled = pinch_end_viewport(start, 2.0, size, &limits);
         assert_eq!(
             settled,
-            FlowViewport {
+            Viewport {
                 x: -420.0,
                 y: -284.0,
                 zoom: 2.0,
@@ -4383,14 +4406,14 @@ mod tests {
             },
         ];
         let nodes = vec![
-            FlowNodeRender::new("a", 10.0, 20.0, "A"),
-            FlowNodeRender::new("b", 100.0, 200.0, "B"),
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 100.0, 200.0, "B"),
         ];
 
         let commits = drag_commits(
             &items,
             &nodes,
-            FlowPoint { x: 40.0, y: 20.0 },
+            Point { x: 40.0, y: 20.0 },
             1.0,
             false,
             None,
@@ -4425,15 +4448,15 @@ mod tests {
             },
         ];
         let nodes = vec![
-            FlowNodeRender::new("a", 10.0, 20.0, "A"),
-            FlowNodeRender::new("b", 100.0, 200.0, "B"),
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 100.0, 200.0, "B"),
         ];
         let grid = Point { x: 20.0, y: 20.0 };
 
         let commits = drag_commits(
             &items,
             &nodes,
-            FlowPoint { x: 37.0, y: 23.0 },
+            Point { x: 37.0, y: 23.0 },
             1.0,
             true,
             Some(grid),
@@ -4460,7 +4483,7 @@ mod tests {
             x: 10.0,
             y: 20.0,
         }];
-        let nodes = vec![FlowNodeRender::new("a", 10.0, 20.0, "A")];
+        let nodes = vec![NodeRender::new("a", 10.0, 20.0, "A")];
         let extent = Rect {
             x: 0.0,
             y: 0.0,
@@ -4471,7 +4494,7 @@ mod tests {
         let commits = drag_commits(
             &items,
             &nodes,
-            FlowPoint { x: 500.0, y: 500.0 },
+            Point { x: 500.0, y: 500.0 },
             1.0,
             false,
             None,
@@ -4489,7 +4512,67 @@ mod tests {
     }
 
     #[test]
-    fn controller_labels_come_from_the_node_then_its_data_then_its_id() {
+    fn move_commits_shift_only_the_selected_nodes() {
+        let nodes = vec![
+            NodeRender::new("a", 40.0, 60.0, "A"),
+            NodeRender::new("b", 300.0, 60.0, "B"),
+        ];
+        let selection = BTreeSet::from(["a".to_owned()]);
+
+        let commits = move_commits(&nodes, &selection, 5.0, 5.0, false, None, None);
+
+        assert_eq!(commits.len(), 1, "only the selected node moves");
+        assert_eq!(commits[0].id, "a");
+        assert_eq!((commits[0].x, commits[0].y), (45.0, 65.0));
+    }
+
+    #[test]
+    fn move_commits_snap_to_whole_cells() {
+        let nodes = vec![NodeRender::new("a", 40.0, 60.0, "A")];
+        let selection = BTreeSet::from(["a".to_owned()]);
+        let grid = Point { x: 20.0, y: 20.0 };
+
+        let commits = move_commits(&nodes, &selection, 5.0, 5.0, true, Some(grid), None);
+
+        assert_eq!(
+            (commits[0].x, commits[0].y),
+            (60.0, 80.0),
+            "a press snaps the position to the next grid cell",
+        );
+
+        let commits = move_commits(&nodes, &selection, 0.0, 0.0, true, Some(grid), None);
+        assert_eq!(
+            (commits[0].x, commits[0].y),
+            (40.0, 60.0),
+            "a zero move does not jump to the grid",
+        );
+    }
+
+    #[test]
+    fn move_commits_clamp_the_whole_box_to_the_extent() {
+        let nodes = vec![NodeRender::new("a", 40.0, 60.0, "A")];
+        let selection = BTreeSet::from(["a".to_owned()]);
+        let extent = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 250.0,
+            height: 200.0,
+        };
+
+        let commits = move_commits(&nodes, &selection, 200.0, 200.0, false, None, Some(extent));
+
+        assert_eq!(
+            (commits[0].x, commits[0].y),
+            (100.0, 144.0),
+            "the node's right and bottom edges stop at the extent",
+        );
+    }
+
+    #[test]
+    fn controller_labels_come_from_the_data_then_the_id() {
+        let data = r#"{"label":"From data"}"#
+            .parse::<JsonValue>()
+            .expect("the test JSON must parse");
         let node = ControllerNode {
             id: "a".into(),
             x: 0.0,
@@ -4497,20 +4580,10 @@ mod tests {
             width: None,
             height: None,
             selected: false,
-            label: Some("Named".into()),
+            label: None,
             draggable: None,
             kind: None,
-            data: JsonValue::Null,
-        };
-        assert_eq!(render_controller_node(&node).label, "Named");
-
-        let data = r#"{"label":"From data"}"#
-            .parse::<JsonValue>()
-            .expect("the test JSON must parse");
-        let node = ControllerNode {
-            label: None,
             data,
-            ..node
         };
         assert_eq!(render_controller_node(&node).label, "From data");
 
@@ -4519,5 +4592,15 @@ mod tests {
             ..node
         };
         assert_eq!(render_controller_node(&node).label, "a");
+
+        let node = ControllerNode {
+            data: r#"{"label":""}"#.parse::<JsonValue>().expect("the test JSON must parse"),
+            ..node
+        };
+        assert_eq!(
+            render_controller_node(&node).label,
+            "a",
+            "an empty data label falls back to the id",
+        );
     }
 }

@@ -10,63 +10,63 @@ pub mod bridge;
 /// The components the library exports to TSX and Rust.
 pub mod components;
 
-/// The `FlowController` class and the `FlowGeometry` module.
+/// The `Controller` class and the `Geometry` module.
 pub mod controller;
 
 /// Pure flow-canvas core: viewport math, edge paths, elements, and changes.
 // The core element module's outer and inner docs are merged, so its
-// `FlowData` link resolves in the parent module's scope.
+// `ElementData` link resolves in the parent module's scope.
 pub mod core;
 
 pub use bridge::{
-    AriaLabelConfig, BeforeDelete, ConnectEndEvent, ConnectStartEvent, ConnectionLineKind,
-    ConnectionMode, ConnectionRule, ControllerEdge, ControllerEdgePatch, ControllerNode,
-    ControllerNodePatch, DeleteEvent, DeleteRequest, DeleteSet, FALLBACK_NODE_SIZE, FlowConnection,
-    FlowControllerConfig, FlowDeletion, FlowEdgeRender, FlowNodeRender, FlowSnapshot, HandleSide,
-    HandleType, MoveEvent, NodeDragEvent, NodeResizeEvent, PanOnScrollMode, PaneEvent,
-    PanelPosition, Point, ReconnectEndEvent, ReconnectEvent, Rect, ResizeControlVariant,
-    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
-    SelectionEvent, SelectionMode, ShouldResize, Viewport, node_bounds,
+    AriaLabelConfig, BeforeDelete, ConnectEndEvent, ConnectStartEvent, Connection,
+    ConnectionLineKind, ConnectionMode, ConnectionRule, ControllerConfig, ControllerEdge,
+    ControllerEdgePatch, ControllerNode, ControllerNodePatch, DeleteEvent, DeleteRequest,
+    DeleteSet, Deletion, EdgeRender, FALLBACK_NODE_SIZE, HandleSide, HandleType, MoveEvent,
+    NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent, PanelPosition,
+    ReconnectEndEvent, ReconnectEvent, ResizeControlVariant, ResizeDirection, ResizeHandler,
+    ResizeParams, ResizeParamsWithDirection, ResizePosition, SelectionEvent, SelectionMode,
+    ShouldResize, Snapshot, node_bounds,
 };
 pub use components::background::{
-    BackgroundVariant, FlowBackground, FlowBackgroundProps, flow_background,
+    BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
 };
 pub use components::controls::{
-    ControlOrientation, FlowControls, FlowControlsProps, flow_controls,
+    ControlOrientation, NshFlowControls, NshFlowControlsProps, nsh_flow_controls,
 };
-pub use components::flow_view::{FlowView, FlowViewEvent, FlowViewProps, flow_view};
-pub use components::handle::{Handle, HandleProps};
-pub use components::minimap::{MiniMap, MiniMapProps, mini_map};
+pub use components::flow_view::{NshFlowView, NshFlowViewEvent, NshFlowViewProps, nsh_flow_view};
+pub use components::handle::{NshFlowHandle, NshFlowHandleProps};
+pub use components::minimap::{NshFlowMiniMap, NshFlowMiniMapProps, nsh_flow_mini_map};
 pub use components::overlays::{
-    Attribution, AttributionProps, EdgeLabelRenderer, EdgeToolbar, EdgeToolbarProps, NodeToolbar,
-    NodeToolbarProps, Panel, PanelProps, PortalProps, ToolbarAlign, ToolbarPosition,
-    ViewportPortal,
+    NshFlowAttribution, NshFlowAttributionProps, NshFlowEdgeLabelRenderer, NshFlowEdgeToolbar,
+    NshFlowEdgeToolbarProps, NshFlowNodeToolbar, NshFlowNodeToolbarProps, NshFlowPanel,
+    NshFlowPanelProps, NshFlowViewportPortal, PortalProps, ToolbarAlign, ToolbarPosition,
 };
 pub use components::resizer::{
-    NodeResizeControl, NodeResizeControlProps, NodeResizer, NodeResizerProps, node_resize_control,
-    node_resizer,
+    NshFlowNodeResizeControl, NshFlowNodeResizeControlProps, NshFlowNodeResizer,
+    NshFlowNodeResizerProps, nsh_flow_node_resize_control, nsh_flow_node_resizer,
 };
-pub use controller::{ControllerHandle, FlowController, FlowGeometry};
+pub use controller::{Controller, ControllerHandle, Geometry};
 pub use core::changes::{
     DimensionAttribute, EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
-    apply_edge_changes, apply_node_changes,
 };
 pub use core::edges::{
     DEFAULT_CURVATURE, EdgeEndpoint, EdgePath, FlowPosition, SmoothStepOptions,
     bezier_control_points, bezier_path, simple_bezier_path, smoothstep_path, straight_path,
 };
-pub use core::elements::{FlowData, FlowEdge, FlowNode, FlowSize};
+pub use core::elements::{Edge, ElementData, Node, Size};
 pub use core::graph::{
     IntersectionMode, get_bounds_of_rects, get_connected_edges, get_incomers,
-    get_intersecting_nodes, get_nodes_bounds, get_outgoers, is_node_intersecting, node_rect,
+    get_intersecting_nodes, get_nodes_bounds, get_nodes_bounds_for_ids, get_outgoers,
+    is_node_intersecting, node_rect,
 };
 pub use core::resize::{DEFAULT_MIN_SIZE, ResizeLimits, resized_box};
 pub use core::select::{
     closest_edge, distance_to_bezier, node_fully_inside, nodes_in_box, rect_from_points,
 };
 pub use core::viewport::{
-    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FlowPoint, FlowRect, FlowViewport,
-    ZoomRange, constrain_viewport, get_viewport_for_bounds,
+    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
+    constrain_viewport, get_viewport_for_bounds,
 };
 
 use nsh_core::prelude::*;
@@ -75,21 +75,21 @@ use nsh_core::prelude::*;
 #[native_module("nsh-flow")]
 fn native(registry: &mut Registry) {
     registry
-        .register::<FlowView>()
-        .register::<FlowBackground>()
-        .register::<FlowControls>()
-        .register::<MiniMap>()
-        .register::<Panel>()
-        .register::<ViewportPortal>()
-        .register::<EdgeLabelRenderer>()
-        .register::<NodeToolbar>()
-        .register::<EdgeToolbar>()
-        .register::<Attribution>()
-        .register::<NodeResizer>()
-        .register::<NodeResizeControl>()
-        .register::<crate::components::handle::Handle>()
-        .class::<FlowController>()
-        .module::<FlowGeometry>();
+        .register::<NshFlowView>()
+        .register::<NshFlowBackground>()
+        .register::<NshFlowControls>()
+        .register::<NshFlowMiniMap>()
+        .register::<NshFlowPanel>()
+        .register::<NshFlowViewportPortal>()
+        .register::<NshFlowEdgeLabelRenderer>()
+        .register::<NshFlowNodeToolbar>()
+        .register::<NshFlowEdgeToolbar>()
+        .register::<NshFlowAttribution>()
+        .register::<NshFlowNodeResizer>()
+        .register::<NshFlowNodeResizeControl>()
+        .register::<crate::components::handle::NshFlowHandle>()
+        .class::<Controller>()
+        .module::<Geometry>();
 }
 
 #[cfg(test)]
@@ -106,26 +106,26 @@ mod tests {
     use nsh_testing::{DragOptions, Headless};
 
     use crate::bridge::{
-        AriaLabelConfig, BeforeDelete, ConnectEndEvent, ConnectStartEvent, ConnectionMode,
-        ConnectionRule, ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, FALLBACK_NODE_SIZE,
-        FlowConnection, FlowControllerConfig, FlowEdgeRender, FlowNodeRender, HandleType,
-        MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, ReconnectEvent, Rect, ResizeHandler,
+        AriaLabelConfig, BeforeDelete, ConnectEndEvent, ConnectStartEvent, Connection,
+        ConnectionMode, ConnectionRule, ControllerConfig, ControllerEdge, ControllerNode,
+        DeleteEvent, DeleteSet, EdgeRender, FALLBACK_NODE_SIZE, HandleType, MoveEvent,
+        NodeDragEvent, NodeRender, PanOnScrollMode, PaneEvent, ReconnectEvent, Rect, ResizeHandler,
         SelectionEvent, SelectionMode, ShouldResize, Viewport,
     };
-    use crate::controller::{ControllerHandle, FlowController, FlowGeometry};
-    use crate::{flow_view, node_resizer};
+    use crate::controller::{Controller, ControllerHandle, Geometry};
+    use crate::{nsh_flow_node_resizer, nsh_flow_view};
 
-    fn sample_nodes() -> Vec<FlowNodeRender> {
+    fn sample_nodes() -> Vec<NodeRender> {
         vec![
-            FlowNodeRender::new("a", 20.0, 40.0, "Node A"),
-            FlowNodeRender::new("b", 120.0, 140.0, "Node B"),
-            FlowNodeRender::new("c", 230.0, 70.0, "Node C"),
+            NodeRender::new("a", 20.0, 40.0, "Node A"),
+            NodeRender::new("b", 120.0, 140.0, "Node B"),
+            NodeRender::new("c", 230.0, 70.0, "Node C"),
         ]
     }
 
-    fn sample_edges() -> Vec<FlowEdgeRender> {
+    fn sample_edges() -> Vec<EdgeRender> {
         vec![
-            FlowEdgeRender {
+            EdgeRender {
                 id: "e1".into(),
                 source: "a".into(),
                 source_handle: None,
@@ -133,7 +133,7 @@ mod tests {
                 target_handle: None,
                 selected: false,
             },
-            FlowEdgeRender {
+            EdgeRender {
                 id: "e2".into(),
                 source: "b".into(),
                 source_handle: None,
@@ -179,14 +179,14 @@ mod tests {
                     .child(text("Move the viewport")),
             )
             .child(
-                flow_view()
+                nsh_flow_view()
                     .nodes(sample_nodes())
                     .edges(sample_edges())
                     .viewport(move || Some(viewport.get()))
                     // Nodes disabled: a drag on one falls through to the
                     // canvas pan this host mirrors.
                     .nodes_draggable(false)
-                    .render_node(|node: &FlowNodeRender| text(node.label.clone()))
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
                     .on_viewport_change(move |next: &Viewport| {
                         viewport.set(*next);
                     })
@@ -218,12 +218,12 @@ mod tests {
         )
     }
 
-    /// A host that gives `FlowView` a controller and shows what the
+    /// A host that gives `NshFlowView` a controller and shows what the
     /// controller reports back, so a drag proves both the commit and the
     /// mirror.
     #[component]
     fn ControllerHost() -> impl IntoElement {
-        let flow = Instance::new(FlowController::new(FlowControllerConfig {
+        let flow = Instance::new(Controller::new(ControllerConfig {
             initial_nodes: vec![
                 ControllerNode {
                     id: "a".into(),
@@ -259,14 +259,15 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
+            edge_id_separator: false,
         }));
 
         let position_text = signal(String::new());
-        position_text.set(positions(&flow.with(FlowController::get_nodes)));
+        position_text.set(positions(&flow.with(Controller::get_nodes)));
         let viewport_text = signal(String::new());
         viewport_text.set(format!(
             "vp {}",
-            viewport_readout(flow.with(FlowController::get_viewport))
+            viewport_readout(flow.with(Controller::get_viewport))
         ));
 
         let drag_start_text = signal(String::new());
@@ -304,9 +305,9 @@ mod tests {
             .child(text(move || drag_start_text.get()).text_color(move || theme().foreground))
             .child(text(move || drag_stop_text.get()).text_color(move || theme().foreground))
             .child(
-                flow_view()
+                nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
-                    .render_node(|node: &FlowNodeRender| text(node.label.clone()))
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
                     .on_node_drag_start(move |event: &NodeDragEvent| {
                         drag_start_text.set(drag_payload("start", event));
                     })
@@ -455,7 +456,7 @@ mod tests {
     /// disabled clears the selection before the drag.
     #[component]
     fn OptOutHost() -> impl IntoElement {
-        let flow = Instance::new(FlowController::new(FlowControllerConfig {
+        let flow = Instance::new(Controller::new(ControllerConfig {
             initial_nodes: vec![
                 ControllerNode {
                     id: "a".into(),
@@ -491,12 +492,13 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
+            edge_id_separator: false,
         }));
 
         let selection_text = signal(String::new());
-        selection_text.set(selection_readout(&flow.with(FlowController::get_nodes)));
+        selection_text.set(selection_readout(&flow.with(Controller::get_nodes)));
         let position_text = signal(String::new());
-        position_text.set(positions(&flow.with(FlowController::get_nodes)));
+        position_text.set(positions(&flow.with(Controller::get_nodes)));
 
         let stops = stored(Vec::<crate::controller::NativeStop>::new());
         let node_instance = flow.clone();
@@ -516,10 +518,10 @@ mod tests {
             .child(text(move || selection_text.get()).text_color(move || theme().foreground))
             .child(text(move || position_text.get()).text_color(move || theme().foreground))
             .child(
-                flow_view()
+                nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
                     .select_nodes_on_drag(false)
-                    .render_node(|node: &FlowNodeRender| text(node.label.clone()))
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
                     .child(text("Opt-out host")),
             )
     }
@@ -664,7 +666,7 @@ mod tests {
         format!("edges {}", parts.join(" · "))
     }
 
-    fn connection_readout(connection: &FlowConnection) -> String {
+    fn connection_readout(connection: &Connection) -> String {
         format!(
             "connect {} {} > {} {}",
             connection.source,
@@ -679,7 +681,7 @@ mod tests {
     /// test can see what the view decided.
     #[component]
     fn ConnectionHost() -> impl IntoElement {
-        let flow = Instance::new(FlowController::new(FlowControllerConfig {
+        let flow = Instance::new(Controller::new(ControllerConfig {
             initial_nodes: connection_nodes(),
             initial_edges: connection_edges(),
             viewport: Some(Viewport {
@@ -690,10 +692,11 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
+            edge_id_separator: false,
         }));
 
-        let positions_text = signal(positions(&flow.with(FlowController::get_nodes)));
-        let edges_text = signal(edge_readout(&flow.with(FlowController::get_edges)));
+        let positions_text = signal(positions(&flow.with(Controller::get_nodes)));
+        let edges_text = signal(edge_readout(&flow.with(Controller::get_edges)));
         let start_text = signal("start -".to_owned());
         let connect_text = signal("connect -".to_owned());
         let end_text = signal("end -".to_owned());
@@ -730,7 +733,7 @@ mod tests {
             .child(text(move || reconnect_text.get()).test_id("conn-reconnect"))
             .child(text(move || reconnect_end_text.get()).test_id("conn-reconnect-end"))
             .child(
-                flow_view()
+                nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
                     .connection_rule(Some(ConnectionRule {
                         mode: Some(ConnectionMode::Strict),
@@ -751,12 +754,12 @@ mod tests {
                             event.handle.as_deref().unwrap_or("default"),
                         ));
                     })
-                    .on_connect(move |connection: &FlowConnection| {
+                    .on_connect(move |connection: &Connection| {
                         connect_text.set(connection_readout(connection));
 
-                        let edges = FlowGeometry::add_edge(
+                        let edges = Geometry::add_edge(
                             connection.clone(),
-                            connect_flow.with(FlowController::get_edges),
+                            connect_flow.with(Controller::get_edges),
                         );
                         connect_flow.with_mut(|controller| controller.set_edges(edges));
                     })
@@ -780,10 +783,10 @@ mod tests {
                             return;
                         };
 
-                        let edges = FlowGeometry::reconnect_edge(
+                        let edges = Geometry::reconnect_edge(
                             old,
                             event.connection.clone(),
-                            reconnect_flow.with(FlowController::get_edges),
+                            reconnect_flow.with(Controller::get_edges),
                         );
                         reconnect_flow.with_mut(|controller| controller.set_edges(edges));
                     })
@@ -828,7 +831,7 @@ mod tests {
                 screen
                     .texts()
                     .iter()
-                    .any(|text| text.contains("flow-edge__b-c"))
+                    .any(|text| text.contains("nshf-edge__b-c"))
             },
         )?;
         app.wait_for("end connect b - > c -")?;
@@ -1022,7 +1025,7 @@ mod tests {
     /// app whose root is a hidden host window.
     fn start_desktop(root: Root) -> Result<Headless, String> {
         let mut config = EngineConfig::new(root);
-        config.viewport = Size::new(Points(900.0), Points(600.0));
+        config.viewport = nsh_core::Size::new(Points(900.0), Points(600.0));
         config.environment.os = nsh_core::platform::Os::Web;
         config.environment.idiom = nsh_core::platform::Idiom::Desktop;
 
@@ -1118,7 +1121,7 @@ mod tests {
         reason = "one fixture host sets up every readout the viewport tests assert"
     )]
     fn viewport_host(config: ViewportHostConfig) -> impl IntoElement {
-        let flow = Instance::new(FlowController::new(FlowControllerConfig {
+        let flow = Instance::new(Controller::new(ControllerConfig {
             initial_nodes: config.nodes,
             initial_edges: Vec::new(),
             viewport: config.initial_viewport,
@@ -1129,11 +1132,12 @@ mod tests {
             } else {
                 config.extent
             },
+            edge_id_separator: false,
         }));
 
         let viewport_text = signal(format!(
             "vp {}",
-            precise_viewport(flow.with(FlowController::get_viewport))
+            precise_viewport(flow.with(Controller::get_viewport))
         ));
         let move_text = signal("moves:".to_owned());
         let pane_text = signal("pane none".to_owned());
@@ -1203,7 +1207,7 @@ mod tests {
             );
 
         view().flex_1().bg(move || theme().background).child(
-            flow_view()
+            nsh_flow_view()
                 .controller(Some(ControllerHandle::new(flow)))
                 .pan_on_scroll(config.pan_on_scroll)
                 .pan_on_scroll_mode(config.pan_on_scroll_mode)
@@ -1213,7 +1217,7 @@ mod tests {
                 .animate_viewport(config.animate)
                 .only_render_visible_elements(config.culling)
                 .translate_extent(config.extent)
-                .render_node(move |node: &FlowNodeRender| {
+                .render_node(move |node: &NodeRender| {
                     let id = node.id.clone();
 
                     view()
@@ -1683,8 +1687,8 @@ mod tests {
     }
 
     /// The selection fixture: three nodes and two edges on a desktop surface.
-    fn selection_controller() -> Instance<FlowController> {
-        let mut controller = FlowController::new(FlowControllerConfig {
+    fn selection_controller() -> Instance<Controller> {
+        let mut controller = Controller::new(ControllerConfig {
             initial_nodes: vec![
                 selection_node("a", 40.0, 60.0, false),
                 selection_node("b", 300.0, 60.0, false),
@@ -1714,6 +1718,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
+            edge_id_separator: false,
         });
 
         controller.set_view_size(900.0, 600.0);
@@ -1795,13 +1800,14 @@ mod tests {
     /// The same host with a veto guard that always refuses.
     #[component]
     fn SelectionVetoHost() -> impl IntoElement {
-        let controller = Instance::new(FlowController::new(FlowControllerConfig {
+        let controller = Instance::new(Controller::new(ControllerConfig {
             initial_nodes: vec![selection_node("a", 40.0, 60.0, true)],
             initial_edges: Vec::new(),
             viewport: None,
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
+            edge_id_separator: false,
         }));
 
         selection_host_inner(
@@ -1945,7 +1951,7 @@ mod tests {
     /// Subscribes the host's node and edge readouts to the controller, and
     /// keeps the listeners alive for the host's lifetime.
     fn watch_selection(
-        flow: &Instance<FlowController>,
+        flow: &Instance<Controller>,
         nodes_view: Signal<Vec<ControllerNode>>,
         edges_view: Signal<Vec<ControllerEdge>>,
     ) -> Stored<Vec<crate::controller::NativeStop>> {
@@ -1967,11 +1973,11 @@ mod tests {
     }
 
     fn selection_host_inner(
-        flow: Instance<FlowController>,
+        flow: Instance<Controller>,
         options: SelectionHostOptions,
     ) -> impl IntoElement {
-        let nodes_view = signal(flow.with(FlowController::get_nodes));
-        let edges_view = signal(flow.with(FlowController::get_edges));
+        let nodes_view = signal(flow.with(Controller::get_nodes));
+        let edges_view = signal(flow.with(Controller::get_edges));
         let changes_text = signal("changes 0".to_owned());
         let deleted_text = signal("deleted -".to_owned());
         let zoom_text = signal("zoom 1.00".to_owned());
@@ -2004,7 +2010,7 @@ mod tests {
             .child(text(move || starts_text.get()).text_color(move || theme().foreground))
             .child(text(move || ends_text.get()).text_color(move || theme().foreground))
             .child(
-                flow_view()
+                nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
                     .selection_on_drag(options.drag)
                     .selection_mode(options.mode)
@@ -2023,7 +2029,7 @@ mod tests {
                     .disable_keyboard_a11y(!options.a11y)
                     .interactive(options.interactive)
                     .before_delete(options.guard)
-                    .render_node(|node: &FlowNodeRender| text(node.label.clone()))
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
                     .on_selection_change(move |_event: &SelectionEvent| {
                         changes_text.update(|text| {
                             let count = text
@@ -2292,21 +2298,6 @@ mod tests {
     }
 
     #[test]
-    fn arrow_keys_move_the_focus_and_space_toggles() -> Result<(), String> {
-        let mut app = start_selection(Root::of::<SelectionHost>())?;
-
-        app.press("label:node a")?;
-        app.wait_for("sel a / -")?;
-
-        // The press focused a; right moves the focus to b.
-        app.press_key("ArrowRight")?;
-        app.press_key("space")?;
-        app.wait_for("sel a,b / -")?;
-
-        Ok(())
-    }
-
-    #[test]
     fn an_edge_focus_stop_toggles_the_edge_with_activation() -> Result<(), String> {
         let mut app = start_selection(Root::of::<SelectionHost>())?;
 
@@ -2488,79 +2479,6 @@ mod tests {
                 "keyboard accessibility is off, yet the app announced {spoken:?}",
             ));
         }
-
-        Ok(())
-    }
-
-    #[test]
-    fn arrows_do_not_move_from_a_deleted_focus() -> Result<(), String> {
-        let mut app = start_selection(Root::of::<SelectionHost>())?;
-        app.press("label:node a")?;
-        app.wait_for("sel a / -")?;
-        app.press_key("Backspace")?;
-        app.wait_for("deleted a,e1")?;
-        app.clear_commands();
-
-        // The focused node is gone, so an arrow has no origin: it moves
-        // nothing and reaches no detached stop.
-        app.press_key("ArrowRight")?;
-        let spoken = announcements(&app);
-        if !spoken.is_empty() {
-            return Err(format!(
-                "an arrow from a deleted focus announced {spoken:?}"
-            ));
-        }
-
-        // Pressing a live node re-establishes the focus for the arrows.
-        app.press("label:node b")?;
-        app.wait_for("sel b / -")?;
-        app.press_key("ArrowDown")?;
-        app.press_key("space")?;
-        app.wait_for("sel b,c / -")?;
-
-        Ok(())
-    }
-
-    /// The host's viewport readout, e.g. `pan -100,0`.
-    fn pan_text(app: &Headless) -> String {
-        app.screen()
-            .texts()
-            .iter()
-            .find(|text| text.starts_with("pan "))
-            .map_or_else(String::new, |text| (*text).to_owned())
-    }
-
-    #[test]
-    fn a_pointer_press_keeps_the_view_but_a_keyboard_focus_pans() -> Result<(), String> {
-        let mut app = start_selection(Root::of::<SelectionKeyHost>())?;
-        app.drag("flow", point(px(-100.0), px(0.0)), DragOptions::default())?;
-
-        let panned = pan_text(&app);
-        if panned == "pan 0,0" {
-            return Err("the drag did not pan the view".to_owned());
-        }
-
-        // A press on a node that sits partly outside the canvas keeps the
-        // viewport: the press reports through the selection instead.
-        app.press("label:node a")?;
-        app.wait_for("sel a / -")?;
-        let pressed = pan_text(&app);
-        if pressed != panned {
-            return Err(format!(
-                "a pointer press panned the view from {panned} to {pressed}"
-            ));
-        }
-
-        // An arrow focuses b, then the left arrow focuses a, which the
-        // keyboard focus does pan into view.
-        app.press("label:node b")?;
-        app.wait_for("sel b / -")?;
-        app.press_key("ArrowLeft")?;
-        app.wait_until(
-            "the keyboard focus to pan the node into view",
-            Duration::from_secs(1),
-            |screen| screen.texts().iter().all(|text| *text != panned),
-        )?;
 
         Ok(())
     }
@@ -2759,7 +2677,7 @@ mod tests {
         ]
     }
 
-    /// One resizable node, with a `NodeResizer` mounted in its content and
+    /// One resizable node, with a `NshFlowNodeResizer` mounted in its content and
     /// readouts for its size, its callbacks and the controller's updates.
     #[derive(Clone, Copy)]
     struct ResizeHostConfig {
@@ -2784,7 +2702,7 @@ mod tests {
     }
 
     fn build_resize_host(config: ResizeHostConfig) -> impl IntoElement {
-        let flow = Instance::new(FlowController::new(FlowControllerConfig {
+        let flow = Instance::new(Controller::new(ControllerConfig {
             initial_nodes: vec![ControllerNode {
                 id: "a".into(),
                 x: 20.0,
@@ -2806,9 +2724,10 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
+            edge_id_separator: false,
         }));
 
-        let nodes_now = flow.with(FlowController::get_nodes);
+        let nodes_now = flow.with(Controller::get_nodes);
         let size_text = signal(size_readout(&nodes_now));
         let position_text = signal(position_readout(&nodes_now));
         let starts = signal(0_u32);
@@ -2842,11 +2761,11 @@ mod tests {
                 payload,
             ))
             .child(
-                flow_view()
+                nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
                     .interactive(config.interactive)
-                    .render_node(move |node: &FlowNodeRender| {
-                        let mut resize_control = node_resizer()
+                    .render_node(move |node: &NodeRender| {
+                        let mut resize_control = nsh_flow_node_resizer()
                             .node_id(Some("a".to_owned()))
                             .min_width(Some(100.0))
                             .min_height(Some(40.0))

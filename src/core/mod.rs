@@ -15,7 +15,7 @@ pub mod edges;
 /// Graph utilities: bounds, overlap, intersecting nodes, and connectivity.
 pub mod graph;
 
-/// Handle hit-testing and declarative connection rules.
+/// NshFlowHandle hit-testing and declarative connection rules.
 pub mod hit;
 
 /// Node resize math: control positions, size limits, and aspect ratio.

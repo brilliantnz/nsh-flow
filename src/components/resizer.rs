@@ -1,7 +1,7 @@
-//! `NodeResizer` and `NodeResizeControl`: handles and lines that resize a
+//! `NshFlowNodeResizer` and `NshFlowNodeResizeControl`: handles and lines that resize a
 //! node.
 //!
-//! Both are children of [`FlowView`](crate::FlowView). They register their
+//! Both are children of [`NshFlowView`](crate::NshFlowView). They register their
 //! controls with the canvas instead of drawing them, so the canvas can place
 //! them in the same pan-and-zoom layer as the nodes. Each control claims its
 //! own native pan and follows the pointer; the node's box is committed once,
@@ -16,16 +16,16 @@ use nsh_core::element::{Color, EdgeInsets};
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    FlowNodeRender, NodeResizeEvent, ResizeControlVariant, ResizeDirection, ResizeHandler,
+    NodeRender, NodeResizeEvent, ResizeControlVariant, ResizeDirection, ResizeHandler,
     ResizeHandlerInner, ResizeParams, ResizeParamsWithDirection, ResizePosition, ShouldResize,
     ShouldResizeInner, node_bounds,
 };
 use crate::components::flow_view::{
-    FlowViewEvent, FlowViewScope, NodeBoxCommit, commit_boxes, input_allowed, refresh_nodes,
+    NodeBoxCommit, NshFlowViewEvent, NshFlowViewScope, commit_boxes, input_allowed, refresh_nodes,
 };
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
-use crate::core::viewport::{FlowPoint, FlowRect, FlowViewport};
+use crate::core::viewport::{Point, Rect, Viewport};
 
 /// The side of a corner handle, in flow points.
 const HANDLE_SIZE: f64 = 8.0;
@@ -39,7 +39,7 @@ const LINE_WIDTH: f64 = 1.5;
 /// The corner radius of a handle, in points.
 const HANDLE_RADIUS: f32 = 2.0;
 
-/// The controls a [`NodeResizer`] draws: the four lines, then the four
+/// The controls a [`NshFlowNodeResizer`] draws: the four lines, then the four
 /// handles, so a handle wins a press where the two meet.
 const RESIZER_CONTROLS: [ResizeControlSpec; 8] = [
     ResizeControlSpec {
@@ -84,9 +84,9 @@ const RESIZER_CONTROLS: [ResizeControlSpec; 8] = [
     },
 ];
 
-/// The props of [`NodeResizer`].
+/// The props of [`NshFlowNodeResizer`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct NodeResizerProps {
+pub struct NshFlowNodeResizerProps {
     /// The node to resize; absent, the single selected node (`nodeId` in
     /// TSX, as the reference names it).
     pub node_id: Prop<Option<String>>,
@@ -133,9 +133,9 @@ pub struct NodeResizerProps {
     pub on_resize_end: Prop<Option<ResizeHandler>>,
 }
 
-/// The props of [`NodeResizeControl`].
+/// The props of [`NshFlowNodeResizeControl`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct NodeResizeControlProps {
+pub struct NshFlowNodeResizeControlProps {
     /// The node to resize; absent, the single selected node (`nodeId` in
     /// TSX).
     pub node_id: Prop<Option<String>>,
@@ -210,7 +210,7 @@ pub(crate) struct ResizeControlSpec {
     direction: Option<ResizeDirection>,
 }
 
-/// The controls one mounted [`NodeResizer`] or [`NodeResizeControl`]
+/// The controls one mounted [`NshFlowNodeResizer`] or [`NshFlowNodeResizeControl`]
 /// registers with the canvas.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ResizeSpec {
@@ -252,13 +252,13 @@ pub(crate) struct ResizeLayerParts {
     pub(crate) registrations: Signal<Vec<Rc<ResizeSpec>>>,
 
     /// The nodes the canvas draws.
-    pub(crate) nodes: Signal<Vec<FlowNodeRender>>,
+    pub(crate) nodes: Signal<Vec<NodeRender>>,
 
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
 
     /// The committed viewport.
-    pub(crate) viewport: Signal<FlowViewport>,
+    pub(crate) viewport: Signal<Viewport>,
 
     /// The live zoom, for a control's native follow.
     pub(crate) zoom: AnimatedValue,
@@ -267,7 +267,7 @@ pub(crate) struct ResizeLayerParts {
     pub(crate) controller: Option<ControllerHandle>,
 
     /// Reports a resize event to the app.
-    pub(crate) emit: Rc<dyn Fn(FlowViewEvent)>,
+    pub(crate) emit: Rc<dyn Fn(NshFlowViewEvent)>,
 
     /// Whether the canvas accepts input.
     pub(crate) interactive: Signal<bool>,
@@ -284,10 +284,10 @@ struct ResizeGesture {
     node: String,
 
     /// The box the gesture started from.
-    start: FlowRect,
+    start: Rect,
 
     /// The node render the gesture started from.
-    render: FlowNodeRender,
+    render: NodeRender,
 }
 
 /// Draws the controls every mounted resizer registered, above the nodes.
@@ -331,9 +331,9 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
 /// one when it names none.
 fn resolve_target<'a>(
     spec: &ResizeSpec,
-    nodes: &'a [FlowNodeRender],
+    nodes: &'a [NodeRender],
     selected: &BTreeSet<String>,
-) -> Option<&'a FlowNodeRender> {
+) -> Option<&'a NodeRender> {
     if let Some(id) = &spec.node {
         return nodes.iter().find(|node| &node.id == id);
     }
@@ -348,7 +348,7 @@ fn resolve_target<'a>(
 }
 
 /// Whether a node box is finite with a non-negative size.
-fn usable_box(bounds: FlowRect) -> bool {
+fn usable_box(bounds: Rect) -> bool {
     bounds.x.is_finite()
         && bounds.y.is_finite()
         && bounds.width.is_finite()
@@ -362,8 +362,8 @@ fn control_view(
     parts: &ResizeLayerParts,
     spec: &Rc<ResizeSpec>,
     control: ResizeControlSpec,
-    node: &FlowNodeRender,
-    bounds: FlowRect,
+    node: &NodeRender,
+    bounds: Rect,
 ) -> AnyElement {
     let rect = control_rect(bounds, control);
     let pan_x = animated_value(0.0);
@@ -483,7 +483,7 @@ fn resize_start_handler(
         let params = ResizeParams::from_rect(start);
         if let Some(event) = resize_event(&node_list, &node_id, params) {
             fire_handler(spec.on_start.as_ref(), &event);
-            (parts.emit)(FlowViewEvent::NodeResizeStart(event));
+            (parts.emit)(NshFlowViewEvent::NodeResizeStart(event));
         }
     }
 }
@@ -529,7 +529,7 @@ fn resize_end_handler(
         } else {
             1.0
         };
-        let delta = FlowPoint {
+        let delta = Point {
             x: f64::from(event.value_x.unwrap_or(0.0)) / scale,
             y: f64::from(event.value_y.unwrap_or(0.0)) / scale,
         };
@@ -565,7 +565,7 @@ fn resize_end_handler(
 }
 
 /// The flow rectangle a control occupies on the node's box.
-fn control_rect(bounds: FlowRect, control: ResizeControlSpec) -> FlowRect {
+fn control_rect(bounds: Rect, control: ResizeControlSpec) -> Rect {
     match control.variant {
         ResizeControlVariant::Handle => handle_rect(bounds, control.position),
         ResizeControlVariant::Line => line_rect(bounds, control.position),
@@ -573,43 +573,43 @@ fn control_rect(bounds: FlowRect, control: ResizeControlSpec) -> FlowRect {
 }
 
 /// A handle's box: `HANDLE_SIZE` square, centered on its corner or side.
-fn handle_rect(bounds: FlowRect, position: ResizePosition) -> FlowRect {
+fn handle_rect(bounds: Rect, position: ResizePosition) -> Rect {
     let center = match position {
-        ResizePosition::TopLeft => FlowPoint {
+        ResizePosition::TopLeft => Point {
             x: bounds.x,
             y: bounds.y,
         },
-        ResizePosition::TopRight => FlowPoint {
+        ResizePosition::TopRight => Point {
             x: bounds.x + bounds.width,
             y: bounds.y,
         },
-        ResizePosition::BottomLeft => FlowPoint {
+        ResizePosition::BottomLeft => Point {
             x: bounds.x,
             y: bounds.y + bounds.height,
         },
-        ResizePosition::BottomRight => FlowPoint {
+        ResizePosition::BottomRight => Point {
             x: bounds.x + bounds.width,
             y: bounds.y + bounds.height,
         },
-        ResizePosition::Top => FlowPoint {
+        ResizePosition::Top => Point {
             x: bounds.x + bounds.width / 2.0,
             y: bounds.y,
         },
-        ResizePosition::Right => FlowPoint {
+        ResizePosition::Right => Point {
             x: bounds.x + bounds.width,
             y: bounds.y + bounds.height / 2.0,
         },
-        ResizePosition::Bottom => FlowPoint {
+        ResizePosition::Bottom => Point {
             x: bounds.x + bounds.width / 2.0,
             y: bounds.y + bounds.height,
         },
-        ResizePosition::Left => FlowPoint {
+        ResizePosition::Left => Point {
             x: bounds.x,
             y: bounds.y + bounds.height / 2.0,
         },
     };
 
-    FlowRect {
+    Rect {
         x: center.x - HANDLE_SIZE / 2.0,
         y: center.y - HANDLE_SIZE / 2.0,
         width: HANDLE_SIZE,
@@ -618,29 +618,29 @@ fn handle_rect(bounds: FlowRect, position: ResizePosition) -> FlowRect {
 }
 
 /// A line's box: `LINE_WIDTH` thick, flush with its side and spanning it.
-fn line_rect(bounds: FlowRect, position: ResizePosition) -> FlowRect {
+fn line_rect(bounds: Rect, position: ResizePosition) -> Rect {
     let half = LINE_WIDTH / 2.0;
 
     match position {
-        ResizePosition::Top => FlowRect {
+        ResizePosition::Top => Rect {
             x: bounds.x,
             y: bounds.y - half,
             width: bounds.width,
             height: LINE_WIDTH,
         },
-        ResizePosition::Right => FlowRect {
+        ResizePosition::Right => Rect {
             x: bounds.x + bounds.width - half,
             y: bounds.y,
             width: LINE_WIDTH,
             height: bounds.height,
         },
-        ResizePosition::Bottom => FlowRect {
+        ResizePosition::Bottom => Rect {
             x: bounds.x,
             y: bounds.y + bounds.height - half,
             width: bounds.width,
             height: LINE_WIDTH,
         },
-        ResizePosition::Left => FlowRect {
+        ResizePosition::Left => Rect {
             x: bounds.x - half,
             y: bounds.y,
             width: LINE_WIDTH,
@@ -679,13 +679,9 @@ fn control_test_id(node: &str, control: ResizeControlSpec) -> String {
 }
 
 /// The event payload for `id` at `params`, when the node is still drawn.
-fn resize_event(
-    nodes: &[FlowNodeRender],
-    id: &str,
-    params: ResizeParams,
-) -> Option<NodeResizeEvent> {
+fn resize_event(nodes: &[NodeRender], id: &str, params: ResizeParams) -> Option<NodeResizeEvent> {
     let node = nodes.iter().find(|node| node.id == id)?.clone();
-    let node = FlowNodeRender {
+    let node = NodeRender {
         x: params.x,
         y: params.y,
         width: Some(params.width),
@@ -738,7 +734,7 @@ fn finish_without_commit(parts: &ResizeLayerParts, spec: &ResizeSpec, state: &Re
     };
 
     fire_handler(spec.on_end.as_ref(), &event);
-    (parts.emit)(FlowViewEvent::NodeResizeEnd(event));
+    (parts.emit)(NshFlowViewEvent::NodeResizeEnd(event));
 }
 
 /// Asks the guard, then commits and reports the resize when it allows it.
@@ -746,8 +742,8 @@ fn commit_guarded(
     parts: &ResizeLayerParts,
     spec: &Rc<ResizeSpec>,
     state: &ResizeGesture,
-    next: FlowRect,
-    direction: FlowPoint,
+    next: Rect,
+    direction: Point,
 ) {
     let params = ResizeParamsWithDirection::new(next, direction);
 
@@ -780,12 +776,7 @@ fn commit_guarded(
 }
 
 /// Writes the resized box, then reports the resize and its end.
-fn commit_resize(
-    parts: &ResizeLayerParts,
-    spec: &ResizeSpec,
-    state: &ResizeGesture,
-    next: FlowRect,
-) {
+fn commit_resize(parts: &ResizeLayerParts, spec: &ResizeSpec, state: &ResizeGesture, next: Rect) {
     commit_boxes(
         parts.controller.as_ref(),
         parts.nodes,
@@ -804,7 +795,7 @@ fn commit_resize(
 
     if let Some(event) = resize_event(&node_list, &state.node, params) {
         fire_handler(spec.on_resize.as_ref(), &event);
-        (parts.emit)(FlowViewEvent::NodeResize(event));
+        (parts.emit)(NshFlowViewEvent::NodeResize(event));
     }
 
     let Some(event) = resize_event(&node_list, &state.node, params) else {
@@ -815,7 +806,7 @@ fn commit_resize(
     };
 
     fire_handler(spec.on_end.as_ref(), &event);
-    (parts.emit)(FlowViewEvent::NodeResizeEnd(event));
+    (parts.emit)(NshFlowViewEvent::NodeResizeEnd(event));
 }
 
 /// Registers a spec with the canvas for as long as the effect lives.
@@ -831,13 +822,13 @@ fn register(target: Signal<Vec<Rc<ResizeSpec>>>, spec: Rc<ResizeSpec>) {
 
 /// Resize handles and lines around one node.
 ///
-/// It is a child of [`FlowView`](crate::FlowView): it registers four corner
+/// It is a child of [`NshFlowView`](crate::NshFlowView): it registers four corner
 /// handles and four side lines with the canvas and draws nothing itself. The
 /// controls claim their own pan; the node's box is committed when the gesture
 /// ends.
 #[component]
-pub fn NodeResizer(props: NodeResizerProps) -> impl IntoElement {
-    let Some(scope) = use_context::<FlowViewScope>() else {
+pub fn NshFlowNodeResizer(props: NshFlowNodeResizerProps) -> impl IntoElement {
+    let Some(scope) = use_context::<NshFlowViewScope>() else {
         return view().into_element();
     };
 
@@ -891,12 +882,12 @@ pub fn NodeResizer(props: NodeResizerProps) -> impl IntoElement {
 
 /// One handle or line around one node.
 ///
-/// It is a child of [`FlowView`](crate::FlowView): it registers a single
+/// It is a child of [`NshFlowView`](crate::NshFlowView): it registers a single
 /// control with the canvas and draws nothing itself, so an app can build its
-/// own subset of the [`NodeResizer`]'s eight controls.
+/// own subset of the [`NshFlowNodeResizer`]'s eight controls.
 #[component]
-pub fn NodeResizeControl(props: NodeResizeControlProps) -> impl IntoElement {
-    let Some(scope) = use_context::<FlowViewScope>() else {
+pub fn NshFlowNodeResizeControl(props: NshFlowNodeResizeControlProps) -> impl IntoElement {
+    let Some(scope) = use_context::<NshFlowViewScope>() else {
         return view().into_element();
     };
 

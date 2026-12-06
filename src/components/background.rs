@@ -1,14 +1,13 @@
-//! `FlowBackground`: the canvas grid behind every edge and node.
+//! `NshFlowBackground`: the canvas grid behind every edge and node.
 
 use nsh_base::theme;
 use nsh_core::element::{AnimatedValue, Painter, Points, Radians};
 use nsh_core::prelude::*;
 
-use crate::bridge::Point;
-use crate::components::flow_view::FlowViewScope;
-use crate::core::viewport::{FlowPoint, FlowRect};
+use crate::components::flow_view::NshFlowViewScope;
+use crate::core::viewport::{Point, Rect};
 
-/// The pattern a [`FlowBackground`] paints.
+/// The pattern a [`NshFlowBackground`] paints.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
 pub enum BackgroundVariant {
@@ -23,9 +22,9 @@ pub enum BackgroundVariant {
     Cross,
 }
 
-/// The props of [`FlowBackground`].
+/// The props of [`NshFlowBackground`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct FlowBackgroundProps {
+pub struct NshFlowBackgroundProps {
     /// The pattern (default: dots).
     #[prop(default)]
     pub variant: Prop<BackgroundVariant>,
@@ -42,7 +41,7 @@ pub struct FlowBackgroundProps {
 }
 
 /// What the canvas paints behind the graph, registered by a mounted
-/// [`FlowBackground`].
+/// [`NshFlowBackground`].
 ///
 /// Only [`BackgroundSpec::resolve`] builds one, so the values the painter
 /// reads are always usable.
@@ -58,7 +57,7 @@ pub(crate) struct BackgroundSpec {
     size: f64,
 
     /// The pattern's flow-space shift.
-    offset: FlowPoint,
+    offset: Point,
 }
 
 impl BackgroundSpec {
@@ -78,14 +77,14 @@ impl BackgroundSpec {
         let size = size
             .filter(|size| size.is_finite() && *size > 0.0)
             .map_or(DEFAULT_SIZE, |size| size.min(MAX_SIZE));
-        let offset = offset.map_or_else(FlowPoint::default, |offset| {
+        let offset = offset.map_or_else(Point::default, |offset| {
             if offset.x.is_finite() && offset.y.is_finite() {
-                FlowPoint {
+                Point {
                     x: offset.x,
                     y: offset.y,
                 }
             } else {
-                FlowPoint::default()
+                Point::default()
             }
         });
 
@@ -113,7 +112,7 @@ impl BackgroundSpec {
     }
 
     /// The pattern's flow-space shift.
-    pub(crate) fn offset(self) -> FlowPoint {
+    pub(crate) fn offset(self) -> Point {
         self.offset
     }
 }
@@ -139,15 +138,15 @@ const MAX_SIZE: f64 = 64.0;
 /// gesture commits and the canvas repaints.
 const PATTERN_OVERSCAN: f64 = 2.0;
 
-/// The canvas grid as a child of [`FlowView`](crate::FlowView).
+/// The canvas grid as a child of [`NshFlowView`](crate::NshFlowView).
 ///
 /// It registers its pattern with the canvas it is inside and draws nothing
 /// itself: the canvas paints the pattern behind the edges, following the
 /// viewport natively. The most recently registered background wins, and a
 /// background that unmounts takes only its own registration with it.
 #[component]
-pub fn FlowBackground(props: FlowBackgroundProps) -> impl IntoElement {
-    let scope = use_context::<FlowViewScope>();
+pub fn NshFlowBackground(props: NshFlowBackgroundProps) -> impl IntoElement {
+    let scope = use_context::<NshFlowViewScope>();
     let Some(scope) = scope else {
         return view().into_element();
     };
@@ -199,7 +198,7 @@ pub(crate) fn paint_background(
     pan_x: &AnimatedValue,
     pan_y: &AnimatedValue,
     zoom: &AnimatedValue,
-    visible: FlowRect,
+    visible: Rect,
     zoom_value: f64,
 ) -> Painter {
     if !visible.x.is_finite()
@@ -453,7 +452,7 @@ mod tests {
 
         assert_eq!(resolved.gap(), DEFAULT_GAP);
         assert_eq!(resolved.size(), DEFAULT_SIZE);
-        assert_eq!(resolved.offset(), FlowPoint::default());
+        assert_eq!(resolved.offset(), Point::default());
         assert_eq!(resolved.variant(), BackgroundVariant::Lines);
     }
 

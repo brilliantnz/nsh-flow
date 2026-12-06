@@ -3,10 +3,10 @@
 //! A changeset keeps changes grouped by element id. Applying one produces a
 //! new element list and leaves the input list untouched.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{HashMap, HashSet};
 
-use crate::core::elements::{FlowData, FlowEdge, FlowNode, FlowSize};
-use crate::core::viewport::FlowPoint;
+use crate::core::elements::{Edge, ElementData, Node, Size};
+use crate::core::viewport::Point;
 
 /// What a dimensions change writes back onto the node's own size fields.
 #[non_exhaustive]
@@ -41,7 +41,7 @@ pub enum NodeChange<T> {
         id: String,
 
         /// New position in flow coordinates, when set.
-        position: Option<FlowPoint>,
+        position: Option<Point>,
 
         /// New dragging flag, when set.
         dragging: Option<bool>,
@@ -53,7 +53,7 @@ pub enum NodeChange<T> {
         id: String,
 
         /// Measured size in flow coordinates, when set.
-        dimensions: Option<FlowSize>,
+        dimensions: Option<Size>,
 
         /// Resizing flag from the source event; accepted but not stored.
         resizing: Option<bool>,
@@ -74,7 +74,7 @@ pub enum NodeChange<T> {
         id: String,
 
         /// Node to append.
-        item: FlowNode<T>,
+        item: Node<T>,
 
         /// Requested insertion index; the apply core always appends.
         index: Option<usize>,
@@ -86,7 +86,7 @@ pub enum NodeChange<T> {
         id: String,
 
         /// Node that becomes the whole new value.
-        item: FlowNode<T>,
+        item: Node<T>,
     },
 
     /// Applies the set fields of a partial node update.
@@ -136,7 +136,7 @@ pub enum EdgeChange<T> {
         id: String,
 
         /// Edge to append.
-        item: FlowEdge<T>,
+        item: Edge<T>,
 
         /// Requested insertion index; the apply core always appends.
         index: Option<usize>,
@@ -148,7 +148,7 @@ pub enum EdgeChange<T> {
         id: String,
 
         /// Edge that becomes the whole new value.
-        item: FlowEdge<T>,
+        item: Edge<T>,
     },
 
     /// Applies the set fields of a partial edge update.
@@ -177,7 +177,7 @@ pub enum EdgeChange<T> {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NodePatch<T> {
     /// Position to write in flow coordinates, when set.
-    pub position: Option<FlowPoint>,
+    pub position: Option<Point>,
 
     /// Dragging flag to write, when set.
     pub dragging: Option<bool>,
@@ -192,7 +192,7 @@ pub struct NodePatch<T> {
     pub height: Option<f64>,
 
     /// Measured size to write, when set.
-    pub measured: Option<FlowSize>,
+    pub measured: Option<Size>,
 
     /// Payload to write, when set.
     pub data: Option<T>,
@@ -220,25 +220,25 @@ pub struct EdgePatch<T> {
     pub data: Option<T>,
 }
 
-/// Applies a flat slice of node changes (legacy form).
+/// Applies a flat slice of node changes, the way a changeset does.
 #[must_use = "the new node list is returned; the input is unchanged"]
-pub fn apply_node_changes<T: FlowData>(
-    nodes: &[FlowNode<T>],
+pub(crate) fn apply_node_changes<T: ElementData>(
+    nodes: &[Node<T>],
     changes: &[NodeChange<T>],
-) -> Vec<FlowNode<T>> {
-    let mut queue = ChangeQueue::new();
+) -> Vec<Node<T>> {
+    let mut queue = Changeset::new();
     queue.add_all(changes.iter().cloned());
 
     queue.apply_to(nodes)
 }
 
-/// Applies a flat slice of edge changes (legacy form).
+/// Applies a flat slice of edge changes, the way a changeset does.
 #[must_use = "the new edge list is returned; the input is unchanged"]
-pub fn apply_edge_changes<T: FlowData>(
-    edges: &[FlowEdge<T>],
+pub(crate) fn apply_edge_changes<T: ElementData>(
+    edges: &[Edge<T>],
     changes: &[EdgeChange<T>],
-) -> Vec<FlowEdge<T>> {
-    let mut queue = ChangeQueue::new();
+) -> Vec<Edge<T>> {
+    let mut queue = Changeset::new();
     queue.add_all(changes.iter().cloned());
 
     queue.apply_to(edges)
@@ -247,21 +247,21 @@ pub fn apply_edge_changes<T: FlowData>(
 /// A queue of node changes applied as one batch (reference `NodeChangeset`).
 #[derive(Debug)]
 pub struct NodeChangeset<T> {
-    queue: ChangeQueue<NodeChange<T>>,
+    queue: Changeset<NodeChange<T>>,
 }
 
-impl<T: FlowData> NodeChangeset<T> {
+impl<T: ElementData> NodeChangeset<T> {
     /// Creates an empty node changeset.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            queue: ChangeQueue::new(),
+            queue: Changeset::new(),
         }
     }
 
-    /// Queues one node change.
-    pub fn add(&mut self, change: NodeChange<T>) {
-        self.queue.add(change);
+    /// Queues one node change and returns the id that names it.
+    pub fn add(&mut self, change: NodeChange<T>) -> u64 {
+        self.queue.add(change)
     }
 
     /// Queues every change in an iterator.
@@ -269,14 +269,17 @@ impl<T: FlowData> NodeChangeset<T> {
         self.queue.add_all(changes);
     }
 
-    /// Removes a queued change equal to `change`.
+    /// Removes the node change queued under `change_id`.
     ///
-    /// `T` must implement `PartialEq` so queued changes can be compared.
-    pub fn remove(&mut self, change: &NodeChange<T>)
-    where
-        T: PartialEq,
-    {
-        self.queue.remove(change);
+    /// Returns whether a change was removed; a stale id removes nothing.
+    pub fn remove(&mut self, change_id: u64) -> bool {
+        self.queue.remove(change_id)
+    }
+
+    /// The id the next queued node change receives.
+    #[must_use]
+    pub fn change_id(&self) -> u64 {
+        self.queue.change_id()
     }
 
     /// Returns the queued non-add changes for `id`.
@@ -290,9 +293,9 @@ impl<T: FlowData> NodeChangeset<T> {
         self.queue.remove_for(id);
     }
 
-    /// Returns the items of pending adds in id order.
+    /// Returns the items of pending adds in the order they were queued.
     #[must_use]
-    pub fn new_nodes(&self) -> Vec<&FlowNode<T>> {
+    pub fn new_nodes(&self) -> Vec<&Node<T>> {
         self.queue.new_elements()
     }
 
@@ -320,12 +323,86 @@ impl<T: FlowData> NodeChangeset<T> {
 
     /// Applies the batch to `nodes`, returning a new list.
     #[must_use = "the new node list is returned; the input is unchanged"]
-    pub fn apply_to(&self, nodes: &[FlowNode<T>]) -> Vec<FlowNode<T>> {
+    pub fn apply_to(&self, nodes: &[Node<T>]) -> Vec<Node<T>> {
         self.queue.apply_to(nodes)
+    }
+
+    /// Queues a position change for `id` and returns its change id.
+    pub fn position_change(&mut self, id: impl Into<String>, position: Point) -> u64 {
+        self.add(NodeChange::Position {
+            id: id.into(),
+            position: Some(position),
+            dragging: None,
+        })
+    }
+
+    /// Queues a measured-size change for `id` and returns its change id.
+    pub fn dimension_change(&mut self, id: impl Into<String>, dimensions: Size) -> u64 {
+        self.add(NodeChange::Dimensions {
+            id: id.into(),
+            dimensions: Some(dimensions),
+            resizing: None,
+            set_attributes: None,
+        })
+    }
+
+    /// Queues a selection change for `id` and returns its change id.
+    pub fn selection_change(&mut self, id: impl Into<String>, selected: bool) -> u64 {
+        self.add(NodeChange::Select {
+            id: id.into(),
+            selected,
+        })
+    }
+
+    /// Queues a remove change for `id` and returns its change id.
+    pub fn remove_change(&mut self, id: impl Into<String>) -> u64 {
+        self.add(NodeChange::Remove { id: id.into() })
+    }
+
+    /// Queues an add for `item` and returns its change id.
+    pub fn add_change(&mut self, item: Node<T>) -> u64 {
+        let id = item.id.clone();
+        self.add(NodeChange::Add {
+            id,
+            item,
+            index: None,
+        })
+    }
+
+    /// Queues a replace for `item` and returns its change id.
+    pub fn replace_change(&mut self, item: Node<T>) -> u64 {
+        let id = item.id.clone();
+        self.add(NodeChange::Replace { id, item })
+    }
+
+    /// Queues a partial update for `id` and returns its change id.
+    pub fn update_change(&mut self, id: impl Into<String>, patch: NodePatch<T>) -> u64 {
+        self.add(NodeChange::Update {
+            id: id.into(),
+            patch,
+        })
+    }
+
+    /// Queues a data merge for `id` and returns its change id.
+    pub fn data_change(&mut self, id: impl Into<String>, data: T) -> u64 {
+        self.add(NodeChange::Data {
+            id: id.into(),
+            data,
+            replace: false,
+        })
+    }
+
+    /// Queues a data replacement for `id` and returns its change id.
+    pub fn data_change_replace(&mut self, id: impl Into<String>, data: T) -> u64 {
+        self.add(NodeChange::Data {
+            id: id.into(),
+            data,
+            replace: true,
+        })
     }
 }
 
-impl<T: FlowData> Default for NodeChangeset<T> {
+impl<T: ElementData> Default for NodeChangeset<T> {
     fn default() -> Self {
         Self::new()
     }
@@ -334,21 +411,21 @@ impl<T: FlowData> Default for NodeChangeset<T> {
 /// A queue of edge changes applied as one batch (reference `EdgeChangeset`).
 #[derive(Debug)]
 pub struct EdgeChangeset<T> {
-    queue: ChangeQueue<EdgeChange<T>>,
+    queue: Changeset<EdgeChange<T>>,
 }
 
-impl<T: FlowData> EdgeChangeset<T> {
+impl<T: ElementData> EdgeChangeset<T> {
     /// Creates an empty edge changeset.
     #[must_use]
     pub fn new() -> Self {
         Self {
-            queue: ChangeQueue::new(),
+            queue: Changeset::new(),
         }
     }
 
-    /// Queues one edge change.
-    pub fn add(&mut self, change: EdgeChange<T>) {
-        self.queue.add(change);
+    /// Queues one edge change and returns the id that names it.
+    pub fn add(&mut self, change: EdgeChange<T>) -> u64 {
+        self.queue.add(change)
     }
 
     /// Queues every change in an iterator.
@@ -356,14 +433,17 @@ impl<T: FlowData> EdgeChangeset<T> {
         self.queue.add_all(changes);
     }
 
-    /// Removes a queued change equal to `change`.
+    /// Removes the edge change queued under `change_id`.
     ///
-    /// `T` must implement `PartialEq` so queued changes can be compared.
-    pub fn remove(&mut self, change: &EdgeChange<T>)
-    where
-        T: PartialEq,
-    {
-        self.queue.remove(change);
+    /// Returns whether a change was removed; a stale id removes nothing.
+    pub fn remove(&mut self, change_id: u64) -> bool {
+        self.queue.remove(change_id)
+    }
+
+    /// The id the next queued edge change receives.
+    #[must_use]
+    pub fn change_id(&self) -> u64 {
+        self.queue.change_id()
     }
 
     /// Returns the queued non-add changes for `id`.
@@ -377,9 +457,9 @@ impl<T: FlowData> EdgeChangeset<T> {
         self.queue.remove_for(id);
     }
 
-    /// Returns the items of pending adds in id order.
+    /// Returns the items of pending adds in the order they were queued.
     #[must_use]
-    pub fn new_edges(&self) -> Vec<&FlowEdge<T>> {
+    pub fn new_edges(&self) -> Vec<&Edge<T>> {
         self.queue.new_elements()
     }
 
@@ -407,12 +487,67 @@ impl<T: FlowData> EdgeChangeset<T> {
 
     /// Applies the batch to `edges`, returning a new list.
     #[must_use = "the new edge list is returned; the input is unchanged"]
-    pub fn apply_to(&self, edges: &[FlowEdge<T>]) -> Vec<FlowEdge<T>> {
+    pub fn apply_to(&self, edges: &[Edge<T>]) -> Vec<Edge<T>> {
         self.queue.apply_to(edges)
+    }
+
+    /// Queues a selection change for `id` and returns its change id.
+    pub fn selection_change(&mut self, id: impl Into<String>, selected: bool) -> u64 {
+        self.add(EdgeChange::Select {
+            id: id.into(),
+            selected,
+        })
+    }
+
+    /// Queues a remove change for `id` and returns its change id.
+    pub fn remove_change(&mut self, id: impl Into<String>) -> u64 {
+        self.add(EdgeChange::Remove { id: id.into() })
+    }
+
+    /// Queues an add for `item` and returns its change id.
+    pub fn add_change(&mut self, item: Edge<T>) -> u64 {
+        let id = item.id.clone();
+        self.add(EdgeChange::Add {
+            id,
+            item,
+            index: None,
+        })
+    }
+
+    /// Queues a replace for `item` and returns its change id.
+    pub fn replace_change(&mut self, item: Edge<T>) -> u64 {
+        let id = item.id.clone();
+        self.add(EdgeChange::Replace { id, item })
+    }
+
+    /// Queues a partial update for `id` and returns its change id.
+    pub fn update_change(&mut self, id: impl Into<String>, patch: EdgePatch<T>) -> u64 {
+        self.add(EdgeChange::Update {
+            id: id.into(),
+            patch,
+        })
+    }
+
+    /// Queues a data merge for `id` and returns its change id.
+    pub fn data_change(&mut self, id: impl Into<String>, data: T) -> u64 {
+        self.add(EdgeChange::Data {
+            id: id.into(),
+            data,
+            replace: false,
+        })
+    }
+
+    /// Queues a data replacement for `id` and returns its change id.
+    pub fn data_change_replace(&mut self, id: impl Into<String>, data: T) -> u64 {
+        self.add(EdgeChange::Data {
+            id: id.into(),
+            data,
+            replace: true,
+        })
     }
 }
 
-impl<T: FlowData> Default for EdgeChangeset<T> {
+impl<T: ElementData> Default for EdgeChangeset<T> {
     fn default() -> Self {
         Self::new()
     }
@@ -424,6 +559,7 @@ enum Structural<E> {
     Merge,
 }
 
+/// One queued change, looked up by the element it belongs to.
 trait ElementChange: Clone {
     type Element: Clone;
 
@@ -435,34 +571,89 @@ trait ElementChange: Clone {
 
     fn structural(&self) -> Structural<Self::Element>;
 
+    /// The insertion index an add requests, when it has one.
+    fn add_index(&self) -> Option<usize> {
+        None
+    }
+
     fn merge_into(&self, element: &mut Self::Element);
 }
 
+/// The queue slot of a pending add: adds are kept once per element id, so
+/// their change id has no per-id position to shift.
+const ADD_CHANGE_INDEX: usize = usize::MAX;
+
+/// Tracks a batch of changes to apply to a list of elements.
+///
+/// Changes are grouped by element id and keep their insertion order. Every
+/// queued change receives a unique id at `add` time, so a later `remove`
+/// names exactly one queued change instead of matching by value.
 #[derive(Debug)]
-struct ChangeQueue<C> {
-    change_map: BTreeMap<String, Vec<C>>,
-    add_changes: BTreeMap<String, C>,
+struct Changeset<C> {
+    /// Element ids in the order their first non-add change arrived.
+    order: Vec<String>,
+
+    /// Non-add changes per element id, in insertion order.
+    by_id: HashMap<String, Vec<C>>,
+
+    /// The pending add per element id; a later add replaces an earlier one.
+    adds: HashMap<String, C>,
+
+    /// Element ids in the order their first add arrived.
+    add_order: Vec<String>,
+
+    /// The id the next queued change receives.
+    next_change_id: u64,
+
+    /// Every queued change id, with the element it belongs to and its
+    /// position in that element's queue.
+    change_ids: HashMap<u64, (String, usize)>,
 }
 
-impl<C: ElementChange> ChangeQueue<C> {
+impl<C: ElementChange> Changeset<C> {
     fn new() -> Self {
         Self {
-            change_map: BTreeMap::new(),
-            add_changes: BTreeMap::new(),
+            order: Vec::new(),
+            by_id: HashMap::new(),
+            adds: HashMap::new(),
+            add_order: Vec::new(),
+            next_change_id: 0,
+            change_ids: HashMap::new(),
         }
     }
 
-    fn add(&mut self, change: C) {
+    /// Queues `change` and returns the id that names it.
+    fn add(&mut self, change: C) -> u64 {
+        let change_id = self.next_change_id;
+        self.next_change_id += 1;
+
+        let element_id = change.element_id().to_owned();
+
         if change.added_item().is_some() {
-            self.add_changes
-                .insert(change.element_id().to_owned(), change);
-            return;
+            // One add per element: replacing it drops the earlier add's id.
+            // A first add also records the element's add-insertion position.
+            self.change_ids.retain(|_, (queued_element, index)| {
+                *index != ADD_CHANGE_INDEX || *queued_element != element_id
+            });
+
+            if self.adds.insert(element_id.clone(), change).is_none() {
+                self.add_order.push(element_id.clone());
+            }
+
+            self.change_ids
+                .insert(change_id, (element_id, ADD_CHANGE_INDEX));
+        } else {
+            if !self.order.contains(&element_id) {
+                self.order.push(element_id.clone());
+            }
+
+            let queue = self.by_id.entry(element_id.clone()).or_default();
+            let index = queue.len();
+            queue.push(change);
+            self.change_ids.insert(change_id, (element_id, index));
         }
 
-        self.change_map
-            .entry(change.element_id().to_owned())
-            .or_default()
-            .push(change);
+        change_id
     }
 
     fn add_all(&mut self, changes: impl IntoIterator<Item = C>) {
@@ -471,120 +662,187 @@ impl<C: ElementChange> ChangeQueue<C> {
         }
     }
 
-    fn get_for(&self, id: &str) -> &[C] {
-        self.change_map.get(id).map_or(&[], Vec::as_slice)
+    /// Removes the change queued under `change_id`.
+    ///
+    /// Returns whether a change was removed. A stale id (one already removed,
+    /// or an add later replaced by another add) removes nothing.
+    fn remove(&mut self, change_id: u64) -> bool {
+        let Some((element_id, index)) = self.change_ids.remove(&change_id) else {
+            return false;
+        };
+
+        if index == ADD_CHANGE_INDEX {
+            self.adds.remove(&element_id);
+            self.add_order.retain(|queued| queued != &element_id);
+        } else {
+            let Some(queue) = self.by_id.get_mut(&element_id) else {
+                return false;
+            };
+
+            if index >= queue.len() {
+                return false;
+            }
+
+            queue.remove(index);
+
+            for (queued_element, queued_index) in self.change_ids.values_mut() {
+                if *queued_index != ADD_CHANGE_INDEX
+                    && *queued_element == element_id
+                    && *queued_index > index
+                {
+                    *queued_index -= 1;
+                }
+            }
+
+            if queue.is_empty() {
+                self.by_id.remove(&element_id);
+            }
+        }
+
+        self.prune_order(&element_id);
+        true
+    }
+
+    fn remove_for(&mut self, element_id: &str) {
+        self.by_id.remove(element_id);
+        self.adds.remove(element_id);
+        self.change_ids
+            .retain(|_, (queued_element, _)| queued_element != element_id);
+        self.order.retain(|queued| queued != element_id);
+        self.add_order.retain(|queued| queued != element_id);
+    }
+
+    fn get_for(&self, element_id: &str) -> &[C] {
+        self.by_id.get(element_id).map_or(&[], Vec::as_slice)
     }
 
     fn new_elements(&self) -> Vec<&C::Element> {
-        self.add_changes
-            .values()
-            .filter_map(|change| change.added_item())
+        self.add_order
+            .iter()
+            .filter_map(|element_id| self.adds.get(element_id))
+            .filter_map(ElementChange::added_item)
             .collect()
     }
 
     fn clear(&mut self) {
-        self.change_map.clear();
-        self.add_changes.clear();
+        self.order.clear();
+        self.by_id.clear();
+        self.adds.clear();
+        self.add_order.clear();
+        self.change_ids.clear();
     }
 
     fn is_empty(&self) -> bool {
-        self.change_map.is_empty() && self.add_changes.is_empty()
+        self.by_id.is_empty() && self.adds.is_empty()
     }
 
-    fn remove_for(&mut self, id: &str) {
-        self.change_map.remove(id);
-        self.add_changes.remove(id);
+    /// The id the next queued change receives.
+    fn change_id(&self) -> u64 {
+        self.next_change_id
     }
 
     fn iter(&self) -> impl Iterator<Item = &C> {
-        self.add_changes
-            .values()
-            .chain(self.change_map.values().flatten())
+        let adds = self
+            .add_order
+            .iter()
+            .filter_map(|element_id| self.adds.get(element_id));
+        let changes = self
+            .order
+            .iter()
+            .flat_map(|element_id| self.by_id.get(element_id).into_iter().flatten());
+
+        adds.chain(changes)
     }
 
     fn to_changes(&self) -> Vec<C> {
         self.iter().cloned().collect()
     }
 
+    /// Applies the batch to `elements`, returning a new list.
+    ///
+    /// Add changes insert at their requested index, clamped to the list's
+    /// length; an add whose id already exists is skipped. A remove wins over
+    /// every other change for its element.
     fn apply_to(&self, elements: &[C::Element]) -> Vec<C::Element> {
-        let mut pending_adds: BTreeSet<&str> = self
-            .add_changes
-            .values()
-            .filter_map(|change| change.added_item())
-            .map(C::element_of_id)
+        let existing: HashSet<String> = elements
+            .iter()
+            .map(|element| C::element_of_id(element).to_owned())
             .collect();
 
-        let mut result = Vec::with_capacity(elements.len() + pending_adds.len());
+        let mut result = Vec::with_capacity(elements.len() + self.adds.len());
 
-        for (is_previous, element) in elements.iter().map(|element| (true, element)).chain(
-            self.add_changes
-                .values()
-                .filter_map(|change| change.added_item())
-                .map(|element| (false, element)),
-        ) {
-            let id = C::element_of_id(element);
-
-            if !is_previous && !pending_adds.contains(id) {
-                continue;
-            }
-
-            let Some(changes) = self.change_map.get(id) else {
-                result.push(element.clone());
-                pending_adds.remove(id);
-                continue;
-            };
-
+        for element in elements {
+            let element_id = C::element_of_id(element);
             let mut updated = element.clone();
-            let mut removed = false;
 
-            for change in changes {
-                match change.structural() {
-                    Structural::Remove => {
-                        pending_adds.remove(id);
-                        removed = true;
-                        break;
-                    }
-                    Structural::Replace(item) => updated = item,
-                    Structural::Merge => change.merge_into(&mut updated),
-                }
-            }
-
-            if removed {
+            if let Some(changes) = self.by_id.get(element_id)
+                && !apply_change_list(&mut updated, changes)
+            {
                 continue;
             }
 
             result.push(updated);
-            pending_adds.remove(id);
+        }
+
+        for element_id in &self.add_order {
+            if existing.contains(element_id) {
+                continue;
+            }
+
+            let Some(change) = self.adds.get(element_id) else {
+                continue;
+            };
+            let Some(item) = change.added_item() else {
+                continue;
+            };
+
+            let mut updated = item.clone();
+            if let Some(changes) = self.by_id.get(element_id)
+                && !apply_change_list(&mut updated, changes)
+            {
+                continue;
+            }
+
+            // `added_item` only returns for an add, whose requested index is
+            // read from the change itself.
+            let index = change.add_index().unwrap_or(result.len()).min(result.len());
+
+            result.insert(index, updated);
         }
 
         result
     }
-}
 
-impl<C: ElementChange + PartialEq> ChangeQueue<C> {
-    fn remove(&mut self, change: &C) {
-        let id = change.element_id();
-
-        if let Some(changes) = self.change_map.get_mut(id) {
-            if let Some(position) = changes.iter().position(|queued| queued == change) {
-                changes.remove(position);
-            }
-
-            if changes.is_empty() {
-                self.change_map.remove(id);
-            }
+    fn prune_order(&mut self, element_id: &str) {
+        // The two orders are independent, like the reference's `changeMap`
+        // and `addChanges` maps. A re-added element moves to the end.
+        if !self.by_id.contains_key(element_id) {
+            self.order.retain(|queued| queued != element_id);
         }
 
-        if let Some(queued) = self.add_changes.get(id)
-            && queued == change
-        {
-            self.add_changes.remove(id);
+        if !self.adds.contains_key(element_id) {
+            self.add_order.retain(|queued| queued != element_id);
         }
     }
 }
 
-impl<T: FlowData> ElementChange for NodeChange<T> {
-    type Element = FlowNode<T>;
+/// Applies `changes` onto `element` in queue order.
+///
+/// Returns `false` when a remove change dropped the element.
+fn apply_change_list<C: ElementChange>(element: &mut C::Element, changes: &[C]) -> bool {
+    for change in changes {
+        match change.structural() {
+            Structural::Remove => return false,
+            Structural::Replace(item) => *element = item,
+            Structural::Merge => change.merge_into(element),
+        }
+    }
+
+    true
+}
+
+impl<T: ElementData> ElementChange for NodeChange<T> {
+    type Element = Node<T>;
 
     fn element_id(&self) -> &str {
         match self {
@@ -618,6 +876,13 @@ impl<T: FlowData> ElementChange for NodeChange<T> {
         }
     }
 
+    fn add_index(&self) -> Option<usize> {
+        match self {
+            Self::Add { index, .. } => *index,
+            _ => None,
+        }
+    }
+
     fn merge_into(&self, element: &mut Self::Element) {
         match self {
             Self::Select { selected, .. } => element.selected = *selected,
@@ -635,10 +900,15 @@ impl<T: FlowData> ElementChange for NodeChange<T> {
             }
 
             Self::Dimensions {
+                id: _,
                 dimensions,
+                resizing,
                 set_attributes,
-                ..
             } => {
+                if let Some(resizing) = resizing {
+                    element.resizing = *resizing;
+                }
+
                 if let Some(dimensions) = dimensions {
                     element.measured = Some(*dimensions);
 
@@ -701,8 +971,8 @@ impl<T: FlowData> ElementChange for NodeChange<T> {
     }
 }
 
-impl<T: FlowData> ElementChange for EdgeChange<T> {
-    type Element = FlowEdge<T>;
+impl<T: ElementData> ElementChange for EdgeChange<T> {
+    type Element = Edge<T>;
 
     fn element_id(&self) -> &str {
         match self {
@@ -731,6 +1001,13 @@ impl<T: FlowData> ElementChange for EdgeChange<T> {
             Self::Remove { .. } => Structural::Remove,
             Self::Replace { item, .. } => Structural::Replace(item.clone()),
             _ => Structural::Merge,
+        }
+    }
+
+    fn add_index(&self) -> Option<usize> {
+        match self {
+            Self::Add { index, .. } => *index,
+            _ => None,
         }
     }
 
@@ -787,7 +1064,7 @@ mod tests {
         value: Option<u32>,
     }
 
-    impl FlowData for Payload {
+    impl ElementData for Payload {
         fn merge(&self, patch: &Self) -> Self {
             Self {
                 label: if patch.label.is_empty() {
@@ -800,10 +1077,10 @@ mod tests {
         }
     }
 
-    fn node(id: &str, x: f64, y: f64) -> FlowNode<Payload> {
-        FlowNode {
+    fn node(id: &str, x: f64, y: f64) -> Node<Payload> {
+        Node {
             id: id.into(),
-            position: FlowPoint { x, y },
+            position: Point { x, y },
             data: Payload {
                 label: id.into(),
                 value: None,
@@ -812,8 +1089,8 @@ mod tests {
         }
     }
 
-    fn edge(id: &str, source: &str, target: &str) -> FlowEdge<Payload> {
-        FlowEdge {
+    fn edge(id: &str, source: &str, target: &str) -> Edge<Payload> {
+        Edge {
             id: id.into(),
             source: source.into(),
             target: target.into(),
@@ -826,10 +1103,10 @@ mod tests {
     }
 
     fn apply_nodes_both(
-        nodes: &[FlowNode<Payload>],
+        nodes: &[Node<Payload>],
         changes: &[NodeChange<Payload>],
-    ) -> (Vec<FlowNode<Payload>>, Vec<FlowNode<Payload>>) {
-        let mut changeset = NodeChangeset::new();
+    ) -> (Vec<Node<Payload>>, Vec<Node<Payload>>) {
+        let mut changeset = NodeChangeset::<Payload>::new();
         changeset.add_all(changes.iter().cloned());
 
         (
@@ -839,10 +1116,10 @@ mod tests {
     }
 
     fn apply_edges_both(
-        edges: &[FlowEdge<Payload>],
+        edges: &[Edge<Payload>],
         changes: &[EdgeChange<Payload>],
-    ) -> (Vec<FlowEdge<Payload>>, Vec<FlowEdge<Payload>>) {
-        let mut changeset = EdgeChangeset::new();
+    ) -> (Vec<Edge<Payload>>, Vec<Edge<Payload>>) {
+        let mut changeset = EdgeChangeset::<Payload>::new();
         changeset.add_all(changes.iter().cloned());
 
         (
@@ -866,18 +1143,18 @@ mod tests {
             },
             NodeChange::Position {
                 id: "b".into(),
-                position: Some(FlowPoint { x: 9.0, y: 8.0 }),
+                position: Some(Point { x: 9.0, y: 8.0 }),
                 dragging: Some(true),
             },
             NodeChange::Remove { id: "c".into() },
         ];
         let expected = vec![
-            FlowNode {
+            Node {
                 selected: true,
                 ..node("a", 0.0, 0.0)
             },
-            FlowNode {
-                position: FlowPoint { x: 9.0, y: 8.0 },
+            Node {
+                position: Point { x: 9.0, y: 8.0 },
                 dragging: true,
                 ..node("b", 1.0, 1.0)
             },
@@ -920,7 +1197,7 @@ mod tests {
         let expected = vec![
             node("a", 0.0, 0.0),
             node("new", 50.0, 50.0),
-            FlowNode {
+            Node {
                 selected: true,
                 ..node("new2", 60.0, 60.0)
             },
@@ -945,7 +1222,7 @@ mod tests {
             },
             NodeChange::Remove { id: "ghost".into() },
         ];
-        let expected: Vec<FlowNode<Payload>> = Vec::new();
+        let expected: Vec<Node<Payload>> = Vec::new();
 
         let (via_changeset, via_legacy) = apply_nodes_both(&[], &changes);
 
@@ -971,7 +1248,7 @@ mod tests {
             },
             NodeChange::Replace {
                 id: "a".into(),
-                item: FlowNode {
+                item: Node {
                     selected: true,
                     data: Payload {
                         label: "r1".into(),
@@ -983,7 +1260,7 @@ mod tests {
             NodeChange::Update {
                 id: "b".into(),
                 patch: NodePatch {
-                    position: Some(FlowPoint { x: 42.0, y: 0.0 }),
+                    position: Some(Point { x: 42.0, y: 0.0 }),
                     dragging: Some(true),
                     ..Default::default()
                 },
@@ -1006,8 +1283,8 @@ mod tests {
             },
         ];
         let expected = vec![
-            FlowNode {
-                position: FlowPoint { x: 10.0, y: 10.0 },
+            Node {
+                position: Point { x: 10.0, y: 10.0 },
                 data: Payload {
                     label: "r1".into(),
                     value: None,
@@ -1015,19 +1292,19 @@ mod tests {
                 selected: true,
                 ..node("a", 10.0, 10.0)
             },
-            FlowNode {
-                position: FlowPoint { x: 42.0, y: 0.0 },
+            Node {
+                position: Point { x: 42.0, y: 0.0 },
                 dragging: true,
                 ..node("b", 0.0, 0.0)
             },
-            FlowNode {
+            Node {
                 data: Payload {
                     label: "d".into(),
                     value: Some(2),
                 },
                 ..node("d", 0.0, 0.0)
             },
-            FlowNode {
+            Node {
                 data: Payload {
                     label: "only".into(),
                     value: None,
@@ -1055,7 +1332,7 @@ mod tests {
         let changes = vec![
             NodeChange::Position {
                 id: "a".into(),
-                position: Some(FlowPoint { x: 1.0, y: 2.0 }),
+                position: Some(Point { x: 1.0, y: 2.0 }),
                 dragging: None,
             },
             NodeChange::Select {
@@ -1064,7 +1341,7 @@ mod tests {
             },
             NodeChange::Dimensions {
                 id: "b".into(),
-                dimensions: Some(FlowSize {
+                dimensions: Some(Size {
                     width: 30.0,
                     height: 40.0,
                 }),
@@ -1073,7 +1350,7 @@ mod tests {
             },
             NodeChange::Dimensions {
                 id: "c".into(),
-                dimensions: Some(FlowSize {
+                dimensions: Some(Size {
                     width: 7.0,
                     height: 8.0,
                 }),
@@ -1082,24 +1359,25 @@ mod tests {
             },
         ];
         let expected = vec![
-            FlowNode {
-                position: FlowPoint { x: 1.0, y: 2.0 },
+            Node {
+                position: Point { x: 1.0, y: 2.0 },
                 selected: true,
                 ..node("a", 0.0, 0.0)
             },
-            FlowNode {
-                measured: Some(FlowSize {
+            Node {
+                measured: Some(Size {
                     width: 30.0,
                     height: 40.0,
                 }),
                 width: Some(30.0),
                 ..node("b", 0.0, 0.0)
             },
-            FlowNode {
-                measured: Some(FlowSize {
+            Node {
+                measured: Some(Size {
                     width: 7.0,
                     height: 8.0,
                 }),
+                resizing: true,
                 ..node("c", 0.0, 0.0)
             },
         ];
@@ -1119,7 +1397,7 @@ mod tests {
         let changes = vec![
             NodeChange::Dimensions {
                 id: "a".into(),
-                dimensions: Some(FlowSize {
+                dimensions: Some(Size {
                     width: 3.0,
                     height: 4.0,
                 }),
@@ -1134,8 +1412,8 @@ mod tests {
             },
         ];
         let expected = vec![
-            FlowNode {
-                measured: Some(FlowSize {
+            Node {
+                measured: Some(Size {
                     width: 3.0,
                     height: 4.0,
                 }),
@@ -1181,6 +1459,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test walks the whole queue API in order"
+    )]
     fn changeset_queue_operations() {
         let add = NodeChange::Add {
             id: "x".into(),
@@ -1192,13 +1474,19 @@ mod tests {
             selected: true,
         };
         let remove = NodeChange::Remove { id: "y".into() };
-        let mut changeset = NodeChangeset::new();
+        let mut changeset = NodeChangeset::<Payload>::new();
 
         assert!(changeset.is_empty(), "new changeset was {changeset:?}");
 
-        changeset.add(add.clone());
-        changeset.add(select.clone());
-        changeset.add(remove.clone());
+        let add_id = changeset.add(add.clone());
+        let select_id = changeset.add(select.clone());
+        let remove_id = changeset.add(remove.clone());
+        assert_eq!(
+            (add_id, select_id, remove_id),
+            (0, 1, 2),
+            "each queued change gets the next id",
+        );
+        assert_eq!(changeset.change_id(), 3, "the next id is read-only state");
 
         assert!(!changeset.is_empty(), "populated changeset was empty");
         assert_eq!(
@@ -1231,34 +1519,37 @@ mod tests {
             changeset.to_changes()
         );
 
-        let different_add = NodeChange::Add {
-            id: "x".into(),
-            item: node("x", 99.0, 99.0),
-            index: None,
-        };
-        changeset.remove(&different_add);
+        assert!(
+            !changeset.remove(99),
+            "an id that was never queued removes nothing",
+        );
         assert_eq!(
             changeset.new_nodes(),
             vec![&node("x", 1.0, 1.0)],
-            "unequal add changed the queue: {:?}",
+            "removing an unknown id changed the queue: {:?}",
             changeset.new_nodes()
         );
 
-        changeset.remove(&select);
+        assert!(changeset.remove(select_id), "the select is removed by id");
         assert!(
             changeset.get_for_node("x").is_empty(),
             "select was not removed: {:?}",
             changeset.get_for_node("x")
         );
-        changeset.remove(&add);
+        assert!(
+            !changeset.remove(select_id),
+            "a stale change id removes nothing",
+        );
+        assert!(changeset.remove(add_id), "the add is removed by id");
         assert!(
             changeset.new_nodes().is_empty(),
             "add was not removed: {:?}",
             changeset.new_nodes()
         );
+        assert!(changeset.remove(remove_id), "the remove is removed by id");
 
-        changeset.add(select.clone());
-        changeset.add(add.clone());
+        changeset.add(select);
+        changeset.add(add);
         changeset.remove_for_node("x");
         assert!(
             changeset.get_for_node("x").is_empty(),
@@ -1270,9 +1561,10 @@ mod tests {
             "remove_for_node left an add: {:?}",
             changeset.new_nodes()
         );
+        changeset.add(remove.clone());
         assert_eq!(
             changeset.get_for_node("y"),
-            &[remove],
+            std::slice::from_ref(&remove),
             "remove for y was {:?}",
             changeset.get_for_node("y")
         );
@@ -1311,11 +1603,11 @@ mod tests {
             EdgeChange::Remove { id: "c".into() },
         ];
         let expected = vec![
-            FlowEdge {
+            Edge {
                 selected: true,
                 ..edge("a", "s1", "t1")
             },
-            FlowEdge {
+            Edge {
                 source: "x".into(),
                 target: "y".into(),
                 source_handle: Some("hs".into()),
@@ -1362,7 +1654,7 @@ mod tests {
         let expected = vec![
             edge("a", "s1", "t1"),
             edge("new", "s9", "t9"),
-            FlowEdge {
+            Edge {
                 selected: true,
                 ..edge("new2", "s8", "t8")
             },
@@ -1387,7 +1679,7 @@ mod tests {
             },
             EdgeChange::Remove { id: "ghost".into() },
         ];
-        let expected: Vec<FlowEdge<Payload>> = Vec::new();
+        let expected: Vec<Edge<Payload>> = Vec::new();
 
         let (via_changeset, via_legacy) = apply_edges_both(&[], &changes);
 
@@ -1409,7 +1701,7 @@ mod tests {
         let changes = vec![
             EdgeChange::Replace {
                 id: "a".into(),
-                item: FlowEdge {
+                item: Edge {
                     selected: true,
                     data: Payload {
                         label: "r1".into(),
@@ -1443,7 +1735,7 @@ mod tests {
             },
         ];
         let expected = vec![
-            FlowEdge {
+            Edge {
                 selected: true,
                 data: Payload {
                     label: "r1".into(),
@@ -1451,18 +1743,18 @@ mod tests {
                 },
                 ..edge("a", "r", "r")
             },
-            FlowEdge {
+            Edge {
                 selected: true,
                 ..edge("b", "s2", "t2")
             },
-            FlowEdge {
+            Edge {
                 data: Payload {
                     label: "d".into(),
                     value: Some(2),
                 },
                 ..edge("d", "s4", "t4")
             },
-            FlowEdge {
+            Edge {
                 data: Payload {
                     label: "only".into(),
                     value: None,
@@ -1481,6 +1773,295 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test pins every factory's variant for both change kinds"
+    )]
+    fn change_factories_build_the_same_variants() {
+        let mut nodes = NodeChangeset::<Payload>::new();
+        let at = Point { x: 3.0, y: 4.0 };
+        let size = Size {
+            width: 10.0,
+            height: 20.0,
+        };
+
+        let ids = [
+            nodes.position_change("a", at),
+            nodes.dimension_change("a", size),
+            nodes.selection_change("a", true),
+            nodes.remove_change("b"),
+            nodes.add_change(node("c", 0.0, 0.0)),
+            nodes.replace_change(node("d", 0.0, 0.0)),
+            nodes.update_change("e", NodePatch::default()),
+            nodes.data_change("f", Payload::default()),
+            nodes.data_change_replace("g", Payload::default()),
+        ];
+
+        assert_eq!(ids, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(
+            nodes.to_changes(),
+            vec![
+                NodeChange::Add {
+                    id: "c".into(),
+                    item: node("c", 0.0, 0.0),
+                    index: None,
+                },
+                NodeChange::Position {
+                    id: "a".into(),
+                    position: Some(at),
+                    dragging: None,
+                },
+                NodeChange::Dimensions {
+                    id: "a".into(),
+                    dimensions: Some(size),
+                    resizing: None,
+                    set_attributes: None,
+                },
+                NodeChange::Select {
+                    id: "a".into(),
+                    selected: true,
+                },
+                NodeChange::Remove { id: "b".into() },
+                NodeChange::Replace {
+                    id: "d".into(),
+                    item: node("d", 0.0, 0.0),
+                },
+                NodeChange::Update {
+                    id: "e".into(),
+                    patch: NodePatch::default(),
+                },
+                NodeChange::Data {
+                    id: "f".into(),
+                    data: Payload::default(),
+                    replace: false,
+                },
+                NodeChange::Data {
+                    id: "g".into(),
+                    data: Payload::default(),
+                    replace: true,
+                },
+            ],
+            "the factories must queue the variant each one names",
+        );
+
+        let mut edges = EdgeChangeset::<Payload>::new();
+        edges.selection_change("a", true);
+        edges.remove_change("b");
+        edges.add_change(edge("c", "s", "t"));
+        edges.replace_change(edge("d", "s", "t"));
+        edges.update_change("e", EdgePatch::default());
+        edges.data_change("f", Payload::default());
+        edges.data_change_replace("g", Payload::default());
+
+        assert_eq!(
+            edges.to_changes(),
+            vec![
+                EdgeChange::Add {
+                    id: "c".into(),
+                    item: edge("c", "s", "t"),
+                    index: None,
+                },
+                EdgeChange::Select {
+                    id: "a".into(),
+                    selected: true,
+                },
+                EdgeChange::Remove { id: "b".into() },
+                EdgeChange::Replace {
+                    id: "d".into(),
+                    item: edge("d", "s", "t"),
+                },
+                EdgeChange::Update {
+                    id: "e".into(),
+                    patch: EdgePatch::default(),
+                },
+                EdgeChange::Data {
+                    id: "f".into(),
+                    data: Payload::default(),
+                    replace: false,
+                },
+                EdgeChange::Data {
+                    id: "g".into(),
+                    data: Payload::default(),
+                    replace: true,
+                },
+            ],
+            "the edge factories must queue the variant each one names",
+        );
+    }
+
+    #[test]
+    fn changeset_iteration_follows_insertion_order() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        changeset.position_change("b", Point { x: 1.0, y: 1.0 });
+        changeset.position_change("a", Point { x: 2.0, y: 2.0 });
+        changeset.add_change(node("z", 0.0, 0.0));
+        changeset.add_change(node("y", 0.0, 0.0));
+
+        assert_eq!(
+            changeset
+                .new_nodes()
+                .into_iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["z", "y"],
+            "new nodes keep their add order",
+        );
+
+        let iterated = changeset
+            .iter()
+            .map(|change| match change {
+                NodeChange::Add { id, .. } => format!("add {id}"),
+                NodeChange::Position { id, .. } => format!("position {id}"),
+                _ => "other".to_owned(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            iterated,
+            ["add z", "add y", "position b", "position a"],
+            "adds come first, then each element's changes, both in insertion order",
+        );
+
+        let nodes = changeset.apply_to(&[]);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["z", "y"],
+            "the applied list keeps the add order",
+        );
+    }
+
+    #[test]
+    fn add_order_is_separate_from_the_change_order() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        changeset.selection_change("b", true);
+        changeset.add_change(node("a", 0.0, 0.0));
+        changeset.add_change(node("b", 0.0, 0.0));
+
+        assert_eq!(
+            changeset
+                .new_nodes()
+                .into_iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"],
+            "adds keep their own insertion order, not the change order",
+        );
+
+        let iterated = changeset
+            .iter()
+            .map(|change| match change {
+                NodeChange::Add { id, .. } => format!("add {id}"),
+                NodeChange::Select { id, .. } => format!("select {id}"),
+                _ => "other".to_owned(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            iterated,
+            ["add a", "add b", "select b"],
+            "adds come first in add order, then the per-id changes",
+        );
+    }
+
+    #[test]
+    fn remove_by_change_id_keeps_an_equal_change() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        let first = changeset.selection_change("a", true);
+        let second = changeset.selection_change("a", true);
+
+        assert_eq!(
+            changeset.get_for_node("a").len(),
+            2,
+            "both equal changes are queued",
+        );
+        assert!(changeset.remove(second), "the second change id is removed");
+        assert_eq!(
+            changeset.get_for_node("a").len(),
+            1,
+            "removing one id keeps the structurally equal change",
+        );
+        assert!(changeset.remove(first), "the first change id is removed");
+        assert!(changeset.is_empty(), "both ids removed every change");
+    }
+
+    #[test]
+    fn add_change_index_inserts_at_min_index() {
+        let nodes = vec![node("a", 0.0, 0.0), node("b", 0.0, 0.0)];
+        let changes = vec![
+            NodeChange::Add {
+                id: "c".into(),
+                item: node("c", 0.0, 0.0),
+                index: Some(1),
+            },
+            NodeChange::Add {
+                id: "d".into(),
+                item: node("d", 0.0, 0.0),
+                index: Some(99),
+            },
+        ];
+        let mut changeset = NodeChangeset::<Payload>::new();
+        changeset.add_all(changes);
+
+        assert_eq!(
+            changeset
+                .apply_to(&nodes)
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c", "b", "d"],
+            "an add inserts at its index, clamped to the list's length",
+        );
+
+        let mut first = NodeChangeset::<Payload>::new();
+        first.add(NodeChange::Add {
+            id: "c".into(),
+            item: node("c", 0.0, 0.0),
+            index: Some(0),
+        });
+        assert_eq!(
+            first
+                .apply_to(&nodes)
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["c", "a", "b"],
+            "index zero inserts at the front",
+        );
+    }
+
+    #[test]
+    fn dimensions_change_stores_the_resizing_flag() {
+        let nodes = vec![node("a", 0.0, 0.0)];
+        let mut starting = NodeChangeset::<Payload>::new();
+        starting.add(NodeChange::Dimensions {
+            id: "a".into(),
+            dimensions: Some(Size {
+                width: 30.0,
+                height: 40.0,
+            }),
+            resizing: Some(true),
+            set_attributes: None,
+        });
+        assert!(
+            starting.apply_to(&nodes)[0].resizing,
+            "a dimensions change stores `resizing: true`",
+        );
+
+        let mut ending = NodeChangeset::<Payload>::new();
+        ending.add(NodeChange::Dimensions {
+            id: "a".into(),
+            dimensions: None,
+            resizing: Some(false),
+            set_attributes: None,
+        });
+        assert!(
+            !ending.apply_to(&starting.apply_to(&nodes))[0].resizing,
+            "a later dimensions change clears the flag",
+        );
+    }
+
+    #[test]
     fn edge_changeset_queue_operations() {
         let add = EdgeChange::Add {
             id: "x".into(),
@@ -1491,7 +2072,7 @@ mod tests {
             id: "x".into(),
             selected: true,
         };
-        let mut changeset = EdgeChangeset::new();
+        let mut changeset = EdgeChangeset::<Payload>::new();
 
         assert!(changeset.is_empty(), "new changeset was {changeset:?}");
 

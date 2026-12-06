@@ -1,10 +1,10 @@
-//! `Handle`: the connection point of a node.
+//! `NshFlowHandle`: the connection point of a node.
 //!
-//! A handle reports its flow-space box to the enclosing [`FlowView`] and owns
+//! A handle reports its flow-space box to the enclosing [`NshFlowView`] and owns
 //! the gesture that draws a connection line. It never starts a node drag: its
 //! own pan values claim the gesture before the node frame's.
 //!
-//! [`FlowView`]: crate::FlowView
+//! [`NshFlowView`]: crate::NshFlowView
 
 use nsh_base::theme;
 use nsh_core::element::EdgeInsets;
@@ -17,13 +17,13 @@ use crate::components::connect::{
 };
 use crate::core::hit::{HandleKind, RegisteredHandle};
 
-/// The props of [`Handle`].
+/// The props of [`NshFlowHandle`].
 ///
 /// The label a handle registers is `handle <node> <kind> <id>`, where `kind`
 /// is `source` or `target` and `id` is the handle id or `default`; tests and
 /// assistive technologies use it to name the handle.
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct HandleProps {
+pub struct NshFlowHandleProps {
     /// The id of the node the handle belongs to; pass the render payload's
     /// `id` when the handle is part of the node's content. Required.
     pub node: Prop<String>,
@@ -60,13 +60,13 @@ pub struct HandleProps {
 /// Place it inside the node's content with the node's id:
 ///
 /// ```ignore
-/// <Handle node={node.id} kind="source" position="right" id="out" />
+/// <NshFlowHandle node={node.id} kind="source" position="right" id="out" />
 /// ```
 ///
-/// `FlowView` draws fallback source and target handles, so connections work
+/// `NshFlowView` draws fallback source and target handles, so connections work
 /// without custom node content.
 #[component]
-pub fn Handle(props: HandleProps) -> impl IntoElement {
+pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let hub = use_context::<ConnectionContext>();
 
     let node = props.node.get();

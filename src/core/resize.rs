@@ -6,7 +6,7 @@
 //! origin of a left or top control are the only restrictions. A test module
 //! below pins every branch to values recorded from that implementation.
 
-use crate::core::viewport::{FlowPoint, FlowRect};
+use crate::core::viewport::{Point, Rect};
 
 /// The eight control positions around a node box.
 ///
@@ -222,15 +222,15 @@ fn maximum(request: Option<f64>, min: f64) -> f64 {
 /// corrected.
 #[must_use]
 pub fn resized_box(
-    start: FlowRect,
+    start: Rect,
     position: ResizePosition,
-    delta: FlowPoint,
+    delta: Point,
     limits: ResizeLimits,
     keep_aspect: bool,
     direction: Option<ResizeDirection>,
-) -> (FlowRect, FlowPoint) {
+) -> (Rect, Point) {
     if !is_usable_rect(start) || !delta.x.is_finite() || !delta.y.is_finite() {
-        return (start, FlowPoint::default());
+        return (start, Point::default());
     }
 
     let (mut horizontal, mut vertical, mut affects_x, mut affects_y) = (
@@ -309,12 +309,25 @@ pub fn resized_box(
         }
     }
 
-    let x = if affects_x { start.x + dist_x } else { start.x };
-    let y = if affects_y { start.y + dist_y } else { start.y };
-    let width = start.width + if affects_x { -dist_x } else { dist_x };
-    let height = start.height + if affects_y { -dist_y } else { dist_y };
+    let width = (start.width + if affects_x { -dist_x } else { dist_x })
+        .clamp(limits.min_width(), limits.max_width());
+    let height = (start.height + if affects_y { -dist_y } else { dist_y })
+        .clamp(limits.min_height(), limits.max_height());
 
-    let resized = FlowRect {
+    // The clamping above can move a size the subtractive minimum stopped just
+    // short of; the fixed edge stays put while the affected one settles.
+    let x = if affects_x {
+        start.x + start.width - width
+    } else {
+        start.x
+    };
+    let y = if affects_y {
+        start.y + start.height - height
+    } else {
+        start.y
+    };
+
+    let resized = Rect {
         x,
         y,
         width,
@@ -322,10 +335,10 @@ pub fn resized_box(
     };
 
     if !is_usable_rect(resized) {
-        return (start, FlowPoint::default());
+        return (start, Point::default());
     }
 
-    let direction = FlowPoint {
+    let direction = Point {
         x: direction_axis(width - start.width, affects_x),
         y: direction_axis(height - start.height, affects_y),
     };
@@ -339,7 +352,7 @@ fn size_clamp(size: f64, min: f64, max: f64) -> f64 {
 }
 
 /// A box the math can work with: finite fields. A zero size is allowed.
-fn is_usable_rect(rect: FlowRect) -> bool {
+fn is_usable_rect(rect: Rect) -> bool {
     rect.x.is_finite()
         && rect.y.is_finite()
         && rect.width.is_finite()
@@ -349,7 +362,7 @@ fn is_usable_rect(rect: FlowRect) -> bool {
 }
 
 /// Whether the start box has a ratio to keep.
-fn has_aspect(start: FlowRect) -> bool {
+fn has_aspect(start: Rect) -> bool {
     start.width > 0.0 && start.height > 0.0
 }
 
@@ -378,8 +391,8 @@ mod tests {
 
     /// The fixture box: 150 × 56 at (100, 100), the reference's default node
     /// size at a known origin, so an origin move is visible.
-    fn start() -> FlowRect {
-        FlowRect {
+    fn start() -> Rect {
+        Rect {
             x: 100.0,
             y: 100.0,
             width: 150.0,
@@ -387,20 +400,20 @@ mod tests {
         }
     }
 
-    fn delta(x: f64, y: f64) -> FlowPoint {
-        FlowPoint { x, y }
+    fn delta(x: f64, y: f64) -> Point {
+        Point { x, y }
     }
 
     fn boxed(
         position: ResizePosition,
-        delta: FlowPoint,
+        delta: Point,
         limits: ResizeLimits,
         keep_aspect: bool,
-    ) -> FlowRect {
+    ) -> Rect {
         resized_box(start(), position, delta, limits, keep_aspect, None).0
     }
 
-    fn assert_box(got: FlowRect, want: FlowRect, context: &str) {
+    fn assert_box(got: Rect, want: Rect, context: &str) {
         let close = |a: f64, b: f64| (a - b).abs() < 1e-3;
 
         assert!(
@@ -412,8 +425,8 @@ mod tests {
         );
     }
 
-    fn rect(x: f64, y: f64, width: f64, height: f64) -> FlowRect {
-        FlowRect {
+    fn rect(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect {
             x,
             y,
             width,
@@ -670,16 +683,16 @@ mod tests {
                 ResizeLimits::new(200.0, 10.0, f64::INFINITY, f64::INFINITY),
                 true,
             ),
-            rect(100.0, 100.0, 153.571_4, 57.333_3),
-            "a minimum width below the aspect height is not applied in this branch",
+            rect(100.0, 100.0, 200.0, 57.333_3),
+            "the final width clamp wins over this aspect branch",
         );
     }
 
     #[test]
-    fn growing_a_start_below_the_minimum_follows_the_reference() {
+    fn growing_clamps_to_the_minimum() {
         // The fixture box's 56-point height is already under an 80-point
-        // minimum: the reference subtracts the clamp from the growth instead
-        // of snapping to the minimum, so 20 points of drag add 16.
+        // minimum. The subtractive clamp stops just short of the minimum, so
+        // the final box is clamped to it: 20 points of drag reach 80.
         let min_height = ResizeLimits::new(10.0, 80.0, f64::INFINITY, f64::INFINITY);
 
         assert_box(
@@ -689,13 +702,13 @@ mod tests {
                 min_height,
                 false,
             ),
-            rect(100.0, 100.0, 190.0, 72.0),
-            "a start box below the minimum is not snapped up to it",
+            rect(100.0, 100.0, 190.0, 80.0),
+            "a start box below the minimum settles on it",
         );
     }
 
     #[test]
-    fn a_minimum_above_the_start_size_follows_the_reference() {
+    fn a_start_below_the_minimum_settles_on_it() {
         let min_height = ResizeLimits::new(10.0, 80.0, f64::INFINITY, f64::INFINITY);
         assert_box(
             boxed(
@@ -704,8 +717,8 @@ mod tests {
                 min_height,
                 true,
             ),
-            rect(100.0, 100.0, 85.714_3, 32.0),
-            "a start height below the minimum keeps the reference's sign",
+            rect(100.0, 100.0, 85.714_3, 80.0),
+            "the final height is clamped to the minimum",
         );
     }
 
@@ -877,7 +890,7 @@ mod tests {
             (0.0, 100.0, 50.0),
             "an unusable start box comes back unchanged; got {got:?}",
         );
-        assert_eq!(direction, FlowPoint::default());
+        assert_eq!(direction, Point::default());
 
         let negative = rect(0.0, 0.0, -10.0, 50.0);
         assert_eq!(
