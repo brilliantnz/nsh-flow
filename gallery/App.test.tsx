@@ -164,10 +164,10 @@ test('dragging a source handle onto a target connects the nodes', async () => {
   // delta.
   await app.drag('label:handle c source out', { x: -410, y: 200 });
   await app.waitUntil(() => app.texts().some((text) => text.includes('c:out → d:in')));
-  await app.waitUntil(() => app.texts().some((text) => text.includes('flow-edge__cout-din')));
+  await app.waitUntil(() => app.texts().some((text) => text.includes('nshf-edge__cout-din')));
 
   expect(app.texts().some((text) => text.includes('connection: c:out → d:in'))).toBe(true);
-  expect(app.texts()).toContain(EDGES + ' · flow-edge__cout-din c:out>d:in');
+  expect(app.texts()).toContain(EDGES + ' · nshf-edge__cout-din c:out>d:in');
 });
 
 test('dropping a connection on empty canvas ends without connecting', async () => {

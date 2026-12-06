@@ -5,30 +5,30 @@
 
 use std::fmt::Write;
 
-use super::viewport::FlowPoint;
+use super::viewport::Point;
 
 /// Which side of a node a handle is attached to.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FlowPosition {
-    /// Handle on the left edge of the node, pointing in the negative x direction.
+    /// A handle on the left edge of the node, pointing in the negative x direction.
     Left,
 
-    /// Handle on the right edge of the node, pointing in the positive x direction.
+    /// A handle on the right edge of the node, pointing in the positive x direction.
     Right,
 
-    /// Handle on the top edge of the node, pointing in the negative y direction.
+    /// A handle on the top edge of the node, pointing in the negative y direction.
     Top,
 
-    /// Handle on the bottom edge of the node, pointing in the positive y direction.
+    /// A handle on the bottom edge of the node, pointing in the positive y direction.
     Bottom,
 }
 
 /// One end of an edge: a handle point in flow coordinates plus the side it sits on.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EdgeEndpoint {
-    /// Handle position in flow coordinates.
-    pub point: FlowPoint,
+    /// `Handle` position in flow coordinates.
+    pub point: Point,
 
     /// Side of the node that the handle is attached to.
     pub side: FlowPosition,
@@ -66,7 +66,7 @@ pub struct SmoothStepOptions {
     pub step_position: f64,
 
     /// Overrides the derived bend center when set.
-    pub center: Option<FlowPoint>,
+    pub center: Option<Point>,
 }
 
 impl Default for SmoothStepOptions {
@@ -92,7 +92,7 @@ enum Axis {
 
 impl Axis {
     /// Reads the coordinate of `point` on this axis.
-    fn of(self, point: FlowPoint) -> f64 {
+    fn of(self, point: Point) -> f64 {
         match self {
             Self::X => point.x,
             Self::Y => point.y,
@@ -100,7 +100,7 @@ impl Axis {
     }
 
     /// Writes `value` into the coordinate of `point` on this axis.
-    fn set(self, point: &mut FlowPoint, value: f64) {
+    fn set(self, point: &mut Point, value: f64) {
         match self {
             Self::X => point.x = value,
             Self::Y => point.y = value,
@@ -117,32 +117,32 @@ impl Axis {
 }
 
 /// Unit direction in which a handle leaves its node.
-fn handle_direction(position: FlowPosition) -> FlowPoint {
+fn handle_direction(position: FlowPosition) -> Point {
     match position {
-        FlowPosition::Left => FlowPoint { x: -1.0, y: 0.0 },
-        FlowPosition::Right => FlowPoint { x: 1.0, y: 0.0 },
-        FlowPosition::Top => FlowPoint { x: 0.0, y: -1.0 },
-        FlowPosition::Bottom => FlowPoint { x: 0.0, y: 1.0 },
+        FlowPosition::Left => Point { x: -1.0, y: 0.0 },
+        FlowPosition::Right => Point { x: 1.0, y: 0.0 },
+        FlowPosition::Top => Point { x: 0.0, y: -1.0 },
+        FlowPosition::Bottom => Point { x: 0.0, y: 1.0 },
     }
 }
 
 /// Chooses the dominant travel direction between two gapped points.
-fn get_direction(source: FlowPoint, source_position: FlowPosition, target: FlowPoint) -> FlowPoint {
+fn get_direction(source: Point, source_position: FlowPosition, target: Point) -> Point {
     if matches!(source_position, FlowPosition::Left | FlowPosition::Right) {
         if source.x < target.x {
-            FlowPoint { x: 1.0, y: 0.0 }
+            Point { x: 1.0, y: 0.0 }
         } else {
-            FlowPoint { x: -1.0, y: 0.0 }
+            Point { x: -1.0, y: 0.0 }
         }
     } else if source.y < target.y {
-        FlowPoint { x: 0.0, y: 1.0 }
+        Point { x: 0.0, y: 1.0 }
     } else {
-        FlowPoint { x: 0.0, y: -1.0 }
+        Point { x: 0.0, y: -1.0 }
     }
 }
 
 /// Straight-line distance between two points.
-fn distance(a: FlowPoint, b: FlowPoint) -> f64 {
+fn distance(a: Point, b: Point) -> f64 {
     ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()
 }
 
@@ -151,7 +151,7 @@ fn distance(a: FlowPoint, b: FlowPoint) -> f64 {
     clippy::float_cmp,
     reason = "the reference compares coordinates exactly; a tolerance would drop route points"
 )]
-fn is_between(a: FlowPoint, b: FlowPoint, c: FlowPoint) -> bool {
+fn is_between(a: Point, b: Point, c: Point) -> bool {
     (a.x == b.x && b.x == c.x && (b.y - a.y) * (c.y - b.y) >= 0.0)
         || (a.y == b.y && b.y == c.y && (b.x - a.x) * (c.x - b.x) >= 0.0)
 }
@@ -173,21 +173,21 @@ fn get_control_with_curvature(
     x2: f64,
     y2: f64,
     curvature: f64,
-) -> FlowPoint {
+) -> Point {
     match position {
-        FlowPosition::Left => FlowPoint {
+        FlowPosition::Left => Point {
             x: x1 - control_offset(x1 - x2, curvature),
             y: y1,
         },
-        FlowPosition::Right => FlowPoint {
+        FlowPosition::Right => Point {
             x: x1 + control_offset(x2 - x1, curvature),
             y: y1,
         },
-        FlowPosition::Top => FlowPoint {
+        FlowPosition::Top => Point {
             x: x1,
             y: y1 - control_offset(y1 - y2, curvature),
         },
-        FlowPosition::Bottom => FlowPoint {
+        FlowPosition::Bottom => Point {
             x: x1,
             y: y1 + control_offset(y2 - y1, curvature),
         },
@@ -199,14 +199,14 @@ fn get_control_with_curvature(
     clippy::manual_midpoint,
     reason = "the reference uses 0.5 * (a + b); f64::midpoint can round differently"
 )]
-fn get_control(position: FlowPosition, x1: f64, y1: f64, x2: f64, y2: f64) -> FlowPoint {
+fn get_control(position: FlowPosition, x1: f64, y1: f64, x2: f64, y2: f64) -> Point {
     if matches!(position, FlowPosition::Left | FlowPosition::Right) {
-        FlowPoint {
+        Point {
             x: 0.5 * (x1 + x2),
             y: y1,
         }
     } else {
-        FlowPoint {
+        Point {
             x: x1,
             y: 0.5 * (y1 + y2),
         }
@@ -215,10 +215,10 @@ fn get_control(position: FlowPosition, x1: f64, y1: f64, x2: f64, y2: f64) -> Fl
 
 /// Midpoint of a cubic bezier, with its distances from the source handle.
 fn bezier_edge_center(
-    source: FlowPoint,
-    target: FlowPoint,
-    source_control: FlowPoint,
-    target_control: FlowPoint,
+    source: Point,
+    target: Point,
+    source_control: Point,
+    target_control: Point,
 ) -> (f64, f64, f64, f64) {
     let center_x =
         source.x * 0.125 + source_control.x * 0.375 + target_control.x * 0.375 + target.x * 0.125;
@@ -233,7 +233,7 @@ fn bezier_edge_center(
 }
 
 /// Midpoint of a straight segment, with its distances from the source handle.
-fn edge_center(source: FlowPoint, target: FlowPoint) -> (f64, f64, f64, f64) {
+fn edge_center(source: Point, target: Point) -> (f64, f64, f64, f64) {
     let x_offset = (target.x - source.x).abs() / 2.0;
     let center_x = if target.x < source.x {
         target.x + x_offset
@@ -262,7 +262,7 @@ pub fn bezier_control_points(
     source: EdgeEndpoint,
     target: EdgeEndpoint,
     curvature: f64,
-) -> (FlowPoint, FlowPoint) {
+) -> (Point, Point) {
     let source_control = get_control_with_curvature(
         source.side,
         source.point.x,
@@ -356,7 +356,7 @@ pub fn simple_bezier_path(source: EdgeEndpoint, target: EdgeEndpoint) -> EdgePat
 
 /// Straight line between two points (reference `getStraightPath`).
 #[must_use = "the generated path is returned; no state is changed"]
-pub fn straight_path(source: FlowPoint, target: FlowPoint) -> EdgePath {
+pub fn straight_path(source: Point, target: Point) -> EdgePath {
     let (label_x, label_y, offset_x, offset_y) = edge_center(source, target);
 
     let path = format!("M {},{}L {},{}", source.x, source.y, target.x, target.y);
@@ -378,22 +378,22 @@ pub fn straight_path(source: FlowPoint, target: FlowPoint) -> EdgePath {
     reason = "the route builder mirrors the reference function: exact float comparisons and 0.5 * (a + b) are observable behavior"
 )]
 fn points_for_route(
-    source: FlowPoint,
+    source: Point,
     source_position: FlowPosition,
-    target: FlowPoint,
+    target: Point,
     target_position: FlowPosition,
-    center: Option<FlowPoint>,
+    center: Option<Point>,
     offset: f64,
     step_position: f64,
-) -> (Vec<FlowPoint>, f64, f64, f64, f64) {
+) -> (Vec<Point>, f64, f64, f64, f64) {
     let source_dir = handle_direction(source_position);
     let target_dir = handle_direction(target_position);
 
-    let source_gapped = FlowPoint {
+    let source_gapped = Point {
         x: source.x + source_dir.x * offset,
         y: source.y + source_dir.y * offset,
     };
-    let target_gapped = FlowPoint {
+    let target_gapped = Point {
         x: target.x + target_dir.x * offset,
         y: target.y + target_dir.y * offset,
     };
@@ -404,12 +404,12 @@ fn points_for_route(
 
     let center_x: f64;
     let center_y: f64;
-    let mut source_gap_offset = FlowPoint::default();
-    let mut target_gap_offset = FlowPoint::default();
+    let mut source_gap_offset = Point::default();
+    let mut target_gap_offset = Point::default();
 
     let (_, _, default_offset_x, default_offset_y) = edge_center(source, target);
 
-    let mut route_points: Vec<FlowPoint>;
+    let mut route_points: Vec<Point>;
 
     if axis.of(source_dir) * axis.of(target_dir) == -1.0 {
         if axis == Axis::X {
@@ -427,21 +427,21 @@ fn points_for_route(
         }
 
         let vertical_split = vec![
-            FlowPoint {
+            Point {
                 x: center_x,
                 y: source_gapped.y,
             },
-            FlowPoint {
+            Point {
                 x: center_x,
                 y: target_gapped.y,
             },
         ];
         let horizontal_split = vec![
-            FlowPoint {
+            Point {
                 x: source_gapped.x,
                 y: center_y,
             },
-            FlowPoint {
+            Point {
                 x: target_gapped.x,
                 y: center_y,
             },
@@ -459,11 +459,11 @@ fn points_for_route(
             vertical_split
         };
     } else {
-        let source_target = FlowPoint {
+        let source_target = Point {
             x: source_gapped.x,
             y: target_gapped.y,
         };
-        let target_source = FlowPoint {
+        let target_source = Point {
             x: target_gapped.x,
             y: source_gapped.y,
         };
@@ -526,11 +526,11 @@ fn points_for_route(
             }
         }
 
-        let source_gap_point = FlowPoint {
+        let source_gap_point = Point {
             x: source_gapped.x + source_gap_offset.x,
             y: source_gapped.y + source_gap_offset.y,
         };
-        let target_gap_point = FlowPoint {
+        let target_gap_point = Point {
             x: target_gapped.x + target_gap_offset.x,
             y: target_gapped.y + target_gap_offset.y,
         };
@@ -551,11 +551,11 @@ fn points_for_route(
         }
     }
 
-    let gapped_source = FlowPoint {
+    let gapped_source = Point {
         x: source_gapped.x + source_gap_offset.x,
         y: source_gapped.y + source_gap_offset.y,
     };
-    let gapped_target = FlowPoint {
+    let gapped_target = Point {
         x: target_gapped.x + target_gap_offset.x,
         y: target_gapped.y + target_gap_offset.y,
     };
@@ -592,9 +592,9 @@ fn points_for_route(
     clippy::float_cmp,
     reason = "the reference branches on exact coordinate equality; a tolerance would round different corners"
 )]
-fn bend(a: FlowPoint, b: FlowPoint, c: FlowPoint, size: f64) -> String {
+fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
     let bend_size = (distance(a, b) / 2.0).min(distance(b, c) / 2.0).min(size);
-    let FlowPoint { x, y } = b;
+    let Point { x, y } = b;
 
     if (a.x == x && x == c.x) || (a.y == y && y == c.y) {
         return format!("L{x} {y}");
@@ -698,11 +698,11 @@ mod tests {
     fn bezier_right_to_left() {
         let edge = bezier_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 20.0 },
+                point: Point { x: 0.0, y: 20.0 },
                 side: FlowPosition::Right,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 150.0, y: 100.0 },
+                point: Point { x: 150.0, y: 100.0 },
                 side: FlowPosition::Left,
             },
             DEFAULT_CURVATURE,
@@ -721,11 +721,11 @@ mod tests {
     fn bezier_control_points_match_the_painted_path() {
         let (source_control, target_control) = bezier_control_points(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 20.0 },
+                point: Point { x: 0.0, y: 20.0 },
                 side: FlowPosition::Right,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 150.0, y: 100.0 },
+                point: Point { x: 150.0, y: 100.0 },
                 side: FlowPosition::Left,
             },
             DEFAULT_CURVATURE,
@@ -733,12 +733,12 @@ mod tests {
 
         assert_eq!(
             source_control,
-            FlowPoint { x: 75.0, y: 20.0 },
+            Point { x: 75.0, y: 20.0 },
             "the source control must match the golden path's first control",
         );
         assert_eq!(
             target_control,
-            FlowPoint { x: 75.0, y: 100.0 },
+            Point { x: 75.0, y: 100.0 },
             "the target control must match the golden path's second control",
         );
     }
@@ -747,11 +747,11 @@ mod tests {
     fn bezier_default_positions() {
         let edge = bezier_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Bottom,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 100.0, y: 100.0 },
+                point: Point { x: 100.0, y: 100.0 },
                 side: FlowPosition::Top,
             },
             DEFAULT_CURVATURE,
@@ -770,11 +770,11 @@ mod tests {
     fn bezier_negative_distance_control_offset() {
         let edge = bezier_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 200.0, y: 50.0 },
+                point: Point { x: 200.0, y: 50.0 },
                 side: FlowPosition::Left,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 100.0, y: 50.0 },
+                point: Point { x: 100.0, y: 50.0 },
                 side: FlowPosition::Left,
             },
             DEFAULT_CURVATURE,
@@ -793,11 +793,11 @@ mod tests {
     fn simple_bezier_bottom_to_top() {
         let edge = simple_bezier_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Bottom,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 100.0 },
+                point: Point { x: 0.0, y: 100.0 },
                 side: FlowPosition::Top,
             },
         );
@@ -815,11 +815,11 @@ mod tests {
     fn simple_bezier_left_to_right() {
         let edge = simple_bezier_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Left,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 200.0, y: 80.0 },
+                point: Point { x: 200.0, y: 80.0 },
                 side: FlowPosition::Right,
             },
         );
@@ -835,10 +835,7 @@ mod tests {
 
     #[test]
     fn straight_between_points() {
-        let edge = straight_path(
-            FlowPoint { x: 0.0, y: 20.0 },
-            FlowPoint { x: 150.0, y: 100.0 },
-        );
+        let edge = straight_path(Point { x: 0.0, y: 20.0 }, Point { x: 150.0, y: 100.0 });
 
         assert_golden(
             &edge,
@@ -853,11 +850,11 @@ mod tests {
     fn smoothstep_bottom_to_top() {
         let edge = smoothstep_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Bottom,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 100.0 },
+                point: Point { x: 0.0, y: 100.0 },
                 side: FlowPosition::Top,
             },
             SmoothStepOptions::default(),
@@ -876,11 +873,11 @@ mod tests {
     fn smoothstep_right_to_left() {
         let edge = smoothstep_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Right,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 100.0, y: 100.0 },
+                point: Point { x: 100.0, y: 100.0 },
                 side: FlowPosition::Left,
             },
             SmoothStepOptions::default(),
@@ -899,11 +896,11 @@ mod tests {
     fn smoothstep_same_side_overlap() {
         let edge = smoothstep_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Right,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 10.0, y: 60.0 },
+                point: Point { x: 10.0, y: 60.0 },
                 side: FlowPosition::Right,
             },
             SmoothStepOptions::default(),
@@ -922,11 +919,11 @@ mod tests {
     fn smoothstep_mixed_positions() {
         let edge = smoothstep_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Right,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 100.0, y: 50.0 },
+                point: Point { x: 100.0, y: 50.0 },
                 side: FlowPosition::Bottom,
             },
             SmoothStepOptions::default(),
@@ -945,11 +942,11 @@ mod tests {
     fn smoothstep_custom_options() {
         let edge = smoothstep_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Right,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 100.0, y: 100.0 },
+                point: Point { x: 100.0, y: 100.0 },
                 side: FlowPosition::Left,
             },
             SmoothStepOptions {
@@ -973,15 +970,15 @@ mod tests {
     fn smoothstep_explicit_center() {
         let edge = smoothstep_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Right,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 100.0, y: 100.0 },
+                point: Point { x: 100.0, y: 100.0 },
                 side: FlowPosition::Left,
             },
             SmoothStepOptions {
-                center: Some(FlowPoint { x: 20.0, y: 50.0 }),
+                center: Some(Point { x: 20.0, y: 50.0 }),
                 ..SmoothStepOptions::default()
             },
         );
@@ -999,11 +996,11 @@ mod tests {
     fn smoothstep_clamped_bends() {
         let edge = smoothstep_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Right,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 30.0, y: 0.0 },
+                point: Point { x: 30.0, y: 0.0 },
                 side: FlowPosition::Left,
             },
             SmoothStepOptions {
@@ -1025,11 +1022,11 @@ mod tests {
     fn smoothstep_clamped_bends_corner() {
         let edge = smoothstep_path(
             EdgeEndpoint {
-                point: FlowPoint { x: 0.0, y: 0.0 },
+                point: Point { x: 0.0, y: 0.0 },
                 side: FlowPosition::Right,
             },
             EdgeEndpoint {
-                point: FlowPoint { x: 100.0, y: 20.0 },
+                point: Point { x: 100.0, y: 20.0 },
                 side: FlowPosition::Left,
             },
             SmoothStepOptions {

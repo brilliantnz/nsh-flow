@@ -25,10 +25,10 @@
 //! `tests/api-surface.txt` is the root export surface: the root modules plus
 //! every name the root re-exports. Items reachable only through a public
 //! submodule path are not listed; the `pub mod` entries are what keeps those
-//! paths stable. While the crate is 0.1.x the list only grows. A builder emitted by `#[component]`
-//! has no declaration of its own, so it is recorded as a `fn`. While the crate
-//! is 0.1.x the list only grows; regenerate the file with
-//! `NSH_FLOW_BLESS=1 cargo test --test api`.
+//! paths stable. A builder emitted by `#[component]` has no declaration of its
+//! own, so it is recorded as a `fn`. While the crate is 0.1.x the list only
+//! grows; `feat/alignment`'s reviewed renames are the one exception, listed in
+//! `ALIGNMENT_REMOVALS`. Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -1094,7 +1094,7 @@ fn snapshot_text(surface: &BTreeSet<String>) -> String {
 
     text.push_str("# nsh-flow public surface: one item per line, sorted.\n");
     text.push_str(
-        "# While the crate is 0.1.x this list only grows: append items, never remove them.\n",
+        "# While the crate is 0.1.x this list only grows: append items, never remove them.\n# The reviewed `feat/alignment` renames are the only removals, listed in `ALIGNMENT_REMOVALS`.\n",
     );
     text.push_str("# Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.\n");
 
@@ -1118,6 +1118,63 @@ fn read_snapshot(path: &Path) -> Result<Vec<String>, String> {
         .map(str::to_owned)
         .collect())
 }
+
+/// The root names `feat/alignment` intentionally removes or renames.
+///
+/// The snapshot normally only grows; this branch renames every component to
+/// `NshFlow*`, drops the `Flow` prefix from the non-component API, unifies
+/// the value types and removes the legacy `apply*` helpers. Regenerating the
+/// snapshot may remove exactly these names and nothing else.
+const ALIGNMENT_REMOVALS: &[&str] = &[
+    "component Attribution",
+    "component EdgeLabelRenderer",
+    "component EdgeToolbar",
+    "component FlowBackground",
+    "component FlowControls",
+    "component FlowView",
+    "component Handle",
+    "component MiniMap",
+    "component NodeResizeControl",
+    "component NodeResizer",
+    "component NodeToolbar",
+    "component Panel",
+    "component ViewportPortal",
+    "enum FlowViewEvent",
+    "fn apply_edge_changes",
+    "fn apply_node_changes",
+    "fn flow_background",
+    "fn flow_controls",
+    "fn flow_view",
+    "fn mini_map",
+    "fn node_resize_control",
+    "fn node_resizer",
+    "struct AttributionProps",
+    "struct EdgeToolbarProps",
+    "struct FlowBackgroundProps",
+    "struct FlowConnection",
+    "struct FlowController",
+    "struct FlowControllerConfig",
+    "struct FlowControlsProps",
+    "struct FlowDeletion",
+    "struct FlowEdge",
+    "struct FlowEdgeRender",
+    "struct FlowGeometry",
+    "struct FlowNode",
+    "struct FlowNodeRender",
+    "struct FlowPoint",
+    "struct FlowRect",
+    "struct FlowSize",
+    "struct FlowSnapshot",
+    "struct FlowViewProps",
+    "struct FlowViewport",
+    "struct HandleProps",
+    "struct MiniMapProps",
+    "struct NodeResizeControlProps",
+    "struct NodeResizerProps",
+    "struct NodeToolbarProps",
+    "struct PanelProps",
+    "trait FlowData",
+];
 
 /// The snapshot path from `CARGO_MANIFEST_DIR`.
 fn snapshot_path() -> PathBuf {
@@ -1389,10 +1446,10 @@ fn canvas_event_variants_document_their_arguments() {
     let source = source(&sources, Path::new("src/components/flow_view.rs"));
     let event = pub_items(source)
         .into_iter()
-        .find(|item| item.kind == ItemKind::Enum && item.name == "FlowViewEvent")
+        .find(|item| item.kind == ItemKind::Enum && item.name == "NshFlowViewEvent")
         .unwrap_or_else(|| {
             panic!(
-                "{}: `FlowViewEvent` enum not found",
+                "{}: `NshFlowViewEvent` enum not found",
                 source.relative.display()
             )
         });
@@ -1436,7 +1493,7 @@ fn canvas_event_variants_document_their_arguments() {
         }
     }
 
-    assert!(variants > 0, "no `FlowViewEvent` variants found");
+    assert!(variants > 0, "no `NshFlowViewEvent` variants found");
     assert!(failures.is_empty(), "events:\n{}", failures.join("\n"));
 }
 
@@ -1501,15 +1558,20 @@ fn public_surface_matches_the_snapshot() {
     assert!(!surface.is_empty(), "the public surface is empty");
 
     if env::var("NSH_FLOW_BLESS").is_ok_and(|value| value == "1") {
-        // The list only grows while the crate is 0.1.x: a regeneration that
-        // drops a name is a breaking change, not a refresh.
+        // The list only grows while the crate is 0.1.x, except for the
+        // renames this branch reviews below: a removal outside that list is a
+        // breaking change, not a refresh.
         if let Ok(previous) = read_snapshot(&path) {
             let previous: BTreeSet<String> = previous.into_iter().collect();
             let removed: Vec<&String> = previous.difference(&surface).collect();
+            let unexpected: Vec<&&String> = removed
+                .iter()
+                .filter(|item| !ALIGNMENT_REMOVALS.contains(&item.as_str()))
+                .collect();
 
             assert!(
-                removed.is_empty(),
-                "{}: regenerating would remove items, which this crate's version does not allow: {removed:?}",
+                unexpected.is_empty(),
+                "{}: regenerating would remove items outside the reviewed `feat/alignment` list: {unexpected:?}\nadd each rename to `ALIGNMENT_REMOVALS` or keep the name",
                 path.display(),
             );
         }

@@ -1,4 +1,4 @@
-//! `MiniMap`: a small picture of the graph with the viewport rectangle.
+//! `NshFlowMiniMap`: a small picture of the graph with the viewport rectangle.
 
 use nsh_base::theme;
 use nsh_core::element::{Painter, Points};
@@ -7,13 +7,13 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{PanelPosition, node_bounds};
 use crate::components::flow_view::{
-    FlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
+    NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
-use crate::core::viewport::{FlowPoint, FlowRect, FlowViewport, ZoomRange};
+use crate::core::viewport::{Point, Rect, Viewport, ZoomRange};
 
-/// The props of [`MiniMap`].
+/// The props of [`NshFlowMiniMap`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct MiniMapProps {
+pub struct NshFlowMiniMapProps {
     /// The picture's width in points (default: 180).
     pub width: Prop<Option<f64>>,
 
@@ -59,12 +59,12 @@ struct Projection {
     scale: f64,
 
     /// The picture point the flow origin maps to.
-    offset: FlowPoint,
+    offset: Point,
 }
 
 impl Projection {
     /// The projection that fits `bounds` into a `width` × `height` picture.
-    fn fit(bounds: FlowRect, width: f64, height: f64) -> Option<Self> {
+    fn fit(bounds: Rect, width: f64, height: f64) -> Option<Self> {
         if !bounds.x.is_finite()
             || !bounds.y.is_finite()
             || !bounds.width.is_finite()
@@ -82,7 +82,7 @@ impl Projection {
             return None;
         }
 
-        let offset = FlowPoint {
+        let offset = Point {
             x: (width - bounds.width * scale) / 2.0 - bounds.x * scale,
             y: (height - bounds.height * scale) / 2.0 - bounds.y * scale,
         };
@@ -94,20 +94,20 @@ impl Projection {
     }
 
     /// The picture point for `flow`.
-    fn to_picture(self, flow: FlowPoint) -> FlowPoint {
-        FlowPoint {
+    fn to_picture(self, flow: Point) -> Point {
+        Point {
             x: flow.x * self.scale + self.offset.x,
             y: flow.y * self.scale + self.offset.y,
         }
     }
 
     /// The flow point under a picture point.
-    fn to_flow(self, picture: FlowPoint) -> FlowPoint {
+    fn to_flow(self, picture: Point) -> Point {
         if !self.scale.is_finite() || self.scale <= 0.0 {
-            return FlowPoint::default();
+            return Point::default();
         }
 
-        FlowPoint {
+        Point {
             x: (picture.x - self.offset.x) / self.scale,
             y: (picture.y - self.offset.y) / self.scale,
         }
@@ -119,7 +119,7 @@ impl Projection {
 /// The bridge's node boxes come from the app, so a size can be negative or
 /// non-finite; such a node is skipped rather than shifting the whole fit or
 /// painting a meaningless rectangle.
-fn usable_box(node: &crate::bridge::FlowNodeRender) -> Option<FlowRect> {
+fn usable_box(node: &crate::bridge::NodeRender) -> Option<Rect> {
     let node_box = node_bounds(node);
     if !node_box.x.is_finite()
         || !node_box.y.is_finite()
@@ -135,8 +135,8 @@ fn usable_box(node: &crate::bridge::FlowNodeRender) -> Option<FlowRect> {
 }
 
 /// The union of every usable node box, with `padding` flow points of margin.
-fn graph_bounds_of(nodes: &[crate::bridge::FlowNodeRender], padding: f64) -> Option<FlowRect> {
-    let mut bounds: Option<FlowRect> = None;
+fn graph_bounds_of(nodes: &[crate::bridge::NodeRender], padding: f64) -> Option<Rect> {
+    let mut bounds: Option<Rect> = None;
 
     for node in nodes {
         let Some(node_box) = usable_box(node) else {
@@ -150,7 +150,7 @@ fn graph_bounds_of(nodes: &[crate::bridge::FlowNodeRender], padding: f64) -> Opt
                 let right = (bounds.x + bounds.width).max(node_box.x + node_box.width);
                 let bottom = (bounds.y + bounds.height).max(node_box.y + node_box.height);
 
-                FlowRect {
+                Rect {
                     x: left,
                     y: top,
                     width: right - left,
@@ -160,7 +160,7 @@ fn graph_bounds_of(nodes: &[crate::bridge::FlowNodeRender], padding: f64) -> Opt
         });
     }
 
-    bounds.map(|bounds| FlowRect {
+    bounds.map(|bounds| Rect {
         x: bounds.x - padding,
         y: bounds.y - padding,
         width: bounds.width + padding * 2.0,
@@ -170,12 +170,12 @@ fn graph_bounds_of(nodes: &[crate::bridge::FlowNodeRender], padding: f64) -> Opt
 
 /// A small picture of the graph with a viewport rectangle.
 ///
-/// A child of [`FlowView`](crate::FlowView): a press centers the canvas on
+/// A child of [`NshFlowView`](crate::NshFlowView): a press centers the canvas on
 /// the pressed flow point, a drag commits the same at release, and the wheel
 /// zooms the canvas when `zoomable`.
 #[component]
-pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
-    let Some(scope) = use_context::<FlowViewScope>() else {
+pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
+    let Some(scope) = use_context::<NshFlowViewScope>() else {
         return view().into_element();
     };
 
@@ -228,7 +228,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             let Some(node_box) = usable_box(node) else {
                 continue;
             };
-            let top_left = projection.to_picture(FlowPoint {
+            let top_left = projection.to_picture(Point {
                 x: node_box.x,
                 y: node_box.y,
             });
@@ -256,7 +256,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             return painter;
         }
 
-        let top_left = projection.to_picture(FlowPoint {
+        let top_left = projection.to_picture(Point {
             x: visible.x,
             y: visible.y,
         });
@@ -312,7 +312,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
     let drag_scope = scope.clone();
     let pan_scope = scope.clone();
     let wheel_scope = scope;
-    let drag_start = stored(FlowPoint::default());
+    let drag_start = stored(Point::default());
     // A drag must be claimed here, or the canvas under the map takes it; the
     // values are only the gesture's total translation, never a transform.
     let drag_x = animated_value(0.0);
@@ -340,7 +340,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
         .on_press_down(move |event: &PressEvent| {
             // A press's position is in this view, so the drag's end is the
             // press plus the gesture's translation, with no measurement.
-            drag_start.replace(FlowPoint {
+            drag_start.replace(Point {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             });
@@ -350,7 +350,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
                 return;
             }
 
-            let picture_point = FlowPoint {
+            let picture_point = Point {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             };
@@ -370,7 +370,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             }
 
             let start = drag_start.with(|start| *start);
-            let picture_point = FlowPoint {
+            let picture_point = Point {
                 x: start.x + f64::from(event.value_x.unwrap_or(0.0)),
                 y: start.y + f64::from(event.value_y.unwrap_or(0.0)),
             };
@@ -411,7 +411,7 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
                 os() == Os::MacOs,
             );
             let next = current.zoomed_around(
-                FlowPoint {
+                Point {
                     x: canvas_width / 2.0,
                     y: canvas_height / 2.0,
                 },
@@ -432,6 +432,8 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
         PanelPosition::TopLeft => (Align::Start, Align::Start),
         PanelPosition::TopCenter => (Align::Start, Align::Center),
         PanelPosition::TopRight => (Align::Start, Align::End),
+        PanelPosition::CenterLeft => (Align::Center, Align::Start),
+        PanelPosition::CenterRight => (Align::Center, Align::End),
         PanelPosition::BottomLeft => (Align::End, Align::Start),
         PanelPosition::BottomCenter => (Align::End, Align::Center),
         PanelPosition::BottomRight => (Align::End, Align::End),
@@ -487,7 +489,12 @@ enum Align {
 }
 
 /// The picture's current fit, when the graph has bounds.
-fn fit_picture(scope: &FlowViewScope, width: f64, height: f64, padding: f64) -> Option<Projection> {
+fn fit_picture(
+    scope: &NshFlowViewScope,
+    width: f64,
+    height: f64,
+    padding: f64,
+) -> Option<Projection> {
     Projection::fit(
         graph_bounds_of(&scope.nodes.get_untracked(), padding)?,
         width,
@@ -496,7 +503,7 @@ fn fit_picture(scope: &FlowViewScope, width: f64, height: f64, padding: f64) -> 
 }
 
 /// Centers the canvas on `flow`, keeping its zoom.
-fn center_on(scope: &FlowViewScope, flow: FlowPoint) {
+fn center_on(scope: &NshFlowViewScope, flow: Point) {
     if !flow.x.is_finite() || !flow.y.is_finite() {
         return;
     }
@@ -516,7 +523,7 @@ fn center_on(scope: &FlowViewScope, flow: FlowPoint) {
     }
 
     let limits = ZoomRange::try_new(scope.min_zoom, scope.max_zoom).unwrap_or_default();
-    let next = FlowViewport::centered_on(flow, current.zoom, canvas_width, canvas_height, &limits);
+    let next = Viewport::centered_on(flow, current.zoom, canvas_width, canvas_height, &limits);
     if !viewport_changed(current, next) {
         return;
     }
@@ -527,8 +534,8 @@ fn center_on(scope: &FlowViewScope, flow: FlowPoint) {
 /// A rectangle in picture points.
 fn bounds_of(x: f64, y: f64, width: f64, height: f64) -> Bounds<Points> {
     Bounds {
-        origin: Point::new(points(x), points(y)),
-        size: Size::new(points(width.max(0.0)), points(height.max(0.0))),
+        origin: nsh_core::Point::new(points(x), points(y)),
+        size: nsh_core::Size::new(points(width.max(0.0)), points(height.max(0.0))),
     }
 }
 
@@ -555,11 +562,11 @@ fn points(value: f64) -> Points {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::FlowNodeRender;
+    use crate::bridge::NodeRender;
 
     #[test]
     fn the_projection_preserves_aspect_and_centers_each_axis() {
-        let bounds = FlowRect {
+        let bounds = Rect {
             x: 60.0,
             y: 80.0,
             width: 650.0,
@@ -569,8 +576,8 @@ mod tests {
 
         // The width is the tighter axis, so the leftover height is centered.
         assert!((projection.scale - 180.0 / 650.0).abs() < 1e-9);
-        let left = projection.to_picture(FlowPoint { x: 60.0, y: 80.0 });
-        let right = projection.to_picture(FlowPoint { x: 710.0, y: 356.0 });
+        let left = projection.to_picture(Point { x: 60.0, y: 80.0 });
+        let right = projection.to_picture(Point { x: 710.0, y: 356.0 });
         assert!((left.x - 0.0).abs() < 1e-9);
         assert!((right.x - 180.0).abs() < 1e-9);
         assert!((left.y - (120.0 - 276.0 * projection.scale) / 2.0).abs() < 1e-9);
@@ -579,7 +586,7 @@ mod tests {
     #[test]
     fn picture_and_flow_round_trip() {
         let projection = Projection::fit(
-            FlowRect {
+            Rect {
                 x: -40.0,
                 y: 25.0,
                 width: 500.0,
@@ -589,7 +596,7 @@ mod tests {
             120.0,
         )
         .expect("a valid fit");
-        let flow = FlowPoint { x: 120.0, y: 90.0 };
+        let flow = Point { x: 120.0, y: 90.0 };
         let back = projection.to_flow(projection.to_picture(flow));
 
         assert!((back.x - flow.x).abs() < 1e-9);
@@ -599,19 +606,19 @@ mod tests {
     #[test]
     fn degenerate_bounds_have_no_projection() {
         for bounds in [
-            FlowRect {
+            Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 0.0,
                 height: 10.0,
             },
-            FlowRect {
+            Rect {
                 x: f64::NAN,
                 y: 0.0,
                 width: 10.0,
                 height: 10.0,
             },
-            FlowRect {
+            Rect {
                 x: 0.0,
                 y: 0.0,
                 width: f64::INFINITY,
@@ -621,14 +628,14 @@ mod tests {
             assert_eq!(Projection::fit(bounds, 180.0, 120.0), None);
         }
 
-        assert_eq!(Projection::fit(FlowRect::default(), 0.0, 120.0), None);
+        assert_eq!(Projection::fit(Rect::default(), 0.0, 120.0), None);
     }
 
     #[test]
     fn the_graph_bounds_union_is_padded_symmetrically() {
         let nodes = [
-            FlowNodeRender::new("a", 60.0, 80.0, "A"),
-            FlowNodeRender::new("b", 300.0, 200.0, "B"),
+            NodeRender::new("a", 60.0, 80.0, "A"),
+            NodeRender::new("b", 300.0, 200.0, "B"),
         ];
         let bounds = graph_bounds_of(&nodes, 24.0).expect("two nodes have bounds");
 
@@ -645,27 +652,27 @@ mod tests {
 
     #[test]
     fn a_node_box_with_no_usable_size_is_skipped() {
-        let good = FlowNodeRender::new("a", 60.0, 80.0, "A");
-        let negative = FlowNodeRender {
+        let good = NodeRender::new("a", 60.0, 80.0, "A");
+        let negative = NodeRender {
             width: Some(-50.0),
-            ..FlowNodeRender::new("b", 400.0, 80.0, "B")
+            ..NodeRender::new("b", 400.0, 80.0, "B")
         };
-        let nan = FlowNodeRender {
+        let nan = NodeRender {
             x: f64::NAN,
-            ..FlowNodeRender::new("c", 0.0, 80.0, "C")
+            ..NodeRender::new("c", 0.0, 80.0, "C")
         };
 
-        let zero = FlowNodeRender {
+        let zero = NodeRender {
             height: Some(0.0),
-            ..FlowNodeRender::new("d", 0.0, 0.0, "D")
+            ..NodeRender::new("d", 0.0, 0.0, "D")
         };
-        let infinite = FlowNodeRender {
+        let infinite = NodeRender {
             height: Some(f64::INFINITY),
-            ..FlowNodeRender::new("e", 0.0, 0.0, "E")
+            ..NodeRender::new("e", 0.0, 0.0, "E")
         };
-        let far = FlowNodeRender {
+        let far = NodeRender {
             y: f64::INFINITY,
-            ..FlowNodeRender::new("f", 0.0, 0.0, "F")
+            ..NodeRender::new("f", 0.0, 0.0, "F")
         };
 
         assert_eq!(usable_box(&good), Some(node_bounds(&good)));
@@ -683,7 +690,7 @@ mod tests {
 
     #[test]
     fn a_fit_whose_scale_overflows_has_no_projection() {
-        let bounds = FlowRect {
+        let bounds = Rect {
             x: 0.0,
             y: 0.0,
             width: 1.0e-320,

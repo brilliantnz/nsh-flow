@@ -1,4 +1,4 @@
-//! Connection machinery shared by `FlowView` and `Handle`.
+//! Connection machinery shared by `NshFlowView` and `NshFlowHandle`.
 //!
 //! The view publishes one [`ConnectionContext`] to its whole subtree. A
 //! handle registers its measured box here, starts and ends gestures here, and
@@ -12,16 +12,16 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    ConnectEndEvent, ConnectStartEvent, ConnectionRule, FlowConnection, FlowEdgeRender,
-    FlowNodeRender, HandleSide, HandleType, Point, ReconnectEndEvent, ReconnectEvent,
+    ConnectEndEvent, ConnectStartEvent, Connection, ConnectionRule, EdgeRender, HandleSide,
+    HandleType, NodeRender, ReconnectEndEvent, ReconnectEvent,
 };
-use crate::components::flow_view::FlowViewEvent;
+use crate::components::flow_view::NshFlowViewEvent;
 use crate::core::edges::FlowPosition;
 use crate::core::hit::{
     ConnectionRule as CoreConnectionRule, HandleKind, RegisteredHandle, connection_valid,
     get_closest_handle,
 };
-use crate::core::viewport::{FlowPoint, FlowRect, FlowViewport};
+use crate::core::viewport::{Point, Rect, Viewport};
 
 /// The reference implementation's default connection radius in points.
 pub(crate) const DEFAULT_CONNECTION_RADIUS: f64 = 20.0;
@@ -143,7 +143,7 @@ pub(crate) fn core_side(side: HandleSide) -> FlowPosition {
 }
 
 /// The box of a handle anchored at its node's side midpoint.
-pub(crate) fn handle_rect(bounds: FlowRect, side: FlowPosition) -> FlowRect {
+pub(crate) fn handle_rect(bounds: Rect, side: FlowPosition) -> Rect {
     let half = HANDLE_DOT * 0.5;
     let (x, y) = match side {
         FlowPosition::Left => (bounds.x, bounds.y + bounds.height * 0.5),
@@ -152,7 +152,7 @@ pub(crate) fn handle_rect(bounds: FlowRect, side: FlowPosition) -> FlowRect {
         FlowPosition::Bottom => (bounds.x + bounds.width * 0.5, bounds.y + bounds.height),
     };
 
-    FlowRect {
+    Rect {
         x: x - half,
         y: y - half,
         width: HANDLE_DOT,
@@ -168,10 +168,10 @@ pub(crate) struct ActiveConnection {
 
     /// The flow point the pointer went down at; the line's far end is this
     /// point plus the gesture's offset.
-    pub start: FlowPoint,
+    pub start: Point,
 
     /// The edge being reconnected, when the gesture moves one end of it.
-    pub reconnect: Option<FlowEdgeRender>,
+    pub reconnect: Option<EdgeRender>,
 
     /// Whether the gesture was armed with a press rather than a drag.
     pub click: bool,
@@ -188,14 +188,14 @@ struct ConnectionInner {
     conn_x: AnimatedValue,
     conn_y: AnimatedValue,
     state: Signal<Option<ActiveConnection>>,
-    nodes: Signal<Vec<FlowNodeRender>>,
-    edges: Signal<Vec<FlowEdgeRender>>,
-    viewport: Signal<FlowViewport>,
+    nodes: Signal<Vec<NodeRender>>,
+    edges: Signal<Vec<EdgeRender>>,
+    viewport: Signal<Viewport>,
     rule: CoreConnectionRule,
     radius: f64,
     connect_on_click: bool,
     input_allowed: Rc<dyn Fn() -> bool>,
-    emit: Rc<dyn Fn(FlowViewEvent)>,
+    emit: Rc<dyn Fn(NshFlowViewEvent)>,
 }
 
 impl std::fmt::Debug for ConnectionContext {
@@ -213,14 +213,14 @@ pub(crate) struct ConnectionParts<'a> {
     pub conn_x: AnimatedValue,
     pub conn_y: AnimatedValue,
     pub state: Signal<Option<ActiveConnection>>,
-    pub nodes: Signal<Vec<FlowNodeRender>>,
-    pub edges: Signal<Vec<FlowEdgeRender>>,
-    pub viewport: Signal<FlowViewport>,
+    pub nodes: Signal<Vec<NodeRender>>,
+    pub edges: Signal<Vec<EdgeRender>>,
+    pub viewport: Signal<Viewport>,
     pub rule: &'a ConnectionRule,
     pub radius: Option<f64>,
     pub connect_on_click: bool,
     pub input_allowed: Rc<dyn Fn() -> bool>,
-    pub emit: Rc<dyn Fn(FlowViewEvent)>,
+    pub emit: Rc<dyn Fn(NshFlowViewEvent)>,
 }
 
 impl ConnectionContext {
@@ -273,7 +273,7 @@ impl ConnectionContext {
     }
 
     /// The flow-space bounds of a node, when the view knows it.
-    pub(crate) fn node_bounds(&self, node: &str) -> Option<FlowRect> {
+    pub(crate) fn node_bounds(&self, node: &str) -> Option<Rect> {
         self.0
             .nodes
             .get()
@@ -283,7 +283,7 @@ impl ConnectionContext {
     }
 
     /// The flow-space bounds of a node, without tracking the node list.
-    pub(crate) fn node_bounds_untracked(&self, node: &str) -> Option<FlowRect> {
+    pub(crate) fn node_bounds_untracked(&self, node: &str) -> Option<Rect> {
         self.0
             .nodes
             .get_untracked()
@@ -301,8 +301,8 @@ impl ConnectionContext {
     pub(crate) fn begin(
         &self,
         from: RegisteredHandle,
-        start: FlowPoint,
-        reconnect: Option<&FlowEdgeRender>,
+        start: Point,
+        reconnect: Option<&EdgeRender>,
         click: bool,
     ) {
         // The gate holds here too, not only in the callers' press handlers.
@@ -320,7 +320,7 @@ impl ConnectionContext {
         }));
 
         if reconnect.is_none() {
-            (self.0.emit)(FlowViewEvent::ConnectStart(ConnectStartEvent {
+            (self.0.emit)(NshFlowViewEvent::ConnectStart(ConnectStartEvent {
                 node: from.node_id,
                 handle: from.id,
                 kind: bridge_kind(from.kind),
@@ -362,7 +362,7 @@ impl ConnectionContext {
         };
 
         let zoom = self.zoom();
-        let point = FlowPoint {
+        let point = Point {
             x: active.start.x + f64::from(screen_x) / zoom,
             y: active.start.y + f64::from(screen_y) / zoom,
         };
@@ -400,7 +400,7 @@ impl ConnectionContext {
     /// On a desktop the platform delivers a press on a handle to the views
     /// around it as well, so a press whose point lies on a handle (with the
     /// handle's touch slop) never cancels an armed click connection.
-    pub(crate) fn press_outside(&self, flow: FlowPoint) {
+    pub(crate) fn press_outside(&self, flow: Point) {
         let Some(active) = self.0.state.get_untracked() else {
             return;
         };
@@ -418,7 +418,7 @@ impl ConnectionContext {
 
     /// Whether `flow` lies on a registered handle, allowing for its touch
     /// slop.
-    pub(crate) fn point_on_handle(&self, flow: FlowPoint) -> bool {
+    pub(crate) fn point_on_handle(&self, flow: Point) -> bool {
         const HANDLE_SLOP: f64 = 19.0;
 
         self.0.registry.handles().iter().any(|handle| {
@@ -431,7 +431,7 @@ impl ConnectionContext {
     }
 
     /// Whether `flow` lies inside any node's drawn box.
-    pub(crate) fn point_on_node(&self, flow: FlowPoint) -> bool {
+    pub(crate) fn point_on_node(&self, flow: Point) -> bool {
         self.0.nodes.get_untracked().iter().any(|node| {
             let rect = crate::bridge::node_bounds(node);
             flow.x >= rect.x
@@ -442,20 +442,20 @@ impl ConnectionContext {
     }
 
     /// Cancels the gesture, reporting an empty end at `point`.
-    fn cancel_at(&self, point: FlowPoint) {
+    fn cancel_at(&self, point: Point) {
         let Some(active) = self.0.state.get_untracked() else {
             return;
         };
 
         if let Some(edge) = active.reconnect {
-            (self.0.emit)(FlowViewEvent::ReconnectEnd(ReconnectEndEvent {
+            (self.0.emit)(NshFlowViewEvent::ReconnectEnd(ReconnectEndEvent {
                 edge,
                 connection: None,
             }));
         } else {
-            (self.0.emit)(FlowViewEvent::ConnectEnd(ConnectEndEvent {
+            (self.0.emit)(NshFlowViewEvent::ConnectEnd(ConnectEndEvent {
                 connection: None,
-                position: Point::from(point),
+                position: point,
             }));
         }
 
@@ -463,7 +463,7 @@ impl ConnectionContext {
     }
 
     /// Resolves the gesture at a flow point: validates, emits, and clears.
-    fn finish(&self, point: FlowPoint) {
+    fn finish(&self, point: Point) {
         let Some(active) = self.0.state.get_untracked() else {
             return;
         };
@@ -517,24 +517,24 @@ impl ConnectionContext {
 
         if let Some(connection) = &accepted {
             if let Some(edge) = &active.reconnect {
-                (self.0.emit)(FlowViewEvent::Reconnect(ReconnectEvent {
+                (self.0.emit)(NshFlowViewEvent::Reconnect(ReconnectEvent {
                     edge: edge.clone(),
                     connection: connection.clone(),
                 }));
             } else {
-                (self.0.emit)(FlowViewEvent::Connect(connection.clone()));
+                (self.0.emit)(NshFlowViewEvent::Connect(connection.clone()));
             }
         }
 
         if let Some(edge) = active.reconnect {
-            (self.0.emit)(FlowViewEvent::ReconnectEnd(ReconnectEndEvent {
+            (self.0.emit)(NshFlowViewEvent::ReconnectEnd(ReconnectEndEvent {
                 edge,
                 connection: accepted,
             }));
         } else {
-            (self.0.emit)(FlowViewEvent::ConnectEnd(ConnectEndEvent {
+            (self.0.emit)(NshFlowViewEvent::ConnectEnd(ConnectEndEvent {
                 connection: accepted,
-                position: Point::from(point),
+                position: point,
             }));
         }
 
@@ -577,16 +577,16 @@ impl ConnectionContext {
 }
 
 /// The connection an accepted pair asks for.
-fn connection_for(from: &RegisteredHandle, to: &RegisteredHandle) -> FlowConnection {
+fn connection_for(from: &RegisteredHandle, to: &RegisteredHandle) -> Connection {
     if from.kind == HandleKind::Source {
-        FlowConnection {
+        Connection {
             source: from.node_id.clone(),
             source_handle: from.id.clone(),
             target: to.node_id.clone(),
             target_handle: to.id.clone(),
         }
     } else {
-        FlowConnection {
+        Connection {
             source: to.node_id.clone(),
             source_handle: to.id.clone(),
             target: from.node_id.clone(),
@@ -598,7 +598,7 @@ fn connection_for(from: &RegisteredHandle, to: &RegisteredHandle) -> FlowConnect
 /// Counts the edges touching `from`'s handle.
 fn connections_from(
     from: &RegisteredHandle,
-    edges: &[FlowEdgeRender],
+    edges: &[EdgeRender],
     excluding: Option<&str>,
 ) -> usize {
     edges

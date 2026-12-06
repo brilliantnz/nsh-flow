@@ -5,9 +5,9 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::bridge::{PanelPosition, node_bounds};
-use crate::components::flow_view::FlowViewScope;
+use crate::components::flow_view::NshFlowViewScope;
 use crate::core::edges::{DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points};
-use crate::core::viewport::{FlowPoint, FlowRect};
+use crate::core::viewport::{Point, Rect};
 
 /// The vertical alignment of an overlay slot.
 #[derive(Clone, Copy)]
@@ -28,6 +28,8 @@ pub(crate) fn panel_aligns(position: PanelPosition) -> (Align, Align) {
         PanelPosition::TopLeft => (Align::Start, Align::Start),
         PanelPosition::TopCenter => (Align::Start, Align::Center),
         PanelPosition::TopRight => (Align::Start, Align::End),
+        PanelPosition::CenterLeft => (Align::Center, Align::Start),
+        PanelPosition::CenterRight => (Align::Center, Align::End),
         PanelPosition::BottomLeft => (Align::End, Align::Start),
         PanelPosition::BottomCenter => (Align::End, Align::Center),
         PanelPosition::BottomRight => (Align::End, Align::End),
@@ -57,9 +59,9 @@ pub(crate) fn panel_slot(position: PanelPosition) -> View {
     }
 }
 
-/// The props of [`Panel`].
+/// The props of [`NshFlowPanel`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct PanelProps {
+pub struct NshFlowPanelProps {
     /// Where the panel sits over the canvas (default: top-left).
     #[prop(default = PanelPosition::TopLeft)]
     pub position: Prop<PanelPosition>,
@@ -71,9 +73,9 @@ pub struct PanelProps {
     pub children: Prop<Children>,
 }
 
-/// An overlay slot at one of six positions over the canvas.
+/// An overlay slot at one of eight positions over the canvas.
 #[component]
-pub fn Panel(props: PanelProps) -> impl IntoElement {
+pub fn NshFlowPanel(props: NshFlowPanelProps) -> impl IntoElement {
     panel_slot(props.position.get_untracked())
         .child(
             view()
@@ -90,7 +92,7 @@ pub fn Panel(props: PanelProps) -> impl IntoElement {
         .into_element()
 }
 
-/// The props of [`ViewportPortal`] and [`EdgeLabelRenderer`].
+/// The props of [`NshFlowViewportPortal`] and [`NshFlowEdgeLabelRenderer`].
 #[derive(Debug, Clone, PartialEq, Props)]
 pub struct PortalProps {
     /// The content, positioned in flow points.
@@ -102,8 +104,8 @@ pub struct PortalProps {
 
 /// Children laid out in flow coordinates above the nodes.
 #[component]
-pub fn ViewportPortal(props: PortalProps) -> impl IntoElement {
-    let Some(scope) = use_context::<FlowViewScope>() else {
+pub fn NshFlowViewportPortal(props: PortalProps) -> impl IntoElement {
+    let Some(scope) = use_context::<NshFlowViewScope>() else {
         return view().into_element();
     };
 
@@ -116,8 +118,8 @@ pub fn ViewportPortal(props: PortalProps) -> impl IntoElement {
 
 /// App content at flow coordinates above the edges, for edge labels.
 #[component]
-pub fn EdgeLabelRenderer(props: PortalProps) -> impl IntoElement {
-    let Some(scope) = use_context::<FlowViewScope>() else {
+pub fn NshFlowEdgeLabelRenderer(props: PortalProps) -> impl IntoElement {
+    let Some(scope) = use_context::<NshFlowViewScope>() else {
         return view().into_element();
     };
 
@@ -131,7 +133,7 @@ pub fn EdgeLabelRenderer(props: PortalProps) -> impl IntoElement {
 /// A view over the canvas whose content is translated and scaled like the
 /// graph.
 fn transformed_layer(
-    scope: &FlowViewScope,
+    scope: &NshFlowViewScope,
     children: Children,
     label: impl Fn() -> String + 'static,
 ) -> AnyElement {
@@ -184,9 +186,9 @@ pub enum ToolbarAlign {
     End,
 }
 
-/// The props of [`NodeToolbar`].
+/// The props of [`NshFlowNodeToolbar`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct NodeToolbarProps {
+pub struct NshFlowNodeToolbarProps {
     /// Which side of the anchor the toolbar sits on (default: top).
     #[prop(default)]
     pub position: Prop<ToolbarPosition>,
@@ -210,9 +212,9 @@ pub struct NodeToolbarProps {
     pub children: Prop<Children>,
 }
 
-/// The props of [`EdgeToolbar`].
+/// The props of [`NshFlowEdgeToolbar`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct EdgeToolbarProps {
+pub struct NshFlowEdgeToolbarProps {
     /// Which side of the anchor the toolbar sits on (default: top).
     #[prop(default)]
     pub position: Prop<ToolbarPosition>,
@@ -238,8 +240,8 @@ pub struct EdgeToolbarProps {
 
 /// A toolbar anchored to a selected node.
 #[component]
-pub fn NodeToolbar(props: NodeToolbarProps) -> impl IntoElement {
-    let Some(scope) = use_context::<FlowViewScope>() else {
+pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
+    let Some(scope) = use_context::<NshFlowViewScope>() else {
         return view().into_element();
     };
 
@@ -250,7 +252,7 @@ pub fn NodeToolbar(props: NodeToolbarProps) -> impl IntoElement {
     let position = props.position.get_untracked();
     let align = props.align.get_untracked();
     let offset = props.offset.get_untracked();
-    let anchor = signal(None::<FlowRect>);
+    let anchor = signal(None::<Rect>);
 
     effect(move || {
         if !is_visible.get() {
@@ -280,8 +282,8 @@ pub fn NodeToolbar(props: NodeToolbarProps) -> impl IntoElement {
 
 /// A toolbar anchored to a selected edge's painted midpoint.
 #[component]
-pub fn EdgeToolbar(props: EdgeToolbarProps) -> impl IntoElement {
-    let Some(scope) = use_context::<FlowViewScope>() else {
+pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
+    let Some(scope) = use_context::<NshFlowViewScope>() else {
         return view().into_element();
     };
 
@@ -292,7 +294,7 @@ pub fn EdgeToolbar(props: EdgeToolbarProps) -> impl IntoElement {
     let position = props.position.get_untracked();
     let align = props.align.get_untracked();
     let offset = props.offset.get_untracked();
-    let anchor = signal(None::<FlowRect>);
+    let anchor = signal(None::<Rect>);
 
     effect(move || {
         if !is_visible.get() {
@@ -336,12 +338,12 @@ pub fn EdgeToolbar(props: EdgeToolbarProps) -> impl IntoElement {
             },
             DEFAULT_CURVATURE,
         );
-        let middle = FlowPoint {
+        let middle = Point {
             x: (from.x + 3.0 * first.x + 3.0 * second.x + to.x) / 8.0,
             y: (from.y + 3.0 * first.y + 3.0 * second.y + to.y) / 8.0,
         };
 
-        anchor.set(Some(FlowRect {
+        anchor.set(Some(Rect {
             x: middle.x,
             y: middle.y,
             width: 0.0,
@@ -364,8 +366,8 @@ pub fn EdgeToolbar(props: EdgeToolbarProps) -> impl IntoElement {
 /// Places a toolbar's content, which is built once, next to the anchor its
 /// signal reports.
 fn toolbar_layer(
-    scope: &FlowViewScope,
-    anchor: Signal<Option<FlowRect>>,
+    scope: &NshFlowViewScope,
+    anchor: Signal<Option<Rect>>,
     position: ToolbarPosition,
     align: ToolbarAlign,
     offset: f64,
@@ -471,10 +473,10 @@ const DEFAULT_TOOLBAR_OFFSET: f64 = 8.0;
 
 /// The node a toolbar anchors to: the named one, else the first selected.
 fn anchored_node(
-    nodes: &[crate::bridge::FlowNodeRender],
+    nodes: &[crate::bridge::NodeRender],
     selection: &std::collections::BTreeSet<String>,
     wanted: Option<&str>,
-) -> Option<crate::bridge::FlowNodeRender> {
+) -> Option<crate::bridge::NodeRender> {
     nodes
         .iter()
         .find(|node| {
@@ -483,9 +485,9 @@ fn anchored_node(
         .cloned()
 }
 
-/// The props of [`Attribution`].
+/// The props of [`NshFlowAttribution`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct AttributionProps {
+pub struct NshFlowAttributionProps {
     /// Where the mark sits (default: bottomRight).
     #[prop(default = PanelPosition::BottomRight)]
     pub position: Prop<PanelPosition>,
@@ -496,7 +498,7 @@ pub struct AttributionProps {
 
 /// The small "nsh-flow" mark a canvas can show.
 #[component]
-pub fn Attribution(props: AttributionProps) -> impl IntoElement {
+pub fn NshFlowAttribution(props: NshFlowAttributionProps) -> impl IntoElement {
     let label = props.label;
     let caption = move || label.get().unwrap_or_else(|| "nsh-flow".to_owned());
 
@@ -508,7 +510,7 @@ pub fn Attribution(props: AttributionProps) -> impl IntoElement {
     )
 }
 
-/// The default attribution [`FlowView`](crate::FlowView) shows unless turned
+/// The default attribution [`NshFlowView`](crate::NshFlowView) shows unless turned
 /// off.
 pub(crate) fn default_attribution() -> View {
     panel_slot(PanelPosition::BottomRight).child(
@@ -521,16 +523,16 @@ pub(crate) fn default_attribution() -> View {
 
 /// The two points and sides a painted edge uses: the dominant axis picks the
 /// pair, so a vertically stacked edge anchors sensibly too.
-fn edge_ends(from: FlowPoint, to: FlowPoint) -> (FlowPoint, FlowPoint, FlowPosition, FlowPosition) {
+fn edge_ends(from: Point, to: Point) -> (Point, Point, FlowPosition, FlowPosition) {
     if (to.x - from.x).abs() >= (to.y - from.y).abs() {
         (from, to, FlowPosition::Right, FlowPosition::Left)
     } else {
         (
-            FlowPoint {
+            Point {
                 x: f64::midpoint(from.x, to.x),
                 y: from.y,
             },
-            FlowPoint {
+            Point {
                 x: f64::midpoint(from.x, to.x),
                 y: to.y,
             },
@@ -541,16 +543,16 @@ fn edge_ends(from: FlowPoint, to: FlowPoint) -> (FlowPoint, FlowPoint, FlowPosit
 }
 
 /// The endpoint a node's right side midpoint draws to.
-fn right_handle(bounds: FlowRect) -> FlowPoint {
-    FlowPoint {
+fn right_handle(bounds: Rect) -> Point {
+    Point {
         x: bounds.x + bounds.width,
         y: bounds.y + bounds.height * 0.5,
     }
 }
 
 /// The endpoint a node's left side midpoint draws to.
-fn left_handle(bounds: FlowRect) -> FlowPoint {
-    FlowPoint {
+fn left_handle(bounds: Rect) -> Point {
+    Point {
         x: bounds.x,
         y: bounds.y + bounds.height * 0.5,
     }
@@ -572,7 +574,7 @@ fn points(value: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::FlowNodeRender;
+    use crate::bridge::NodeRender;
     use std::collections::BTreeSet;
 
     #[test]
@@ -594,6 +596,14 @@ mod tests {
             (Align::End, Align::Center)
         ));
         assert!(matches!(
+            panel_aligns(PanelPosition::CenterLeft),
+            (Align::Center, Align::Start)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::CenterRight),
+            (Align::Center, Align::End)
+        ));
+        assert!(matches!(
             panel_aligns(PanelPosition::BottomLeft),
             (Align::End, Align::Start)
         ));
@@ -605,8 +615,8 @@ mod tests {
 
     #[test]
     fn a_horizontal_edge_keeps_the_right_to_left_handles() {
-        let from = FlowPoint { x: 0.0, y: 0.0 };
-        let to = FlowPoint { x: 100.0, y: 10.0 };
+        let from = Point { x: 0.0, y: 0.0 };
+        let to = Point { x: 100.0, y: 10.0 };
 
         let (start, end, from_side, to_side) = edge_ends(from, to);
 
@@ -619,10 +629,8 @@ mod tests {
 
     #[test]
     fn a_vertical_edge_uses_the_bottom_to_top_handles() {
-        let (start, end, from_side, to_side) = edge_ends(
-            FlowPoint { x: 0.0, y: 0.0 },
-            FlowPoint { x: 10.0, y: 100.0 },
-        );
+        let (start, end, from_side, to_side) =
+            edge_ends(Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 100.0 });
 
         assert_eq!(from_side, FlowPosition::Bottom);
         assert_eq!(to_side, FlowPosition::Top);
@@ -641,8 +649,8 @@ mod tests {
     #[test]
     fn a_toolbar_anchors_to_the_named_node_or_the_first_selected() {
         let nodes = [
-            FlowNodeRender::new("a", 0.0, 0.0, "A"),
-            FlowNodeRender::new("b", 100.0, 0.0, "B"),
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 100.0, 0.0, "B"),
         ];
         let selection = BTreeSet::from(["b".to_owned()]);
 

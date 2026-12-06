@@ -2,29 +2,29 @@ import { mount, setTheme, signal, Text, token, View, type Theme } from 'nsh';
 import { Button } from 'nsh/base';
 import { Window } from 'nsh/desktop';
 import {
-  Attribution,
-  EdgeLabelRenderer,
-  EdgeToolbar,
-  FlowBackground,
-  FlowController,
-  FlowControls,
-  FlowGeometry,
-  FlowView,
-  Handle,
-  MiniMap,
-  NodeResizer,
-  NodeToolbar,
-  Panel,
-  ViewportPortal,
+  NshFlowAttribution,
+  NshFlowEdgeLabelRenderer,
+  NshFlowEdgeToolbar,
+  NshFlowBackground,
+  Controller,
+  NshFlowControls,
+  Geometry,
+  NshFlowView,
+  NshFlowHandle,
+  NshFlowMiniMap,
+  NshFlowNodeResizer,
+  NshFlowNodeToolbar,
+  NshFlowPanel,
+  NshFlowViewportPortal,
   type ConnectionRule,
   type ControllerEdge,
   type ControllerNode,
   type BackgroundVariant,
-  type FlowConnection,
+  type Connection,
   type Viewport,
 } from 'nsh-flow';
 
-// The controller owns the graph; FlowView draws it, mirrors its changes and
+// The controller owns the graph; NshFlowView draws it, mirrors its changes and
 // writes drags back. Two nodes start selected so a drag of one moves both;
 // the last node is pinned in place so a drag on it falls through to the
 // canvas pan. The fallback node box is 150 × 56 flow points, so the demo
@@ -180,7 +180,7 @@ const EXTENT = { x: 0, y: 0, width: 760, height: 360 };
 const GRID = { x: 20, y: 20 };
 
 // The controller owns the graph for the life of the module.
-const flow = new FlowController({
+const flow = new Controller({
   initialNodes,
   initialEdges,
   minZoom: MIN_ZOOM,
@@ -226,7 +226,7 @@ function edgesText(edges: ControllerEdge[]): string {
     .join(' · ');
 }
 
-function connectionText(connection: FlowConnection): string {
+function connectionText(connection: Connection): string {
   return `${connection.source}:${connection.sourceHandle ?? '-'} → ${connection.target}:${connection.targetHandle ?? '-'}`;
 }
 
@@ -358,7 +358,7 @@ function App() {
         />
       </View>
 
-      <FlowView
+      <NshFlowView
         controller={flow}
         snapToGrid={true}
         snapGrid={GRID}
@@ -368,16 +368,16 @@ function App() {
         renderNode={(node) => (
           <View class="h-full flex-row items-center justify-between gap-1">
             {node.id === 'a' ? (
-              <NodeResizer nodeId="a" minWidth={100} minHeight={40} />
+              <NshFlowNodeResizer nodeId="a" minWidth={100} minHeight={40} />
             ) : node.id === 'c' ? (
-              <NodeResizer nodeId="c" minWidth={100} minHeight={40} keepAspectRatio />
+              <NshFlowNodeResizer nodeId="c" minWidth={100} minHeight={40} keepAspectRatio />
             ) : null}
-            <Handle node={node.id} kind="target" position="left" id="in" />
+            <NshFlowHandle node={node.id} kind="target" position="left" id="in" />
             <View class="flex-1 flex-col items-center justify-center gap-0.5">
               <Text class="text-card-foreground text-sm font-medium">{node.label}</Text>
               <Text class="text-muted-foreground text-xs">{node.id}</Text>
             </View>
-            <Handle node={node.id} kind="source" position="right" id="out" />
+            <NshFlowHandle node={node.id} kind="source" position="right" id="out" />
           </View>
         )}
         onConnectStart={(event) => {
@@ -385,7 +385,7 @@ function App() {
         }}
         onConnect={(event) => {
           lastConnection.set(connectionText(event.connection));
-          flow.setEdges(FlowGeometry.addEdge(event.connection, flow.getEdges()));
+          flow.setEdges(Geometry.addEdge(event.connection, flow.getEdges()));
         }}
         onConnectEnd={(event) => {
           lastEnd.set(
@@ -395,7 +395,7 @@ function App() {
         onReconnect={(event) => {
           const old = flow.getEdge(event.edge.id);
           if (old) {
-            flow.setEdges(FlowGeometry.reconnectEdge(old, event.connection, flow.getEdges()));
+            flow.setEdges(Geometry.reconnectEdge(old, event.connection, flow.getEdges()));
           }
         }}
         attribution={false}
@@ -417,30 +417,30 @@ function App() {
           );
         }}
       >
-        <FlowBackground variant={grid()} gap={24} size={1.5} />
-        <FlowControls position="topRight" />
-        <MiniMap position="bottomRight" />
-        <Attribution position="bottomLeft" />
-        <Panel position="topLeft">
+        <NshFlowBackground variant={grid()} gap={24} size={1.5} />
+        <NshFlowControls position="topRight" />
+        <NshFlowMiniMap position="bottomRight" />
+        <NshFlowAttribution position="bottomLeft" />
+        <NshFlowPanel position="topLeft">
           <Text class="text-popover-foreground text-sm">Canvas overlay</Text>
-        </Panel>
-        <NodeToolbar position="top">
+        </NshFlowPanel>
+        <NshFlowNodeToolbar position="top">
           <Text class="text-popover-foreground text-xs">Node actions</Text>
-        </NodeToolbar>
-        <EdgeToolbar position="top">
+        </NshFlowNodeToolbar>
+        <NshFlowEdgeToolbar position="top">
           <Text class="text-popover-foreground text-xs">Edge actions</Text>
-        </EdgeToolbar>
-        <EdgeLabelRenderer>
+        </NshFlowEdgeToolbar>
+        <NshFlowEdgeLabelRenderer>
           <View style={{ position: 'absolute', left: 430, top: 250 }}>
             <Text class="text-muted-foreground text-xs">Edge label</Text>
           </View>
-        </EdgeLabelRenderer>
-        <ViewportPortal>
+        </NshFlowEdgeLabelRenderer>
+        <NshFlowViewportPortal>
           <View style={{ position: 'absolute', left: 600, top: 260 }}>
             <Text class="text-muted-foreground text-xs">Portal badge</Text>
           </View>
-        </ViewportPortal>
-      </FlowView>
+        </NshFlowViewportPortal>
+      </NshFlowView>
     </View>
   );
 }

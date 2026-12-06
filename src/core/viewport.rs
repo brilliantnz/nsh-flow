@@ -4,7 +4,7 @@
 //! Coordinates follow `screen = viewport_offset + zoom * flow`: flow coordinates
 //! describe graph space, and screen coordinates describe view space in points.
 
-use crate::core::elements::FlowSize;
+use crate::core::elements::Size;
 
 /// Default minimum zoom, matching the upstream flow library default.
 ///
@@ -26,7 +26,7 @@ pub const DEFAULT_FIT_PADDING: f64 = 0.05;
 
 /// A point in flow or screen coordinates (interpretation is per call site).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct FlowPoint {
+pub struct Point {
     /// Horizontal coordinate in the chosen space.
     pub x: f64,
 
@@ -36,7 +36,7 @@ pub struct FlowPoint {
 
 /// The canvas viewport: translation in screen points plus zoom scale.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct FlowViewport {
+pub struct Viewport {
     /// Horizontal translation in screen points.
     pub x: f64,
 
@@ -47,7 +47,7 @@ pub struct FlowViewport {
     pub zoom: f64,
 }
 
-impl Default for FlowViewport {
+impl Default for Viewport {
     fn default() -> Self {
         Self {
             x: 0.0,
@@ -57,13 +57,13 @@ impl Default for FlowViewport {
     }
 }
 
-impl FlowViewport {
+impl Viewport {
     /// Converts a flow point into screen coordinates.
     ///
     /// This applies `self.zoom` first and then adds the viewport translation.
     #[must_use = "the converted point is returned; the viewport is unchanged"]
-    pub fn flow_to_screen(self, flow: FlowPoint) -> FlowPoint {
-        FlowPoint {
+    pub fn flow_to_screen(self, flow: Point) -> Point {
+        Point {
             x: self.x + self.zoom * flow.x,
             y: self.y + self.zoom * flow.y,
         }
@@ -74,8 +74,8 @@ impl FlowViewport {
     /// `self.zoom` must be non-zero and finite; a zero zoom makes this
     /// division undefined, and an infinite zoom collapses every flow point.
     #[must_use = "the converted point is returned; the viewport is unchanged"]
-    pub fn screen_to_flow(self, screen: FlowPoint) -> FlowPoint {
-        FlowPoint {
+    pub fn screen_to_flow(self, screen: Point) -> Point {
+        Point {
             x: (screen.x - self.x) / self.zoom,
             y: (screen.y - self.y) / self.zoom,
         }
@@ -87,7 +87,7 @@ impl FlowViewport {
     /// translation is adjusted by the ratio of the clamped zoom to `self.zoom`.
     /// `self.zoom` must be non-zero and finite so that ratio is well defined.
     #[must_use = "zooming returns a new viewport and leaves the original unchanged"]
-    pub fn zoomed_around(self, anchor: FlowPoint, target_zoom: f64, limits: &ZoomRange) -> Self {
+    pub fn zoomed_around(self, anchor: Point, target_zoom: f64, limits: &ZoomRange) -> Self {
         let zoom = limits.clamp_zoom(target_zoom);
         let zoom_ratio = zoom / self.zoom;
 
@@ -104,7 +104,7 @@ impl FlowViewport {
     /// positive screen dimensions in points.
     #[must_use = "centering returns a new viewport; no existing one is modified"]
     pub fn centered_on(
-        flow: FlowPoint,
+        flow: Point,
         zoom: f64,
         width: f64,
         height: f64,
@@ -122,7 +122,7 @@ impl FlowViewport {
 
 /// An axis-aligned rectangle used for node/graph bounds, in flow coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct FlowRect {
+pub struct Rect {
     /// Flow-space x coordinate of the rectangle's left edge.
     pub x: f64,
 
@@ -207,12 +207,12 @@ fn is_positive_finite(value: f64) -> bool {
 /// with an infinite translation. When any condition fails there is no
 /// meaningful fitted viewport and the function returns `None`.
 pub fn get_viewport_for_bounds(
-    bounds: FlowRect,
+    bounds: Rect,
     width: f64,
     height: f64,
     limits: &ZoomRange,
     padding: f64,
-) -> Option<FlowViewport> {
+) -> Option<Viewport> {
     if !is_positive_finite(width) || !is_positive_finite(height) {
         return None;
     }
@@ -232,14 +232,12 @@ pub fn get_viewport_for_bounds(
     let fitted_zoom = f64::min(inner_width / bounds.width, inner_height / bounds.height);
     let zoom = limits.clamp_zoom(fitted_zoom);
 
-    let center = FlowPoint {
+    let center = Point {
         x: bounds.x + bounds.width / 2.0,
         y: bounds.y + bounds.height / 2.0,
     };
 
-    Some(FlowViewport::centered_on(
-        center, zoom, width, height, limits,
-    ))
+    Some(Viewport::centered_on(center, zoom, width, height, limits))
 }
 
 /// Keeps `viewport` inside `translate_extent` (flow coordinates), the way
@@ -259,10 +257,10 @@ pub fn get_viewport_for_bounds(
     reason = "the reference computes (a + b) / 2; f64::midpoint can round differently"
 )]
 pub fn constrain_viewport(
-    viewport: FlowViewport,
-    view_size: FlowSize,
-    translate_extent: Option<FlowRect>,
-) -> FlowViewport {
+    viewport: Viewport,
+    view_size: Size,
+    translate_extent: Option<Rect>,
+) -> Viewport {
     let Some(extent) = translate_extent else {
         return viewport;
     };
@@ -307,7 +305,7 @@ pub fn constrain_viewport(
         clamp_translation(dy0, dy1)
     };
 
-    FlowViewport {
+    Viewport {
         x: viewport.x + tx * zoom,
         y: viewport.y + ty * zoom,
         zoom,
@@ -333,7 +331,7 @@ mod tests {
         );
     }
 
-    fn assert_point_close(got: FlowPoint, want: FlowPoint, context: &str) {
+    fn assert_point_close(got: Point, want: Point, context: &str) {
         assert!(
             (got.x - want.x).abs() < 1e-9 && (got.y - want.y).abs() < 1e-9,
             "{context}: got ({}, {}), want ({}, {})",
@@ -350,30 +348,30 @@ mod tests {
 
         let cases = [
             (
-                FlowViewport {
+                Viewport {
                     x: 40.0,
                     y: -10.0,
                     zoom: 1.0,
                 },
-                FlowPoint { x: 120.0, y: 90.0 },
+                Point { x: 120.0, y: 90.0 },
                 1.75,
             ),
             (
-                FlowViewport {
+                Viewport {
                     x: -25.0,
                     y: 60.0,
                     zoom: 1.7,
                 },
-                FlowPoint { x: 310.0, y: 220.0 },
+                Point { x: 310.0, y: 220.0 },
                 0.75,
             ),
             (
-                FlowViewport {
+                Viewport {
                     x: 0.0,
                     y: 0.0,
                     zoom: 0.5,
                 },
-                FlowPoint { x: 400.0, y: 300.0 },
+                Point { x: 400.0, y: 300.0 },
                 2.0,
             ),
         ];
@@ -393,12 +391,12 @@ mod tests {
     #[test]
     fn zoomed_around_clamps_to_range() {
         let limits = ZoomRange::try_new(0.5, 2.0).expect("valid zoom range for the clamp tests");
-        let viewport = FlowViewport {
+        let viewport = Viewport {
             x: 40.0,
             y: -10.0,
             zoom: 1.0,
         };
-        let anchor = FlowPoint { x: 250.0, y: 150.0 };
+        let anchor = Point { x: 250.0, y: 150.0 };
         let before = viewport.screen_to_flow(anchor);
 
         let zoomed_in = viewport.zoomed_around(anchor, 10.0, &limits);
@@ -429,27 +427,27 @@ mod tests {
     #[test]
     fn flow_screen_round_trip() {
         let viewports = [
-            FlowViewport {
+            Viewport {
                 x: 40.0,
                 y: -10.0,
                 zoom: 0.5,
             },
-            FlowViewport {
+            Viewport {
                 x: -120.0,
                 y: 75.0,
                 zoom: 2.0,
             },
-            FlowViewport {
+            Viewport {
                 x: 13.0,
                 y: 5.0,
                 zoom: 1.7,
             },
         ];
-        let flow = FlowPoint {
+        let flow = Point {
             x: 123.5,
             y: -47.25,
         };
-        let screen = FlowPoint { x: 305.75, y: 88.5 };
+        let screen = Point { x: 305.75, y: 88.5 };
 
         for viewport in viewports {
             assert_point_close(
@@ -467,24 +465,24 @@ mod tests {
 
     #[test]
     fn pan_shifts_screen_by_translation() {
-        let before = FlowViewport {
+        let before = Viewport {
             x: 40.0,
             y: -10.0,
             zoom: 1.7,
         };
-        let after = FlowViewport {
+        let after = Viewport {
             x: 40.0 + 13.0,
             y: -10.0 + 5.0,
             zoom: 1.7,
         };
-        let flow = FlowPoint { x: 10.0, y: 20.0 };
+        let flow = Point { x: 10.0, y: 20.0 };
 
         let before_screen = before.flow_to_screen(flow);
         let after_screen = after.flow_to_screen(flow);
 
         assert_eq!(
             after_screen,
-            FlowPoint {
+            Point {
                 x: before_screen.x + 13.0,
                 y: before_screen.y + 5.0,
             },
@@ -498,12 +496,12 @@ mod tests {
     #[test]
     fn zoom_sequence_keeps_endpoint_under_pointer() {
         let limits = ZoomRange::try_new(0.5, 2.0).expect("valid zoom range for the chain test");
-        let viewport = FlowViewport {
+        let viewport = Viewport {
             x: 30.0,
             y: 15.0,
             zoom: 1.0,
         };
-        let anchor = FlowPoint { x: 250.0, y: 180.0 };
+        let anchor = Point { x: 250.0, y: 180.0 };
         let target_zoom = 1.8;
 
         let after_first = viewport.zoomed_around(anchor, 1.5, &limits);
@@ -521,11 +519,11 @@ mod tests {
             "the endpoint under the pointer must match a single zoom to the final zoom",
         );
         assert_point_close(
-            FlowPoint {
+            Point {
                 x: after_second.x,
                 y: after_second.y,
             },
-            FlowPoint {
+            Point {
                 x: single_shot.x,
                 y: single_shot.y,
             },
@@ -536,7 +534,7 @@ mod tests {
     #[test]
     fn get_viewport_for_bounds_centers_and_fits() {
         let limits = ZoomRange::try_new(0.5, 2.0).expect("valid zoom range for the fit tests");
-        let bounds = FlowRect {
+        let bounds = Rect {
             x: 100.0,
             y: 200.0,
             width: 400.0,
@@ -559,28 +557,28 @@ mod tests {
             "the fitted zoom must be the smaller ratio",
         );
 
-        let center = viewport.flow_to_screen(FlowPoint {
+        let center = viewport.flow_to_screen(Point {
             x: bounds.x + bounds.width / 2.0,
             y: bounds.y + bounds.height / 2.0,
         });
         assert_point_close(
             center,
-            FlowPoint { x: 400.0, y: 300.0 },
+            Point { x: 400.0, y: 300.0 },
             "the bounds center must map to the view center",
         );
 
-        let top_left = viewport.flow_to_screen(FlowPoint {
+        let top_left = viewport.flow_to_screen(Point {
             x: bounds.x,
             y: bounds.y,
         });
-        let bottom_right = viewport.flow_to_screen(FlowPoint {
+        let bottom_right = viewport.flow_to_screen(Point {
             x: bounds.x + bounds.width,
             y: bounds.y + bounds.height,
         });
 
         assert_point_close(
             top_left,
-            FlowPoint {
+            Point {
                 x: 800.0 * padding,
                 y: 600.0 * padding,
             },
@@ -588,7 +586,7 @@ mod tests {
         );
         assert_point_close(
             bottom_right,
-            FlowPoint {
+            Point {
                 x: width - width * padding,
                 y: height - height * padding,
             },
@@ -601,7 +599,7 @@ mod tests {
         let limits = ZoomRange::try_new(0.5, 2.0).expect("valid zoom range for the clamp tests");
 
         let huge = get_viewport_for_bounds(
-            FlowRect {
+            Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 10_000.0,
@@ -620,7 +618,7 @@ mod tests {
         );
 
         let tiny = get_viewport_for_bounds(
-            FlowRect {
+            Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 10.0,
@@ -643,14 +641,14 @@ mod tests {
     fn get_viewport_for_bounds_rejects_degenerate_input() {
         let limits =
             ZoomRange::try_new(0.5, 2.0).expect("valid zoom range for the rejection tests");
-        let bounds = FlowRect {
+        let bounds = Rect {
             x: 0.0,
             y: 0.0,
             width: 100.0,
             height: 100.0,
         };
 
-        let empty = FlowRect {
+        let empty = Rect {
             width: 0.0,
             ..bounds
         };
@@ -660,7 +658,7 @@ mod tests {
         );
         assert!(
             get_viewport_for_bounds(
-                FlowRect {
+                Rect {
                     width: f64::NAN,
                     ..bounds
                 },
@@ -674,7 +672,7 @@ mod tests {
         );
         assert!(
             get_viewport_for_bounds(
-                FlowRect {
+                Rect {
                     height: -50.0,
                     ..bounds
                 },
@@ -721,14 +719,14 @@ mod tests {
     #[test]
     fn centered_on_places_flow_point_at_view_center() {
         let limits = ZoomRange::try_new(0.5, 2.0).expect("valid zoom range for the center test");
-        let flow = FlowPoint { x: 250.0, y: 100.0 };
+        let flow = Point { x: 250.0, y: 100.0 };
 
-        let viewport = FlowViewport::centered_on(flow, 1.25, 800.0, 600.0, &limits);
+        let viewport = Viewport::centered_on(flow, 1.25, 800.0, 600.0, &limits);
 
         assert_scalar_close(viewport.zoom, 1.25, "an in-range zoom must not be clamped");
         assert_point_close(
             viewport.flow_to_screen(flow),
-            FlowPoint { x: 400.0, y: 300.0 },
+            Point { x: 400.0, y: 300.0 },
             "the supplied flow point must land at the center of the view",
         );
     }
@@ -801,8 +799,8 @@ mod tests {
 
     #[test]
     fn default_viewport_is_identity_transform() {
-        let viewport = FlowViewport::default();
-        let flow = FlowPoint { x: 12.5, y: -3.25 };
+        let viewport = Viewport::default();
+        let flow = Point { x: 12.5, y: -3.25 };
 
         assert_scalar_close(
             viewport.zoom,
@@ -818,7 +816,7 @@ mod tests {
 
     /// The fixtures below were derived by running d3-zoom's default
     /// `constrain` on the same inputs.
-    fn assert_viewport_close(got: FlowViewport, want: FlowViewport, context: &str) {
+    fn assert_viewport_close(got: Viewport, want: Viewport, context: &str) {
         assert!(
             (got.x - want.x).abs() < 1e-9
                 && (got.y - want.y).abs() < 1e-9
@@ -833,12 +831,12 @@ mod tests {
         );
     }
 
-    fn view_size(width: f64, height: f64) -> FlowSize {
-        FlowSize { width, height }
+    fn view_size(width: f64, height: f64) -> Size {
+        Size { width, height }
     }
 
-    fn extent(x: f64, y: f64, width: f64, height: f64) -> FlowRect {
-        FlowRect {
+    fn extent(x: f64, y: f64, width: f64, height: f64) -> Rect {
+        Rect {
             x,
             y,
             width,
@@ -848,7 +846,7 @@ mod tests {
 
     #[test]
     fn constrain_viewport_leaves_an_inside_view_unchanged() {
-        let viewport = FlowViewport {
+        let viewport = Viewport {
             x: 100.0,
             y: 50.0,
             zoom: 1.0,
@@ -867,7 +865,7 @@ mod tests {
         let te = extent(-200.0, -200.0, 1400.0, 1000.0);
 
         let past_left = constrain_viewport(
-            FlowViewport {
+            Viewport {
                 x: 500.0,
                 y: 0.0,
                 zoom: 1.0,
@@ -877,7 +875,7 @@ mod tests {
         );
         assert_viewport_close(
             past_left,
-            FlowViewport {
+            Viewport {
                 x: 200.0,
                 y: 0.0,
                 zoom: 1.0,
@@ -886,7 +884,7 @@ mod tests {
         );
 
         let past_right = constrain_viewport(
-            FlowViewport {
+            Viewport {
                 x: -1500.0,
                 y: 0.0,
                 zoom: 1.0,
@@ -896,7 +894,7 @@ mod tests {
         );
         assert_viewport_close(
             past_right,
-            FlowViewport {
+            Viewport {
                 x: -400.0,
                 y: 0.0,
                 zoom: 1.0,
@@ -905,7 +903,7 @@ mod tests {
         );
 
         let past_top = constrain_viewport(
-            FlowViewport {
+            Viewport {
                 x: 0.0,
                 y: 500.0,
                 zoom: 1.0,
@@ -915,7 +913,7 @@ mod tests {
         );
         assert_viewport_close(
             past_top,
-            FlowViewport {
+            Viewport {
                 x: 0.0,
                 y: 200.0,
                 zoom: 1.0,
@@ -924,7 +922,7 @@ mod tests {
         );
 
         let past_bottom = constrain_viewport(
-            FlowViewport {
+            Viewport {
                 x: 0.0,
                 y: -1500.0,
                 zoom: 1.0,
@@ -934,7 +932,7 @@ mod tests {
         );
         assert_viewport_close(
             past_bottom,
-            FlowViewport {
+            Viewport {
                 x: 0.0,
                 y: -200.0,
                 zoom: 1.0,
@@ -946,7 +944,7 @@ mod tests {
     #[test]
     fn constrain_viewport_clamps_at_zoom_two() {
         let got = constrain_viewport(
-            FlowViewport {
+            Viewport {
                 x: 1000.0,
                 y: 800.0,
                 zoom: 2.0,
@@ -957,7 +955,7 @@ mod tests {
 
         assert_viewport_close(
             got,
-            FlowViewport {
+            Viewport {
                 x: 400.0,
                 y: 400.0,
                 zoom: 2.0,
@@ -969,7 +967,7 @@ mod tests {
     #[test]
     fn constrain_viewport_centers_an_extent_smaller_than_the_view() {
         let got = constrain_viewport(
-            FlowViewport {
+            Viewport {
                 x: 0.0,
                 y: 0.0,
                 zoom: 1.0,
@@ -980,7 +978,7 @@ mod tests {
 
         assert_viewport_close(
             got,
-            FlowViewport {
+            Viewport {
                 x: 200.0,
                 y: 150.0,
                 zoom: 1.0,
@@ -991,7 +989,7 @@ mod tests {
 
     #[test]
     fn constrain_viewport_returns_unchanged_without_a_usable_extent_or_view() {
-        let viewport = FlowViewport {
+        let viewport = Viewport {
             x: 5000.0,
             y: -5000.0,
             zoom: 1.5,
@@ -1014,7 +1012,7 @@ mod tests {
             "a negative view height must leave the viewport unchanged",
         );
 
-        let nan_zoom = FlowViewport {
+        let nan_zoom = Viewport {
             x: 0.0,
             y: 0.0,
             zoom: f64::NAN,

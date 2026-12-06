@@ -1,4 +1,4 @@
-//! `FlowControls`: zoom, fit, and lock buttons for the canvas.
+//! `NshFlowControls`: zoom, fit, and lock buttons for the canvas.
 
 use std::rc::Rc;
 
@@ -7,8 +7,8 @@ use nsh_core::element::{Painter, Styled};
 use nsh_core::prelude::*;
 
 use crate::bridge::PanelPosition;
-use crate::components::flow_view::FlowViewScope;
-use crate::core::viewport::{FlowPoint, FlowViewport, ZoomRange};
+use crate::components::flow_view::NshFlowViewScope;
+use crate::core::viewport::{Point, Viewport, ZoomRange};
 
 /// How the controls stack.
 #[non_exhaustive]
@@ -22,9 +22,9 @@ pub enum ControlOrientation {
     Horizontal,
 }
 
-/// The props of [`FlowControls`].
+/// The props of [`NshFlowControls`].
 #[derive(Debug, Clone, PartialEq, Props)]
-pub struct FlowControlsProps {
+pub struct NshFlowControlsProps {
     /// Where the toolbar sits over the canvas (default: bottom-left).
     #[prop(default = PanelPosition::BottomLeft)]
     pub position: Prop<PanelPosition>,
@@ -70,12 +70,12 @@ const ZOOM_STEP: f64 = 1.2;
 
 /// A small toolbar that zooms, fits the graph, and locks the canvas.
 ///
-/// It is a child of [`FlowView`](crate::FlowView) and reads the canvas
+/// It is a child of [`NshFlowView`](crate::NshFlowView) and reads the canvas
 /// through its context; every action calls the canvas, so the app sees the
 /// usual viewport events.
 #[component]
-pub fn FlowControls(props: FlowControlsProps) -> impl IntoElement {
-    let Some(scope) = use_context::<FlowViewScope>() else {
+pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
+    let Some(scope) = use_context::<NshFlowViewScope>() else {
         return view().into_element();
     };
 
@@ -203,6 +203,8 @@ pub fn FlowControls(props: FlowControlsProps) -> impl IntoElement {
                 PanelPosition::TopLeft => (Align::Start, Align::Start),
                 PanelPosition::TopCenter => (Align::Start, Align::Center),
                 PanelPosition::TopRight => (Align::Start, Align::End),
+                PanelPosition::CenterLeft => (Align::Center, Align::Start),
+                PanelPosition::CenterRight => (Align::Center, Align::End),
                 PanelPosition::BottomLeft => (Align::End, Align::Start),
                 PanelPosition::BottomCenter => (Align::End, Align::Center),
                 PanelPosition::BottomRight => (Align::End, Align::End),
@@ -286,7 +288,7 @@ fn icon_button(
 ///
 /// Zoom and fit stay live while the canvas is locked: they are how an app
 /// moves a locked view.
-fn zoom_by(scope: &FlowViewScope, factor: f64) {
+fn zoom_by(scope: &NshFlowViewScope, factor: f64) {
     let current = scope.viewport.get_untracked();
     let (width, height) = scope.size.get_untracked();
     let limits = ZoomRange::try_new(scope.min_zoom, scope.max_zoom).unwrap_or_default();
@@ -301,16 +303,16 @@ fn zoom_by(scope: &FlowViewScope, factor: f64) {
 /// `None` before the canvas has a size: an unsized canvas has no center to
 /// zoom around.
 fn zoomed_by(
-    current: FlowViewport,
+    current: Viewport,
     size: (f64, f64),
     factor: f64,
     limits: &ZoomRange,
-) -> Option<FlowViewport> {
+) -> Option<Viewport> {
     if size.0 <= 0.0 || size.1 <= 0.0 || !factor.is_finite() || factor <= 0.0 {
         return None;
     }
 
-    let anchor = FlowPoint {
+    let anchor = Point {
         x: size.0 / 2.0,
         y: size.1 / 2.0,
     };
@@ -399,8 +401,8 @@ mod tests {
     #[test]
     fn a_zoom_step_is_clamped_and_anchored_at_the_center() {
         let limits = ZoomRange::try_new(0.5, 2.0).expect("a valid range");
-        let current = FlowViewport::default();
-        let center = FlowPoint { x: 450.0, y: 300.0 };
+        let current = Viewport::default();
+        let center = Point { x: 450.0, y: 300.0 };
 
         let next =
             zoomed_by(current, (900.0, 600.0), ZOOM_STEP, &limits).expect("a sized canvas zooms");
@@ -420,9 +422,9 @@ mod tests {
     #[test]
     fn a_zoom_step_stops_at_the_range() {
         let limits = ZoomRange::try_new(0.5, 2.0).expect("a valid range");
-        let at_max = FlowViewport {
+        let at_max = Viewport {
             zoom: 2.0,
-            ..FlowViewport::default()
+            ..Viewport::default()
         };
 
         let next =
@@ -432,9 +434,9 @@ mod tests {
             "the step must not pass the max"
         );
 
-        let at_min = FlowViewport {
+        let at_min = Viewport {
             zoom: 0.5,
-            ..FlowViewport::default()
+            ..Viewport::default()
         };
         let next = zoomed_by(at_min, (900.0, 600.0), 1.0 / ZOOM_STEP, &limits)
             .expect("a sized canvas zooms");
@@ -449,7 +451,7 @@ mod tests {
         let limits = ZoomRange::try_new(0.5, 2.0).expect("a valid range");
 
         assert_eq!(
-            zoomed_by(FlowViewport::default(), (0.0, 0.0), ZOOM_STEP, &limits),
+            zoomed_by(Viewport::default(), (0.0, 0.0), ZOOM_STEP, &limits),
             None,
         );
     }

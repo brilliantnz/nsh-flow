@@ -5,8 +5,8 @@
 
 import { expect, open, test } from 'nsh/test';
 import {
-  FlowController,
-  FlowGeometry,
+  Controller,
+  Geometry,
   type ControllerEdge,
   type ControllerNode,
   type Viewport,
@@ -18,7 +18,7 @@ function closeTo(value: number, expected: number): boolean {
 test('the controller mutators follow the reference semantics', async () => {
   await open('./App.tsx');
 
-  const flow = new FlowController({
+  const flow = new Controller({
     initialNodes: [
       {
         id: 'a',
@@ -73,7 +73,7 @@ test('the controller mutators follow the reference semantics', async () => {
 
   // updateNodeData merges objects by default and replaces on request.
   flow.updateNodeData('a', { extra: 3 });
-  expect(flow.getNode('a')?.data).toEqual({ kind: 'start', extra: 3 });
+  expect(flow.getNode('a')?.data).toEqual({ kind: 'start', label: 'A2', extra: 3 });
   flow.updateNodeData('a', { only: true }, true);
   expect(flow.getNode('a')?.data).toEqual({ only: true });
 
@@ -152,7 +152,10 @@ test('the controller mutators follow the reference semantics', async () => {
 test('the controller notifies its listeners and stops them', async () => {
   const app = await open('./App.tsx');
 
-  const flow = new FlowController({ initialNodes: [], initialEdges: [] });
+  const flow = new Controller({ initialNodes: [], initialEdges: [] });
+  // Viewport writes wait for the first reported size, so report one before
+  // the listener test's write.
+  flow.setViewSize(900, 600);
   const nodesSeen: ControllerNode[][] = [];
   const edgesSeen: ControllerEdge[][] = [];
   const viewportsSeen: Viewport[] = [];
@@ -206,7 +209,7 @@ test('the controller notifies its listeners and stops them', async () => {
 test('the controller round-trips the per-node draggable override', async () => {
   await open('./App.tsx');
 
-  const flow = new FlowController({
+  const flow = new Controller({
     initialNodes: [
       { id: 'a', x: 0, y: 0, selected: false, draggable: false, data: null },
       { id: 'b', x: 100, y: 100, selected: false, draggable: true, data: null },
@@ -239,33 +242,40 @@ test('the controller round-trips the per-node draggable override', async () => {
   expect(flow.getNode('e')).toBeNull();
 });
 
-test('FlowGeometry exposes the viewport and edge-id helpers', async () => {
+test('Geometry exposes the viewport and edge-id helpers', async () => {
   await open('./App.tsx');
 
-  const zoomed = FlowGeometry.zoomAroundPoint({ x: 0, y: 0, zoom: 1 }, 450, 300, 1.2);
+  const zoomed = Geometry.zoomAroundPoint({ x: 0, y: 0, zoom: 1 }, 450, 300, 1.2);
   expect(closeTo(zoomed.zoom, 1.2)).toBe(true);
   expect(closeTo(zoomed.x, -90)).toBe(true);
   expect(closeTo(zoomed.y, -60)).toBe(true);
 
-  const screen = FlowGeometry.flowToScreen({ x: 40, y: -10, zoom: 1.7 }, 10, 20);
+  const screen = Geometry.flowToScreen({ x: 40, y: -10, zoom: 1.7 }, 10, 20);
   expect(closeTo(screen.x, 57)).toBe(true);
   expect(closeTo(screen.y, 24)).toBe(true);
 
-  const flowPoint = FlowGeometry.screenToFlow({ x: 40, y: -10, zoom: 1.7 }, screen.x, screen.y);
+  const flowPoint = Geometry.screenToFlow({ x: 40, y: -10, zoom: 1.7 }, screen.x, screen.y);
   expect(closeTo(flowPoint.x, 10)).toBe(true);
   expect(closeTo(flowPoint.y, 20)).toBe(true);
 
-  expect(FlowGeometry.edgeId({ source: 'a', target: 'b' })).toBe('flow-edge__a-b');
+  expect(Geometry.edgeId({ source: 'a', target: 'b' })).toBe('nshf-edge__a-b');
 
-  const edges = FlowGeometry.addEdge({ source: 'a', target: 'b' }, []);
+  const edges = Geometry.addEdge({ source: 'a', target: 'b' }, []);
   expect(edges.length).toBe(1);
-  expect(edges[0].id).toBe('flow-edge__a-b');
+  expect(edges[0].id).toBe('nshf-edge__a-b');
   expect(edges[0].selected).toBe(false);
-  expect(FlowGeometry.addEdge({ source: 'a', target: 'b' }, edges).length).toBe(1);
-  expect(FlowGeometry.addEdge({ source: '', target: 'b' }, []).length).toBe(0);
+  expect(Geometry.addEdge({ source: 'a', target: 'b' }, edges).length).toBe(1);
+  expect(Geometry.addEdge({ source: '', target: 'b' }, []).length).toBe(0);
+
+  const separated = new Controller({ edgeIdSeparator: true });
+  expect(separated.edgeId({ source: 'a', target: 'bc' })).toBe('nshf-edge__a[]->bc[]');
+  expect(separated.edgeId({ source: 'ab', target: 'c' })).toBe('nshf-edge__ab[]->c[]');
+  expect(
+    separated.edgeId({ source: 'a', sourceHandle: 'out', target: 'b', targetHandle: 'in' }),
+  ).toBe('nshf-edge__a[out]->b[in]');
 });
 
-test('FlowGeometry.reconnectEdge rewrites an edge and keeps its identity', async () => {
+test('Geometry.reconnectEdge rewrites an edge and keeps its identity', async () => {
   await open('./App.tsx');
 
   const old: ControllerEdge = {
@@ -280,7 +290,7 @@ test('FlowGeometry.reconnectEdge rewrites an edge and keeps its identity', async
   const other: ControllerEdge = { id: 'e2', source: 'b', target: 'c', selected: false };
   const connection = { source: 'a', sourceHandle: 'out', target: 'c', targetHandle: 'in' };
 
-  const next = FlowGeometry.reconnectEdge(old, connection, [old, other]);
+  const next = Geometry.reconnectEdge(old, connection, [old, other]);
   expect(next.length).toBe(2);
   expect(next[0].id).toBe('e1');
   expect(next[0].source).toBe('a');
@@ -291,7 +301,7 @@ test('FlowGeometry.reconnectEdge rewrites an edge and keeps its identity', async
   expect(next[1].id).toBe('e2');
 
   // An unknown old edge, or a connection missing an endpoint, is a no-op.
-  expect(FlowGeometry.reconnectEdge({ ...old, id: 'missing' }, connection, [old]).length).toBe(1);
-  expect(FlowGeometry.reconnectEdge(old, { source: '', target: 'c' }, [old])[0].target).toBe('b');
-  expect(FlowGeometry.reconnectEdge(old, { source: 'a', target: '' }, [old])[0].target).toBe('b');
+  expect(Geometry.reconnectEdge({ ...old, id: 'missing' }, connection, [old]).length).toBe(1);
+  expect(Geometry.reconnectEdge(old, { source: '', target: 'c' }, [old])[0].target).toBe('b');
+  expect(Geometry.reconnectEdge(old, { source: 'a', target: '' }, [old])[0].target).toBe('b');
 });

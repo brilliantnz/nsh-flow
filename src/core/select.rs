@@ -9,9 +9,9 @@
 //! [`closest_edge`](crate::core::select::closest_edge).
 
 use super::edges::{EdgeEndpoint, bezier_control_points};
-use super::elements::FlowNode;
+use super::elements::Node;
 use super::graph::{IntersectionMode, get_intersecting_nodes, node_rect};
-use super::viewport::{FlowPoint, FlowRect};
+use super::viewport::{Point, Rect};
 
 /// How many straight segments approximate a painted bezier for hit-testing.
 ///
@@ -37,8 +37,8 @@ pub enum SelectionMode {
 /// The corners are the drag's start and end points: the result's left edge is
 /// the smaller x and its top edge the smaller y, whichever way the drag went.
 #[must_use]
-pub fn rect_from_points(a: FlowPoint, b: FlowPoint) -> FlowRect {
-    FlowRect {
+pub fn rect_from_points(a: Point, b: Point) -> Rect {
+    Rect {
         x: a.x.min(b.x),
         y: a.y.min(b.y),
         width: (a.x - b.x).abs(),
@@ -52,7 +52,7 @@ pub fn rect_from_points(a: FlowPoint, b: FlowPoint) -> FlowRect {
 /// [`node_rect`] produce them). Edges compare
 /// inclusively, so a node flush with the selection box counts as covered.
 #[must_use]
-pub fn node_fully_inside(outer: FlowRect, inner: FlowRect) -> bool {
+pub fn node_fully_inside(outer: Rect, inner: Rect) -> bool {
     inner.x >= outer.x
         && inner.y >= outer.y
         && inner.x + inner.width <= outer.x + outer.width
@@ -61,19 +61,19 @@ pub fn node_fully_inside(outer: FlowRect, inner: FlowRect) -> bool {
 
 /// The point of a cubic bezier at `t`.
 fn bezier_point(
-    source: FlowPoint,
-    source_control: FlowPoint,
-    target_control: FlowPoint,
-    target: FlowPoint,
+    source: Point,
+    source_control: Point,
+    target_control: Point,
+    target: Point,
     t: f64,
-) -> FlowPoint {
+) -> Point {
     let inverse = 1.0 - t;
     let source_weight = inverse * inverse * inverse;
     let source_control_weight = 3.0 * inverse * inverse * t;
     let target_control_weight = 3.0 * inverse * t * t;
     let target_weight = t * t * t;
 
-    FlowPoint {
+    Point {
         x: source.x * source_weight
             + source_control.x * source_control_weight
             + target_control.x * target_control_weight
@@ -86,12 +86,12 @@ fn bezier_point(
 }
 
 /// The Euclidean distance between two points.
-fn distance(a: FlowPoint, b: FlowPoint) -> f64 {
+fn distance(a: Point, b: Point) -> f64 {
     ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()
 }
 
 /// The distance from `point` to the segment `a`–`b`.
-fn distance_to_segment(point: FlowPoint, a: FlowPoint, b: FlowPoint) -> f64 {
+fn distance_to_segment(point: Point, a: Point, b: Point) -> f64 {
     let dx = b.x - a.x;
     let dy = b.y - a.y;
     let length_squared = dx * dx + dy * dy;
@@ -101,7 +101,7 @@ fn distance_to_segment(point: FlowPoint, a: FlowPoint, b: FlowPoint) -> f64 {
     }
 
     let along = (((point.x - a.x) * dx + (point.y - a.y) * dy) / length_squared).clamp(0.0, 1.0);
-    let nearest = FlowPoint {
+    let nearest = Point {
         x: a.x + dx * along,
         y: a.y + dy * along,
     };
@@ -121,7 +121,7 @@ fn distance_to_segment(point: FlowPoint, a: FlowPoint, b: FlowPoint) -> f64 {
     reason = "a sample index to t is inherent to sampling; a count this large is far beyond any hit test"
 )]
 pub fn distance_to_bezier(
-    point: FlowPoint,
+    point: Point,
     source: EdgeEndpoint,
     target: EdgeEndpoint,
     curvature: f64,
@@ -158,7 +158,7 @@ pub fn distance_to_bezier(
 /// than `width` is ignored, so `None` means the press landed on no edge.
 #[must_use]
 pub fn closest_edge<'a>(
-    point: FlowPoint,
+    point: Point,
     edges: impl Iterator<Item = (&'a str, EdgeEndpoint, EdgeEndpoint)>,
     curvature: f64,
     width: f64,
@@ -189,11 +189,11 @@ pub fn closest_edge<'a>(
 /// rest of the view measures it.
 #[must_use]
 pub fn nodes_in_box<T>(
-    nodes: &[FlowNode<T>],
-    rect: FlowRect,
-    origin: FlowPoint,
+    nodes: &[Node<T>],
+    rect: Rect,
+    origin: Point,
     mode: SelectionMode,
-) -> Vec<&FlowNode<T>> {
+) -> Vec<&Node<T>> {
     match mode {
         SelectionMode::Partial => {
             get_intersecting_nodes(rect, nodes, origin, IntersectionMode::Partial)
@@ -209,10 +209,10 @@ pub fn nodes_in_box<T>(
 mod tests {
     use super::*;
     use crate::core::edges::{DEFAULT_CURVATURE, FlowPosition};
-    use crate::core::elements::FlowSize;
+    use crate::core::elements::Size;
 
-    fn point(x: f64, y: f64) -> FlowPoint {
-        FlowPoint { x, y }
+    fn point(x: f64, y: f64) -> Point {
+        Point { x, y }
     }
 
     fn endpoint(x: f64, y: f64, side: FlowPosition) -> EdgeEndpoint {
@@ -222,11 +222,11 @@ mod tests {
         }
     }
 
-    fn sized_node(id: &str, x: f64, y: f64, width: f64, height: f64) -> FlowNode<()> {
-        FlowNode {
+    fn sized_node(id: &str, x: f64, y: f64, width: f64, height: f64) -> Node<()> {
+        Node {
             id: id.into(),
             position: point(x, y),
-            measured: Some(FlowSize { width, height }),
+            measured: Some(Size { width, height }),
             ..Default::default()
         }
     }
@@ -238,7 +238,7 @@ mod tests {
 
         assert_eq!(
             forward,
-            FlowRect {
+            Rect {
                 x: 10.0,
                 y: 20.0,
                 width: 100.0,
@@ -254,7 +254,7 @@ mod tests {
 
     #[test]
     fn node_fully_inside_is_inclusive_and_rejects_partial_boxes() {
-        let outer = FlowRect {
+        let outer = Rect {
             x: 0.0,
             y: 0.0,
             width: 100.0,
@@ -264,7 +264,7 @@ mod tests {
         assert!(
             node_fully_inside(
                 outer,
-                FlowRect {
+                Rect {
                     x: 10.0,
                     y: 10.0,
                     width: 50.0,
@@ -280,7 +280,7 @@ mod tests {
         assert!(
             !node_fully_inside(
                 outer,
-                FlowRect {
+                Rect {
                     x: -1.0,
                     y: 10.0,
                     width: 50.0,
@@ -292,7 +292,7 @@ mod tests {
         assert!(
             !node_fully_inside(
                 outer,
-                FlowRect {
+                Rect {
                     x: 80.0,
                     y: 10.0,
                     width: 30.0,
@@ -414,14 +414,14 @@ mod tests {
             sized_node("edge", 5.0, 5.0, 10.0, 10.0),
             sized_node("outside", 20.0, 20.0, 5.0, 5.0),
         ];
-        let rect = FlowRect {
+        let rect = Rect {
             x: 0.0,
             y: 0.0,
             width: 10.0,
             height: 10.0,
         };
 
-        let partial = nodes_in_box(&nodes, rect, FlowPoint::default(), SelectionMode::Partial);
+        let partial = nodes_in_box(&nodes, rect, Point::default(), SelectionMode::Partial);
         let partial_ids: Vec<&str> = partial.iter().map(|node| node.id.as_str()).collect();
         assert_eq!(
             partial_ids,
@@ -429,7 +429,7 @@ mod tests {
             "partial mode must count a touching node; got {partial_ids:?}",
         );
 
-        let full = nodes_in_box(&nodes, rect, FlowPoint::default(), SelectionMode::Full);
+        let full = nodes_in_box(&nodes, rect, Point::default(), SelectionMode::Full);
         let full_ids: Vec<&str> = full.iter().map(|node| node.id.as_str()).collect();
         assert_eq!(
             full_ids,
