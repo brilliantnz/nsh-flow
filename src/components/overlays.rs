@@ -1,0 +1,668 @@
+//! Screen-space overlays for the canvas: panels, toolbars, portals, and the
+//! attribution.
+
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use crate::bridge::{PanelPosition, node_bounds};
+use crate::components::flow_view::FlowViewScope;
+use crate::core::edges::{DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points};
+use crate::core::viewport::{FlowPoint, FlowRect};
+
+/// The vertical alignment of an overlay slot.
+#[derive(Clone, Copy)]
+pub(crate) enum Align {
+    /// Top/left.
+    Start,
+
+    /// Center.
+    Center,
+
+    /// Bottom/right.
+    End,
+}
+
+/// The axis alignments a panel position asks for: (vertical, horizontal).
+pub(crate) fn panel_aligns(position: PanelPosition) -> (Align, Align) {
+    match position {
+        PanelPosition::TopLeft => (Align::Start, Align::Start),
+        PanelPosition::TopCenter => (Align::Start, Align::Center),
+        PanelPosition::TopRight => (Align::Start, Align::End),
+        PanelPosition::BottomLeft => (Align::End, Align::Start),
+        PanelPosition::BottomCenter => (Align::End, Align::Center),
+        PanelPosition::BottomRight => (Align::End, Align::End),
+    }
+}
+
+/// The full-size slot a panel position asks for: a column that passes presses
+/// through to its children, aligned like the position.
+pub(crate) fn panel_slot(position: PanelPosition) -> View {
+    let (vertical, horizontal) = panel_aligns(position);
+    let mut slot = view()
+        .absolute()
+        .inset_0()
+        .p_2()
+        .pointer_events(PointerEvents::BoxNone);
+
+    slot = match vertical {
+        Align::Start => slot.justify_start(),
+        Align::Center => slot.justify_center(),
+        Align::End => slot.justify_end(),
+    };
+
+    match horizontal {
+        Align::Start => slot.items_start(),
+        Align::Center => slot.items_center(),
+        Align::End => slot.items_end(),
+    }
+}
+
+/// The props of [`Panel`].
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct PanelProps {
+    /// Where the panel sits over the canvas (default: top-left).
+    #[prop(default = PanelPosition::TopLeft)]
+    pub position: Prop<PanelPosition>,
+
+    /// What screen readers call the panel; none leaves it unnamed.
+    pub label: Prop<Option<String>>,
+
+    /// The panel's content.
+    pub children: Prop<Children>,
+}
+
+/// An overlay slot at one of six positions over the canvas.
+#[component]
+pub fn Panel(props: PanelProps) -> impl IntoElement {
+    panel_slot(props.position.get_untracked())
+        .child(
+            view()
+                .rounded(move || theme().radius)
+                .border_1()
+                .border_color(move || theme().border)
+                .bg(move || theme().popover)
+                .shadow_sm()
+                .p_2()
+                .role(AccessibilityRole::Group)
+                .optional_label(move || props.label.get().map(Into::into))
+                .child(props.children.get()),
+        )
+        .into_element()
+}
+
+/// The props of [`ViewportPortal`] and [`EdgeLabelRenderer`].
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct PortalProps {
+    /// The content, positioned in flow points.
+    pub children: Prop<Children>,
+
+    /// What screen readers call the layer (a portal of annotations, say).
+    pub label: Prop<Option<String>>,
+}
+
+/// Children laid out in flow coordinates above the nodes.
+#[component]
+pub fn ViewportPortal(props: PortalProps) -> impl IntoElement {
+    let Some(scope) = use_context::<FlowViewScope>() else {
+        return view().into_element();
+    };
+
+    let label = props.label;
+    let labels = scope.labels;
+    transformed_layer(&scope, props.children.get(), move || {
+        label.get().unwrap_or_else(|| labels.get().viewport_overlay)
+    })
+}
+
+/// App content at flow coordinates above the edges, for edge labels.
+#[component]
+pub fn EdgeLabelRenderer(props: PortalProps) -> impl IntoElement {
+    let Some(scope) = use_context::<FlowViewScope>() else {
+        return view().into_element();
+    };
+
+    let label = props.label;
+    let labels = scope.labels;
+    transformed_layer(&scope, props.children.get(), move || {
+        label.get().unwrap_or_else(|| labels.get().edge_labels)
+    })
+}
+
+/// A view over the canvas whose content is translated and scaled like the
+/// graph.
+fn transformed_layer(
+    scope: &FlowViewScope,
+    children: Children,
+    label: impl Fn() -> String + 'static,
+) -> AnyElement {
+    // A zero-size origin: the transform places the children, and the layer
+    // itself never covers the canvas or takes a press.
+    view()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .origin_top_left()
+        .bind_translate_x(&scope.pan_x)
+        .bind_translate_y(&scope.pan_y)
+        .bind_scale(&scope.zoom)
+        .pointer_events(PointerEvents::BoxNone)
+        .label(label)
+        .child(children)
+        .into_element()
+}
+
+/// Where a toolbar sits relative to its anchor.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum ToolbarPosition {
+    /// Above the anchor.
+    #[default]
+    Top,
+
+    /// Right of the anchor.
+    Right,
+
+    /// Below the anchor.
+    Bottom,
+
+    /// Left of the anchor.
+    Left,
+}
+
+/// How a toolbar slides along its side.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum ToolbarAlign {
+    /// The start of the side.
+    Start,
+
+    /// The middle.
+    #[default]
+    Center,
+
+    /// The end of the side.
+    End,
+}
+
+/// The props of [`NodeToolbar`].
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct NodeToolbarProps {
+    /// Which side of the anchor the toolbar sits on (default: top).
+    #[prop(default)]
+    pub position: Prop<ToolbarPosition>,
+
+    /// Where it slides along that side (default: center).
+    #[prop(default)]
+    pub align: Prop<ToolbarAlign>,
+
+    /// How far it sits outside the anchor, in points (default: 8).
+    #[prop(default = DEFAULT_TOOLBAR_OFFSET)]
+    pub offset: Prop<f64>,
+
+    /// The node to anchor to; absent follows the selection.
+    pub node: Prop<Option<String>>,
+
+    /// Whether it shows (default: true).
+    #[prop(default = true)]
+    pub is_visible: Prop<bool>,
+
+    /// The toolbar's content.
+    pub children: Prop<Children>,
+}
+
+/// The props of [`EdgeToolbar`].
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct EdgeToolbarProps {
+    /// Which side of the anchor the toolbar sits on (default: top).
+    #[prop(default)]
+    pub position: Prop<ToolbarPosition>,
+
+    /// Where it slides along that side (default: center).
+    #[prop(default)]
+    pub align: Prop<ToolbarAlign>,
+
+    /// How far it sits outside the anchor, in points (default: 8).
+    #[prop(default = DEFAULT_TOOLBAR_OFFSET)]
+    pub offset: Prop<f64>,
+
+    /// The edge to anchor to; absent follows the selection.
+    pub edge: Prop<Option<String>>,
+
+    /// Whether it shows (default: true).
+    #[prop(default = true)]
+    pub is_visible: Prop<bool>,
+
+    /// The toolbar's content.
+    pub children: Prop<Children>,
+}
+
+/// A toolbar anchored to a selected node.
+#[component]
+pub fn NodeToolbar(props: NodeToolbarProps) -> impl IntoElement {
+    let Some(scope) = use_context::<FlowViewScope>() else {
+        return view().into_element();
+    };
+
+    let nodes = scope.nodes;
+    let selection = scope.selection;
+    let node = props.node;
+    let is_visible = props.is_visible;
+    let position = props.position.get_untracked();
+    let align = props.align.get_untracked();
+    let offset = props.offset.get_untracked();
+    let anchor = signal(None::<FlowRect>);
+
+    effect(move || {
+        if !is_visible.get() {
+            anchor.set(None);
+            return;
+        }
+
+        let list = nodes.get();
+        let selection = selection.get();
+        let wanted = node.get();
+        anchor.set(
+            anchored_node(&list, &selection, wanted.as_deref()).map(|node| node_bounds(&node)),
+        );
+    });
+
+    let labels = scope.labels;
+    toolbar_layer(
+        &scope,
+        anchor,
+        position,
+        align,
+        offset,
+        move || labels.get().node_toolbar,
+        props.children.get(),
+    )
+}
+
+/// A toolbar anchored to a selected edge's painted midpoint.
+#[component]
+pub fn EdgeToolbar(props: EdgeToolbarProps) -> impl IntoElement {
+    let Some(scope) = use_context::<FlowViewScope>() else {
+        return view().into_element();
+    };
+
+    let nodes = scope.nodes;
+    let edges = scope.edges;
+    let edge = props.edge;
+    let is_visible = props.is_visible;
+    let position = props.position.get_untracked();
+    let align = props.align.get_untracked();
+    let offset = props.offset.get_untracked();
+    let anchor = signal(None::<FlowRect>);
+
+    effect(move || {
+        if !is_visible.get() {
+            anchor.set(None);
+            return;
+        }
+
+        let list = nodes.get();
+        let edge_list = edges.get();
+        let wanted = edge.get();
+        let edge = edge_list.iter().find(|edge| {
+            wanted
+                .as_deref()
+                .map_or(edge.selected, |wanted| edge.id == wanted)
+        });
+
+        let Some(edge) = edge else {
+            anchor.set(None);
+            return;
+        };
+        let (Some(source), Some(target)) = (
+            list.iter().find(|node| node.id == edge.source),
+            list.iter().find(|node| node.id == edge.target),
+        ) else {
+            anchor.set(None);
+            return;
+        };
+
+        let (from, to, from_side, to_side) = edge_ends(
+            right_handle(node_bounds(source)),
+            left_handle(node_bounds(target)),
+        );
+        let (first, second) = bezier_control_points(
+            EdgeEndpoint {
+                point: from,
+                side: from_side,
+            },
+            EdgeEndpoint {
+                point: to,
+                side: to_side,
+            },
+            DEFAULT_CURVATURE,
+        );
+        let middle = FlowPoint {
+            x: (from.x + 3.0 * first.x + 3.0 * second.x + to.x) / 8.0,
+            y: (from.y + 3.0 * first.y + 3.0 * second.y + to.y) / 8.0,
+        };
+
+        anchor.set(Some(FlowRect {
+            x: middle.x,
+            y: middle.y,
+            width: 0.0,
+            height: 0.0,
+        }));
+    });
+
+    let labels = scope.labels;
+    toolbar_layer(
+        &scope,
+        anchor,
+        position,
+        align,
+        offset,
+        move || labels.get().edge_toolbar,
+        props.children.get(),
+    )
+}
+
+/// Places a toolbar's content, which is built once, next to the anchor its
+/// signal reports.
+fn toolbar_layer(
+    scope: &FlowViewScope,
+    anchor: Signal<Option<FlowRect>>,
+    position: ToolbarPosition,
+    align: ToolbarAlign,
+    offset: f64,
+    label: impl Fn() -> String + 'static,
+    children: Children,
+) -> AnyElement {
+    let offset = sanitize_offset(offset);
+
+    let left = move || anchor.get().map_or(0.0, |anchor| anchor.x);
+    let top = move || anchor.get().map_or(0.0, |anchor| anchor.y);
+    let width = move || anchor.get().map_or(1.0, |anchor| anchor.width.max(1.0));
+    let height = move || anchor.get().map_or(1.0, |anchor| anchor.height.max(1.0));
+
+    let surface = view()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .shadow_sm()
+        .p_1()
+        .flex_row()
+        .gap_1()
+        .role(AccessibilityRole::Toolbar)
+        .label(label)
+        .child(children);
+
+    let bar = match position {
+        ToolbarPosition::Top => view()
+            .absolute()
+            .left(px(0.0))
+            .bottom(move || px(points(height() + offset)))
+            .w(move || px(points(width())))
+            .flex_row(),
+        ToolbarPosition::Bottom => view()
+            .absolute()
+            .left(px(0.0))
+            .top(move || px(points(height() + offset)))
+            .w(move || px(points(width())))
+            .flex_row(),
+        ToolbarPosition::Left => view()
+            .absolute()
+            .top(px(0.0))
+            .right(move || px(points(width() + offset)))
+            .h(move || px(points(height())))
+            .flex_col(),
+        ToolbarPosition::Right => view()
+            .absolute()
+            .top(px(0.0))
+            .left(move || px(points(width() + offset)))
+            .h(move || px(points(height())))
+            .flex_col(),
+    };
+
+    // The bar spans the anchor for alignment but only the surface takes
+    // presses; the anchor box is the node itself, whose presses must go
+    // through.
+    let bar = bar.pointer_events(PointerEvents::BoxNone);
+
+    let bar = match align {
+        ToolbarAlign::Start => bar.justify_start(),
+        ToolbarAlign::Center => bar.justify_center(),
+        ToolbarAlign::End => bar.justify_end(),
+    };
+
+    // Zero-size, so the layer itself covers nothing; the holder below is the
+    // only part with a hit area.
+    view()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .origin_top_left()
+        .bind_translate_x(&scope.pan_x)
+        .bind_translate_y(&scope.pan_y)
+        .bind_scale(&scope.zoom)
+        .pointer_events(PointerEvents::BoxNone)
+        .child(
+            view()
+                .absolute()
+                .left(move || px(points(left())))
+                .top(move || px(points(top())))
+                .w(move || px(points(width())))
+                .h(move || px(points(height())))
+                .pointer_events(PointerEvents::BoxNone)
+                .style_when(move || anchor.get().is_none(), Styled::hidden)
+                .child(bar.child(surface)),
+        )
+        .into_element()
+}
+
+/// The gap a toolbar leaves outside its anchor.
+///
+/// A negative offset touches the anchor, and a non-finite one falls back to
+/// this gap.
+fn sanitize_offset(offset: f64) -> f64 {
+    if offset.is_finite() {
+        offset.max(0.0)
+    } else {
+        DEFAULT_TOOLBAR_OFFSET
+    }
+}
+
+const DEFAULT_TOOLBAR_OFFSET: f64 = 8.0;
+
+/// The node a toolbar anchors to: the named one, else the first selected.
+fn anchored_node(
+    nodes: &[crate::bridge::FlowNodeRender],
+    selection: &std::collections::BTreeSet<String>,
+    wanted: Option<&str>,
+) -> Option<crate::bridge::FlowNodeRender> {
+    nodes
+        .iter()
+        .find(|node| {
+            wanted.map_or_else(|| selection.contains(&node.id), |wanted| node.id == wanted)
+        })
+        .cloned()
+}
+
+/// The props of [`Attribution`].
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct AttributionProps {
+    /// Where the mark sits (default: bottomRight).
+    #[prop(default = PanelPosition::BottomRight)]
+    pub position: Prop<PanelPosition>,
+
+    /// The text it shows (default: `"nsh-flow"`).
+    pub label: Prop<Option<String>>,
+}
+
+/// The small "nsh-flow" mark a canvas can show.
+#[component]
+pub fn Attribution(props: AttributionProps) -> impl IntoElement {
+    let label = props.label;
+    let caption = move || label.get().unwrap_or_else(|| "nsh-flow".to_owned());
+
+    panel_slot(props.position.get_untracked()).child(
+        text(caption)
+            .text_xs()
+            .text_color(move || theme().muted_foreground)
+            .pointer_events(PointerEvents::None),
+    )
+}
+
+/// The default attribution [`FlowView`](crate::FlowView) shows unless turned
+/// off.
+pub(crate) fn default_attribution() -> View {
+    panel_slot(PanelPosition::BottomRight).child(
+        text("nsh-flow")
+            .text_xs()
+            .text_color(move || theme().muted_foreground)
+            .pointer_events(PointerEvents::None),
+    )
+}
+
+/// The two points and sides a painted edge uses: the dominant axis picks the
+/// pair, so a vertically stacked edge anchors sensibly too.
+fn edge_ends(from: FlowPoint, to: FlowPoint) -> (FlowPoint, FlowPoint, FlowPosition, FlowPosition) {
+    if (to.x - from.x).abs() >= (to.y - from.y).abs() {
+        (from, to, FlowPosition::Right, FlowPosition::Left)
+    } else {
+        (
+            FlowPoint {
+                x: f64::midpoint(from.x, to.x),
+                y: from.y,
+            },
+            FlowPoint {
+                x: f64::midpoint(from.x, to.x),
+                y: to.y,
+            },
+            FlowPosition::Bottom,
+            FlowPosition::Top,
+        )
+    }
+}
+
+/// The endpoint a node's right side midpoint draws to.
+fn right_handle(bounds: FlowRect) -> FlowPoint {
+    FlowPoint {
+        x: bounds.x + bounds.width,
+        y: bounds.y + bounds.height * 0.5,
+    }
+}
+
+/// The endpoint a node's left side midpoint draws to.
+fn left_handle(bounds: FlowRect) -> FlowPoint {
+    FlowPoint {
+        x: bounds.x,
+        y: bounds.y + bounds.height * 0.5,
+    }
+}
+
+/// The positions an overlay's flow-space content is drawn at.
+///
+/// The canvas transform is `f32`; flow coordinates in its range draw at that
+/// precision.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "the renderer transforms are f32; flow values in that range draw with f32 precision"
+)]
+fn points(value: f64) -> f32 {
+    value as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bridge::FlowNodeRender;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_panel_position_maps_to_its_two_alignments() {
+        assert!(matches!(
+            panel_aligns(PanelPosition::TopLeft),
+            (Align::Start, Align::Start)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::TopRight),
+            (Align::Start, Align::End)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::TopCenter),
+            (Align::Start, Align::Center)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::BottomCenter),
+            (Align::End, Align::Center)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::BottomLeft),
+            (Align::End, Align::Start)
+        ));
+        assert!(matches!(
+            panel_aligns(PanelPosition::BottomRight),
+            (Align::End, Align::End)
+        ));
+    }
+
+    #[test]
+    fn a_horizontal_edge_keeps_the_right_to_left_handles() {
+        let from = FlowPoint { x: 0.0, y: 0.0 };
+        let to = FlowPoint { x: 100.0, y: 10.0 };
+
+        let (start, end, from_side, to_side) = edge_ends(from, to);
+
+        assert_eq!((start, end), (from, to));
+        assert_eq!(
+            (from_side, to_side),
+            (FlowPosition::Right, FlowPosition::Left)
+        );
+    }
+
+    #[test]
+    fn a_vertical_edge_uses_the_bottom_to_top_handles() {
+        let (start, end, from_side, to_side) = edge_ends(
+            FlowPoint { x: 0.0, y: 0.0 },
+            FlowPoint { x: 10.0, y: 100.0 },
+        );
+
+        assert_eq!(from_side, FlowPosition::Bottom);
+        assert_eq!(to_side, FlowPosition::Top);
+        assert!((start.x - 5.0).abs() < f64::EPSILON, "the midpoint on x");
+        assert!((end.x - 5.0).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn an_offset_below_zero_touches_the_anchor() {
+        assert_eq!(sanitize_offset(-4.0), 0.0);
+        assert_eq!(sanitize_offset(12.0), 12.0);
+        assert_eq!(sanitize_offset(f64::NAN), DEFAULT_TOOLBAR_OFFSET);
+        assert_eq!(sanitize_offset(f64::INFINITY), DEFAULT_TOOLBAR_OFFSET);
+    }
+
+    #[test]
+    fn a_toolbar_anchors_to_the_named_node_or_the_first_selected() {
+        let nodes = [
+            FlowNodeRender::new("a", 0.0, 0.0, "A"),
+            FlowNodeRender::new("b", 100.0, 0.0, "B"),
+        ];
+        let selection = BTreeSet::from(["b".to_owned()]);
+
+        assert_eq!(
+            anchored_node(&nodes, &selection, Some("a")).map(|node| node.id),
+            Some("a".to_owned()),
+            "a named node wins over the selection",
+        );
+        assert_eq!(
+            anchored_node(&nodes, &selection, None).map(|node| node.id),
+            Some("b".to_owned()),
+        );
+        assert_eq!(
+            anchored_node(&nodes, &BTreeSet::new(), None).map(|node| node.id),
+            None,
+            "no selection means no anchor",
+        );
+        assert_eq!(
+            anchored_node(&nodes, &selection, Some("missing")).map(|node| node.id),
+            None,
+        );
+    }
+}

@@ -35,6 +35,11 @@ pub use components::controls::{
 pub use components::flow_view::{FlowView, FlowViewEvent, FlowViewProps, flow_view};
 pub use components::handle::{Handle, HandleProps};
 pub use components::minimap::{MiniMap, MiniMapProps, mini_map};
+pub use components::overlays::{
+    Attribution, AttributionProps, EdgeLabelRenderer, EdgeToolbar, EdgeToolbarProps, NodeToolbar,
+    NodeToolbarProps, Panel, PanelProps, PortalProps, ToolbarAlign, ToolbarPosition,
+    ViewportPortal,
+};
 pub use controller::{ControllerHandle, FlowController, FlowGeometry};
 pub use core::changes::{
     DimensionAttribute, EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
@@ -67,6 +72,12 @@ fn native(registry: &mut Registry) {
         .register::<FlowBackground>()
         .register::<FlowControls>()
         .register::<MiniMap>()
+        .register::<Panel>()
+        .register::<ViewportPortal>()
+        .register::<EdgeLabelRenderer>()
+        .register::<NodeToolbar>()
+        .register::<EdgeToolbar>()
+        .register::<Attribution>()
         .register::<crate::components::handle::Handle>()
         .class::<FlowController>()
         .module::<FlowGeometry>();

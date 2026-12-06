@@ -289,6 +289,15 @@ pub struct FlowViewProps {
     /// English defaults.
     pub aria_label_config: Prop<Option<AriaLabelConfig>>,
 
+    /// Whether the canvas shows its default `nsh-flow` attribution (default:
+    /// true). Turn it off to place a custom [`Attribution`](crate::Attribution)
+    /// child instead.
+    ///
+    /// The default mark sits bottom-right, behind a default
+    /// [`MiniMap`](crate::MiniMap) there: move one of them when both show.
+    #[prop(default = true)]
+    pub attribution: Prop<bool>,
+
     /// How a box selection counts a node (default: partial).
     #[prop(default)]
     pub selection_mode: Prop<SelectionMode>,
@@ -2788,6 +2797,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                     ),
             ),
     )
+    .child(
+        crate::components::overlays::default_attribution()
+            .style_when(move || !props.attribution.get(), Styled::hidden),
+    )
     .child(props.children)
 }
 
@@ -3554,6 +3567,18 @@ pub(crate) struct AriaStrings {
 
     /// The minimap's name.
     pub(crate) minimap: String,
+
+    /// The edge-label layer's name.
+    pub(crate) edge_labels: String,
+
+    /// The viewport portal's name.
+    pub(crate) viewport_overlay: String,
+
+    /// The node toolbar's name.
+    pub(crate) node_toolbar: String,
+
+    /// The edge toolbar's name.
+    pub(crate) edge_toolbar: String,
 }
 
 impl AriaStrings {
@@ -3599,6 +3624,18 @@ impl AriaStrings {
             minimap: config
                 .and_then(|config| config.minimap.clone())
                 .unwrap_or_else(|| "Minimap".to_owned()),
+            edge_labels: config
+                .and_then(|config| config.edge_labels.clone())
+                .unwrap_or_else(|| "Edge labels".to_owned()),
+            viewport_overlay: config
+                .and_then(|config| config.viewport_overlay.clone())
+                .unwrap_or_else(|| "Viewport overlay".to_owned()),
+            node_toolbar: config
+                .and_then(|config| config.node_toolbar.clone())
+                .unwrap_or_else(|| "Node toolbar".to_owned()),
+            edge_toolbar: config
+                .and_then(|config| config.edge_toolbar.clone())
+                .unwrap_or_else(|| "Edge toolbar".to_owned()),
         }
     }
 
