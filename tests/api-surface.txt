@@ -26,6 +26,7 @@ enum BackgroundVariant
 enum ConnectionLineKind
 enum ConnectionMode
 enum ControlOrientation
+enum DeleteDecision
 enum DimensionAttribute
 enum EdgeChange
 enum EdgeKind
@@ -121,6 +122,7 @@ struct MarkerSpec
 struct MoveEvent
 struct Node
 struct NodeChangeset
+struct NodeConnection
 struct NodeContextMenuEvent
 struct NodeDragEvent
 struct NodePatch

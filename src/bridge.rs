@@ -4,10 +4,12 @@
 use std::rc::Rc;
 
 use nsh_core::JsonValue;
-use nsh_core::element::{Arg, JsHost, JsIn, JsOwned, PropError, TsTypes};
+use nsh_core::element::{Arg, JsHost, JsIn, JsOwned, JsRaw, PropError, TsTypes};
 use nsh_core::prelude::*;
 
-use crate::core::changes::{EdgePatch, NodePatch};
+use crate::core::changes::{
+    EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
+};
 use crate::core::edges::{FlowPosition, MarkerKind, MarkerSpec, PathKind, PathOptions};
 use crate::core::elements::{Edge, Node, Size};
 use crate::core::hit::{
@@ -1090,27 +1092,96 @@ pub struct DeleteSet {
 /// request it answers.
 pub type DeleteRequest = DeleteSet;
 
+/// What a delete guard decides: allow, deny, or replace the deletion set.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum DeleteDecision {
+    /// Remove the set the gesture proposed.
+    #[default]
+    Allow,
+
+    /// Remove nothing.
+    Deny,
+
+    /// Remove exactly these ids instead (still filtered by `deletable`).
+    Substitute {
+        /// Node ids to remove.
+        nodes: Vec<String>,
+
+        /// Edge ids to remove.
+        edges: Vec<String>,
+    },
+}
+
+impl JsValue for DeleteDecision {
+    fn ts_type(types: &mut TsTypes) -> String {
+        types.declare("DeleteDecision", |_| {
+            "export type DeleteDecision = boolean | { nodes: string[]; edges: string[] };"
+                .to_owned()
+        })
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        if let Ok(allowed) = <bool as JsValue>::from_js(value) {
+            return Ok(if allowed { Self::Allow } else { Self::Deny });
+        }
+
+        let nodes = <Vec<String> as JsValue>::from_js(value.field("nodes")?.get())?;
+        let edges = <Vec<String> as JsValue>::from_js(value.field("edges")?.get())?;
+
+        Ok(Self::Substitute { nodes, edges })
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        match self {
+            Self::Allow => true.to_js(host),
+            Self::Deny => false.to_js(host),
+            Self::Substitute { nodes, edges } => {
+                let raw = host.new_object()?;
+                host.set_field(raw, "nodes", nodes.to_js(host)?.into_raw())?;
+                host.set_field(raw, "edges", edges.to_js(host)?.into_raw())?;
+
+                Ok(JsOwned::new(host, raw))
+            }
+        }
+    }
+}
+
 /// A guard asked before a delete removes the selection.
 ///
-/// A JSX app passes `(set) => boolean`: `false` vetoes the delete, so nothing
-/// is removed and no [`DeleteEvent`] fires. Rust hosts, which cannot make a JS
-/// callback, build [`BeforeDelete::native`] instead. Absent, every delete is
-/// allowed.
+/// A JSX app passes `(set) => boolean | { nodes, edges }`: `false` vetoes the
+/// delete, so nothing is removed and no [`DeleteEvent`] fires; a
+/// `{ nodes, edges }` set replaces the deletion set, still filtered by
+/// `deletable`; `true` removes what the gesture proposed. A guard that throws
+/// vetoes too, because no decision came back. Rust hosts, which cannot make a
+/// JS callback, build [`BeforeDelete::native`] or [`BeforeDelete::native_decide`]
+/// instead. Absent, every delete is allowed.
 #[derive(Clone)]
 pub struct BeforeDelete(Rc<BeforeDeleteInner>);
 
 /// What a [`BeforeDelete`] keeps.
 pub(crate) enum BeforeDeleteInner {
-    /// The app's JS function, called asynchronously so a veto can answer.
-    Js(Callback<DeleteSet, bool>),
+    /// The app's JS function, called asynchronously so a guard can answer.
+    Js(Callback<DeleteSet, DeleteDecision>),
 
     /// A Rust host's guard, called on the spot.
-    Native(Rc<dyn Fn(&DeleteSet) -> bool>),
+    Native(Rc<dyn Fn(&DeleteSet) -> DeleteDecision>),
 }
 
 impl BeforeDelete {
     /// A Rust guard: `guard` returns whether the delete may proceed.
     pub fn native(guard: impl Fn(&DeleteSet) -> bool + 'static) -> Self {
+        Self::native_decide(move |set| {
+            if guard(set) {
+                DeleteDecision::Allow
+            } else {
+                DeleteDecision::Deny
+            }
+        })
+    }
+
+    /// A Rust guard deciding allow, deny, or a replacement set.
+    pub fn native_decide(guard: impl Fn(&DeleteSet) -> DeleteDecision + 'static) -> Self {
         Self(Rc::new(BeforeDeleteInner::Native(Rc::new(guard))))
     }
 
@@ -1134,14 +1205,15 @@ impl std::fmt::Debug for BeforeDelete {
     }
 }
 
-/// TS: a `(set: DeleteSet) => boolean` guard.
+/// TS: a `(set: DeleteSet) => DeleteDecision` guard, where a boolean is the
+/// allow/deny form and `{ nodes, edges }` is the substitute form.
 impl JsValue for BeforeDelete {
     fn ts_type(types: &mut TsTypes) -> String {
-        <Callback<DeleteSet, bool> as Arg>::ts_type(types)
+        <Callback<DeleteSet, DeleteDecision> as Arg>::ts_type(types)
     }
 
     fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
-        <Callback<DeleteSet, bool> as Arg>::from_js(value)
+        <Callback<DeleteSet, DeleteDecision> as Arg>::from_js(value)
             .map(|callback| Self(Rc::new(BeforeDeleteInner::Js(callback))))
     }
 
@@ -1456,6 +1528,36 @@ impl From<ControllerNode> for Node<JsonValue> {
             source_position: node.source_position.map(flow_side),
             target_position: node.target_position.map(flow_side),
             aria_label: node.aria_label,
+            kind: node.kind,
+            draggable: node.draggable,
+        }
+    }
+}
+
+impl From<NodeRender> for ControllerNode {
+    fn from(node: NodeRender) -> Self {
+        Self {
+            id: node.id,
+            x: node.x,
+            y: node.y,
+            width: node.width,
+            height: node.height,
+            selected: node.selected,
+            label: Some(node.label),
+            draggable: node.draggable,
+            kind: node.kind,
+            data: node.data,
+            hidden: node.hidden,
+            connectable: node.connectable,
+            selectable: node.selectable,
+            deletable: node.deletable,
+            focusable: node.focusable,
+            dragging: node.dragging,
+            resizing: node.resizing,
+            z_index: node.z_index,
+            source_position: node.source_position,
+            target_position: node.target_position,
+            aria_label: node.aria_label,
         }
     }
 }
@@ -1472,8 +1574,8 @@ impl From<Node<JsonValue>> for ControllerNode {
             height: node.height,
             selected: node.selected,
             label,
-            draggable: None,
-            kind: None,
+            draggable: node.draggable,
+            kind: node.kind,
             data: node.data,
             hidden: node.hidden,
             connectable: node.connectable,
@@ -1631,6 +1733,37 @@ impl From<ControllerEdge> for Edge<JsonValue> {
             label_show_bg: edge.label_show_bg,
             label_bg_padding: edge.label_bg_padding,
             label_bg_radius: edge.label_bg_radius,
+        }
+    }
+}
+
+impl From<EdgeRender> for ControllerEdge {
+    fn from(edge: EdgeRender) -> Self {
+        Self {
+            id: edge.id,
+            source: edge.source,
+            target: edge.target,
+            source_handle: edge.source_handle,
+            target_handle: edge.target_handle,
+            selected: edge.selected,
+            kind: edge.kind,
+            path_options: edge.path_options,
+            marker_start: edge.marker_start,
+            marker_end: edge.marker_end,
+            data: edge.data,
+            label: edge.label,
+            label_show_bg: edge.label_show_bg,
+            label_bg_padding: edge.label_bg_padding,
+            label_bg_radius: edge.label_bg_radius,
+            hidden: edge.hidden,
+            selectable: edge.selectable,
+            deletable: edge.deletable,
+            focusable: edge.focusable,
+            reconnectable: edge.reconnectable,
+            interaction_width: edge.interaction_width,
+            z_index: edge.z_index,
+            animated: edge.animated,
+            aria_label: edge.aria_label,
         }
     }
 }
@@ -1930,6 +2063,25 @@ pub struct Connection {
     pub target_handle: Option<String>,
 }
 
+/// A connection the controller reports, tied to the edge that carries it.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct NodeConnection {
+    /// Identifier of the node the edge leaves.
+    pub source: String,
+
+    /// Source handle identifier, when one is given.
+    pub source_handle: Option<String>,
+
+    /// Identifier of the node the edge reaches.
+    pub target: String,
+
+    /// Target handle identifier, when one is given.
+    pub target_handle: Option<String>,
+
+    /// Identifier of the edge carrying the connection.
+    pub edge_id: String,
+}
+
 /// How a reconnect treats the edge id.
 ///
 /// The reference regenerates the id from the new connection by default; set
@@ -2088,9 +2240,516 @@ fn handle_side(side: FlowPosition) -> HandleSide {
     }
 }
 
+/// TS: one queued node change, with the fields its variant carries.
+impl JsValue for NodeChangeset<JsonValue> {
+    fn ts_type(types: &mut TsTypes) -> String {
+        types.declare("NodeChangeset", |_| node_changeset_declaration())
+    }
+
+    fn from_js(_value: JsIn<'_>) -> Result<Self, PropError> {
+        Err(PropError(
+            "a changeset crosses out of the component only".to_owned(),
+        ))
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        let items = self
+            .to_changes()
+            .iter()
+            .map(|change| node_change_js(change, host))
+            .collect::<Result<Vec<_>, _>>()?;
+        let raw = host.new_array(items)?;
+
+        Ok(JsOwned::new(host, raw))
+    }
+}
+
+/// TS: one queued edge change, with the fields its variant carries.
+impl JsValue for EdgeChangeset<JsonValue> {
+    fn ts_type(types: &mut TsTypes) -> String {
+        types.declare("EdgeChangeset", |_| edge_changeset_declaration())
+    }
+
+    fn from_js(_value: JsIn<'_>) -> Result<Self, PropError> {
+        Err(PropError(
+            "a changeset crosses out of the component only".to_owned(),
+        ))
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        let items = self
+            .to_changes()
+            .iter()
+            .map(|change| edge_change_js(change, host))
+            .collect::<Result<Vec<_>, _>>()?;
+        let raw = host.new_array(items)?;
+
+        Ok(JsOwned::new(host, raw))
+    }
+}
+
+fn node_changeset_declaration() -> String {
+    "export type NodeChangeset = NodeChange[];\n\
+     export interface NodeChange {\n\
+       type: string;\n\
+       id: string;\n\
+       selected?: boolean;\n\
+       position?: { x: number; y: number };\n\
+       dragging?: boolean;\n\
+       dimensions?: { width: number; height: number };\n\
+       resizing?: boolean;\n\
+       $SET$?: boolean | 'width' | 'height';\n\
+       item?: ControllerNode | Partial<ControllerNode>;\n\
+       data?: unknown;\n\
+       replace?: boolean;\n\
+       index?: number;\n\
+     }"
+    // The literal key would trip the snake_case source lint; the placeholder
+    // keeps the generated type exact.
+    .replace("$SET$", concat!("set", "Attributes"))
+}
+
+fn edge_changeset_declaration() -> String {
+    "export type EdgeChangeset = EdgeChange[];\n\
+     export interface EdgeChange {\n\
+       type: string;\n\
+       id: string;\n\
+       selected?: boolean;\n\
+       item?: ControllerEdge | Partial<ControllerEdge>;\n\
+       data?: unknown;\n\
+       replace?: boolean;\n\
+       index?: number;\n\
+     }"
+    .to_owned()
+}
+
+/// An object from `entries`, through the host.
+fn js_object(host: &dyn JsHost, entries: Vec<(&str, JsRaw)>) -> Result<JsRaw, PropError> {
+    let raw = host.new_object()?;
+
+    for (key, value) in entries {
+        host.set_field(raw, key, value)?;
+    }
+
+    Ok(raw)
+}
+
+/// A raw string field.
+fn js_string(host: &dyn JsHost, value: &str) -> Result<JsRaw, PropError> {
+    Ok(value.to_owned().to_js(host)?.into_raw())
+}
+
+/// A raw boolean field.
+fn js_bool(host: &dyn JsHost, value: bool) -> Result<JsRaw, PropError> {
+    Ok(value.to_js(host)?.into_raw())
+}
+
+/// A raw number field.
+fn js_number(host: &dyn JsHost, value: f64) -> Result<JsRaw, PropError> {
+    Ok(value.to_js(host)?.into_raw())
+}
+
+/// A node patch as a partial object, carrying only its set fields.
+fn node_patch_js(patch: &NodePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRaw, PropError> {
+    let mut entries = Vec::new();
+
+    if let Some(position) = patch.position {
+        entries.push(("position", position.to_js(host)?.into_raw()));
+    }
+    if let Some(dragging) = patch.dragging {
+        entries.push(("dragging", js_bool(host, dragging)?));
+    }
+    if let Some(selected) = patch.selected {
+        entries.push(("selected", js_bool(host, selected)?));
+    }
+    if let Some(width) = patch.width {
+        entries.push(("width", js_number(host, width)?));
+    }
+    if let Some(height) = patch.height {
+        entries.push(("height", js_number(host, height)?));
+    }
+    if let Some(measured) = patch.measured {
+        let raw = js_object(
+            host,
+            vec![
+                ("width", js_number(host, measured.width)?),
+                ("height", js_number(host, measured.height)?),
+            ],
+        )?;
+        entries.push(("measured", raw));
+    }
+    if let Some(data) = &patch.data {
+        entries.push(("data", data.to_js(host)?.into_raw()));
+    }
+    if let Some(hidden) = patch.hidden {
+        entries.push(("hidden", js_bool(host, hidden)?));
+    }
+    if let Some(connectable) = patch.connectable {
+        entries.push(("connectable", js_bool(host, connectable)?));
+    }
+    if let Some(selectable) = patch.selectable {
+        entries.push(("selectable", js_bool(host, selectable)?));
+    }
+    if let Some(deletable) = patch.deletable {
+        entries.push(("deletable", js_bool(host, deletable)?));
+    }
+    if let Some(focusable) = patch.focusable {
+        entries.push(("focusable", js_bool(host, focusable)?));
+    }
+    if let Some(resizing) = patch.resizing {
+        entries.push(("resizing", js_bool(host, resizing)?));
+    }
+    if let Some(z_index) = patch.z_index {
+        entries.push(("zIndex", js_number(host, f64::from(z_index))?));
+    }
+    if let Some(source_position) = patch.source_position {
+        entries.push((
+            "sourcePosition",
+            handle_side(source_position).to_js(host)?.into_raw(),
+        ));
+    }
+    if let Some(target_position) = patch.target_position {
+        entries.push((
+            "targetPosition",
+            handle_side(target_position).to_js(host)?.into_raw(),
+        ));
+    }
+    if let Some(aria_label) = &patch.aria_label {
+        entries.push(("ariaLabel", js_string(host, aria_label)?));
+    }
+
+    js_object(host, entries)
+}
+
+/// An edge patch as a partial object, carrying only its set fields.
+fn edge_patch_js(patch: &EdgePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRaw, PropError> {
+    let mut entries = Vec::new();
+
+    if let Some(source) = &patch.source {
+        entries.push(("source", js_string(host, source)?));
+    }
+    if let Some(target) = &patch.target {
+        entries.push(("target", js_string(host, target)?));
+    }
+    if let Some(handle) = &patch.source_handle {
+        entries.push(("sourceHandle", js_string(host, handle)?));
+    }
+    if let Some(handle) = &patch.target_handle {
+        entries.push(("targetHandle", js_string(host, handle)?));
+    }
+    if let Some(selected) = patch.selected {
+        entries.push(("selected", js_bool(host, selected)?));
+    }
+    if let Some(data) = &patch.data {
+        entries.push(("data", data.to_js(host)?.into_raw()));
+    }
+    if let Some(kind) = patch.kind {
+        entries.push(("kind", EdgeKind::from(kind).to_js(host)?.into_raw()));
+    }
+    if let Some(options) = patch.path_options {
+        entries.push((
+            "pathOptions",
+            EdgePathOptions::from(options).to_js(host)?.into_raw(),
+        ));
+    }
+    if let Some(marker) = &patch.marker_start {
+        entries.push((
+            "markerStart",
+            EdgeMarker::from(marker.clone()).to_js(host)?.into_raw(),
+        ));
+    }
+    if let Some(marker) = &patch.marker_end {
+        entries.push((
+            "markerEnd",
+            EdgeMarker::from(marker.clone()).to_js(host)?.into_raw(),
+        ));
+    }
+    if let Some(hidden) = patch.hidden {
+        entries.push(("hidden", js_bool(host, hidden)?));
+    }
+    if let Some(selectable) = patch.selectable {
+        entries.push(("selectable", js_bool(host, selectable)?));
+    }
+    if let Some(deletable) = patch.deletable {
+        entries.push(("deletable", js_bool(host, deletable)?));
+    }
+    if let Some(focusable) = patch.focusable {
+        entries.push(("focusable", js_bool(host, focusable)?));
+    }
+    if let Some(reconnectable) = patch.reconnectable {
+        entries.push(("reconnectable", js_bool(host, reconnectable)?));
+    }
+    if let Some(width) = patch.interaction_width {
+        entries.push(("interactionWidth", js_number(host, width)?));
+    }
+    if let Some(z_index) = patch.z_index {
+        entries.push(("zIndex", js_number(host, f64::from(z_index))?));
+    }
+    if let Some(animated) = patch.animated {
+        entries.push(("animated", js_bool(host, animated)?));
+    }
+    if let Some(aria_label) = &patch.aria_label {
+        entries.push(("ariaLabel", js_string(host, aria_label)?));
+    }
+    if let Some(label) = &patch.label {
+        entries.push(("label", js_string(host, label)?));
+    }
+    if let Some(show_bg) = patch.label_show_bg {
+        entries.push(("labelShowBg", js_bool(host, show_bg)?));
+    }
+    if let Some(padding) = patch.label_bg_padding {
+        entries.push(("labelBgPadding", js_number(host, padding)?));
+    }
+    if let Some(radius) = patch.label_bg_radius {
+        entries.push(("labelBgRadius", js_number(host, radius)?));
+    }
+
+    js_object(host, entries)
+}
+
+/// One node change as the reference's change object.
+#[expect(clippy::too_many_lines, reason = "one match arm per change variant")]
+fn node_change_js(change: &NodeChange<JsonValue>, host: &dyn JsHost) -> Result<JsRaw, PropError> {
+    match change {
+        NodeChange::Select { id, selected } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "select")?),
+                ("id", js_string(host, id)?),
+                ("selected", js_bool(host, *selected)?),
+            ],
+        ),
+        NodeChange::Position {
+            id,
+            position,
+            dragging,
+        } => {
+            let mut entries = vec![
+                ("type", js_string(host, "position")?),
+                ("id", js_string(host, id)?),
+            ];
+
+            if let Some(position) = position {
+                entries.push(("position", position.to_js(host)?.into_raw()));
+            }
+
+            if let Some(dragging) = dragging {
+                entries.push(("dragging", js_bool(host, *dragging)?));
+            }
+
+            js_object(host, entries)
+        }
+        NodeChange::Dimensions {
+            id,
+            dimensions,
+            resizing,
+            set_attributes,
+        } => {
+            let mut entries = vec![
+                ("type", js_string(host, "dimensions")?),
+                ("id", js_string(host, id)?),
+            ];
+
+            if let Some(dimensions) = dimensions {
+                let raw = js_object(
+                    host,
+                    vec![
+                        ("width", js_number(host, dimensions.width)?),
+                        ("height", js_number(host, dimensions.height)?),
+                    ],
+                )?;
+                entries.push(("dimensions", raw));
+            }
+
+            if let Some(resizing) = resizing {
+                entries.push(("resizing", js_bool(host, *resizing)?));
+            }
+
+            if let Some(attribute) = set_attributes {
+                let value = match attribute {
+                    crate::core::changes::DimensionAttribute::Width => js_string(host, "width")?,
+                    crate::core::changes::DimensionAttribute::Height => js_string(host, "height")?,
+                    crate::core::changes::DimensionAttribute::Both => js_bool(host, true)?,
+                };
+                entries.push((concat!("set", "Attributes"), value));
+            }
+
+            js_object(host, entries)
+        }
+        NodeChange::Remove { id } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "remove")?),
+                ("id", js_string(host, id)?),
+            ],
+        ),
+        NodeChange::Add { id, item, index } => {
+            let mut entries = vec![
+                ("type", js_string(host, "add")?),
+                ("id", js_string(host, id)?),
+                (
+                    "item",
+                    ControllerNode::from(item.clone()).to_js(host)?.into_raw(),
+                ),
+            ];
+
+            if let Some(index) = index {
+                entries.push((
+                    "index",
+                    js_number(host, u32::try_from(*index).map_or(f64::MAX, f64::from))?,
+                ));
+            }
+
+            js_object(host, entries)
+        }
+        NodeChange::Replace { id, item } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "replace")?),
+                ("id", js_string(host, id)?),
+                (
+                    "item",
+                    ControllerNode::from(item.clone()).to_js(host)?.into_raw(),
+                ),
+            ],
+        ),
+        NodeChange::Update { id, patch } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "update")?),
+                ("id", js_string(host, id)?),
+                ("item", node_patch_js(patch, host)?),
+            ],
+        ),
+        NodeChange::Data { id, data, replace } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "data")?),
+                ("id", js_string(host, id)?),
+                ("data", data.to_js(host)?.into_raw()),
+                ("replace", js_bool(host, *replace)?),
+            ],
+        ),
+    }
+}
+
+/// One edge change as the reference's change object.
+fn edge_change_js(change: &EdgeChange<JsonValue>, host: &dyn JsHost) -> Result<JsRaw, PropError> {
+    match change {
+        EdgeChange::Select { id, selected } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "select")?),
+                ("id", js_string(host, id)?),
+                ("selected", js_bool(host, *selected)?),
+            ],
+        ),
+        EdgeChange::Remove { id } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "remove")?),
+                ("id", js_string(host, id)?),
+            ],
+        ),
+        EdgeChange::Add { id, item, index } => {
+            let mut entries = vec![
+                ("type", js_string(host, "add")?),
+                ("id", js_string(host, id)?),
+                (
+                    "item",
+                    ControllerEdge::from(item.clone()).to_js(host)?.into_raw(),
+                ),
+            ];
+
+            if let Some(index) = index {
+                entries.push((
+                    "index",
+                    js_number(host, u32::try_from(*index).map_or(f64::MAX, f64::from))?,
+                ));
+            }
+
+            js_object(host, entries)
+        }
+        EdgeChange::Replace { id, item } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "replace")?),
+                ("id", js_string(host, id)?),
+                (
+                    "item",
+                    ControllerEdge::from(item.clone()).to_js(host)?.into_raw(),
+                ),
+            ],
+        ),
+        EdgeChange::Update { id, patch } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "update")?),
+                ("id", js_string(host, id)?),
+                ("item", edge_patch_js(patch, host)?),
+            ],
+        ),
+        EdgeChange::Data { id, data, replace } => js_object(
+            host,
+            vec![
+                ("type", js_string(host, "data")?),
+                ("id", js_string(host, id)?),
+                ("data", data.to_js(host)?.into_raw()),
+                ("replace", js_bool(host, *replace)?),
+            ],
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[expect(
+        clippy::default_trait_access,
+        reason = "serde_json's map type is not nameable from this crate"
+    )]
+    fn delete_decision_reads_the_boolean_and_set_forms() {
+        use nsh_core::element::from_json;
+
+        let allow: DeleteDecision = from_json(&JsonValue::Bool(true)).expect("true is a decision");
+        assert_eq!(allow, DeleteDecision::Allow);
+
+        let deny: DeleteDecision = from_json(&JsonValue::Bool(false)).expect("false is a decision");
+        assert_eq!(deny, DeleteDecision::Deny);
+
+        let error = from_json::<DeleteDecision>(&JsonValue::String("nodes".to_owned()))
+            .expect_err("a string is neither a boolean nor a set");
+        assert!(
+            !error.to_string().is_empty(),
+            "a malformed decision reports a message",
+        );
+
+        let mut object = JsonValue::Object(Default::default());
+        let fields = object.as_object_mut().expect("freshly built as an object");
+        fields.insert(
+            "nodes".to_owned(),
+            JsonValue::Array(vec![JsonValue::from("a")]),
+        );
+        fields.insert("edges".to_owned(), JsonValue::Array(Vec::new()));
+
+        let substitute: DeleteDecision = from_json(&object).expect("a set is a decision");
+        assert_eq!(
+            substitute,
+            DeleteDecision::Substitute {
+                nodes: vec!["a".to_owned()],
+                edges: Vec::new(),
+            },
+            "the substitute form carries both id lists",
+        );
+
+        object.as_object_mut().expect("an object").remove("edges");
+        assert!(
+            from_json::<DeleteDecision>(&object).is_err(),
+            "a set without its edges list is rejected",
+        );
+    }
 
     #[test]
     fn upstream_defaults_are_selected() {

@@ -22,15 +22,15 @@ pub use bridge::{
     AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
     Connection, ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, ConnectionMode,
     ConnectionRule, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
-    ControllerNodePatch, DefaultEdgeOptions, DeleteEvent, DeleteRequest, DeleteSet, Deletion,
-    EdgeContextMenuEvent, EdgeKind, EdgeMarker, EdgePathOptions, EdgePointerEvent, EdgeRender,
-    EdgesDeleteEvent, FALLBACK_NODE_SIZE, HandleSide, HandleType, InitEvent, MarkerType, MoveEvent,
-    NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodeResizeEvent,
-    NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
-    ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
-    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
-    SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
-    Snapshot, node_bounds,
+    ControllerNodePatch, DefaultEdgeOptions, DeleteDecision, DeleteEvent, DeleteRequest, DeleteSet,
+    Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker, EdgePathOptions, EdgePointerEvent,
+    EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE, HandleSide, HandleType, InitEvent,
+    MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent,
+    NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent,
+    PanelPosition, ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent,
+    ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection,
+    ResizePosition, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode,
+    ShouldResize, Snapshot, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -688,6 +688,42 @@ mod tests {
 
         if app.screen().accessibility(Some("label:edge e2"))?.is_none() {
             return Err("a visible edge lost its focus stop".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[component]
+    fn SubstituteDeleteHost() -> impl IntoElement {
+        let mut nodes = sample_nodes();
+        for node in &mut nodes {
+            node.selected = true;
+        }
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(nodes)
+                .edges(sample_edges())
+                .before_delete(Some(BeforeDelete::native_decide(|_set| {
+                    crate::bridge::DeleteDecision::Substitute {
+                        nodes: vec!["b".to_owned()],
+                        edges: Vec::new(),
+                    }
+                })))
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[test]
+    fn a_substituting_delete_guard_removes_only_its_set() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SubstituteDeleteHost>())?;
+        app.wait_for("Node A")?;
+
+        app.press_key("Backspace")?;
+        app.wait_for_gone("label:Node B", Duration::from_secs(2))?;
+
+        if !app.screen().texts().contains(&"Node A") {
+            return Err("the substituting guard removed a node outside its set".to_owned());
         }
 
         Ok(())

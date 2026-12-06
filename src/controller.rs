@@ -21,11 +21,14 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     Connection, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
-    ControllerNodePatch, DefaultEdgeOptions, Deletion, ReconnectOptions, Snapshot,
+    ControllerNodePatch, DefaultEdgeOptions, Deletion, NodeConnection, ReconnectOptions, Snapshot,
 };
 use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_node_changes};
 use crate::core::elements::{Edge, ElementData, Node, Size};
-use crate::core::graph::get_nodes_bounds as collect_nodes_bounds;
+use crate::core::graph::{
+    IntersectionMode, get_intersecting_nodes, get_nodes_bounds as collect_nodes_bounds,
+    is_node_intersecting, node_rect,
+};
 use crate::core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
     constrain_viewport, get_viewport_for_bounds,
@@ -427,6 +430,142 @@ impl Controller {
             .iter()
             .find(|node| node.id == id)
             .map(|node| self.node_view(node))
+    }
+
+    /// Returns the connections that touch `node`.
+    ///
+    /// `kind` limits the result to edges leaving (`source`) or reaching
+    /// (`target`) the node. `handle` limits it to that handle id and is only
+    /// read together with a `kind`, the way the reference uses it.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX member takes its arguments by value"
+    )]
+    pub fn get_node_connections(
+        &self,
+        node: String,
+        kind: Option<crate::bridge::HandleType>,
+        handle: Option<String>,
+    ) -> Vec<NodeConnection> {
+        let handle = handle.filter(|_| kind.is_some());
+
+        self.edges
+            .iter()
+            .filter(|edge| {
+                let leaves = edge.source == node;
+                let reaches = edge.target == node;
+
+                match kind {
+                    Some(crate::bridge::HandleType::Source) if !leaves => return false,
+                    Some(crate::bridge::HandleType::Target) if !reaches => return false,
+                    Some(_) if !leaves && !reaches => return false,
+                    _ => {}
+                }
+
+                if let Some(handle) = &handle {
+                    let matches = (leaves
+                        && edge.source_handle.as_deref() == Some(handle.as_str()))
+                        || (reaches && edge.target_handle.as_deref() == Some(handle.as_str()));
+
+                    if !matches {
+                        return false;
+                    }
+                }
+
+                leaves || reaches
+            })
+            .map(|edge| NodeConnection {
+                source: edge.source.clone(),
+                source_handle: edge.source_handle.clone(),
+                target: edge.target.clone(),
+                target_handle: edge.target_handle.clone(),
+                edge_id: edge.id.clone(),
+            })
+            .collect()
+    }
+
+    /// Returns the nodes intersecting the box of the node named `node`.
+    ///
+    /// `partially` defaults to true (any overlap); false requires containment.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX member takes its arguments by value"
+    )]
+    pub fn get_intersecting_nodes(
+        &self,
+        node: String,
+        partially: Option<bool>,
+    ) -> Vec<ControllerNode> {
+        let Some(reference) = self.nodes.iter().find(|item| item.id == node) else {
+            return Vec::new();
+        };
+        let rect = node_rect(reference, Point::default());
+
+        // The reference node is never part of its own result, matching the
+        // reference's `getIntersectingNodes`.
+        self.intersecting_nodes(rect, partially.unwrap_or(true))
+            .into_iter()
+            .filter(|candidate| candidate.id != node)
+            .collect()
+    }
+
+    /// Returns the nodes intersecting `rect`.
+    pub fn get_intersecting_nodes_in(
+        &self,
+        rect: Rect,
+        partially: Option<bool>,
+    ) -> Vec<ControllerNode> {
+        self.intersecting_nodes(rect, partially.unwrap_or(true))
+    }
+
+    /// Whether the node named `node` intersects `rect`.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX member takes its arguments by value"
+    )]
+    pub fn is_node_intersecting(&self, node: String, rect: Rect, partially: Option<bool>) -> bool {
+        let Some(reference) = self.nodes.iter().find(|item| item.id == node) else {
+            return false;
+        };
+        let mode = if partially.unwrap_or(true) {
+            IntersectionMode::Partial
+        } else {
+            IntersectionMode::Contained
+        };
+
+        is_node_intersecting(reference, rect, Point::default(), mode)
+    }
+
+    /// Returns the current boxes of the named nodes.
+    ///
+    /// This is the crate's `measure`: the canvas has no DOM measurement pass,
+    /// so a box is read from the payload's explicit size, else its measured
+    /// size, else the fallback size. Call it after a resize or a dimension
+    /// change to read the new boxes; a handle offset never moves a node box.
+    /// Unknown ids are skipped.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX member takes its arguments by value"
+    )]
+    pub fn measure(&self, ids: Vec<String>) -> Vec<Rect> {
+        ids.iter()
+            .filter_map(|id| self.nodes.iter().find(|node| &node.id == id))
+            .map(|node| node_rect(node, Point::default()))
+            .collect()
+    }
+
+    /// The nodes intersecting `rect`, through the core query.
+    fn intersecting_nodes(&self, rect: Rect, partially: bool) -> Vec<ControllerNode> {
+        let mode = if partially {
+            IntersectionMode::Partial
+        } else {
+            IntersectionMode::Contained
+        };
+
+        get_intersecting_nodes(rect, &self.nodes, Point::default(), mode)
+            .into_iter()
+            .map(|node| self.node_view(node))
+            .collect()
     }
 
     /// Replaces every node with `nodes`.
@@ -2211,6 +2350,157 @@ mod tests {
                 width: Some(10.0),
                 ..EdgeMarker::default()
             }),
+        );
+    }
+
+    /// A three-node flow with two handled edges, for the query tests.
+    fn query_flow() -> Controller {
+        controller(
+            vec![
+                ControllerNode {
+                    width: Some(150.0),
+                    height: Some(56.0),
+                    ..node("a", 0.0, 0.0)
+                },
+                ControllerNode {
+                    width: Some(150.0),
+                    height: Some(56.0),
+                    ..node("b", 100.0, 0.0)
+                },
+                ControllerNode {
+                    width: Some(150.0),
+                    height: Some(56.0),
+                    ..node("c", 400.0, 0.0)
+                },
+            ],
+            vec![
+                ControllerEdge {
+                    source_handle: Some("out".to_owned()),
+                    target_handle: Some("in".to_owned()),
+                    ..edge("e1", "a", "b")
+                },
+                ControllerEdge {
+                    source_handle: Some("out".to_owned()),
+                    target_handle: Some("in".to_owned()),
+                    ..edge("e2", "b", "c")
+                },
+            ],
+        )
+    }
+
+    #[test]
+    fn connections_report_both_endpoints_and_their_edges() {
+        use crate::bridge::HandleType;
+
+        let mut flow = query_flow();
+
+        let from_a = flow.get_node_connections("a".to_owned(), None, None);
+        assert_eq!(from_a.len(), 1);
+        assert_eq!(from_a[0].target, "b");
+
+        let source_b = flow.get_node_connections(
+            "b".to_owned(),
+            Some(HandleType::Source),
+            Some("out".to_owned()),
+        );
+        assert_eq!(source_b.len(), 1);
+        assert_eq!(source_b[0].target, "c");
+
+        let target_b = flow.get_node_connections("b".to_owned(), Some(HandleType::Target), None);
+        assert_eq!(target_b.len(), 1);
+        assert_eq!(target_b[0].source, "a");
+
+        let handle_only = flow.get_node_connections("b".to_owned(), None, Some("out".to_owned()));
+        assert_eq!(
+            handle_only.len(),
+            2,
+            "a handle alone is ignored, the way the reference uses it",
+        );
+
+        let after = flow.get_node_connections("a".to_owned(), None, None);
+        assert_eq!(after[0].edge_id, "e1", "a connection names its edge");
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                selected: Some(true),
+                ..ControllerNodePatch::default()
+            },
+        );
+        let selected = flow.get_node_connections("a".to_owned(), None, None);
+        assert_eq!(selected, after, "queries read the current graph");
+    }
+
+    #[test]
+    fn intersections_report_partial_and_contained_matches() {
+        let mut flow = query_flow();
+
+        let overlaps = flow.get_intersecting_nodes("a".to_owned(), None);
+        assert_eq!(
+            overlaps
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b"],
+            "a and b overlap; the node itself and c are not in its own result",
+        );
+
+        let contained = flow.get_intersecting_nodes("a".to_owned(), Some(false));
+        assert!(
+            contained.is_empty(),
+            "b is not contained by a, and a is not part of its own result",
+        );
+
+        let c = flow.get_intersecting_nodes_in(
+            Rect {
+                x: 390.0,
+                y: 0.0,
+                width: 200.0,
+                height: 60.0,
+            },
+            None,
+        );
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].id, "c");
+
+        assert!(flow.is_node_intersecting(
+            "c".to_owned(),
+            Rect {
+                x: 400.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0
+            },
+            None,
+        ));
+        assert!(!flow.is_node_intersecting(
+            "a".to_owned(),
+            Rect {
+                x: 400.0,
+                y: 0.0,
+                width: 10.0,
+                height: 10.0
+            },
+            None,
+        ));
+
+        let boxes = flow.measure(vec!["a".to_owned(), "c".to_owned(), "missing".to_owned()]);
+        assert_eq!(boxes.len(), 2);
+        assert_eq!(boxes[0].width, 150.0);
+        assert_eq!(boxes[1].x, 400.0);
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                width: Some(220.0),
+                ..ControllerNodePatch::default()
+            },
+        );
+        let resized = flow.measure(vec!["a".to_owned()]);
+        assert_eq!(resized.len(), 1);
+        assert_eq!(
+            resized[0].width, 220.0,
+            "measure reads the box after a dimension change",
         );
     }
 
