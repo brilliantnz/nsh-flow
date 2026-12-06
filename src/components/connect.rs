@@ -20,7 +20,7 @@ use crate::components::flow_view::NshFlowViewEvent;
 use crate::core::edges::FlowPosition;
 use crate::core::hit::{
     ConnectionRule as CoreConnectionRule, HandleKind, RegisteredHandle, connection_valid,
-    get_closest_handle,
+    get_closest_handle, handle_anchor,
 };
 use crate::core::viewport::{Point, Rect, Viewport};
 
@@ -249,6 +249,8 @@ struct ConnectionInner {
     node_connectable: Rc<dyn Fn(&str) -> bool>,
     input_allowed: Rc<dyn Fn() -> bool>,
     emit: Rc<dyn Fn(NshFlowViewEvent)>,
+    auto_pan_start: Rc<dyn Fn(Point, Point)>,
+    auto_pan_end: Rc<dyn Fn() -> Point>,
 }
 
 impl std::fmt::Debug for ConnectionContext {
@@ -261,6 +263,20 @@ impl std::fmt::Debug for ConnectionContext {
 }
 
 /// Everything the view hands its handles.
+/// The live connection target a tick resolved: whether the pointer would
+/// connect here, and the handle anchor it snaps to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LiveConnection {
+    /// Whether a drop at the pointer would connect.
+    pub valid: bool,
+
+    /// The pointer that produced this result, in flow coordinates.
+    pub pointer: Point,
+
+    /// The target handle's flow anchor, when the pointer snaps to one.
+    pub snap: Option<Point>,
+}
+
 pub(crate) struct ConnectionParts<'a> {
     pub registry: HandleRegistry,
     pub conn_x: AnimatedValue,
@@ -275,6 +291,14 @@ pub(crate) struct ConnectionParts<'a> {
     pub node_connectable: Rc<dyn Fn(&str) -> bool>,
     pub input_allowed: Rc<dyn Fn() -> bool>,
     pub emit: Rc<dyn Fn(NshFlowViewEvent)>,
+
+    /// Starts the gesture's tracking loop at a pointer origin and a flow
+    /// start point.
+    pub auto_pan_start: Rc<dyn Fn(Point, Point)>,
+
+    /// Stops the loop, folding its offset into the viewport and returning
+    /// that offset.
+    pub auto_pan_end: Rc<dyn Fn() -> Point>,
 }
 
 impl ConnectionContext {
@@ -294,6 +318,8 @@ impl ConnectionContext {
             node_connectable: parts.node_connectable,
             input_allowed: parts.input_allowed,
             emit: parts.emit,
+            auto_pan_start: parts.auto_pan_start,
+            auto_pan_end: parts.auto_pan_end,
         }))
     }
 
@@ -402,6 +428,44 @@ impl ConnectionContext {
         }
     }
 
+    /// Starts a pan connection at `from`, tracking the pointer live.
+    ///
+    /// `origin` is the gesture's surface point; the view maps it to the
+    /// canvas before the band test.
+    pub(crate) fn begin_pan(
+        &self,
+        from: RegisteredHandle,
+        start: Point,
+        origin: Point,
+        reconnect: Option<&EdgeRender>,
+    ) {
+        self.begin(from, start, reconnect, false);
+
+        if self.0.state.get_untracked().is_some() {
+            (self.0.auto_pan_start)(origin, start);
+        }
+    }
+
+    /// The live target a drop at `point` would resolve, for the gesture's
+    /// line and feedback.
+    pub(crate) fn live_connection_at(&self, point: Point) -> Option<LiveConnection> {
+        let active = self.0.state.get_untracked()?;
+        let entry = self.accepted_entry(&active, point);
+
+        Some(match entry {
+            None => LiveConnection {
+                valid: false,
+                pointer: point,
+                snap: None,
+            },
+            Some(entry) => LiveConnection {
+                valid: true,
+                pointer: point,
+                snap: Some(handle_anchor(&entry.handle)),
+            },
+        })
+    }
+
     /// Announces the start of a reconnect gesture at `side`.
     pub(crate) fn emit_reconnect_start(&self, edge: &EdgeRender, side: HandleType) {
         (self.0.emit)(NshFlowViewEvent::ReconnectStart(ReconnectStartEvent {
@@ -446,17 +510,18 @@ impl ConnectionContext {
 
     /// Finishes a pan gesture at the pointer's flow point.
     pub(crate) fn finish_pan(&self, screen_x: f32, screen_y: f32) {
+        let offset = (self.0.auto_pan_end)();
+
         let Some(active) = self.0.state.get_untracked() else {
             return;
         };
 
-        let zoom = self.zoom();
-        let point = Point {
-            x: active.start.x + f64::from(screen_x) / zoom,
-            y: active.start.y + f64::from(screen_y) / zoom,
-        };
-
-        self.finish(point);
+        self.finish(connection_end_point(
+            active.start,
+            (screen_x, screen_y),
+            offset,
+            self.zoom(),
+        ));
     }
 
     /// Aborts the gesture, reporting an empty end at its start point.
@@ -464,6 +529,8 @@ impl ConnectionContext {
     /// The platform cancels a pan when it is interrupted or another gesture
     /// takes over; a cancelled connection must not resolve into an edge.
     pub(crate) fn cancel_pan(&self) {
+        let _ = (self.0.auto_pan_end)();
+
         let Some(active) = self.0.state.get_untracked() else {
             return;
         };
@@ -575,20 +642,14 @@ impl ConnectionContext {
         self.clear();
     }
 
-    /// Whether a drop at `point` would resolve to an accepted connection.
-    ///
-    /// This is the same resolution the drop runs; it only answers instead of
-    /// emitting.
-    pub(crate) fn valid_at(&self, point: Point) -> bool {
-        let Some(active) = self.0.state.get_untracked() else {
-            return false;
-        };
-
-        self.accepted_at(&active, point).is_some()
-    }
-
     /// The connection a drop at `point` would accept, if any.
     fn accepted_at(&self, active: &ActiveConnection, point: Point) -> Option<Connection> {
+        self.accepted_entry(active, point)
+            .map(|entry| connection_for(&active.from, &entry.handle))
+    }
+
+    /// The handle a drop at `point` would accept, if any.
+    fn accepted_entry(&self, active: &ActiveConnection, point: Point) -> Option<RegisteredEntry> {
         let entries = self.0.registry.entries();
         let handles: Vec<RegisteredHandle> =
             entries.iter().map(|entry| entry.handle.clone()).collect();
@@ -639,7 +700,7 @@ impl ConnectionContext {
                 &pairs,
                 connections,
             )
-            .then(|| connection_for(&active.from, &entry.handle))
+            .then(|| entry.clone())
         })
     }
 
@@ -771,9 +832,56 @@ fn normalized(handle: Option<&str>) -> Option<&str> {
     handle.filter(|value| !value.is_empty())
 }
 
+/// The flow point a connection gesture ends at.
+///
+/// The screen translation is measured from the gesture's start, so the
+/// auto-pan the view applied under the pointer comes out of it, and the
+/// zoom turns the rest into flow points.
+fn connection_end_point(start: Point, screen: (f32, f32), pan: Point, zoom: f64) -> Point {
+    let zoom = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    };
+
+    Point {
+        x: start.x + (f64::from(screen.0) - pan.x) / zoom,
+        y: start.y + (f64::from(screen.1) - pan.y) / zoom,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_end_point_takes_the_auto_pan_out() {
+        let start = Point { x: 100.0, y: 50.0 };
+
+        assert_eq!(
+            connection_end_point(start, (20.0, 30.0), Point::default(), 1.0),
+            Point { x: 120.0, y: 80.0 },
+            "without a pan the translation is the flow delta",
+        );
+
+        assert_eq!(
+            connection_end_point(start, (20.0, 30.0), Point { x: 20.0, y: 10.0 }, 1.0),
+            Point { x: 100.0, y: 70.0 },
+            "the pan came out of the translation",
+        );
+
+        assert_eq!(
+            connection_end_point(start, (20.0, 30.0), Point::default(), 2.0),
+            Point { x: 110.0, y: 65.0 },
+            "the rest divides by the zoom",
+        );
+
+        assert_eq!(
+            connection_end_point(start, (0.0, 0.0), Point::default(), 0.0),
+            start,
+            "a zero zoom leaves the start point alone",
+        );
+    }
 
     #[test]
     fn handle_rect_moves_along_its_side_from_the_midpoint() {

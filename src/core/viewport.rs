@@ -240,6 +240,65 @@ pub fn get_viewport_for_bounds(
     Some(Viewport::centered_on(center, zoom, width, height, limits))
 }
 
+/// The distance from a canvas edge where auto-panning starts, in screen
+/// points (the reference's `distance`).
+pub const AUTO_PAN_DISTANCE: f64 = 40.0;
+
+/// The default auto-pan speed in screen points per frame (the reference's
+/// `speed`), about 900 pt/s at 60 frames a second.
+pub const DEFAULT_AUTO_PAN_SPEED: f64 = 15.0;
+
+/// The screen-space pan movement a pointer at `point` asks for, in screen
+/// points per frame.
+///
+/// `point` is the pointer in canvas-local screen points and the canvas is
+/// `width` by `height`. Inside [`AUTO_PAN_DISTANCE`] of an edge the velocity
+/// ramps from `1 / distance` to 1 and is scaled by `speed`, the reference's
+/// law; the result points away from the nearest edge (positive x pans the
+/// content right, which means the pointer is near the left edge).
+#[must_use]
+pub fn auto_pan_movement(point: Point, width: f64, height: f64, speed: f64) -> Point {
+    let distance = AUTO_PAN_DISTANCE;
+
+    if !point.x.is_finite() || !point.y.is_finite() || !speed.is_finite() {
+        return Point::default();
+    }
+
+    if !is_positive_finite(width) || !is_positive_finite(height) {
+        return Point::default();
+    }
+
+    Point {
+        x: auto_pan_velocity(point.x, distance, width - distance) * speed,
+        y: auto_pan_velocity(point.y, distance, height - distance) * speed,
+    }
+}
+
+/// The velocity of one axis: positive near the low edge, negative near the
+/// high edge, zero between the bands, and full speed outside the canvas.
+///
+/// The reference clamps the distance from the edge into `1..=distance` and
+/// divides by `distance`, so the closest point moves at full `speed`.
+fn auto_pan_velocity(value: f64, min: f64, max: f64) -> f64 {
+    if value < min {
+        clamp_number((min - value).clamp(1.0, min), min) / min
+    } else if value > max {
+        -clamp_number((value - max).clamp(1.0, min), min) / min
+    } else {
+        0.0
+    }
+}
+
+/// `value` clamped to at most `limit`, and to zero for a non-positive
+/// distance.
+fn clamp_number(value: f64, limit: f64) -> f64 {
+    if limit <= 0.0 {
+        return 0.0;
+    }
+
+    value.min(limit)
+}
+
 /// Keeps `viewport` inside `translate_extent` (flow coordinates), the way
 /// d3-zoom's default constrain does: the visible view cannot leave the
 /// extents.
@@ -842,6 +901,84 @@ mod tests {
             width,
             height,
         }
+    }
+
+    #[test]
+    fn auto_pan_movement_ramps_from_the_band_to_full_speed() {
+        let speed = DEFAULT_AUTO_PAN_SPEED;
+        let (width, height) = (800.0, 600.0);
+
+        assert_eq!(
+            auto_pan_movement(Point { x: 400.0, y: 300.0 }, width, height, speed),
+            Point::default(),
+            "the middle of the canvas does not pan",
+        );
+
+        assert_eq!(
+            auto_pan_movement(Point { x: 0.0, y: 300.0 }, width, height, speed),
+            Point { x: speed, y: 0.0 },
+            "the left edge pans right at full speed",
+        );
+
+        assert_eq!(
+            auto_pan_movement(Point { x: 20.0, y: 300.0 }, width, height, speed),
+            Point {
+                x: speed * 0.5,
+                y: 0.0
+            },
+            "half the band gives half the speed",
+        );
+
+        assert_eq!(
+            auto_pan_movement(Point { x: 40.0, y: 300.0 }, width, height, speed),
+            Point::default(),
+            "the band's inner edge does not pan",
+        );
+
+        assert_eq!(
+            auto_pan_movement(Point { x: 800.0, y: 300.0 }, width, height, speed).x,
+            -speed,
+            "the right edge pans left at full speed",
+        );
+
+        let near_right = auto_pan_movement(Point { x: 761.0, y: 300.0 }, width, height, speed);
+        assert!(
+            (near_right.x + speed / AUTO_PAN_DISTANCE).abs() < 1e-6,
+            "one point into the band is the slowest pan; got {}",
+            near_right.x,
+        );
+
+        let beyond = auto_pan_movement(Point { x: -50.0, y: 900.0 }, width, height, speed);
+        assert_eq!(
+            beyond,
+            Point {
+                x: speed,
+                y: -speed
+            },
+            "a pointer outside the canvas keeps full speed",
+        );
+    }
+
+    #[test]
+    fn auto_pan_movement_ignores_a_degenerate_canvas() {
+        assert_eq!(
+            auto_pan_movement(Point { x: 0.0, y: 0.0 }, 0.0, 600.0, 15.0),
+            Point::default(),
+            "a zero-width canvas does not pan",
+        );
+        assert_eq!(
+            auto_pan_movement(
+                Point {
+                    x: f64::NAN,
+                    y: 0.0
+                },
+                800.0,
+                600.0,
+                15.0
+            ),
+            Point::default(),
+            "a non-finite pointer does not pan",
+        );
     }
 
     #[test]

@@ -511,56 +511,71 @@ fn resize_end_handler(
         pan_x.set(0.0);
         pan_y.set(0.0);
 
-        // A cancelled pan and a lock both end the gesture where it stands;
-        // they still report the end, so the start stays paired.
-        if event.cancelled {
-            finish_without_commit(&parts, &spec, &state);
-            return;
-        }
+        let end_parts = parts.clone();
+        let end_spec = Rc::clone(&spec);
+        let cancelled = event.cancelled;
+        let value_x = event.value_x.unwrap_or(0.0);
+        let value_y = event.value_y.unwrap_or(0.0);
 
-        if !input_allowed(parts.interactive, parts.interactive_prop) {
-            finish_without_commit(&parts, &spec, &state);
-            return;
-        }
+        // The delta divides by the zoom the canvas shows now, which is a
+        // UI-thread value: read it in a task, the way the guard runs.
+        spawn(async move {
+            // A cancelled pan and a lock both end the gesture where it
+            // stands; they still report the end, so the start stays paired.
+            if cancelled || !input_allowed(end_parts.interactive, end_parts.interactive_prop) {
+                finish_without_commit(&end_parts, &end_spec, &state);
+                return;
+            }
 
-        let zoom = parts.viewport.get_untracked().zoom;
-        let scale = if zoom.is_finite() && zoom > 0.0 {
-            zoom
-        } else {
-            1.0
-        };
-        let delta = Point {
-            x: f64::from(event.value_x.unwrap_or(0.0)) / scale,
-            y: f64::from(event.value_y.unwrap_or(0.0)) / scale,
-        };
+            let zoom = f64::from(end_parts.zoom.value().await);
 
-        let (next, direction) = resized_box(
-            state.start,
-            control.position,
-            delta,
-            spec.limits,
-            spec.keep_aspect,
-            control.direction,
-        );
+            // A new gesture that started while the zoom was read owns the
+            // node now; this end must not commit over it.
+            if gesture.get().is_some() {
+                // The new gesture owns the node, but this one still answers
+                // its start.
+                finish_without_commit(&end_parts, &end_spec, &state);
+                return;
+            }
 
-        if next == state.start {
-            finish_without_commit(&parts, &spec, &state);
-            return;
-        }
+            let scale = if zoom.is_finite() && zoom > 0.0 {
+                zoom
+            } else {
+                1.0
+            };
+            let delta = Point {
+                x: f64::from(value_x) / scale,
+                y: f64::from(value_y) / scale,
+            };
 
-        // A node that left the graph mid-gesture cannot take a commit; the
-        // gesture still ends, from where it started.
-        if !parts
-            .nodes
-            .get_untracked()
-            .iter()
-            .any(|node| node.id == state.node)
-        {
-            finish_without_commit(&parts, &spec, &state);
-            return;
-        }
+            let (next, direction) = resized_box(
+                state.start,
+                control.position,
+                delta,
+                end_spec.limits,
+                end_spec.keep_aspect,
+                control.direction,
+            );
 
-        commit_guarded(&parts, &spec, &state, next, direction);
+            if next == state.start {
+                finish_without_commit(&end_parts, &end_spec, &state);
+                return;
+            }
+
+            // A node that left the graph mid-gesture cannot take a commit;
+            // the gesture still ends, from where it started.
+            if !end_parts
+                .nodes
+                .get_untracked()
+                .iter()
+                .any(|node| node.id == state.node)
+            {
+                finish_without_commit(&end_parts, &end_spec, &state);
+                return;
+            }
+
+            commit_guarded(&end_parts, &end_spec, &state, next, direction);
+        });
     }
 }
 
