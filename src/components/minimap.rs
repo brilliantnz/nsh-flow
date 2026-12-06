@@ -82,13 +82,15 @@ impl Projection {
             return None;
         }
 
-        Some(Self {
-            scale,
-            offset: FlowPoint {
-                x: (width - bounds.width * scale) / 2.0 - bounds.x * scale,
-                y: (height - bounds.height * scale) / 2.0 - bounds.y * scale,
-            },
-        })
+        let offset = FlowPoint {
+            x: (width - bounds.width * scale) / 2.0 - bounds.x * scale,
+            y: (height - bounds.height * scale) / 2.0 - bounds.y * scale,
+        };
+        if !offset.x.is_finite() || !offset.y.is_finite() {
+            return None;
+        }
+
+        Some(Self { scale, offset })
     }
 
     /// The picture point for `flow`.
@@ -257,6 +259,8 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
         let visible = visible_flow_rect(viewport, (canvas_width, canvas_height));
         if visible.width <= 0.0
             || visible.height <= 0.0
+            || !visible.width.is_finite()
+            || !visible.height.is_finite()
             || !visible.x.is_finite()
             || !visible.y.is_finite()
         {
@@ -368,6 +372,10 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             center_on(&press_scope, fit.to_flow(picture_point));
         })
         .on_pan_end(move |event: &PanEvent| {
+            if event.cancelled {
+                return;
+            }
+
             if !pannable.get_untracked() || !drag_scope.input_enabled.get_untracked() {
                 return;
             }
@@ -383,6 +391,10 @@ pub fn MiniMap(props: MiniMapProps) -> impl IntoElement {
             };
 
             center_on(&drag_scope, fit.to_flow(picture_point));
+
+            // The next drag reports its translation from zero.
+            drag_x.set(0.0);
+            drag_y.set(0.0);
         })
         .on_wheel(move |event: &WheelEvent| {
             if !zoomable.get_untracked() || !wheel_scope.input_enabled.get_untracked() {
@@ -502,7 +514,9 @@ fn center_on(scope: &FlowViewScope, flow: FlowPoint) {
 
     let current = scope.viewport.get_untracked();
     let (canvas_width, canvas_height) = scope.size.get_untracked();
-    if canvas_width <= 0.0
+    if !canvas_width.is_finite()
+        || !canvas_height.is_finite()
+        || canvas_width <= 0.0
         || canvas_height <= 0.0
         || !current.x.is_finite()
         || !current.y.is_finite()
@@ -514,6 +528,9 @@ fn center_on(scope: &FlowViewScope, flow: FlowPoint) {
 
     let limits = ZoomRange::try_new(scope.min_zoom, scope.max_zoom).unwrap_or_default();
     let next = FlowViewport::centered_on(flow, current.zoom, canvas_width, canvas_height, &limits);
+    if !viewport_changed(current, next) {
+        return;
+    }
 
     (scope.set_viewport)(next);
 }
@@ -649,9 +666,25 @@ mod tests {
             ..FlowNodeRender::new("c", 0.0, 80.0, "C")
         };
 
+        let zero = FlowNodeRender {
+            height: Some(0.0),
+            ..FlowNodeRender::new("d", 0.0, 0.0, "D")
+        };
+        let infinite = FlowNodeRender {
+            height: Some(f64::INFINITY),
+            ..FlowNodeRender::new("e", 0.0, 0.0, "E")
+        };
+        let far = FlowNodeRender {
+            y: f64::INFINITY,
+            ..FlowNodeRender::new("f", 0.0, 0.0, "F")
+        };
+
         assert_eq!(usable_box(&good), Some(node_bounds(&good)));
         assert_eq!(usable_box(&negative), None);
         assert_eq!(usable_box(&nan), None);
+        assert_eq!(usable_box(&zero), None);
+        assert_eq!(usable_box(&infinite), None);
+        assert_eq!(usable_box(&far), None);
 
         let bounds =
             graph_bounds_of(&[good, negative, nan], 24.0).expect("one usable node has bounds");

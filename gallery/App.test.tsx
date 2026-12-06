@@ -337,6 +337,7 @@ test('the minimap commits a drag at its release point', async () => {
   const afterPress = pressed
     .texts()
     .find((text) => text.startsWith('x ') && text.includes('zoom 1.00'));
+  expect(afterPress).toBeDefined();
 
   const dragged = await open('./App.tsx', { width: 900, height: 600 });
   await dragged.waitUntil(() => dragged.texts().includes(INITIAL));
@@ -346,6 +347,17 @@ test('the minimap commits a drag at its release point', async () => {
       .texts()
       .some((text) => text.startsWith('x ') && text.includes('zoom 1.00') && text !== afterPress),
   );
+
+  // The release sits to the right of the press, so the canvas centers on a
+  // point further right and its translation moves left.
+  const viewportX = (text: string | undefined) => {
+    const x = text?.match(/^x (-?\d+(?:\.\d+)?)/)?.[1];
+    return x === undefined ? Number.NaN : Number(x);
+  };
+  const released = dragged
+    .texts()
+    .find((text) => text.startsWith('x ') && text.includes('zoom 1.00'));
+  expect(viewportX(released)).toBeLessThan(viewportX(afterPress));
 });
 
 test('the minimap centers the canvas on the pressed point', async () => {
