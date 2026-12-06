@@ -27,17 +27,20 @@ use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind, ConnectionRule,
-    ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, FlowEdgeRender, FlowNodeRender,
-    HandleSide, HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, Point, Rect,
-    SelectionEvent, SelectionMode, Viewport, node_bounds,
+    AriaLabelConfig, BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind,
+    ConnectionRule, ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, FlowEdgeRender,
+    FlowNodeRender, HandleSide, HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent,
+    Point, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
 };
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, DEFAULT_RECONNECT_RADIUS, HandleRegistry,
 };
 use crate::components::handle::handle;
 use crate::controller::{ControllerHandle, FlowController};
-use crate::core::edges::{DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_path};
+use crate::core::a11y::{FocusNode, next_node_in_direction};
+use crate::core::edges::{
+    DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points, bezier_path,
+};
 use crate::core::elements::FlowNode;
 use crate::core::graph::{
     IntersectionMode, get_bounds_of_rects, get_overlapping_area, is_node_intersecting,
@@ -222,15 +225,60 @@ pub struct FlowViewProps {
     /// The hit radius around a reconnect endpoint in points (default: 10).
     pub reconnect_radius: Prop<Option<f64>>,
 
-    /// Whether a background drag selects a box of nodes instead of panning the
-    /// view (default: false).
+    /// Whether a background drag selects a box of nodes instead of panning
+    /// the view (default: false).
     ///
-    /// Read once at mount, like the zoom range: while it is on, a background
-    /// drag that starts on the pane draws the selection marquee, and viewport
-    /// panning stays available through the wheel and `panOnScroll`. A drag that
-    /// starts on a node that does not drag still pans the view.
+    /// While it is on, a background drag that starts on the pane draws the
+    /// selection marquee, and viewport panning stays available through the
+    /// wheel and `panOnScroll`. A drag that starts on a node that does not
+    /// drag still pans the view. Toggles take effect without remounting.
     #[prop(default)]
     pub selection_on_drag: Prop<bool>,
+
+    /// The key that turns a background drag into a box selection while it is
+    /// held at the press (default: `"Shift"`). `None` turns the key off.
+    #[prop(default = Some(DEFAULT_SELECTION_KEY.to_owned()))]
+    pub selection_key_code: Prop<Option<String>>,
+
+    /// The modifier that toggles membership instead of replacing it (default:
+    /// Meta on Apple platforms, Control elsewhere; an empty string disables
+    /// it). It applies to node and edge presses and to box selection.
+    pub multi_selection_key_code: Prop<Option<String>>,
+
+    /// When set, the wheel only zooms while this modifier is held. Unset
+    /// leaves zooming always available.
+    pub zoom_activation_key_code: Prop<Option<String>>,
+
+    /// When set, the wheel only pans while this modifier is held. Unset
+    /// leaves panning always available.
+    pub pan_activation_key_code: Prop<Option<String>>,
+
+    /// Whether nodes are focusable stops for the keyboard and assistive
+    /// technologies (default: true).
+    #[prop(default = true)]
+    pub nodes_focusable: Prop<bool>,
+
+    /// Whether edges are focusable stops for the keyboard and assistive
+    /// technologies (default: true).
+    #[prop(default = true)]
+    pub edges_focusable: Prop<bool>,
+
+    /// Whether the canvas keeps keyboard accessibility off: no focus stops,
+    /// no arrow navigation, and no announcements (default: false).
+    ///
+    /// The name follows the reference's prop; the negative spelling is the
+    /// API contract, not a local convention (the delete key stays active).
+    #[prop(default)]
+    pub disable_keyboard_a11y: Prop<bool>,
+
+    /// Whether focusing a node that lies outside the view pans it in
+    /// (default: true).
+    #[prop(default = true)]
+    pub auto_pan_on_node_focus: Prop<bool>,
+
+    /// The strings assistive technologies read. Absent fields keep their
+    /// English defaults.
+    pub aria_label_config: Prop<Option<AriaLabelConfig>>,
 
     /// How a box selection counts a node (default: partial).
     #[prop(default)]
@@ -495,6 +543,29 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let before_delete = props.before_delete;
     let edge_interaction_width = props.edge_interaction_width;
 
+    // The keyboard props likewise: a key change takes effect at the next
+    // press, wheel or key event.
+    let selection_key_code = props.selection_key_code;
+    let multi_selection_key_code = props.multi_selection_key_code;
+    let zoom_activation_key_code = props.zoom_activation_key_code;
+    let pan_activation_key_code = props.pan_activation_key_code;
+    let nodes_focusable = props.nodes_focusable;
+    let edges_focusable = props.edges_focusable;
+    let disable_keyboard_a11y = props.disable_keyboard_a11y;
+    let auto_pan_on_node_focus = props.auto_pan_on_node_focus;
+
+    // The accessible names and announcements, resolved from the config and
+    // refreshed when the app changes it.
+    let aria_config = props.aria_label_config.get();
+    let aria = signal(AriaStrings::resolve(aria_config.as_ref()));
+    effect(move || {
+        let config = props.aria_label_config.get();
+        let next = AriaStrings::resolve(config.as_ref());
+        if aria.get_untracked() != next {
+            aria.set(next);
+        }
+    });
+
     // A gesture writes its viewport through the controller; the listener
     // that mirrors that write must not animate it a second time. The flag is
     // set just before a direct write and consumed by the task.
@@ -538,10 +609,25 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let root_ref = element_ref();
     let page_origin = stored(FlowPoint::default());
 
-    // The multi modifier held when the last press went down. Pan events carry
-    // no modifiers on this platform, so the gesture's start press supplies
-    // them; configurable multi-selection keys arrive with the keyboard branch.
+    // The modifiers held when the last press went down. Pan events carry no
+    // modifiers on this platform, so the gesture's start press supplies them
+    // for multi selection and for the box-selection key.
+    let press_modifiers = stored(Modifiers::default());
     let press_multi = stored(false);
+    // The node a pointer press just focused: such a focus does not announce
+    // or auto-pan, unlike a keyboard or screen-reader one.
+    let pointer_focus = stored(Option::<String>::None);
+    // A deletion announces itself once; the selection clear that follows must
+    // not announce "Nothing selected" on top of it.
+    let deletion_announced = stored(false);
+
+    // Keyboard focus: the node or edge the keyboard and assistive
+    // technologies last focused. The node refs let arrow navigation move the
+    // focus and keep the focused node in view.
+    let focused_node = signal(None::<String>);
+    let focused_edge = signal(None::<String>);
+    let node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>> =
+        Rc::new(RefCell::new(BTreeMap::new()));
 
     // The selection last reported through `SelectionChange`, so only a
     // committed change reports again.
@@ -740,7 +826,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
         last_selection.replace((node_ids.clone(), edge_ids.clone()));
 
-        let payload_nodes = current_nodes
+        let payload_nodes: Vec<FlowNodeRender> = current_nodes
             .iter()
             .filter(|node| node_ids.contains(&node.id))
             .cloned()
@@ -749,7 +835,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 ..node
             })
             .collect();
-        let payload_edges = current_edges
+        let payload_edges: Vec<FlowEdgeRender> = current_edges
             .iter()
             .filter(|edge| edge_ids.contains(&edge.id))
             .cloned()
@@ -758,6 +844,12 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 ..edge
             })
             .collect();
+
+        if !disable_keyboard_a11y.get_untracked() {
+            let spoken =
+                aria.with(|aria| aria.selection_text(payload_nodes.len(), payload_edges.len()));
+            announce_for_accessibility(spoken);
+        }
 
         emit_selection(FlowViewEvent::SelectionChange(SelectionEvent {
             nodes: payload_nodes,
@@ -910,6 +1002,21 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             );
 
             painter = painter.stroke_svg(&path.path);
+
+            if focused_edge.get().as_deref() == Some(edge.id.as_str()) {
+                let ring = if dark() {
+                    theme().ring.dark
+                } else {
+                    theme().ring.light
+                };
+
+                painter = painter
+                    .stroke_color(ring)
+                    .line_width(2.5)
+                    .stroke_svg(&path.path)
+                    .stroke_color(stroke)
+                    .line_width(2.0);
+            }
         }
 
         if let Some(active) = connection_state.get() {
@@ -977,6 +1084,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let key_controller = controller.clone();
     let press_controller = controller.clone();
     let box_controller = controller.clone();
+    let edge_controller = controller.clone();
     let key_emit = Rc::clone(&emit_timer);
     let focus_ref = root_ref;
     let press_focus_ref = root_ref;
@@ -988,7 +1096,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         .relative()
         .bg(move || theme().background)
         .role(AccessibilityRole::Region)
-        .label("Flow canvas")
+        .label(move || aria.get().flow)
         .test_id("flow")
         // The root takes the keyboard focus when a gesture starts, so the
         // delete key reaches `on_key_down` without an extra focus step.
@@ -999,7 +1107,9 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         // depending on the selection props; the platform only starts one when
         // the gesture can do something.
         .pan_enabled(move || {
-            pan_on_drag.get() || (selection_on_drag.get() && elements_selectable.get())
+            pan_on_drag.get()
+                || (elements_selectable.get()
+                    && (selection_on_drag.get() || selection_key_code.get().is_some()))
         })
         .on_layout(move |_bounds: &Bounds<Points>| {
             // A pan reports its origin in the surface's points; the canvas's
@@ -1015,9 +1125,13 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             });
         })
         // Pan events carry no modifiers on this platform: the start press is
-        // the stand-in a box selection reads for its multi modifier.
+        // the stand-in a box selection reads for its multi and selection keys.
         .on_press_down(move |event: &PressEvent| {
-            press_multi.replace(multi_modifier(event.modifiers));
+            press_modifiers.replace(event.modifiers);
+            press_multi.replace(multi_modifier(
+                event.modifiers,
+                multi_selection_key_code.get_untracked().as_deref(),
+            ));
         });
 
     // The delete key is a global shortcut, the way the reference's
@@ -1049,17 +1163,82 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                     return;
                 }
 
+                let announce = if disable_keyboard_a11y.get_untracked() {
+                    None
+                } else {
+                    Some(aria.get_untracked())
+                };
+
                 request_delete(
                     key_controller.clone(),
                     nodes,
                     edges,
                     selected_ids,
-                    before_delete.get_untracked(),
+                    DeleteGuard {
+                        veto: before_delete.get_untracked(),
+                        announced: deletion_announced,
+                        announce,
+                    },
                     &key_emit,
                     set,
                 );
             });
         }
+    }
+
+    // Arrow navigation and Space are window shortcuts, like the delete key:
+    // the platform's raw key events do not reach a focused view on every
+    // target, and the reference binds these to the canvas the same way. They
+    // act only while a node or an edge has the focus.
+    {
+        let nav_refs = Rc::clone(&node_refs);
+        on_key("ArrowLeft", move |_keys: &str| {
+            move_focus_in_direction(
+                &nav_refs,
+                focused_node,
+                nodes,
+                disable_keyboard_a11y,
+                nodes_focusable,
+                -1.0,
+                0.0,
+            );
+        });
+        let nav_refs = Rc::clone(&node_refs);
+        on_key("ArrowRight", move |_keys: &str| {
+            move_focus_in_direction(
+                &nav_refs,
+                focused_node,
+                nodes,
+                disable_keyboard_a11y,
+                nodes_focusable,
+                1.0,
+                0.0,
+            );
+        });
+        let nav_refs = Rc::clone(&node_refs);
+        on_key("ArrowUp", move |_keys: &str| {
+            move_focus_in_direction(
+                &nav_refs,
+                focused_node,
+                nodes,
+                disable_keyboard_a11y,
+                nodes_focusable,
+                0.0,
+                -1.0,
+            );
+        });
+        let nav_refs = Rc::clone(&node_refs);
+        on_key("ArrowDown", move |_keys: &str| {
+            move_focus_in_direction(
+                &nav_refs,
+                focused_node,
+                nodes,
+                disable_keyboard_a11y,
+                nodes_focusable,
+                0.0,
+                1.0,
+            );
+        });
     }
 
     // A native pinch multiplies the bound value, so it must not be bound at
@@ -1086,8 +1265,11 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             // A box starts on the pane. A drag that starts on a node that
             // cannot drag keeps panning the view, as it falls through to the
             // canvas today.
-            let boxed = selection_on_drag.get_untracked()
-                && elements_selectable.get_untracked()
+            let selection_key = selection_key_code.get_untracked();
+            let held = press_modifiers.with(|modifiers| *modifiers);
+            let boxed = elements_selectable.get_untracked()
+                && (selection_on_drag.get_untracked()
+                    || selection_modifier(held, selection_key.as_deref()))
                 && box_gesture.get_untracked().is_none()
                 && !pan_hub.point_on_node(flow)
                 && !pan_hub.point_on_handle(flow);
@@ -1104,6 +1286,9 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             }
 
             if !pan_on_drag.get_untracked() {
+                // The gesture was claimed for the selection key; without the
+                // key held it does nothing, and the view must not move.
+                gesture_gate.set(0.0);
                 return;
             }
 
@@ -1195,16 +1380,27 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                 y: f64::from(event.position.y.0),
             };
 
+            // An activation key gates the wheel: unset leaves the gesture
+            // always available, set requires the named modifier on the event.
+            let zooming = zoom_activation_key_code
+                .get_untracked()
+                .as_deref()
+                .is_none_or(|code| modifier_matches(event.modifiers, code));
+            let panning = pan_activation_key_code
+                .get_untracked()
+                .as_deref()
+                .is_none_or(|code| modifier_matches(event.modifiers, code));
+
             // A Control-wheel is a trackpad pinch on some platforms, so it
             // zooms even when the wheel otherwise pans.
             let next = if event.modifiers.ctrl {
-                if !zoom_on_pinch.get_untracked() {
+                if !zoom_on_pinch.get_untracked() || !zooming {
                     return;
                 }
 
                 let target = wheel_zoom_target(current.zoom, event.delta, true, os() == Os::MacOs);
                 current.zoomed_around(anchor, target, &limits)
-            } else if pan_on_scroll.get_untracked() {
+            } else if pan_on_scroll.get_untracked() && panning {
                 let (delta_x, delta_y) =
                     wheel_pan_delta(event.delta, pan_on_scroll_mode.get_untracked());
                 let speed = pan_on_scroll_speed.get_untracked();
@@ -1214,7 +1410,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                     y: current.y - (delta_y / current.zoom) * speed,
                     zoom: current.zoom,
                 }
-            } else if zoom_on_scroll.get_untracked() {
+            } else if zoom_on_scroll.get_untracked() && zooming {
                 let target = wheel_zoom_target(current.zoom, event.delta, false, os() == Os::MacOs);
                 current.zoomed_around(anchor, target, &limits)
             } else {
@@ -1311,6 +1507,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         })
         .on_press(move |event: &PressEvent| {
             press_focus_ref.focus();
+            focused_node.set(None);
+            focused_edge.set(None);
 
             let flow = viewport.get_untracked().screen_to_flow(FlowPoint {
                 x: f64::from(event.position.x.0),
@@ -1346,7 +1544,10 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             };
 
             if let Some(edge_id) = hit_edge {
-                let multi = multi_modifier(event.modifiers);
+                let multi = multi_modifier(
+                    event.modifiers,
+                    multi_selection_key_code.get_untracked().as_deref(),
+                );
                 let current: BTreeSet<String> = selected_edge_ids(&edges.get_untracked());
                 let next = if multi {
                     toggle_id(current, edge_id)
@@ -1500,6 +1701,8 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                         let press_edges = edges;
                         let press_selection = selected_ids;
                         let press_controller = start_controller.clone();
+                        let keyboard_node_refs = Rc::clone(&node_refs);
+                        let focus_apply = apply_animated;
                         let press_cx = cx;
 
                         move || {
@@ -1556,6 +1759,11 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                             let current_ids: BTreeSet<String> =
                                 current.iter().map(|node| node.id.clone()).collect();
                             gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
+                            // A culled or deleted node must not leave a stale
+                            // focus handle behind.
+                            keyboard_node_refs
+                                .borrow_mut()
+                                .retain(|id, _| current_ids.contains(id));
 
                             let visible_nodes: Vec<&FlowNodeRender> = current
                                 .iter()
@@ -1591,12 +1799,17 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                 let bounds = node_bounds(node);
                                 let node_id = node.id.clone();
                                 let handle_node = node.id.clone();
+                                let ref_node_id = node.id.clone();
+                                let press_ref_id = node.id.clone();
+                                let node_ref = element_ref();
+                                let key_refs = Rc::clone(&keyboard_node_refs);
+                                key_refs.borrow_mut().insert(ref_node_id.clone(), node_ref);
                                 // Untracked reads only: a tracked `selection.get()`
                                 // here would re-run this island when a drag start
                                 // selects the node, recreating the views the native
                                 // pan claimed and orphaning the gesture. The border
                                 // and the a11y state track `selection` themselves.
-                                let label = format!("node {node_id}");
+                                let label = aria.get().node_label(&node_id);
                                 let draggable = node_draggable(node, global_draggable);
 
                                 // This run's gate; a committed drag makes the
@@ -1651,20 +1864,100 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                         selected: selection.get().contains(&accessibility_selected),
                                         ..AccessibilityState::default()
                                     })
+                                    // A focus stop with a visible ring: a press and
+                                    // the keyboard reach the same node. Arrow keys
+                                    // move the focus, Space toggles the node.
+                                    .focusable(move || {
+                                        !disable_keyboard_a11y.get_untracked()
+                                            && nodes_focusable.get_untracked()
+                                    })
+                                    .element_ref(&node_ref)
+                                    .focus_visible(|style| {
+                                        style
+                                            .outline(px(2.0))
+                                            .outline_color(move || theme().ring)
+                                            .outline_offset(px(1.0))
+                                    })
+                                    .on_focus(move |_focused: &()| {
+                                        if disable_keyboard_a11y.get_untracked() {
+                                            return;
+                                        }
+
+                                        focused_node.set(Some(ref_node_id.clone()));
+
+                                        let spoken =
+                                            aria.with(|aria| aria.node_label(&ref_node_id));
+                                        announce_for_accessibility(spoken);
+
+                                        if !auto_pan_on_node_focus.get_untracked() {
+                                            return;
+                                        }
+
+                                        let current = viewport.get_untracked();
+                                        let (width, height) = size.get_untracked();
+                                        let visible = visible_flow_rect(current, (width, height));
+                                        let inside = bounds.x >= visible.x
+                                            && bounds.y >= visible.y
+                                            && bounds.x + bounds.width <= visible.x + visible.width
+                                            && bounds.y + bounds.height
+                                                <= visible.y + visible.height;
+
+                                        if inside {
+                                            return;
+                                        }
+
+                                        let target = FlowViewport::centered_on(
+                                            FlowPoint {
+                                                x: bounds.x + bounds.width / 2.0,
+                                                y: bounds.y + bounds.height / 2.0,
+                                            },
+                                            current.zoom,
+                                            width,
+                                            height,
+                                            &limits,
+                                        );
+                                        focus_apply(target);
+                                    })
                                     .bind_translate_x(&offset_x)
                                     .bind_translate_y(&offset_y)
                                     // A press that never pans is a selection press:
                                     // replace, or toggle with a multi modifier.
                                     .on_press(move |event: &PressEvent| {
-                                        if event.clicks == 0 {
-                                            return;
-                                        }
+                                        pointer_focus.replace(Some(press_ref_id.clone()));
+                                        node_ref.focus();
 
                                         if !selectable.get_untracked() {
                                             return;
                                         }
 
-                                        let multi = multi_modifier(event.modifiers);
+                                        // Activation (a keyboard, a screen reader)
+                                        // toggles the node like a multi press. A
+                                        // pointer press always reports at least one
+                                        // click; zero means no pointer.
+                                        if event.clicks == 0 {
+                                            if disable_keyboard_a11y.get_untracked() {
+                                                return;
+                                            }
+                                            let selected = press_entry_selection.get_untracked();
+                                            let next = toggle_id(selected, press.clone());
+                                            let edges =
+                                                selected_edge_ids(&press_edges.get_untracked());
+
+                                            apply_selection(
+                                                press_entry_controller.as_ref(),
+                                                press_nodes,
+                                                press_edges,
+                                                press_entry_selection,
+                                                next,
+                                                &edges,
+                                            );
+                                            return;
+                                        }
+
+                                        let multi = multi_modifier(
+                                            event.modifiers,
+                                            multi_selection_key_code.get_untracked().as_deref(),
+                                        );
                                         let selected = press_entry_selection.get_untracked();
                                         let is_selected = selected.contains(&press);
 
@@ -1983,6 +2276,137 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
                             view().absolute().inset_0().children(items)
                         }
+                    }))
+                    // Edges are painted on the canvas, so their focus stops
+                    // are invisible views at each painted midpoint: Tab
+                    // reaches them, Space toggles the edge, and the canvas
+                    // paints a ring around the focused one.
+                    .child(dynamic(move || {
+                        let edge_list = edges.get();
+                        let node_list = nodes.get();
+                        let mut stops: Vec<AnyElement> = Vec::new();
+
+                        if !disable_keyboard_a11y.get() && edges_focusable.get() {
+                            for edge in &edge_list {
+                                let (Some(source), Some(target)) = (
+                                    node_list.iter().find(|node| node.id == edge.source),
+                                    node_list.iter().find(|node| node.id == edge.target),
+                                ) else {
+                                    continue;
+                                };
+
+                                let from = right_handle(node_bounds(source));
+                                let to = left_handle(node_bounds(target));
+                                let (first, second) = bezier_control_points(
+                                    EdgeEndpoint {
+                                        point: from,
+                                        side: FlowPosition::Right,
+                                    },
+                                    EdgeEndpoint {
+                                        point: to,
+                                        side: FlowPosition::Left,
+                                    },
+                                    DEFAULT_CURVATURE,
+                                );
+                                let middle = FlowPoint {
+                                    x: (from.x + 3.0 * first.x + 3.0 * second.x + to.x) / 8.0,
+                                    y: (from.y + 3.0 * first.y + 3.0 * second.y + to.y) / 8.0,
+                                };
+
+                                let edge_id = edge.id.clone();
+                                let focus_id = edge.id.clone();
+                                let press_id = edge.id.clone();
+                                let pointer_id = edge.id.clone();
+                                let label = aria.get().edge_label(&edge_id);
+                                let stop_ref = element_ref();
+                                let press_controller = edge_controller.clone();
+
+                                stops.push(
+                                    view()
+                                        .absolute()
+                                        .left(px(points(middle.x)))
+                                        .top(px(points(middle.y)))
+                                        .size(px(2.0))
+                                        .key(edge_id)
+                                        .element_ref(&stop_ref)
+                                        .focusable(move || {
+                                            !disable_keyboard_a11y.get_untracked()
+                                                && edges_focusable.get_untracked()
+                                        })
+                                        .role(AccessibilityRole::Button)
+                                        .label(label)
+                                        .focus_visible(|style| {
+                                            style
+                                                .outline(px(2.0))
+                                                .outline_color(move || theme().ring)
+                                                .outline_offset(px(1.0))
+                                        })
+                                        .on_focus(move |_focused: &()| {
+                                            if disable_keyboard_a11y.get_untracked() {
+                                                return;
+                                            }
+
+                                            focused_edge.set(Some(focus_id.clone()));
+                                            focused_node.set(None);
+                                            let spoken = aria.get_untracked().edge_label(&focus_id);
+                                            announce_for_accessibility(spoken);
+                                        })
+                                        .on_press(move |event: &PressEvent| {
+                                            pointer_focus.replace(Some(pointer_id.clone()));
+                                            stop_ref.focus();
+
+                                            if !elements_selectable.get_untracked() {
+                                                return;
+                                            }
+
+                                            if event.clicks == 0 {
+                                                if disable_keyboard_a11y.get_untracked() {
+                                                    return;
+                                                }
+                                                let next = toggle_id(
+                                                    selected_edge_ids(&edges.get_untracked()),
+                                                    press_id.clone(),
+                                                );
+
+                                                apply_selection(
+                                                    press_controller.as_ref(),
+                                                    nodes,
+                                                    edges,
+                                                    selected_ids,
+                                                    BTreeSet::new(),
+                                                    &next,
+                                                );
+                                                return;
+                                            }
+
+                                            let multi = multi_modifier(
+                                                event.modifiers,
+                                                multi_selection_key_code.get_untracked().as_deref(),
+                                            );
+                                            let current = selected_edge_ids(&edges.get_untracked());
+                                            let next = if multi {
+                                                toggle_id(current, press_id.clone())
+                                            } else {
+                                                BTreeSet::from([press_id.clone()])
+                                            };
+
+                                            apply_selection(
+                                                press_controller.as_ref(),
+                                                nodes,
+                                                edges,
+                                                selected_ids,
+                                                BTreeSet::new(),
+                                                &next,
+                                            );
+                                        })
+                                        .into_element(),
+                                );
+                            }
+                        }
+
+                        // The layer itself has no size, so it covers nothing:
+                        // only the stops take presses.
+                        view().children(stops).into_element()
                     }))
                     .child(end_dot)
                     .child(
@@ -2649,9 +3073,153 @@ fn points(value: f64) -> f32 {
     value as f32
 }
 
+/// The key that turns a background drag into a box selection by default.
+const DEFAULT_SELECTION_KEY: &str = "Shift";
+
+/// Whether `modifiers` holds the modifier named by `code`.
+///
+/// One name per modifier, in the spellings the platforms and the reference
+/// use: `Meta`/`Cmd`/`Command`, `Control`/`Ctrl`, `Shift`, `Alt`/`Option`.
+/// Any other name matches nothing.
+fn modifier_matches(modifiers: Modifiers, code: &str) -> bool {
+    let code = code.trim();
+
+    if code.eq_ignore_ascii_case("meta")
+        || code.eq_ignore_ascii_case("cmd")
+        || code.eq_ignore_ascii_case("command")
+        || code.eq_ignore_ascii_case("super")
+    {
+        return modifiers.cmd;
+    }
+
+    if code.eq_ignore_ascii_case("control") || code.eq_ignore_ascii_case("ctrl") {
+        return modifiers.ctrl;
+    }
+
+    if code.eq_ignore_ascii_case("shift") {
+        return modifiers.shift;
+    }
+
+    if code.eq_ignore_ascii_case("alt")
+        || code.eq_ignore_ascii_case("option")
+        || code.eq_ignore_ascii_case("opt")
+    {
+        return modifiers.alt;
+    }
+
+    false
+}
+
 /// Whether the press's modifiers ask for a multi selection.
-fn multi_modifier(modifiers: Modifiers) -> bool {
-    modifiers.cmd || modifiers.ctrl || modifiers.shift
+///
+/// `None` keeps the platform default (Meta on Apple platforms, Control
+/// elsewhere); an empty string turns multi selection off.
+fn multi_modifier(modifiers: Modifiers, code: Option<&str>) -> bool {
+    match code {
+        Some("") => false,
+        Some(code) => modifier_matches(modifiers, code),
+        None => {
+            if os() == Os::MacOs {
+                modifiers.cmd
+            } else {
+                modifiers.ctrl
+            }
+        }
+    }
+}
+
+/// Whether the press's modifiers hold the box-selection key.
+fn selection_modifier(modifiers: Modifiers, code: Option<&str>) -> bool {
+    code.is_some_and(|code| modifier_matches(modifiers, code))
+}
+
+/// The strings assistive technologies read, with their English defaults
+/// resolved.
+#[derive(Debug, Clone, PartialEq)]
+struct AriaStrings {
+    /// The canvas landmark's name.
+    flow: String,
+
+    /// One node's name template.
+    node: String,
+
+    /// One edge's name template.
+    edge: String,
+
+    /// The selection announcement template.
+    selection: String,
+
+    /// The deletion announcement template.
+    deletion: String,
+
+    /// The announcement when nothing is selected.
+    nothing: String,
+}
+
+impl AriaStrings {
+    /// Resolves `config` over the English defaults.
+    fn resolve(config: Option<&AriaLabelConfig>) -> Self {
+        Self {
+            flow: config
+                .and_then(|config| config.flow.clone())
+                .unwrap_or_else(|| "Flow canvas".to_owned()),
+            node: config
+                .and_then(|config| config.node.clone())
+                .unwrap_or_else(|| "node {id}".to_owned()),
+            edge: config
+                .and_then(|config| config.edge.clone())
+                .unwrap_or_else(|| "edge {id}".to_owned()),
+            selection: config
+                .and_then(|config| config.selection.clone())
+                .unwrap_or_else(|| "{nodes} and {edges} selected".to_owned()),
+            deletion: config
+                .and_then(|config| config.deletion.clone())
+                .unwrap_or_else(|| "{nodes} and {edges} deleted".to_owned()),
+            nothing: config
+                .and_then(|config| config.nothing.clone())
+                .unwrap_or_else(|| "Nothing selected".to_owned()),
+        }
+    }
+
+    /// One node's accessible name.
+    fn node_label(&self, id: &str) -> String {
+        self.node.replace("{id}", id)
+    }
+
+    /// One edge's accessible name.
+    fn edge_label(&self, id: &str) -> String {
+        self.edge.replace("{id}", id)
+    }
+
+    /// The selection announcement for `nodes` selected nodes and `edges`
+    /// selected edges.
+    fn selection_text(&self, nodes: usize, edges: usize) -> String {
+        if nodes == 0 && edges == 0 {
+            return self.nothing.clone();
+        }
+
+        self.selection
+            .replace("{nodes}", &count_phrase(nodes, "node"))
+            .replace("{edges}", &count_phrase(edges, "edge"))
+    }
+
+    /// The deletion announcement for `nodes` deleted nodes and `edges`
+    /// deleted edges.
+    fn deletion_text(&self, nodes: usize, edges: usize) -> String {
+        self.deletion
+            .replace("{nodes}", &count_phrase(nodes, "node"))
+            .replace("{edges}", &count_phrase(edges, "edge"))
+    }
+}
+
+/// `count` plus its noun, with English plurals: `no edges`, `1 node`,
+/// `2 nodes`.
+fn count_phrase(count: usize, noun: &str) -> String {
+    match count {
+        0 => format!("no {noun}s"),
+        1 => format!("1 {noun}"),
+        count => format!("{count} {noun}s"),
+    }
 }
 
 /// The ids of the selected render edges.
@@ -2795,6 +3363,7 @@ fn perform_delete(
     nodes: Signal<Vec<FlowNodeRender>>,
     edges: Signal<Vec<FlowEdgeRender>>,
     selection: Signal<BTreeSet<String>>,
+    announce: &DeleteAnnouncement,
     emit: &Rc<dyn Fn(FlowViewEvent)>,
     set: DeleteSet,
 ) {
@@ -2809,11 +3378,19 @@ fn perform_delete(
         });
     }
 
+    if announce.text.is_some() {
+        announce.announced.replace(true);
+    }
+
     batch(|| {
         nodes.update(|list| list.retain(|node| !removed_nodes.contains(&node.id)));
         edges.update(|list| list.retain(|edge| !removed_edges.contains(&edge.id)));
         selection.set(BTreeSet::new());
     });
+
+    if let Some(aria) = &announce.text {
+        announce_for_accessibility(aria.deletion_text(set.nodes.len(), set.edges.len()));
+    }
 
     emit(FlowViewEvent::Delete(DeleteEvent {
         nodes: set.nodes,
@@ -2821,13 +3398,37 @@ fn perform_delete(
     }));
 }
 
-/// Asks the veto guard, then deletes the set.
-///
-/// A claimed name and a rule can veto; `false` leaves everything in place and
-/// reports nothing. A JS guard is called asynchronously (a key event runs
-/// outside a JS call), and a guard that throws blocks the delete too: only an
-/// explicit `true` proceeds.
+/// What the delete flow asks before and says after a deletion.
+struct DeleteGuard {
+    /// The app's veto, when it has one.
+    veto: Option<BeforeDelete>,
+
+    /// Set when the delete announced itself, so the selection effect does not
+    /// announce the clear as well.
+    announced: Stored<bool>,
+
+    /// The strings to announce a completed delete with, when accessibility
+    /// is on.
+    announce: Option<AriaStrings>,
+}
+
+/// The announcement a deletion makes, and the flag that keeps the selection
+/// clear from announcing too.
+#[derive(Clone)]
+struct DeleteAnnouncement {
+    /// Set once the deletion announced itself.
+    announced: Stored<bool>,
+
+    /// The strings, when accessibility is on.
+    text: Option<AriaStrings>,
+}
+
 /// Runs the veto guard and then the deletion.
+///
+/// A native guard runs synchronously; a JS guard is called asynchronously (a
+/// key event runs outside a JS call), and a guard that throws blocks the
+/// delete too: only an explicit `true` proceeds. A veto leaves everything in
+/// place and reports nothing.
 ///
 /// The set is snapshotted at the keypress: a JS guard that resolves after
 /// the selection moved still deletes the elements the press selected.
@@ -2836,12 +3437,22 @@ fn request_delete(
     nodes: Signal<Vec<FlowNodeRender>>,
     edges: Signal<Vec<FlowEdgeRender>>,
     selection: Signal<BTreeSet<String>>,
-    guard: Option<BeforeDelete>,
+    guard: DeleteGuard,
     emit: &Rc<dyn Fn(FlowViewEvent)>,
     set: DeleteSet,
 ) {
-    if let Some(guard) = guard {
-        match guard.inner() {
+    let DeleteGuard {
+        veto,
+        announced,
+        announce,
+    } = guard;
+    let announce = DeleteAnnouncement {
+        announced,
+        text: announce,
+    };
+
+    if let Some(veto) = veto {
+        match veto.inner() {
             BeforeDeleteInner::Native(allowed) => {
                 if !allowed(&set) {
                     return;
@@ -2852,6 +3463,11 @@ fn request_delete(
                 let callback = callback.clone();
                 let task_set = set;
                 let task_controller = controller;
+                #[expect(
+                    clippy::redundant_clone,
+                    reason = "the spawned task must own the announcement"
+                )]
+                let task_announce = announce.clone();
                 let task_emit = Rc::clone(emit);
 
                 spawn(async move {
@@ -2861,6 +3477,7 @@ fn request_delete(
                             nodes,
                             edges,
                             selection,
+                            &task_announce,
                             &task_emit,
                             task_set,
                         );
@@ -2872,7 +3489,7 @@ fn request_delete(
         }
     }
 
-    perform_delete(controller, nodes, edges, selection, emit, set);
+    perform_delete(controller, nodes, edges, selection, &announce, emit, set);
 }
 
 /// The id of the painted edge nearest `point`, within `width`.
@@ -2951,6 +3568,46 @@ fn paint_marquee(
         .line_width(1.0)
         .line_dash(&[SELECTION_DASH, SELECTION_GAP])
         .stroke()
+}
+
+/// Moves the keyboard focus to the nearest node in `(dx, dy)`.
+fn move_focus_in_direction(
+    refs: &Rc<RefCell<BTreeMap<String, ElementRef>>>,
+    focused: Signal<Option<String>>,
+    nodes: Signal<Vec<FlowNodeRender>>,
+    disabled: Prop<bool>,
+    focusable: Prop<bool>,
+    dx: f64,
+    dy: f64,
+) {
+    if disabled.get_untracked() || !focusable.get_untracked() {
+        return;
+    }
+
+    let Some(current) = focused.get_untracked() else {
+        return;
+    };
+
+    let list = nodes.get_untracked();
+    let boxes: Vec<FocusNode<'_>> = list
+        .iter()
+        .map(|node| {
+            let bounds = node_bounds(node);
+            FocusNode {
+                id: node.id.as_str(),
+                x: bounds.x,
+                y: bounds.y,
+                width: bounds.width,
+                height: bounds.height,
+            }
+        })
+        .collect();
+
+    if let Some(next) = next_node_in_direction(&boxes, &current, dx, dy)
+        && let Some(target) = refs.borrow().get(next).copied()
+    {
+        target.focus();
+    }
 }
 
 #[cfg(test)]
