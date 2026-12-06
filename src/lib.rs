@@ -23,8 +23,10 @@ pub use bridge::{
     ConnectionMode, ConnectionRule, ControllerEdge, ControllerEdgePatch, ControllerNode,
     ControllerNodePatch, DeleteEvent, DeleteRequest, DeleteSet, FALLBACK_NODE_SIZE, FlowConnection,
     FlowControllerConfig, FlowDeletion, FlowEdgeRender, FlowNodeRender, FlowSnapshot, HandleSide,
-    HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, PanelPosition, Point,
-    ReconnectEndEvent, ReconnectEvent, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
+    HandleType, MoveEvent, NodeDragEvent, NodeResizeEvent, PanOnScrollMode, PaneEvent,
+    PanelPosition, Point, ReconnectEndEvent, ReconnectEvent, Rect, ResizeControlVariant,
+    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
+    SelectionEvent, SelectionMode, ShouldResize, Viewport, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, FlowBackground, FlowBackgroundProps, flow_background,
@@ -40,6 +42,10 @@ pub use components::overlays::{
     NodeToolbarProps, Panel, PanelProps, PortalProps, ToolbarAlign, ToolbarPosition,
     ViewportPortal,
 };
+pub use components::resizer::{
+    NodeResizeControl, NodeResizeControlProps, NodeResizer, NodeResizerProps, node_resize_control,
+    node_resizer,
+};
 pub use controller::{ControllerHandle, FlowController, FlowGeometry};
 pub use core::changes::{
     DimensionAttribute, EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
@@ -54,6 +60,7 @@ pub use core::graph::{
     IntersectionMode, get_bounds_of_rects, get_connected_edges, get_incomers,
     get_intersecting_nodes, get_nodes_bounds, get_outgoers, is_node_intersecting, node_rect,
 };
+pub use core::resize::{DEFAULT_MIN_SIZE, ResizeLimits, resized_box};
 pub use core::select::{
     closest_edge, distance_to_bezier, node_fully_inside, nodes_in_box, rect_from_points,
 };
@@ -78,6 +85,8 @@ fn native(registry: &mut Registry) {
         .register::<NodeToolbar>()
         .register::<EdgeToolbar>()
         .register::<Attribution>()
+        .register::<NodeResizer>()
+        .register::<NodeResizeControl>()
         .register::<crate::components::handle::Handle>()
         .class::<FlowController>()
         .module::<FlowGeometry>();
@@ -98,12 +107,13 @@ mod tests {
 
     use crate::bridge::{
         AriaLabelConfig, BeforeDelete, ConnectEndEvent, ConnectStartEvent, ConnectionMode,
-        ConnectionRule, ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, FlowConnection,
-        FlowControllerConfig, FlowEdgeRender, FlowNodeRender, HandleType, MoveEvent, NodeDragEvent,
-        PanOnScrollMode, PaneEvent, ReconnectEvent, Rect, SelectionEvent, SelectionMode, Viewport,
+        ConnectionRule, ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, FALLBACK_NODE_SIZE,
+        FlowConnection, FlowControllerConfig, FlowEdgeRender, FlowNodeRender, HandleType,
+        MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent, ReconnectEvent, Rect, ResizeHandler,
+        SelectionEvent, SelectionMode, ShouldResize, Viewport,
     };
     use crate::controller::{ControllerHandle, FlowController, FlowGeometry};
-    use crate::flow_view;
+    use crate::{flow_view, node_resizer};
 
     fn sample_nodes() -> Vec<FlowNodeRender> {
         vec![
@@ -2687,6 +2697,342 @@ mod tests {
     fn without_culling_the_far_nodes_render() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<VisibilityHost>())?;
         wait_for_text(&mut app, "far-1")?;
+
+        Ok(())
+    }
+
+    /// The readout a resize host shows: each node's position, rounded.
+    fn position_readout(nodes: &[ControllerNode]) -> String {
+        nodes
+            .iter()
+            .map(|node| format!("{} {:.0},{:.0}", node.id, node.x, node.y))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// The readout a resize host shows: each node's size, rounded.
+    fn size_readout(nodes: &[ControllerNode]) -> String {
+        nodes
+            .iter()
+            .map(|node| {
+                let width = node.width.unwrap_or(FALLBACK_NODE_SIZE.width).round();
+                let height = node.height.unwrap_or(FALLBACK_NODE_SIZE.height).round();
+
+                format!("{} {width}x{height}", node.id)
+            })
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// The readout column a resize host shows: size, position, event counts,
+    /// controller updates and the last resize payload.
+    fn resize_readouts(
+        size_text: Signal<String>,
+        position_text: Signal<String>,
+        starts: Signal<u32>,
+        resizes: Signal<u32>,
+        ends: Signal<u32>,
+        updates: Signal<u32>,
+        payload: Signal<String>,
+    ) -> Vec<AnyElement> {
+        vec![
+            text(move || size_text.get())
+                .test_id("resize-size")
+                .text_color(move || theme().foreground)
+                .into_element(),
+            text(move || position_text.get())
+                .test_id("resize-position")
+                .text_color(move || theme().foreground)
+                .into_element(),
+            text(move || format!("s{} r{} e{}", starts.get(), resizes.get(), ends.get()))
+                .test_id("resize-events")
+                .text_color(move || theme().foreground)
+                .into_element(),
+            text(move || format!("updates {}", updates.get()))
+                .test_id("resize-updates")
+                .text_color(move || theme().foreground)
+                .into_element(),
+            text(move || payload.get())
+                .test_id("resize-payload")
+                .text_color(move || theme().foreground)
+                .into_element(),
+        ]
+    }
+
+    /// One resizable node, with a `NodeResizer` mounted in its content and
+    /// readouts for its size, its callbacks and the controller's updates.
+    #[derive(Clone, Copy)]
+    struct ResizeHostConfig {
+        /// Whether the canvas accepts input.
+        interactive: bool,
+
+        /// Whether a resize keeps the aspect ratio.
+        keep_aspect: bool,
+
+        /// Whether the app's guard refuses every resize.
+        guarded: bool,
+    }
+
+    impl Default for ResizeHostConfig {
+        fn default() -> Self {
+            Self {
+                interactive: true,
+                keep_aspect: false,
+                guarded: false,
+            }
+        }
+    }
+
+    fn build_resize_host(config: ResizeHostConfig) -> impl IntoElement {
+        let flow = Instance::new(FlowController::new(FlowControllerConfig {
+            initial_nodes: vec![ControllerNode {
+                id: "a".into(),
+                x: 20.0,
+                y: 40.0,
+                width: Some(150.0),
+                height: Some(56.0),
+                selected: true,
+                label: Some("Node A".into()),
+                draggable: None,
+                kind: None,
+                data: JsonValue::Null,
+            }],
+            initial_edges: Vec::new(),
+            viewport: Some(Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            }),
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+        }));
+
+        let nodes_now = flow.with(FlowController::get_nodes);
+        let size_text = signal(size_readout(&nodes_now));
+        let position_text = signal(position_readout(&nodes_now));
+        let starts = signal(0_u32);
+        let resizes = signal(0_u32);
+        let ends = signal(0_u32);
+        let updates = signal(0_u32);
+        let payload = signal(String::new());
+        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+
+        let update_stop = flow.with(|controller| {
+            let target = size_text;
+            let positions = position_text;
+            controller.on_nodes_change_native(move |nodes| {
+                target.set(size_readout(nodes));
+                positions.set(position_readout(nodes));
+                updates.update(|count| *count += 1);
+            })
+        });
+        stops.with(|stops| stops.push(update_stop));
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .children(resize_readouts(
+                size_text,
+                position_text,
+                starts,
+                resizes,
+                ends,
+                updates,
+                payload,
+            ))
+            .child(
+                flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .interactive(config.interactive)
+                    .render_node(move |node: &FlowNodeRender| {
+                        let mut resize_control = node_resizer()
+                            .node_id(Some("a".to_owned()))
+                            .min_width(Some(100.0))
+                            .min_height(Some(40.0))
+                            .keep_aspect_ratio(config.keep_aspect)
+                            .on_resize_start(Some(ResizeHandler::native(move |_event| {
+                                starts.update(|count| *count += 1);
+                            })))
+                            .on_resize(Some(ResizeHandler::native(move |event| {
+                                resizes.update(|count| *count += 1);
+                                payload.set(format!(
+                                    "resize {}x{}",
+                                    event.params.width.round(),
+                                    event.params.height.round(),
+                                ));
+                            })))
+                            .on_resize_end(Some(ResizeHandler::native(move |_event| {
+                                ends.update(|count| *count += 1);
+                            })));
+
+                        if config.guarded {
+                            resize_control =
+                                resize_control.should_resize(Some(ShouldResize::native(|_| false)));
+                        }
+
+                        view()
+                            .child(resize_control)
+                            .child(text(node.label.clone()))
+                            .into_element()
+                    })
+                    .child(text("Resize host")),
+            )
+    }
+
+    #[component]
+    fn ResizeHost() -> impl IntoElement {
+        build_resize_host(ResizeHostConfig::default())
+    }
+
+    #[component]
+    fn AspectResizeHost() -> impl IntoElement {
+        build_resize_host(ResizeHostConfig {
+            keep_aspect: true,
+            ..ResizeHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn LockedResizeHost() -> impl IntoElement {
+        build_resize_host(ResizeHostConfig {
+            interactive: false,
+            ..ResizeHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn GuardedResizeHost() -> impl IntoElement {
+        build_resize_host(ResizeHostConfig {
+            guarded: true,
+            ..ResizeHostConfig::default()
+        })
+    }
+
+    fn start_resize(root: Root) -> Result<Headless, String> {
+        let mut app = start_desktop(root)?;
+        app.wait_for("Node A")?;
+
+        Ok(app)
+    }
+
+    #[test]
+    fn dragging_a_corner_handle_commits_the_new_box() -> Result<(), String> {
+        let mut app = start_resize(Root::of::<ResizeHost>())?;
+        app.wait_for("a 150x56")?;
+
+        app.press("label:node a")?;
+        app.drag(
+            "id:resize-a-handle-bottom-right",
+            point(px(40.0), px(20.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until(
+            "the resize commit to reach the controller",
+            Duration::from_secs(1),
+            |screen| screen.texts().contains(&"a 190x76"),
+        )?;
+        app.wait_for("s1 r1 e1")?;
+        app.wait_for("resize 190x76")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_top_left_control_moves_the_origin() -> Result<(), String> {
+        let mut app = start_resize(Root::of::<ResizeHost>())?;
+        app.wait_for("a 150x56")?;
+
+        app.drag(
+            "id:resize-a-handle-top-left",
+            point(px(-40.0), px(-20.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_until(
+            "the origin to move with the resize",
+            Duration::from_secs(1),
+            |screen| screen.texts().contains(&"a -20,20"),
+        )?;
+        app.wait_for("a 190x76")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_corner_resize_clamps_to_the_minimum() -> Result<(), String> {
+        let mut app = start_resize(Root::of::<ResizeHost>())?;
+        app.wait_for("a 150x56")?;
+
+        app.drag(
+            "id:resize-a-handle-bottom-right",
+            point(px(-200.0), px(-200.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_until(
+            "the minimum size to commit",
+            Duration::from_secs(1),
+            |screen| screen.texts().contains(&"a 100x40"),
+        )?;
+        app.wait_for("resize 100x40")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn keep_aspect_ratio_grows_the_tighter_axis() -> Result<(), String> {
+        let mut app = start_resize(Root::of::<AspectResizeHost>())?;
+        app.wait_for("a 150x56")?;
+
+        app.drag(
+            "id:resize-a-handle-bottom-right",
+            point(px(0.0), px(20.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_until(
+            "the aspect-preserving box to commit",
+            Duration::from_secs(1),
+            |screen| screen.texts().contains(&"a 204x76"),
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_locked_canvas_ignores_resize_gestures() -> Result<(), String> {
+        let mut app = start_resize(Root::of::<LockedResizeHost>())?;
+        app.wait_for("a 150x56")?;
+
+        app.drag(
+            "id:resize-a-handle-bottom-right",
+            point(px(40.0), px(20.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_for("a 150x56")?;
+        app.wait_for("s0 r0 e0")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_should_resize_veto_leaves_the_node_and_reports_no_resize() -> Result<(), String> {
+        let mut app = start_resize(Root::of::<GuardedResizeHost>())?;
+        app.wait_for("a 150x56")?;
+
+        app.drag(
+            "id:resize-a-handle-bottom-right",
+            point(px(40.0), px(20.0)),
+            DragOptions::default(),
+        )?;
+
+        // The gesture announced its start and end, so the pair stays
+        // balanced, but no resize committed and the node never changed.
+        app.wait_for("s1 r0 e1")?;
+        app.wait_for("a 150x56")?;
+        app.wait_for("updates 0")?;
 
         Ok(())
     }

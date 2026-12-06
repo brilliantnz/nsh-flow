@@ -34,3 +34,20 @@ test('visual: every grid pattern in light and dark', async () => {
     await app.press('id:grid');
   }
 });
+
+test('visual: the resize control after a drag', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
+
+  await app.drag('id:resize-a-handle-bottom-right', { x: 40, y: 20 });
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 190x76')));
+
+  try {
+    await app.setColorScheme('light');
+    await app.screenshot(`${SHOTS}/branch-16-light.png`);
+    await app.setColorScheme('dark');
+    await app.screenshot(`${SHOTS}/branch-16-dark.png`);
+  } catch {
+    // Headless: the pictures are a real target's.
+  }
+});

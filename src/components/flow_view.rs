@@ -29,14 +29,15 @@ use nsh_core::prelude::*;
 use crate::bridge::{
     AriaLabelConfig, BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind,
     ConnectionRule, ControllerEdge, ControllerNode, DeleteEvent, DeleteSet, FlowEdgeRender,
-    FlowNodeRender, HandleSide, HandleType, MoveEvent, NodeDragEvent, PanOnScrollMode, PaneEvent,
-    Point, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
+    FlowNodeRender, HandleSide, HandleType, MoveEvent, NodeDragEvent, NodeResizeEvent,
+    PanOnScrollMode, PaneEvent, Point, Rect, SelectionEvent, SelectionMode, Viewport, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, DEFAULT_RECONNECT_RADIUS, HandleRegistry,
 };
 use crate::components::handle::handle;
+use crate::components::resizer::{ResizeLayerParts, ResizeSpec, resize_layer};
 use crate::controller::{ControllerHandle, FlowController};
 use crate::core::a11y::{Direction, FocusNode, next_node_in_direction};
 use crate::core::edges::{
@@ -383,6 +384,9 @@ pub(crate) struct FlowViewScope {
     /// sibling's registration in place.
     pub(crate) background: Signal<Vec<BackgroundSpec>>,
 
+    /// The resize controls the mounted resizers register, oldest first.
+    pub(crate) resize: Signal<Vec<Rc<ResizeSpec>>>,
+
     /// Whether the canvas accepts input; the controls' lock toggles it.
     pub(crate) interactive: Signal<bool>,
 
@@ -451,6 +455,18 @@ pub enum FlowViewEvent {
     #[args(event)]
     NodeDragStop(NodeDragEvent),
 
+    /// A resize gesture started on one of a node's controls.
+    #[args(event)]
+    NodeResizeStart(NodeResizeEvent),
+
+    /// A resize gesture committed its box.
+    #[args(event)]
+    NodeResize(NodeResizeEvent),
+
+    /// A resize gesture ended, after its commit.
+    #[args(event)]
+    NodeResizeEnd(NodeResizeEvent),
+
     /// A connection gesture started at a handle.
     #[args(event)]
     ConnectStart(crate::bridge::ConnectStartEvent),
@@ -503,6 +519,26 @@ struct DragState {
 
     /// Every node the gesture moves, with its base position.
     items: Vec<DragItem>,
+}
+
+/// One node box a gesture commits: its position, and its size when the
+/// gesture changed it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NodeBoxCommit {
+    /// The node to write.
+    pub(crate) id: String,
+
+    /// The box's left edge in flow points.
+    pub(crate) x: f64,
+
+    /// The box's top edge in flow points.
+    pub(crate) y: f64,
+
+    /// The box's explicit width, when the gesture set one.
+    pub(crate) width: Option<f64>,
+
+    /// The box's explicit height, when the gesture set one.
+    pub(crate) height: Option<f64>,
 }
 
 /// The selection box a background gesture draws.
@@ -760,12 +796,17 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
     let emit: Rc<dyn Fn(FlowViewEvent)> = Rc::new(move |event: FlowViewEvent| cx.emit(event));
     let emit_timer = Rc::clone(&emit);
+    let resize_emit = Rc::clone(&emit);
 
     // Every handle below this owner finds the registry, the shared values,
     // and the rules through this one context.
     // The grids mounted `FlowBackground`s register, oldest first: absent
     // paints nothing, and the newest wins.
     let background = signal(Vec::<BackgroundSpec>::new());
+
+    // The controls the mounted resizers register, oldest first: each draws
+    // its own set, so two resizers on different nodes coexist.
+    let resize = signal(Vec::<Rc<ResizeSpec>>::new());
 
     // Whether the canvas accepts input. The app's prop and the controls'
     // lock both gate it; either one off turns every gesture off.
@@ -1119,6 +1160,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
         edges,
         selection: selected_ids,
         background,
+        resize,
         interactive,
         input_enabled,
         input_prop: interactive_prop,
@@ -1284,6 +1326,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let size_controller = controller.clone();
     let key_controller = controller.clone();
     let press_controller = controller.clone();
+    let resize_controller = controller.clone();
     let box_controller = controller.clone();
     let edge_controller = controller.clone();
     let key_emit = Rc::clone(&emit_timer);
@@ -2560,11 +2603,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
                                             end_extent.get_untracked(),
                                         );
 
-                                        commit_positions(
-                                            end_controller.as_ref(),
-                                            end_nodes,
-                                            &commits,
-                                        );
+                                        commit_boxes(end_controller.as_ref(), end_nodes, &commits);
 
                                         reset_drag(
                                             end_drag_x,
@@ -2625,6 +2664,20 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
 
                             view().absolute().inset_0().children(items)
                         }
+                    }))
+                    // The resize controls sit above the nodes: a press on a
+                    // corner handle wins over the node box under it, and
+                    // each control follows the pointer natively.
+                    .child(resize_layer(ResizeLayerParts {
+                        registrations: resize,
+                        nodes,
+                        selection: selected_ids,
+                        viewport,
+                        zoom,
+                        controller: resize_controller,
+                        emit: resize_emit,
+                        interactive,
+                        interactive_prop,
                     }))
                     // Edges are painted on the canvas, so their focus stops
                     // are invisible views at each painted midpoint: Tab
@@ -2935,7 +2988,7 @@ fn select_pressed_node(
     selection.set(next);
 }
 
-/// The flow positions a committed drag writes: the base position plus the
+/// The flow boxes a committed drag writes: the base position plus the
 /// gesture's flow-space offset, snapped and clamped.
 fn drag_commits(
     items: &[DragItem],
@@ -2945,7 +2998,7 @@ fn drag_commits(
     snap: bool,
     grid: Option<Point>,
     extent: Option<Rect>,
-) -> Vec<(String, f64, f64)> {
+) -> Vec<NodeBoxCommit> {
     let grid = grid.unwrap_or(DEFAULT_SNAP_GRID);
     let mut offset = (screen.x / zoom, screen.y / zoom);
 
@@ -2980,26 +3033,37 @@ fn drag_commits(
                 y = clamp_axis(y, extent.y, extent.y + extent.height - bounds.height);
             }
 
-            Some((item.id.clone(), x, y))
+            Some(NodeBoxCommit {
+                id: item.id.clone(),
+                x,
+                y,
+                width: None,
+                height: None,
+            })
         })
         .collect()
 }
 
-/// Writes committed positions through the controller, or into the local
-/// nodes signal when the view has none.
-fn commit_positions(
+/// Writes committed boxes through the controller, or into the local nodes
+/// signal when the view has none.
+///
+/// A commit without a size (a drag) leaves the node's width and height as
+/// they are; a resize sets them.
+pub(crate) fn commit_boxes(
     controller: Option<&ControllerHandle>,
     nodes: Signal<Vec<FlowNodeRender>>,
-    commits: &[(String, f64, f64)],
+    commits: &[NodeBoxCommit],
 ) {
     if let Some(handle) = controller {
         handle.with_mut(|flow| {
-            for (id, x, y) in commits {
+            for commit in commits {
                 flow.update_node(
-                    id.clone(),
+                    commit.id.clone(),
                     crate::bridge::ControllerNodePatch {
-                        x: Some(*x),
-                        y: Some(*y),
+                        x: Some(commit.x),
+                        y: Some(commit.y),
+                        width: commit.width,
+                        height: commit.height,
                         ..crate::bridge::ControllerNodePatch::default()
                     },
                 );
@@ -3010,9 +3074,17 @@ fn commit_positions(
 
     nodes.update(|nodes| {
         for node in nodes {
-            if let Some((_, x, y)) = commits.iter().find(|(id, _, _)| id == &node.id) {
-                node.x = *x;
-                node.y = *y;
+            if let Some(commit) = commits.iter().find(|commit| commit.id == node.id) {
+                node.x = commit.x;
+                node.y = commit.y;
+
+                if let Some(width) = commit.width {
+                    node.width = Some(width);
+                }
+
+                if let Some(height) = commit.height {
+                    node.height = Some(height);
+                }
             }
         }
     });
@@ -3056,7 +3128,7 @@ fn reset_drag(
 
 /// Rewrites the node layer from the controller, or syncs the local layer's
 /// selection flags, once a gesture is over.
-fn refresh_nodes(
+pub(crate) fn refresh_nodes(
     controller: Option<&ControllerHandle>,
     nodes: Signal<Vec<FlowNodeRender>>,
     selection: Signal<BTreeSet<String>>,
@@ -3459,7 +3531,7 @@ const DEFAULT_SELECTION_KEY: &str = "Shift";
 
 /// Whether the canvas accepts input: the app's prop and the controls' lock
 /// both have to be on.
-fn input_allowed(scope_enabled: Signal<bool>, prop_enabled: Prop<bool>) -> bool {
+pub(crate) fn input_allowed(scope_enabled: Signal<bool>, prop_enabled: Prop<bool>) -> bool {
     input_gate(scope_enabled.get_untracked(), prop_enabled.get_untracked())
 }
 
@@ -4340,8 +4412,12 @@ mod tests {
             None,
             None,
         );
+        let written: Vec<(String, f64, f64)> = commits
+            .iter()
+            .map(|commit| (commit.id.clone(), commit.x, commit.y))
+            .collect();
         assert_eq!(
-            commits,
+            written,
             vec![
                 ("a".to_string(), 50.0, 40.0),
                 ("b".to_string(), 140.0, 220.0),
@@ -4379,8 +4455,12 @@ mod tests {
             Some(grid),
             None,
         );
+        let written: Vec<(String, f64, f64)> = commits
+            .iter()
+            .map(|commit| (commit.id.clone(), commit.x, commit.y))
+            .collect();
         assert_eq!(
-            commits,
+            written,
             vec![
                 ("a".to_string(), 40.0, 40.0),
                 ("b".to_string(), 130.0, 220.0),
@@ -4413,8 +4493,12 @@ mod tests {
             None,
             Some(extent),
         );
+        let written: Vec<(String, f64, f64)> = commits
+            .iter()
+            .map(|commit| (commit.id.clone(), commit.x, commit.y))
+            .collect();
         assert_eq!(
-            commits,
+            written,
             vec![("a".to_string(), 50.0, 44.0)],
             "the node's right and bottom edges must stop at the extent",
         );

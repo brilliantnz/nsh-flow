@@ -18,6 +18,9 @@ pub mod graph;
 /// Handle hit-testing and declarative connection rules.
 pub mod hit;
 
+/// Node resize math: control positions, size limits, and aspect ratio.
+pub mod resize;
+
 /// Selection math: rectangles, containment, edge hit-testing, and covered nodes.
 pub mod select;
 

@@ -12,6 +12,7 @@ import {
   FlowView,
   Handle,
   MiniMap,
+  NodeResizer,
   NodeToolbar,
   Panel,
   ViewportPortal,
@@ -156,6 +157,16 @@ function positionsText(nodes: ControllerNode[]): string {
     .join(' · ');
 }
 
+// The sizes readout: each node's explicit box, so a resize is visible.
+function sizesText(nodes: ControllerNode[]): string {
+  return nodes
+    .map(
+      (node) =>
+        `${node.id} ${Math.round(node.width ?? NODE_WIDTH)}x${Math.round(node.height ?? NODE_HEIGHT)}`,
+    )
+    .join(' · ');
+}
+
 // Edges as `id sourceHandle>targetHandle` pairs; `*` marks a selected edge.
 function edgesText(edges: ControllerEdge[]): string {
   return edges
@@ -173,6 +184,8 @@ function connectionText(connection: FlowConnection): string {
 function App() {
   const viewport = signal<Viewport>(flow.getViewport());
   const positions = signal(positionsText(flow.getNodes()));
+  const sizes = signal(sizesText(flow.getNodes()));
+  const lastResize = signal('none');
   const edges = signal(edgesText(flow.getEdges()));
   const lastConnection = signal('none');
   const lastEnd = signal('none');
@@ -181,7 +194,12 @@ function App() {
   const grid = signal<BackgroundVariant>('dots');
 
   subscriptions.push(flow.onViewportChange((next) => viewport.set(next)));
-  subscriptions.push(flow.onNodesChange((nodes) => positions.set(positionsText(nodes))));
+  subscriptions.push(
+    flow.onNodesChange((nodes) => {
+      positions.set(positionsText(nodes));
+      sizes.set(sizesText(nodes));
+    }),
+  );
   subscriptions.push(flow.onEdgesChange((next) => edges.set(edgesText(next))));
 
   return (
@@ -194,6 +212,9 @@ function App() {
         <Text testID="positions" class="text-muted-foreground text-sm">
           {positions()}
         </Text>
+        <Text testID="sizes" class="text-muted-foreground text-sm">
+          {sizes()}
+        </Text>
         <Text testID="edges" class="text-muted-foreground text-sm">
           {edges()}
         </Text>
@@ -202,6 +223,9 @@ function App() {
         </Text>
         <Text testID="deleted" class="text-muted-foreground text-sm">
           deleted: {lastDelete()}
+        </Text>
+        <Text testID="resize-readout" class="text-muted-foreground text-sm">
+          resize: {lastResize()}
         </Text>
       </View>
 
@@ -269,6 +293,11 @@ function App() {
         connectOnClick={true}
         renderNode={(node) => (
           <View class="h-full flex-row items-center justify-between gap-1">
+            {node.id === 'a' ? (
+              <NodeResizer nodeId="a" minWidth={100} minHeight={40} />
+            ) : node.id === 'c' ? (
+              <NodeResizer nodeId="c" minWidth={100} minHeight={40} keepAspectRatio />
+            ) : null}
             <Handle node={node.id} kind="target" position="left" id="in" />
             <View class="flex-1 flex-col items-center justify-center gap-0.5">
               <Text class="text-card-foreground text-sm font-medium">{node.label}</Text>
@@ -301,6 +330,11 @@ function App() {
         // is localized while the node names keep the default template.
         ariaLabelConfig={{ flow: 'Zone de flux' }}
         beforeDelete={(set) => !set.nodes.some((node) => node.id === 'a')}
+        onNodeResize={(event) => {
+          lastResize.set(
+            `${event.node.id} ${Math.round(event.params.width)}x${Math.round(event.params.height)}`,
+          );
+        }}
         onDelete={(event) => {
           lastDelete.set(
             [...event.nodes.map((node) => node.id), ...event.edges.map((edge) => edge.id)].join(
@@ -328,7 +362,7 @@ function App() {
           </View>
         </EdgeLabelRenderer>
         <ViewportPortal>
-          <View style={{ position: 'absolute', left: 620, top: 330 }}>
+          <View style={{ position: 'absolute', left: 600, top: 260 }}>
             <Text class="text-muted-foreground text-xs">Portal badge</Text>
           </View>
         </ViewportPortal>
