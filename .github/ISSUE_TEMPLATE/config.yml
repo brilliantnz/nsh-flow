@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: NSH documentation
+    url: https://nsh.dev/docs
+    about: Questions about NSH itself — components, testing, packaging and platforms.
+  - name: Library overview
+    url: https://github.com/brilliantnz/nsh-flow#readme
+    about: Install instructions and the current scope of nsh-flow.
