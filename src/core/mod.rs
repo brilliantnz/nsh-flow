@@ -1,5 +1,8 @@
 //! Pure flow-canvas math and data model: viewport transforms, edge paths, elements, and changes.
 
+/// Keyboard focus navigation between node boxes.
+pub mod a11y;
+
 /// Batched changes for nodes and edges, plus flat-slice apply helpers.
 pub mod changes;
 

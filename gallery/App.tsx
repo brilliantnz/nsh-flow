@@ -274,6 +274,9 @@ function App() {
           }
         }}
         selectionOnDrag
+        // The accessible strings come from the app: the canvas landmark's name
+        // is localized while the node names keep the default template.
+        ariaLabelConfig={{ flow: 'Zone de flux' }}
         beforeDelete={(set) => !set.nodes.some((node) => node.id === 'a')}
         onDelete={(event) => {
           lastDelete.set(

@@ -176,6 +176,37 @@ impl ConnectionRule {
     }
 }
 
+/// The strings assistive technologies read, overridable per app.
+///
+/// Every field is optional: an absent one keeps its English default. The
+/// templates accept `{id}` (a node or edge label), and `{nodes}` /
+/// `{edges}` (a count phrase such as `1 node` or `no edges`), so a locale can
+/// reorder them. This is the localization point for the canvas's accessible
+/// names and announcements.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct AriaLabelConfig {
+    /// The canvas landmark's name (default: `"Flow canvas"`).
+    pub flow: Option<String>,
+
+    /// One node's name; `{id}` is replaced (default: `"node {id}"`).
+    pub node: Option<String>,
+
+    /// One edge's name; `{id}` is replaced (default: `"edge {id}"`).
+    pub edge: Option<String>,
+
+    /// The announcement after a selection change (default:
+    /// `"{nodes} and {edges} selected"`).
+    pub selection: Option<String>,
+
+    /// The announcement after the delete key removes the selection
+    /// (default: `"{nodes} and {edges} deleted"`).
+    pub deletion: Option<String>,
+
+    /// The announcement when a change leaves nothing selected (default:
+    /// `"Nothing selected"`).
+    pub nothing: Option<String>,
+}
+
 /// The viewport as apps see it from TSX: translation in points plus zoom.
 #[derive(Debug, Clone, Copy, PartialEq, JsObject)]
 pub struct Viewport {

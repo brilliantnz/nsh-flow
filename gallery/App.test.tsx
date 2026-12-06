@@ -275,3 +275,10 @@ test('the delete key removes the selection unless the guard refuses', async () =
     app.texts().some((text) => text.includes('a 60,80') && !text.includes('c 560,100')),
   );
 });
+
+test('the canvas takes its accessible name from the label config', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+
+  expect(app.accessibility('role:region')?.label).toBe('Zone de flux');
+});
