@@ -249,6 +249,9 @@ pub struct AriaLabelConfig {
 
     /// The controls group's name (default: `"Canvas controls"`).
     pub controls: Option<String>,
+
+    /// The minimap's name (default: `"Minimap"`).
+    pub minimap: Option<String>,
 }
 
 /// The viewport as apps see it from TSX: translation in points plus zoom.

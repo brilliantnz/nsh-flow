@@ -3044,7 +3044,7 @@ fn render_bounds(nodes: &[FlowNodeRender]) -> Option<FlowRect> {
 
 /// The flow rectangle the canvas shows; empty before the canvas has a usable
 /// size or zoom.
-fn visible_flow_rect(viewport: FlowViewport, size: (f64, f64)) -> FlowRect {
+pub(crate) fn visible_flow_rect(viewport: FlowViewport, size: (f64, f64)) -> FlowRect {
     if !size.0.is_finite()
         || !size.1.is_finite()
         || !viewport.zoom.is_finite()
@@ -3415,6 +3415,9 @@ pub(crate) struct AriaStrings {
 
     /// The controls group's name.
     pub(crate) controls: String,
+
+    /// The minimap's name.
+    pub(crate) minimap: String,
 }
 
 impl AriaStrings {
@@ -3457,6 +3460,9 @@ impl AriaStrings {
             controls: config
                 .and_then(|config| config.controls.clone())
                 .unwrap_or_else(|| "Canvas controls".to_owned()),
+            minimap: config
+                .and_then(|config| config.minimap.clone())
+                .unwrap_or_else(|| "Minimap".to_owned()),
         }
     }
 

@@ -321,3 +321,20 @@ test('the lock stops node drags until it is released', async () => {
   await app.drag('label:node c', { x: 40, y: 20 });
   await app.waitUntil(() => app.texts().some((text) => text.includes('c 600,120*')));
 });
+
+test('the minimap centers the canvas on the pressed point', async () => {
+  const app = await open('./App.tsx', { width: 900, height: 600 });
+  await app.waitUntil(() => app.texts().includes(INITIAL));
+  await app.waitUntil(() => app.texts().includes('x 0 · y 0 · zoom 1.00'));
+
+  await app.press('id:minimap-press');
+  await app.waitUntil(() =>
+    app
+      .texts()
+      .some(
+        (text) =>
+          text.startsWith('x ') && text.includes('zoom 1.00') && !text.includes('x 0 · y 0'),
+      ),
+  );
+});
+
