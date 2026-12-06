@@ -1,11 +1,12 @@
 //! Selection math: rectangles, containment, edge hit-testing, and covered nodes.
 //!
 //! Pure geometry over flow coordinates: no NSH types and no controller. A drag
-//! on the pane turns into a rectangle with [`rect_from_points`], a node counts
-//! as covered by [`node_fully_inside`] or by the overlap
+//! on the pane turns into a rectangle with
+//! [`rect_from_points`](crate::core::select::rect_from_points), a node counts as covered by
+//! [`node_fully_inside`](crate::core::select::node_fully_inside) or by the overlap
 //! [`get_intersecting_nodes`](crate::core::graph::get_intersecting_nodes)
 //! reports, and a press resolves to the nearest painted edge with
-//! [`closest_edge`].
+//! [`closest_edge`](crate::core::select::closest_edge).
 
 use super::edges::{EdgeEndpoint, bezier_control_points};
 use super::elements::FlowNode;
@@ -48,7 +49,7 @@ pub fn rect_from_points(a: FlowPoint, b: FlowPoint) -> FlowRect {
 /// Whether `inner` lies entirely inside `outer`.
 ///
 /// Rectangles are expected normalized (as [`rect_from_points`] and
-/// [`node_rect`](crate::core::graph::node_rect) produce them). Edges compare
+/// [`node_rect`] produce them). Edges compare
 /// inclusively, so a node flush with the selection box counts as covered.
 #[must_use]
 pub fn node_fully_inside(outer: FlowRect, inner: FlowRect) -> bool {

@@ -1,4 +1,4 @@
-import { mount, signal, Text, View } from 'nsh';
+import { mount, setTheme, signal, Text, token, View, type Theme } from 'nsh';
 import { Button } from 'nsh/base';
 import { Window } from 'nsh/desktop';
 import {
@@ -120,6 +120,55 @@ const CONNECTION_RULE: ConnectionRule = {
 };
 
 const IDENTITY: Viewport = { x: 0, y: 0, zoom: 1 };
+
+// The theme switch proves every surface reads the app's theme: a different
+// radius, primary, border, and muted surface at once. The default is nsh's
+// neutral theme (no `nsh.json` `"theme"`); `setTheme(null)` restores it.
+const SAMPLE_THEME: Theme = {
+  cssVars: {
+    theme: { radius: '0.25rem' },
+    light: {
+      background: '#f8fafc',
+      foreground: '#0f172a',
+      card: '#eff6ff',
+      'card-foreground': '#0f172a',
+      popover: '#ffffff',
+      'popover-foreground': '#0f172a',
+      primary: '#2563eb',
+      'primary-foreground': '#ffffff',
+      secondary: '#dbeafe',
+      'secondary-foreground': '#0f172a',
+      muted: '#dbeafe',
+      'muted-foreground': '#1d4ed8',
+      accent: '#dbeafe',
+      'accent-foreground': '#0f172a',
+      destructive: '#dc2626',
+      border: '#93c5fd',
+      input: '#bfdbfe',
+      ring: '#2563eb',
+    },
+    dark: {
+      background: '#0b1120',
+      foreground: '#e2e8f0',
+      card: '#172554',
+      'card-foreground': '#e2e8f0',
+      popover: '#0f172a',
+      'popover-foreground': '#e2e8f0',
+      primary: '#60a5fa',
+      'primary-foreground': '#0f172a',
+      secondary: '#1e3a8a',
+      'secondary-foreground': '#e2e8f0',
+      muted: '#1e3a8a',
+      'muted-foreground': '#bfdbfe',
+      accent: '#1e3a8a',
+      'accent-foreground': '#e2e8f0',
+      destructive: '#f87171',
+      border: '#1e40af',
+      input: '#1e3a8a',
+      ring: '#60a5fa',
+    },
+  },
+};
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2;
 
@@ -192,6 +241,7 @@ function App() {
   const lastStart = signal('none');
   const lastDelete = signal('none');
   const grid = signal<BackgroundVariant>('dots');
+  const themeName = signal<'default' | 'sample'>('default');
 
   subscriptions.push(flow.onViewportChange((next) => viewport.set(next)));
   subscriptions.push(
@@ -224,9 +274,14 @@ function App() {
         <Text testID="deleted" class="text-muted-foreground text-sm">
           deleted: {lastDelete()}
         </Text>
-        <Text testID="resize-readout" class="text-muted-foreground text-sm">
-          resize: {lastResize()}
-        </Text>
+        <View class="flex-row flex-wrap items-center gap-4">
+          <Text testID="resize-readout" class="text-muted-foreground text-sm">
+            resize: {lastResize()}
+          </Text>
+          <Text testID="theme-readout" class="text-muted-foreground text-sm">
+            theme: {themeName()} · radius {token('radius')} · primary {token('primary')}
+          </Text>
+        </View>
       </View>
 
       <View class="flex-row flex-wrap items-center gap-2 px-4 py-3">
@@ -282,6 +337,25 @@ function App() {
         >
           <Text class="text-secondary-foreground text-sm">Grid: {grid()}</Text>
         </Button>
+        <Button
+          testID="theme"
+          class="rounded-(--radius) border border-border bg-secondary px-3 py-1.5 text-secondary-foreground text-sm transition-transform duration-150 hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.97] active:opacity-90 motion-reduce:transition-none motion-reduce:active:scale-100"
+          onPress={() => {
+            if (themeName() === 'default') {
+              setTheme(SAMPLE_THEME);
+              themeName.set('sample');
+            } else {
+              setTheme(null);
+              themeName.set('default');
+            }
+          }}
+        >
+          <Text class="text-secondary-foreground text-sm">Theme: {themeName()}</Text>
+        </Button>
+        <View
+          testID="theme-swatch"
+          class="h-6 w-6 rounded-(--radius) border border-border bg-card"
+        />
       </View>
 
       <FlowView

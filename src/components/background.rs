@@ -242,11 +242,7 @@ pub(crate) fn paint_background(
     let rows = axis_marks(start_y, bottom, spacing);
 
     // The canvas paints packed colors, not the adaptive pair.
-    let ink = if dark() {
-        theme().border.dark
-    } else {
-        theme().border.light
-    };
+    let ink = color(theme().border);
 
     // Sizes are flow points, but a mark never shrinks below a point on
     // screen: the zoom converts the floor back to flow points.
