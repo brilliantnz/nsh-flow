@@ -361,8 +361,10 @@ pub(crate) struct FlowViewScope {
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
 
-    /// The grid a mounted [`FlowBackground`](crate::FlowBackground) asks for.
-    pub(crate) background: Signal<Option<BackgroundSpec>>,
+    /// The grids mounted [`FlowBackground`](crate::FlowBackground)s ask for,
+    /// oldest first: the newest wins, so a background that unmounts leaves a
+    /// sibling's registration in place.
+    pub(crate) background: Signal<Vec<BackgroundSpec>>,
 
     /// The accessible strings.
     pub(crate) labels: Signal<AriaStrings>,
@@ -376,10 +378,10 @@ pub(crate) struct FlowViewScope {
     /// Fits the nodes into the view.
     pub(crate) fit_view: Rc<dyn Fn()>,
 
-    /// The smallest zoom.
+    /// The smallest zoom, read once at mount like the canvas's own limit.
     pub(crate) min_zoom: f64,
 
-    /// The largest zoom.
+    /// The largest zoom, read once at mount like the canvas's own limit.
     pub(crate) max_zoom: f64,
 }
 
@@ -1018,7 +1020,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
     let apply_animated = move |next: FlowViewport| apply_with(next, true);
 
     // The grid a mounted `FlowBackground` registers; absent paints nothing.
-    let background = signal(None::<BackgroundSpec>);
+    let background = signal(Vec::<BackgroundSpec>::new());
 
     // The canvas's API for its overlay children: their own signals and
     // transforms, so a gesture reaches them without a prop or a callback.
@@ -1739,7 +1741,7 @@ pub fn FlowView(props: FlowViewProps, cx: Scope<FlowViewEvent>) -> impl IntoElem
             .pointer_events(PointerEvents::None)
             .child(
                 canvas(move || {
-                    let Some(spec) = background.get() else {
+                    let Some(spec) = background.get().last().copied() else {
                         return Painter::new();
                     };
 

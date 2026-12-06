@@ -34,7 +34,7 @@ pub struct FlowBackgroundProps {
     pub gap: Prop<Option<f64>>,
 
     /// The pattern's size in flow points: dot diameter, line width, or cross
-    /// arm (default: 1.5; positive).
+    /// arm (default: 1.5; positive, at most 64).
     pub size: Prop<Option<f64>>,
 
     /// The pattern's flow-space shift (default: none).
@@ -43,19 +43,22 @@ pub struct FlowBackgroundProps {
 
 /// What the canvas paints behind the graph, registered by a mounted
 /// [`FlowBackground`].
+///
+/// Only [`BackgroundSpec::resolve`] builds one, so the values the painter
+/// reads are always usable.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct BackgroundSpec {
     /// The pattern.
-    pub variant: BackgroundVariant,
+    variant: BackgroundVariant,
 
     /// Flow points between origins.
-    pub gap: f64,
+    gap: f64,
 
     /// The pattern's size in flow points.
-    pub size: f64,
+    size: f64,
 
     /// The pattern's flow-space shift.
-    pub offset: FlowPoint,
+    offset: FlowPoint,
 }
 
 impl BackgroundSpec {
@@ -74,7 +77,7 @@ impl BackgroundSpec {
         };
         let size = size
             .filter(|size| size.is_finite() && *size > 0.0)
-            .unwrap_or(DEFAULT_SIZE);
+            .map_or(DEFAULT_SIZE, |size| size.min(MAX_SIZE));
         let offset = offset.map_or_else(FlowPoint::default, |offset| {
             if offset.x.is_finite() && offset.y.is_finite() {
                 FlowPoint {
@@ -93,6 +96,26 @@ impl BackgroundSpec {
             offset,
         }
     }
+
+    /// The pattern.
+    pub(crate) fn variant(self) -> BackgroundVariant {
+        self.variant
+    }
+
+    /// Flow points between origins.
+    pub(crate) fn gap(self) -> f64 {
+        self.gap
+    }
+
+    /// The pattern's size in flow points.
+    pub(crate) fn size(self) -> f64 {
+        self.size
+    }
+
+    /// The pattern's flow-space shift.
+    pub(crate) fn offset(self) -> FlowPoint {
+        self.offset
+    }
 }
 
 /// The smallest flow gap the canvas draws; below it the pattern is so dense
@@ -105,6 +128,11 @@ const DEFAULT_GAP: f64 = 24.0;
 /// The reference's default pattern size, in flow points.
 const DEFAULT_SIZE: f64 = 1.5;
 
+/// The largest pattern size a request may set, in flow points: beyond it a
+/// mark is larger than any node and its radius overflows the canvas's
+/// coordinates.
+const MAX_SIZE: f64 = 64.0;
+
 /// How much extra flow area the pattern covers beyond the visible rectangle,
 /// in multiples of the viewport size on each side: a gesture moves the painted
 /// pattern natively, and the padding keeps its edge out of view until the
@@ -115,8 +143,8 @@ const PATTERN_OVERSCAN: f64 = 2.0;
 ///
 /// It registers its pattern with the canvas it is inside and draws nothing
 /// itself: the canvas paints the pattern behind the edges, following the
-/// viewport natively. A mounted background replaces any other; removing it
-/// leaves the canvas without a pattern.
+/// viewport natively. The most recently registered background wins, and a
+/// background that unmounts takes only its own registration with it.
 #[component]
 pub fn FlowBackground(props: FlowBackgroundProps) -> impl IntoElement {
     let scope = use_context::<FlowViewScope>();
@@ -132,16 +160,32 @@ pub fn FlowBackground(props: FlowBackgroundProps) -> impl IntoElement {
 
     effect(move || {
         let spec = BackgroundSpec::resolve(variant.get(), gap.get(), size.get(), offset.get());
-        target.set(Some(spec));
-    });
+        target.update(|registered| register(registered, spec));
 
-    cleanup(move || target.set(None));
+        // The registration belongs to this effect: a prop change or an unmount
+        // takes it back, and a sibling's registration stays untouched.
+        cleanup(move || {
+            target.update(|registered| unregister(registered, spec));
+        });
+    });
 
     view()
         .size(px(0.0))
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .into_element()
+}
+
+/// Adds `spec` as the newest registration.
+fn register(registered: &mut Vec<BackgroundSpec>, spec: BackgroundSpec) {
+    registered.push(spec);
+}
+
+/// Removes `spec`'s registration, leaving any other background's in place.
+fn unregister(registered: &mut Vec<BackgroundSpec>, spec: BackgroundSpec) {
+    if let Some(index) = registered.iter().position(|entry| *entry == spec) {
+        registered.remove(index);
+    }
 }
 
 /// Paints the grid in flow coordinates on `painter`, over `visible` (the
@@ -172,23 +216,30 @@ pub(crate) fn paint_background(
 
     let overscan_x = visible.width * PATTERN_OVERSCAN;
     let overscan_y = visible.height * PATTERN_OVERSCAN;
-    let left = visible.x - overscan_x + spec.offset.x;
-    let top = visible.y - overscan_y + spec.offset.y;
-    let right = visible.x + visible.width + overscan_x + spec.offset.x;
-    let bottom = visible.y + visible.height + overscan_y + spec.offset.y;
+    let left = visible.x - overscan_x;
+    let top = visible.y - overscan_y;
+    let right = visible.x + visible.width + overscan_x;
+    let bottom = visible.y + visible.height + overscan_y;
+
+    if ![left, top, right, bottom]
+        .iter()
+        .all(|value| value.is_finite())
+    {
+        return painter;
+    }
 
     // A dense request on a large surface is coarsened instead of dropped: the
     // grid stays visible at a spacing the canvas can paint in one frame.
-    let mut spacing = spec.gap;
-    let mut marks = mark_count(left, top, right, bottom, spacing);
-    while marks > MAX_MARKS {
-        spacing *= 1.5;
-        marks = mark_count(left, top, right, bottom, spacing);
-    }
-
-    if !marks.is_finite() {
+    let Some(spacing) = fitted_spacing(left, top, right, bottom, spec.gap(), spec.variant()) else {
         return painter;
-    }
+    };
+
+    // The offset shifts the pattern's phase inside the window, not the
+    // window: a large offset must not move the covered area off the canvas.
+    let start_x = first_mark(left, spec.offset().x, spacing);
+    let start_y = first_mark(top, spec.offset().y, spacing);
+    let columns = axis_marks(start_x, right, spacing);
+    let rows = axis_marks(start_y, bottom, spacing);
 
     // The canvas paints packed colors, not the adaptive pair.
     let ink = if dark() {
@@ -200,7 +251,7 @@ pub(crate) fn paint_background(
     // Sizes are flow points, but a mark never shrinks below a point on
     // screen: the zoom converts the floor back to flow points.
     let screen_min = 1.0 / zoom_value;
-    let line = spec.size.max(screen_min);
+    let line = spec.size().max(screen_min);
 
     painter = painter
         .translate(pan_x, pan_y)
@@ -209,13 +260,13 @@ pub(crate) fn paint_background(
         .fill_color(ink)
         .line_width(points(line.min(2.0)));
 
-    match spec.variant {
+    match spec.variant() {
         BackgroundVariant::Dots => {
-            let radius = points((spec.size / 2.0).max(screen_min / 2.0));
-            let mut y = top;
-            while y <= bottom {
-                let mut x = left;
-                while x <= right {
+            let radius = points((spec.size() / 2.0).max(screen_min / 2.0));
+            for row in 0..=rows {
+                let y = start_y + f64::from(row) * spacing;
+                for column in 0..=columns {
+                    let x = start_x + f64::from(column) * spacing;
                     painter = painter.begin_path().arc(
                         points(x),
                         points(y),
@@ -224,38 +275,34 @@ pub(crate) fn paint_background(
                         Radians(std::f32::consts::TAU),
                     );
                     painter = painter.fill();
-                    x += spacing;
                 }
-                y += spacing;
             }
         }
         BackgroundVariant::Lines => {
-            let mut x = left;
-            while x <= right {
+            for column in 0..=columns {
+                let x = start_x + f64::from(column) * spacing;
                 painter = painter
                     .begin_path()
                     .move_to(points(x), points(top))
                     .line_to(points(x), points(bottom))
                     .stroke();
-                x += spacing;
             }
 
-            let mut y = top;
-            while y <= bottom {
+            for row in 0..=rows {
+                let y = start_y + f64::from(row) * spacing;
                 painter = painter
                     .begin_path()
                     .move_to(points(left), points(y))
                     .line_to(points(right), points(y))
                     .stroke();
-                y += spacing;
             }
         }
         BackgroundVariant::Cross => {
-            let arm = (spec.size.max(1.0) / 2.0).max(screen_min / 2.0);
-            let mut y = top;
-            while y <= bottom {
-                let mut x = left;
-                while x <= right {
+            let arm = (spec.size().max(1.0) / 2.0).max(screen_min / 2.0);
+            for row in 0..=rows {
+                let y = start_y + f64::from(row) * spacing;
+                for column in 0..=columns {
+                    let x = start_x + f64::from(column) * spacing;
                     painter = painter
                         .begin_path()
                         .move_to(points(x - arm), points(y))
@@ -263,9 +310,7 @@ pub(crate) fn paint_background(
                         .move_to(points(x), points(y - arm))
                         .line_to(points(x), points(y + arm))
                         .stroke();
-                    x += spacing;
                 }
-                y += spacing;
             }
         }
     }
@@ -278,20 +323,101 @@ pub(crate) fn paint_background(
 /// is coarsened until it fits.
 const MAX_MARKS: f64 = 262_144.0;
 
+/// How much one coarsening step grows the spacing. Doubling keeps the coarser
+/// origins a subset of the finer grid, so a dense pattern thins in place.
+const COARSEN_STEP: f64 = 2.0;
+
+/// How many coarsening steps one frame may take before it drops the pattern.
+const MAX_COARSEN: u32 = 32;
+
+/// The spacing the pattern is painted at: `gap`, doubled until one frame can
+/// draw its marks. `None` when `gap` is unusable or no spacing fits.
+fn fitted_spacing(
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+    gap: f64,
+    variant: BackgroundVariant,
+) -> Option<f64> {
+    if !gap.is_finite() || gap <= 0.0 {
+        return None;
+    }
+
+    let mut spacing = gap;
+    for _ in 0..MAX_COARSEN {
+        if !spacing.is_finite() {
+            return None;
+        }
+
+        let marks = mark_count(left, top, right, bottom, spacing, variant);
+        if marks <= MAX_MARKS {
+            return Some(spacing);
+        }
+
+        spacing *= COARSEN_STEP;
+    }
+
+    None
+}
+
 /// The number of marks a grid with `spacing` fills the rectangle with.
-fn mark_count(left: f64, top: f64, right: f64, bottom: f64, spacing: f64) -> f64 {
+fn mark_count(
+    left: f64,
+    top: f64,
+    right: f64,
+    bottom: f64,
+    spacing: f64,
+    variant: BackgroundVariant,
+) -> f64 {
     if !spacing.is_finite() || spacing <= 0.0 {
         return f64::INFINITY;
     }
 
-    let columns = ((right - left) / spacing).ceil();
-    let rows = ((bottom - top) / spacing).ceil();
+    let columns = ((right - left) / spacing).ceil() + 1.0;
+    let rows = ((bottom - top) / spacing).ceil() + 1.0;
 
-    if columns.is_finite() && rows.is_finite() {
-        columns * rows
-    } else {
-        f64::INFINITY
+    if !columns.is_finite() || !rows.is_finite() {
+        return f64::INFINITY;
     }
+
+    match variant {
+        BackgroundVariant::Lines => columns + rows,
+        BackgroundVariant::Dots | BackgroundVariant::Cross => columns * rows,
+    }
+}
+
+/// The first pattern origin at or after `start` that keeps `offset`'s phase,
+/// so the pattern shifts instead of the window that covers it.
+fn first_mark(start: f64, offset: f64, spacing: f64) -> f64 {
+    let phase = offset.rem_euclid(spacing);
+    if !phase.is_finite() {
+        return start;
+    }
+
+    let shift = (phase - start).rem_euclid(spacing);
+    if shift.is_finite() {
+        start + shift
+    } else {
+        start
+    }
+}
+
+/// How many steps of `spacing` fit between `start` and `end`, capped so a
+/// paint loop cannot run away.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the count is clamped to 0..=MAX_MARKS before the cast"
+)]
+fn axis_marks(start: f64, end: f64, spacing: f64) -> u32 {
+    let steps = ((end - start) / spacing).ceil();
+    if !steps.is_finite() || steps < 0.0 {
+        return 0;
+    }
+
+    steps.min(MAX_MARKS) as u32
 }
 
 /// The renderer's canvas coordinates are `f32`.
@@ -308,9 +434,18 @@ fn points(value: f64) -> Points {
 mod tests {
     use super::*;
 
+    fn spec(
+        variant: BackgroundVariant,
+        gap: Option<f64>,
+        size: Option<f64>,
+        offset: Option<Point>,
+    ) -> BackgroundSpec {
+        BackgroundSpec::resolve(variant, gap, size, offset)
+    }
+
     #[test]
     fn invalid_values_fall_back_to_the_defaults() {
-        let spec = BackgroundSpec::resolve(
+        let resolved = spec(
             BackgroundVariant::Lines,
             Some(f64::NAN),
             Some(-1.0),
@@ -320,17 +455,121 @@ mod tests {
             }),
         );
 
-        assert_eq!(spec.gap, DEFAULT_GAP);
-        assert_eq!(spec.size, DEFAULT_SIZE);
-        assert_eq!(spec.offset, FlowPoint::default());
-        assert_eq!(spec.variant, BackgroundVariant::Lines);
+        assert_eq!(resolved.gap(), DEFAULT_GAP);
+        assert_eq!(resolved.size(), DEFAULT_SIZE);
+        assert_eq!(resolved.offset(), FlowPoint::default());
+        assert_eq!(resolved.variant(), BackgroundVariant::Lines);
     }
 
     #[test]
     fn a_tiny_gap_grows_to_the_minimum() {
-        let spec = BackgroundSpec::resolve(BackgroundVariant::Dots, Some(1.0), Some(2.0), None);
+        let resolved = spec(BackgroundVariant::Dots, Some(1.0), Some(2.0), None);
 
-        assert_eq!(spec.gap, MIN_GAP);
-        assert_eq!(spec.size, 2.0);
+        assert_eq!(resolved.gap(), MIN_GAP);
+        assert_eq!(resolved.size(), 2.0);
+    }
+
+    #[test]
+    fn an_oversized_pattern_is_capped() {
+        let resolved = spec(BackgroundVariant::Dots, None, Some(1.0e308), None);
+
+        assert_eq!(resolved.size(), MAX_SIZE, "the radius must stay finite");
+    }
+
+    #[test]
+    fn an_unusable_spacing_has_no_mark_count() {
+        for spacing in [0.0, -8.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                mark_count(
+                    -100.0,
+                    -100.0,
+                    100.0,
+                    100.0,
+                    spacing,
+                    BackgroundVariant::Dots
+                )
+                .is_infinite(),
+                "spacing {spacing} cannot be painted",
+            );
+        }
+    }
+
+    #[test]
+    fn a_dense_frame_is_coarsened_until_it_fits() {
+        // The worst default frame: a 900 × 600 canvas at 0.5 zoom is 1800 ×
+        // 1200 flow points, and the overscan grows it to 5 × that area.
+        let gap = 4.0;
+        let spacing = fitted_spacing(
+            -1800.0,
+            -1200.0,
+            3600.0,
+            2400.0,
+            gap,
+            BackgroundVariant::Dots,
+        )
+        .expect("a dense frame must still leave a spacing to paint");
+
+        assert!(spacing > gap, "the frame must coarsen");
+        assert!(spacing.is_finite());
+        assert!(
+            mark_count(
+                -1800.0,
+                -1200.0,
+                3600.0,
+                2400.0,
+                spacing,
+                BackgroundVariant::Dots
+            ) <= MAX_MARKS,
+            "the coarsened frame must fit one frame",
+        );
+    }
+
+    #[test]
+    fn an_unusable_gap_drops_the_pattern() {
+        let spacing = fitted_spacing(-100.0, -100.0, 100.0, 100.0, 0.0, BackgroundVariant::Dots);
+
+        assert_eq!(spacing, None);
+    }
+
+    #[test]
+    fn a_large_offset_keeps_the_pattern_inside_the_window() {
+        let start = -100.0;
+        let spacing = 24.0;
+        let first = first_mark(start, 10_000.0, spacing);
+
+        assert!(first >= start && first < start + spacing);
+        assert_eq!(
+            (10_000.0 - first).rem_euclid(spacing),
+            0.0,
+            "the first origin must sit on the offset's phase",
+        );
+    }
+
+    #[test]
+    fn a_second_background_survives_the_first_ones_removal() {
+        let dots = spec(BackgroundVariant::Dots, None, None, None);
+        let lines = spec(BackgroundVariant::Lines, None, None, None);
+        let mut registered = Vec::new();
+
+        register(&mut registered, dots);
+        register(&mut registered, lines);
+        assert_eq!(registered.last().copied(), Some(lines), "the newest wins");
+
+        unregister(&mut registered, dots);
+        assert_eq!(
+            registered.last().copied(),
+            Some(lines),
+            "removing a background must not clear a sibling's registration",
+        );
+
+        unregister(&mut registered, lines);
+        assert_eq!(registered.len(), 0);
+    }
+
+    #[test]
+    fn an_axis_count_is_capped() {
+        let marks = axis_marks(0.0, 1.0e9, 1.0);
+
+        assert!(f64::from(marks) <= MAX_MARKS);
     }
 }
