@@ -33,7 +33,7 @@ use crate::bridge::{
     ErrorHandlerInner, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode,
     HandleSide, HandleType, KeySpec, MarkerType, MoveEvent, NodeDragEvent, NodeRender,
     NodeResizeEvent, PanOnScrollMode, PaneEvent, PanelPosition, SelectionEvent, SelectionMode,
-    ZIndexMode, data_label, flow_side, node_bounds,
+    ZIndexMode, flow_side, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
@@ -61,6 +61,20 @@ use crate::core::subflows::{Placement, absolute_boxes};
 use crate::core::viewport::{
     DEFAULT_AUTO_PAN_SPEED, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
     auto_pan_movement, constrain_viewport, fit_padding, fit_zoom_range, get_viewport_for_bounds,
+};
+
+mod a11y;
+mod emit;
+mod input;
+mod payload;
+
+use emit::{deferred, deferred_scope, deferred_scope_seq, deferred_seq};
+use input::{DEFAULT_SELECTION_KEY, input_gate, multi_modifier, selection_modifier, spec_matches};
+use payload::{
+    accessible_label, accessible_role, edge_deletable, edge_focusable, edge_hidden, edge_hit_width,
+    edge_label, edge_reconnectable, node_deletable, node_draggable, node_focusable,
+    node_selectable, render_controller_edge, render_controller_node, selected_node_ids,
+    selected_render_ids,
 };
 
 /// The reference implementation's default snap grid, in flow points.
@@ -4326,179 +4340,6 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     .child(props.children)
 }
 
-/// Maps a controller node to the render payload, deriving its label from the
-/// node's data `label` string when it is non-empty, else its id.
-fn render_controller_node(node: &ControllerNode) -> NodeRender {
-    NodeRender {
-        id: node.id.clone(),
-        x: node.x,
-        y: node.y,
-        width: node.width,
-        height: node.height,
-        label: data_label(&node.data).unwrap_or_else(|| node.id.clone()),
-        selected: node.selected,
-        draggable: node.draggable,
-        kind: node.kind.clone(),
-        data: node.data.clone(),
-        hidden: node.hidden,
-        connectable: node.connectable,
-        selectable: node.selectable,
-        deletable: node.deletable,
-        focusable: node.focusable,
-        dragging: node.dragging,
-        resizing: node.resizing,
-        z_index: node.z_index,
-        source_position: node.source_position,
-        target_position: node.target_position,
-        aria_label: node.aria_label.clone(),
-        aria_role: node.aria_role.clone(),
-        parent_id: node.parent_id.clone(),
-        extent: node.extent,
-        expand_parent: node.expand_parent,
-        origin: node.origin,
-        initial_width: node.initial_width,
-        initial_height: node.initial_height,
-    }
-}
-
-/// Maps a controller edge to the render payload.
-fn render_controller_edge(edge: &ControllerEdge) -> EdgeRender {
-    EdgeRender {
-        id: edge.id.clone(),
-        source: edge.source.clone(),
-        source_handle: edge.source_handle.clone(),
-        target: edge.target.clone(),
-        target_handle: edge.target_handle.clone(),
-        selected: edge.selected,
-        kind: edge.kind,
-        path_options: edge.path_options.clone(),
-        marker_start: edge.marker_start.clone(),
-        marker_end: edge.marker_end.clone(),
-        data: edge.data.clone(),
-        label: edge.label.clone(),
-        label_show_bg: edge.label_show_bg,
-        label_bg_padding: edge.label_bg_padding,
-        label_bg_radius: edge.label_bg_radius,
-        hidden: edge.hidden,
-        selectable: edge.selectable,
-        deletable: edge.deletable,
-        focusable: edge.focusable,
-        reconnectable: edge.reconnectable,
-        interaction_width: edge.interaction_width,
-        z_index: edge.z_index,
-        animated: edge.animated,
-        aria_label: edge.aria_label.clone(),
-        aria_role: edge.aria_role.clone(),
-        edge_type: edge.edge_type.clone(),
-    }
-}
-
-/// The platform role an accessible-role name asks for, or `fallback` when it
-/// names none of the mapped roles.
-///
-/// The reference's `ariaRole` takes a DOM role; the platform has a subset, so
-/// only `group`, `list`, `listitem`, `region` and `button` map, and anything
-/// else keeps the built-in role.
-fn accessible_role(name: Option<&str>, fallback: AccessibilityRole) -> AccessibilityRole {
-    let Some(name) = name else {
-        return fallback;
-    };
-
-    match name.trim().to_ascii_lowercase().as_str() {
-        "group" => AccessibilityRole::Group,
-        "list" | "listitem" => AccessibilityRole::List,
-        "region" => AccessibilityRole::Region,
-        "button" => AccessibilityRole::Button,
-        _ => fallback,
-    }
-}
-
-/// The accessible name: an explicit non-empty override, else the fallback.
-fn accessible_label(override_label: Option<&str>, fallback: String) -> String {
-    override_label
-        .filter(|label| !label.is_empty())
-        .map_or(fallback, str::to_owned)
-}
-
-/// Whether `node` may be dragged: its own override wins, else the global
-/// switch.
-fn node_draggable(node: &NodeRender, global: bool) -> bool {
-    node.draggable.unwrap_or(global)
-}
-
-/// Whether `node` takes selection presses: its own gate wins, else the global
-/// switch, and a hidden node never does.
-fn node_selectable(node: &NodeRender, global: bool) -> bool {
-    !node.hidden && node.selectable.unwrap_or(global)
-}
-
-/// Whether `node` is a focus stop: its own gate wins, else the global switch,
-/// and a hidden node never is.
-fn node_focusable(node: &NodeRender, global: bool) -> bool {
-    !node.hidden && node.focusable.unwrap_or(global)
-}
-
-/// Whether the delete key may remove `node` (default: yes).
-fn node_deletable(node: &NodeRender) -> bool {
-    node.deletable.unwrap_or(true)
-}
-
-/// Whether `edge` is a focus stop: its own gate wins, else the global switch,
-/// and a hidden edge never is.
-fn edge_focusable(edge: &EdgeRender, global: bool) -> bool {
-    !edge.hidden && edge.focusable.unwrap_or(global)
-}
-
-/// Whether the delete key may remove `edge` (default: yes).
-fn edge_deletable(edge: &EdgeRender, defaults: Option<&DefaultEdgeOptions>) -> bool {
-    resolved_edge_options(edge, defaults)
-        .deletable
-        .unwrap_or(true)
-}
-
-/// Whether an edge's endpoints may be dragged to new handles.
-fn edge_reconnectable(edge: &EdgeRender, global: bool) -> bool {
-    !edge.hidden && edge.reconnectable.unwrap_or(global)
-}
-
-/// The hit width of an edge: its own override, else the view's.
-fn edge_hit_width(edge: &EdgeRender, global: f64) -> f64 {
-    edge.interaction_width
-        .filter(|width| width.is_finite() && *width >= 0.0)
-        .unwrap_or(global)
-}
-
-/// Whether an edge or one of its endpoint nodes is hidden.
-fn edge_hidden(edge: &EdgeRender, source: &NodeRender, target: &NodeRender) -> bool {
-    edge.hidden || source.hidden || target.hidden
-}
-
-/// The edge's text label: its own, else a non-empty `data.label`.
-fn edge_label(edge: &EdgeRender) -> Option<String> {
-    edge.label
-        .clone()
-        .or_else(|| data_label(&edge.data))
-        .filter(|label| !label.is_empty())
-}
-
-/// The ids of the selected controller nodes.
-fn selected_node_ids(nodes: &[ControllerNode]) -> BTreeSet<String> {
-    nodes
-        .iter()
-        .filter(|node| node.selected)
-        .map(|node| node.id.clone())
-        .collect()
-}
-
-/// The ids of the selected render nodes.
-fn selected_render_ids(nodes: &[NodeRender]) -> BTreeSet<String> {
-    nodes
-        .iter()
-        .filter(|node| node.selected)
-        .map(|node| node.id.clone())
-        .collect()
-}
-
 /// Selects the pressed node and clears every other selection, through the
 /// controller when there is one and through the local selection signal
 /// otherwise.
@@ -6058,82 +5899,10 @@ fn points(value: f64) -> f32 {
     value as f32
 }
 
-/// The key that turns a background drag into a box selection by default.
-const DEFAULT_SELECTION_KEY: &str = "Shift";
-
 /// Whether the canvas accepts input: the app's prop and the controls' lock
 /// both have to be on.
 pub(crate) fn input_allowed(scope_enabled: Signal<bool>, prop_enabled: Prop<bool>) -> bool {
     input_gate(scope_enabled.get_untracked(), prop_enabled.get_untracked())
-}
-
-/// Whether both switches are on: the scope's lock state and the app's prop.
-fn input_gate(scope_enabled: bool, prop_enabled: bool) -> bool {
-    scope_enabled && prop_enabled
-}
-
-/// Whether `modifiers` holds the modifier named by `code`.
-///
-/// One name per modifier, in the spellings the platforms and the reference
-/// use: `Meta`/`Cmd`/`Command`, `Control`/`Ctrl`, `Shift`, `Alt`/`Option`.
-/// Any other name matches nothing.
-fn modifier_matches(modifiers: Modifiers, code: &str) -> bool {
-    let code = code.trim();
-
-    if code.eq_ignore_ascii_case("meta")
-        || code.eq_ignore_ascii_case("cmd")
-        || code.eq_ignore_ascii_case("command")
-        || code.eq_ignore_ascii_case("super")
-    {
-        return modifiers.cmd;
-    }
-
-    if code.eq_ignore_ascii_case("control") || code.eq_ignore_ascii_case("ctrl") {
-        return modifiers.ctrl;
-    }
-
-    if code.eq_ignore_ascii_case("shift") {
-        return modifiers.shift;
-    }
-
-    if code.eq_ignore_ascii_case("alt")
-        || code.eq_ignore_ascii_case("option")
-        || code.eq_ignore_ascii_case("opt")
-    {
-        return modifiers.alt;
-    }
-
-    false
-}
-
-/// Whether any alternative in `spec` matches the press's modifiers.
-fn spec_matches(modifiers: Modifiers, spec: &KeySpec) -> bool {
-    spec.codes()
-        .iter()
-        .any(|code| !code.is_empty() && modifier_matches(modifiers, code))
-}
-
-/// Whether the press's modifiers ask for a multi selection.
-///
-/// `None` keeps the platform default (Meta on Apple platforms, Control
-/// elsewhere); an empty list turns multi selection off.
-fn multi_modifier(modifiers: Modifiers, spec: Option<&KeySpec>) -> bool {
-    match spec {
-        Some(spec) if spec.is_empty() => false,
-        Some(spec) => spec_matches(modifiers, spec),
-        None => {
-            if os() == Os::MacOs {
-                modifiers.cmd
-            } else {
-                modifiers.ctrl
-            }
-        }
-    }
-}
-
-/// Whether the press's modifiers hold the box-selection key.
-fn selection_modifier(modifiers: Modifiers, spec: Option<&KeySpec>) -> bool {
-    spec.is_some_and(|spec| spec_matches(modifiers, spec))
 }
 
 /// The strings assistive technologies read, with their English defaults
@@ -6193,157 +5962,6 @@ pub(crate) struct AriaStrings {
 
     /// The edge toolbar's name.
     pub(crate) edge_toolbar: String,
-}
-
-impl AriaStrings {
-    /// Resolves `config` over the English defaults.
-    pub(crate) fn resolve(config: Option<&AriaLabelConfig>) -> Self {
-        Self {
-            flow: config
-                .and_then(|config| config.flow.clone())
-                .unwrap_or_else(|| "Flow canvas".to_owned()),
-            node: config
-                .and_then(|config| config.node.clone())
-                .unwrap_or_else(|| "node {id}".to_owned()),
-            edge: config
-                .and_then(|config| config.edge.clone())
-                .unwrap_or_else(|| "edge {id}".to_owned()),
-            selection: config
-                .and_then(|config| config.selection.clone())
-                .unwrap_or_else(|| "{nodes} and {edges} selected".to_owned()),
-            move_node: config
-                .and_then(|config| config.move_.clone())
-                .unwrap_or_else(|| {
-                    "Moved selected node {direction}. New position, x: {x}, y: {y}".to_owned()
-                }),
-            deletion: config
-                .and_then(|config| config.deletion.clone())
-                .unwrap_or_else(|| "{nodes} and {edges} deleted".to_owned()),
-            nothing: config
-                .and_then(|config| config.nothing.clone())
-                .unwrap_or_else(|| "Nothing selected".to_owned()),
-            zoom_in: config
-                .and_then(|config| config.zoom_in.clone())
-                .unwrap_or_else(|| "Zoom in".to_owned()),
-            zoom_out: config
-                .and_then(|config| config.zoom_out.clone())
-                .unwrap_or_else(|| "Zoom out".to_owned()),
-            fit_view: config
-                .and_then(|config| config.fit_view.clone())
-                .unwrap_or_else(|| "Fit view".to_owned()),
-            lock: config
-                .and_then(|config| config.lock.clone())
-                .unwrap_or_else(|| "Lock canvas".to_owned()),
-            unlock: config
-                .and_then(|config| config.unlock.clone())
-                .unwrap_or_else(|| "Unlock canvas".to_owned()),
-            controls: config
-                .and_then(|config| config.controls.clone())
-                .unwrap_or_else(|| "Canvas controls".to_owned()),
-            minimap: config
-                .and_then(|config| config.minimap.clone())
-                .unwrap_or_else(|| "Minimap".to_owned()),
-            edge_labels: config
-                .and_then(|config| config.edge_labels.clone())
-                .unwrap_or_else(|| "Edge labels".to_owned()),
-            viewport_overlay: config
-                .and_then(|config| config.viewport_overlay.clone())
-                .unwrap_or_else(|| "Viewport overlay".to_owned()),
-            node_toolbar: config
-                .and_then(|config| config.node_toolbar.clone())
-                .unwrap_or_else(|| "Node toolbar".to_owned()),
-            edge_toolbar: config
-                .and_then(|config| config.edge_toolbar.clone())
-                .unwrap_or_else(|| "Edge toolbar".to_owned()),
-        }
-    }
-
-    /// One node's accessible name.
-    pub(crate) fn node_label(&self, id: &str) -> String {
-        self.node.replace("{id}", id)
-    }
-
-    /// One edge's accessible name.
-    pub(crate) fn edge_label(&self, id: &str) -> String {
-        self.edge.replace("{id}", id)
-    }
-
-    /// The selection announcement for `nodes` selected nodes and `edges`
-    /// selected edges.
-    pub(crate) fn selection_text(&self, nodes: usize, edges: usize) -> String {
-        if nodes == 0 && edges == 0 {
-            return self.nothing.clone();
-        }
-
-        self.selection
-            .replace("{nodes}", &count_phrase(nodes, "node"))
-            .replace("{edges}", &count_phrase(edges, "edge"))
-    }
-
-    /// The move announcement for a selection moved `direction`, landing at
-    /// (`x`, `y`).
-    pub(crate) fn move_text(&self, direction: &str, x: f64, y: f64) -> String {
-        self.move_node
-            .replace("{direction}", direction)
-            .replace("{x}", &format!("{}", x.round()))
-            .replace("{y}", &format!("{}", y.round()))
-    }
-
-    /// The deletion announcement for `nodes` deleted nodes and `edges`
-    /// deleted edges.
-    pub(crate) fn deletion_text(&self, nodes: usize, edges: usize) -> String {
-        self.deletion
-            .replace("{nodes}", &count_phrase(nodes, "node"))
-            .replace("{edges}", &count_phrase(edges, "edge"))
-    }
-}
-
-/// `count` plus its noun, with English plurals: `no edges`, `1 node`,
-/// `2 nodes`.
-fn count_phrase(count: usize, noun: &str) -> String {
-    match count {
-        0 => format!("no {noun}s"),
-        1 => format!("1 {noun}"),
-        count => format!("{count} {noun}s"),
-    }
-}
-
-/// Emits `event` after the current input batch, so the host delivers it as
-/// its own event instead of coalescing it with the batch's last event.
-fn deferred(emit: &Rc<dyn Fn(NshFlowViewEvent)>, event: NshFlowViewEvent) {
-    let emit = Rc::clone(emit);
-    Owner::detached().run(move || {
-        set_timeout(Duration::ZERO, move || emit(event));
-    });
-}
-
-/// [`deferred`] for a component scope.
-fn deferred_scope(scope: Scope<NshFlowViewEvent>, event: NshFlowViewEvent) {
-    deferred_scope_seq(scope, vec![event]);
-}
-
-/// Emits `events` in order after the current input batch, under a detached
-/// owner so disposal of the emitting view cannot drop them.
-fn deferred_scope_seq(scope: Scope<NshFlowViewEvent>, events: Vec<NshFlowViewEvent>) {
-    Owner::detached().run(move || {
-        set_timeout(Duration::ZERO, move || {
-            for event in events {
-                scope.emit(event);
-            }
-        });
-    });
-}
-
-/// [`deferred`] for an ordered sequence of events.
-fn deferred_seq(emit: &Rc<dyn Fn(NshFlowViewEvent)>, events: Vec<NshFlowViewEvent>) {
-    let emit = Rc::clone(emit);
-    Owner::detached().run(move || {
-        set_timeout(Duration::ZERO, move || {
-            for event in events {
-                emit(event);
-            }
-        });
-    });
 }
 
 /// Whether a field that was set is now absent, which only a whole-item
@@ -7233,31 +6851,6 @@ mod tests {
     use crate::bridge::EdgeKind;
     use nsh_core::JsonValue;
 
-    /// A JSON object from key/value pairs, for payload fixtures.
-    #[expect(
-        clippy::default_trait_access,
-        reason = "serde_json's map type is not nameable from this crate"
-    )]
-    fn json_object(entries: &[(&str, JsonValue)]) -> JsonValue {
-        let mut value = JsonValue::Object(Default::default());
-
-        if let JsonValue::Object(map) = &mut value {
-            for (key, item) in entries {
-                map.insert((*key).to_owned(), item.clone());
-            }
-        }
-
-        value
-    }
-
-    #[test]
-    fn input_needs_both_the_scope_and_the_prop() {
-        assert!(input_gate(true, true));
-        assert!(!input_gate(false, true));
-        assert!(!input_gate(true, false));
-        assert!(!input_gate(false, false));
-    }
-
     #[test]
     fn fit_bounds_unions_the_visible_nodes() {
         let mut hidden = NodeRender::new("c", 600.0, 400.0, "C");
@@ -7840,102 +7433,6 @@ mod tests {
     }
 
     #[test]
-    fn render_payloads_carry_data_and_item_flags() {
-        use crate::bridge::{ControllerEdge, ControllerNode, HandleSide};
-        use nsh_core::JsonValue;
-
-        let data = json_object(&[("label", JsonValue::from("Payload"))]);
-
-        let node = render_controller_node(&ControllerNode {
-            aria_label: Some("Spoken".to_owned()),
-            source_position: Some(HandleSide::Top),
-            hidden: false,
-            data,
-            ..ControllerNode::default()
-        });
-        assert_eq!(
-            node.data,
-            json_object(&[("label", JsonValue::from("Payload"))]),
-        );
-        assert_eq!(node.aria_label.as_deref(), Some("Spoken"));
-        assert_eq!(node.source_position, Some(HandleSide::Top));
-
-        let edge = render_controller_edge(&ControllerEdge {
-            id: "e".to_owned(),
-            label: Some("Approved".to_owned()),
-            animated: true,
-            aria_label: Some("Approval link".to_owned()),
-            ..ControllerEdge::default()
-        });
-        assert_eq!(edge.label.as_deref(), Some("Approved"));
-        assert!(edge.animated);
-        assert_eq!(edge.aria_label.as_deref(), Some("Approval link"));
-    }
-
-    #[test]
-    fn item_flags_resolve_over_the_view_switches() {
-        let mut visible = NodeRender::new("a", 0.0, 0.0, "A");
-        assert!(
-            !node_selectable(&visible, false),
-            "the global switch applies without a node override"
-        );
-        assert!(node_selectable(&visible, true));
-        assert!(node_deletable(&visible), "a node deletes by default");
-        assert!(!node_focusable(&visible, false));
-
-        visible.selectable = Some(true);
-        assert!(
-            node_selectable(&visible, false),
-            "an explicit per-node opt-in beats a false view switch",
-        );
-        visible.focusable = Some(true);
-        assert!(
-            node_focusable(&visible, false),
-            "an explicit per-node focus opt-in beats a false view switch",
-        );
-        visible.focusable = Some(false);
-        visible.deletable = Some(false);
-        visible.hidden = true;
-
-        assert!(
-            !node_selectable(&visible, true),
-            "a hidden node is not selectable"
-        );
-        assert!(
-            !node_focusable(&visible, true),
-            "a hidden node is not focusable"
-        );
-        assert!(!node_deletable(&visible), "the per-node delete gate wins");
-    }
-
-    #[test]
-    fn edge_flags_resolve_over_the_view_switches() {
-        let mut edge = EdgeRender {
-            id: "e".to_owned(),
-            source: "a".to_owned(),
-            target: "b".to_owned(),
-            ..EdgeRender::default()
-        };
-        assert!(edge_deletable(&edge, None));
-        assert!(!edge_reconnectable(&edge, false));
-        assert_eq!(edge_hit_width(&edge, 20.0), 20.0);
-
-        edge.selectable = Some(true);
-        edge.focusable = Some(true);
-        assert!(edge_focusable(&edge, false));
-        edge.selectable = Some(false);
-        edge.focusable = Some(false);
-        edge.deletable = Some(false);
-        edge.reconnectable = Some(false);
-        edge.interaction_width = Some(31.0);
-        edge.hidden = true;
-
-        assert!(!edge_deletable(&edge, None));
-        assert!(!edge_reconnectable(&edge, true));
-        assert_eq!(edge_hit_width(&edge, 20.0), 31.0);
-    }
-
-    #[test]
     fn changeset_diffs_apply_idempotently() {
         let mut selected = NodeRender::new("a", 0.0, 0.0, "A");
         selected.selected = true;
@@ -8205,55 +7702,6 @@ mod tests {
             .name(),
             "init",
         );
-    }
-
-    #[test]
-    fn accessible_labels_prefer_a_non_empty_override() {
-        assert_eq!(
-            accessible_label(Some("Spoken"), "edge e".to_owned()),
-            "Spoken",
-        );
-        assert_eq!(
-            accessible_label(Some(""), "edge e".to_owned()),
-            "edge e",
-            "an empty override falls back to the template",
-        );
-        assert_eq!(accessible_label(None, "edge e".to_owned()), "edge e");
-    }
-
-    #[test]
-    fn hidden_endpoints_hide_an_edge() {
-        let mut source = NodeRender::new("a", 0.0, 0.0, "A");
-        let target = NodeRender::new("b", 100.0, 0.0, "B");
-        let edge = EdgeRender {
-            id: "e".to_owned(),
-            source: "a".to_owned(),
-            target: "b".to_owned(),
-            ..EdgeRender::default()
-        };
-
-        assert!(!edge_hidden(&edge, &source, &target));
-        source.hidden = true;
-        assert!(edge_hidden(&edge, &source, &target));
-    }
-
-    #[test]
-    fn edge_labels_fall_back_to_the_payload() {
-        use nsh_core::JsonValue;
-
-        let data = json_object(&[("label", JsonValue::from("from data"))]);
-
-        let mut edge = EdgeRender {
-            id: "e".to_owned(),
-            source: "a".to_owned(),
-            target: "b".to_owned(),
-            data,
-            ..EdgeRender::default()
-        };
-        assert_eq!(edge_label(&edge).as_deref(), Some("from data"));
-
-        edge.label = Some("explicit".to_owned());
-        assert_eq!(edge_label(&edge).as_deref(), Some("explicit"));
     }
 
     #[test]
@@ -8889,43 +8337,6 @@ mod tests {
             (commits[0].x, commits[0].y),
             (100.0, 144.0),
             "the node's right and bottom edges stop at the extent",
-        );
-    }
-
-    #[test]
-    fn controller_labels_come_from_the_data_then_the_id() {
-        let data = r#"{"label":"From data"}"#
-            .parse::<JsonValue>()
-            .expect("the test JSON must parse");
-        let node = ControllerNode {
-            id: "a".into(),
-            x: 0.0,
-            y: 0.0,
-            width: None,
-            height: None,
-            selected: false,
-            label: None,
-            draggable: None,
-            kind: None,
-            data,
-            ..Default::default()
-        };
-        assert_eq!(render_controller_node(&node).label, "From data");
-
-        let node = ControllerNode {
-            data: JsonValue::Null,
-            ..node
-        };
-        assert_eq!(render_controller_node(&node).label, "a");
-
-        let node = ControllerNode {
-            data: r#"{"label":""}"#.parse::<JsonValue>().expect("the test JSON must parse"),
-            ..node
-        };
-        assert_eq!(
-            render_controller_node(&node).label,
-            "a",
-            "an empty data label falls back to the id",
         );
     }
 }
