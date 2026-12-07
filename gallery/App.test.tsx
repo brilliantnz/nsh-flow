@@ -1,14 +1,16 @@
-import { expect, open, test } from 'nsh/test';
+import { expect, test } from 'nsh/test';
+import { openGallery, openPage } from './tests/gallery';
 
 const INITIAL = 'a 60,80* · b 300,200* · c 560,100 · d 300,300';
 const IDENTITY = 'x 0 · y 0 · zoom 1.00';
+const EDGES = 'a-b a:out>b:in* · b-c b:out>c:in · b-d b:out>d:in';
 
 function isViewportReadout(text: string): boolean {
   return text.startsWith('x ') && text.includes(' · y ') && text.includes(' · zoom ');
 }
 
-test('the gallery shows its nodes, overlay, and readouts', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+test('the overlays page shows its nodes, overlay, and readouts', async () => {
+  const app = await openPage('overlays');
 
   expect(app.texts()).toContain('Intake');
   expect(app.texts()).toContain('Review');
@@ -16,11 +18,11 @@ test('the gallery shows its nodes, overlay, and readouts', async () => {
   expect(app.texts()).toContain('Archive');
   expect(app.texts()).toContain('Canvas overlay');
   expect(app.texts().some(isViewportReadout)).toBe(true);
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  await app.waitUntil(() => app.texts().includes('Grid: dots'));
 });
 
 test('dragging a node moves it without panning the canvas', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
   await app.waitUntil(() => app.texts().includes(IDENTITY));
 
@@ -35,7 +37,7 @@ test('dragging a node moves it without panning the canvas', async () => {
 });
 
 test('a tiny drag leaves the node in place and selects it', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   // Below the platform's pan slop: press recognition never turns into a
@@ -55,7 +57,7 @@ test('a tiny drag leaves the node in place and selects it', async () => {
 });
 
 test('a drag on the non-draggable node pans the canvas instead', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   await app.drag('label:node d', { x: 40, y: 20 });
@@ -65,7 +67,7 @@ test('a drag on the non-draggable node pans the canvas instead', async () => {
 });
 
 test('dragging one selected node moves every selected node', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   // a and b start selected; both move by the same 40/20 delta and keep
@@ -78,7 +80,7 @@ test('dragging one selected node moves every selected node', async () => {
 });
 
 test('dragging an unselected node selects it and clears the others', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   await app.drag('label:node c', { x: 40, y: 20 });
@@ -89,7 +91,7 @@ test('dragging an unselected node selects it and clears the others', async () =>
 });
 
 test('a committed drag snaps to the 20-point grid', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   // 560,100 + 37,23 = 597,123, which rounds to 600,120.
@@ -107,7 +109,7 @@ test('a committed drag snaps to the 20-point grid', async () => {
 });
 
 test('a drag far outside the node extent stops at its edge', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   // The extent is 760 × 360 and the node box 150 × 56, so it stops at
@@ -119,7 +121,7 @@ test('a drag far outside the node extent stops at its edge', async () => {
 });
 
 test('the zoom buttons change the reported zoom around the layout center', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('viewport');
   await app.press('reset-view');
   await app.waitUntil(() => app.texts().includes(IDENTITY));
 
@@ -134,7 +136,7 @@ test('the zoom buttons change the reported zoom around the layout center', async
 });
 
 test('the fit button frames the demo nodes', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('viewport');
   await app.press('reset-view');
   await app.waitUntil(() => app.texts().includes(IDENTITY));
 
@@ -145,7 +147,7 @@ test('the fit button frames the demo nodes', async () => {
 });
 
 test('the pan button moves the viewport', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('viewport');
   await app.press('reset-view');
   await app.waitUntil(() => app.texts().includes(IDENTITY));
 
@@ -153,10 +155,8 @@ test('the pan button moves the viewport', async () => {
   await app.waitUntil(() => app.texts().includes('x 40 · y 20 · zoom 1.00'));
 });
 
-const EDGES = 'a-b a:out>b:in* · b-c b:out>c:in · b-d b:out>d:in';
-
 test('dragging a source handle onto a target connects the nodes', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('edges');
   await app.waitUntil(() => app.texts().includes(EDGES));
 
   // c's out handle sits at the node's right midpoint (710,128); d's in
@@ -173,7 +173,7 @@ test('dragging a source handle onto a target connects the nodes', async () => {
 });
 
 test('dropping a connection on empty canvas ends without connecting', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('edges');
   await app.waitUntil(() => app.texts().includes(EDGES));
 
   await app.drag('label:handle b source out', { x: 100, y: 100 });
@@ -184,7 +184,7 @@ test('dropping a connection on empty canvas ends without connecting', async () =
 });
 
 test('strict mode rejects a target handle dropped on another target', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('edges');
   await app.waitUntil(() => app.texts().includes(EDGES));
 
   // c's in handle (560,156) to d's in handle (300,428): both targets.
@@ -196,7 +196,7 @@ test('strict mode rejects a target handle dropped on another target', async () =
 });
 
 test('the connection cap rejects a third edge on one source handle', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('edges');
   await app.waitUntil(() => app.texts().includes(EDGES));
 
   // b's out handle already has b-c and b-d; b to a would be the third.
@@ -208,7 +208,7 @@ test('the connection cap rejects a third edge on one source handle', async () =>
 });
 
 test('press-click connects two handles', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('edges');
   await app.waitUntil(() => app.texts().includes(EDGES));
 
   await app.press('label:handle a source out');
@@ -221,7 +221,7 @@ test('press-click connects two handles', async () => {
 });
 
 test('a target-to-source drag orders the connection by kind', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('edges');
   await app.waitUntil(() => app.texts().includes(EDGES));
 
   // c's in handle (560,156) to d's out handle (450,428).
@@ -234,7 +234,7 @@ test('a target-to-source drag orders the connection by kind', async () => {
 });
 
 test('reconnecting the selected edge regenerates its id by default', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('edges');
   await app.waitUntil(() => app.texts().includes(EDGES));
 
   // The selected a-b edge's target endpoint sits at b's in handle (300,228);
@@ -250,10 +250,9 @@ test('reconnecting the selected edge regenerates its id by default', async () =>
   );
 });
 
-test('the gallery reports pointer and lifecycle events', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+test('the events page reports pointer and lifecycle events', async () => {
+  const app = await openPage('events');
   await app.waitUntil(() => app.texts().some((text) => text.includes('init 1.00')));
-  await app.waitUntil(() => app.texts().some((text) => text.includes('a 60,80*')));
 
   await app.press('label:node b');
   await app.waitUntil(() => app.texts().some((text) => text.includes('node click b')));
@@ -262,7 +261,7 @@ test('the gallery reports pointer and lifecycle events', async () => {
 });
 
 test('the edges paint every route kind and both markers', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('edges');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a-b bezier')));
 
   const kinds = app.texts().find((text) => text.startsWith('a-b bezier'));
@@ -275,19 +274,23 @@ test('the edges paint every route kind and both markers', async () => {
 });
 
 test('dragging a handle does not move its node', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  const app = await openPage('edges');
+  await app.waitUntil(() => app.texts().includes(EDGES));
+  const before = app.layout('label:node a');
 
   // A handle is a button-role view: the desktop delivers a real drag to it
-  // only clearly past its press slop, so the drag here is long.
+  // only clearly past its press slop, so the drag here is long. The end
+  // readout proves the drag reached the canvas instead of doing nothing.
   await app.drag('label:handle a source out', { x: 120, y: 60 });
   await app.waitUntil(() => app.texts().some((text) => text.includes('@')));
 
-  expect(app.texts()).toContain(INITIAL);
+  const after = app.layout('label:node a');
+  expect(after?.x).toBe(before?.x);
+  expect(after?.y).toBe(before?.y);
 });
 
 test('the delete key removes the selection unless the guard refuses', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   // The guard refuses anything carrying node a.
@@ -296,7 +299,7 @@ test('the delete key removes the selection unless the guard refuses', async () =
   await app.keyboard.press('Backspace');
   await app.waitUntil(() => app.texts().includes('deleted: none'));
 
-  expect(app.texts()).toContain(EDGES);
+  expect(app.texts()).toContain(INITIAL);
 
   // Another node deletes, with its touching edge.
   await app.press('label:node c');
@@ -308,15 +311,15 @@ test('the delete key removes the selection unless the guard refuses', async () =
 });
 
 test('the canvas takes its accessible name from the label config', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  const app = await openGallery();
+  await app.waitUntil(() => app.texts().some(isViewportReadout));
 
   expect(app.accessibility('role:region')?.label).toBe('Zone de flux');
 });
 
 test('the grid cycles through its patterns without taking presses', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  const app = await openPage('overlays');
+  await app.waitUntil(() => app.texts().includes('Grid: dots'));
 
   expect(app.texts()).toContain('Grid: dots');
   await app.press('id:grid');
@@ -326,11 +329,11 @@ test('the grid cycles through its patterns without taking presses', async () => 
 
   // The background is cosmetic: a node press still selects it.
   await app.press('label:node c');
-  await app.waitUntil(() => app.texts().some((text) => text.includes('c 560,100*')));
+  await app.waitUntil(() => app.accessibility('label:node c')?.selected === true);
 });
 
 test('the controls zoom the canvas', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   await app.press('label:Zoom in');
@@ -340,7 +343,7 @@ test('the controls zoom the canvas', async () => {
 });
 
 test('the lock stops node drags until it is released', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('nodes');
   await app.waitUntil(() => app.texts().includes(INITIAL));
 
   await app.press('label:Lock canvas');
@@ -354,21 +357,23 @@ test('the lock stops node drags until it is released', async () => {
 });
 
 test('a corner drag resizes the node', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  const app = await openPage('resize');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
+  const before = app.layout('label:node a');
 
   await app.drag('id:resize-a-handle-bottom-right', { x: 40, y: 20 });
 
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 190x76 · b ')));
   // The resize reports its committed box and leaves the node where it was.
   await app.waitUntil(() => app.texts().includes('resize: a 190x76'));
-  expect(app.texts()).toContain('a 60,80* · b 300,200* · c 560,100 · d 300,300');
+
+  const after = app.layout('label:node a');
+  expect(after?.x).toBe(before?.x);
+  expect(after?.y).toBe(before?.y);
 });
 
 test('the resizer stops at its minimum size', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  const app = await openPage('resize');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
 
   await app.drag('id:resize-a-handle-bottom-right', { x: -200, y: -200 });
@@ -377,8 +382,7 @@ test('the resizer stops at its minimum size', async () => {
 });
 
 test('the resizer keeps the aspect ratio', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  const app = await openPage('resize');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
 
   // The bottom-right handle of `c`, which resizes with `keepAspectRatio`.
@@ -389,8 +393,7 @@ test('the resizer keeps the aspect ratio', async () => {
 });
 
 test('a locked canvas ignores the resizer', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  const app = await openPage('resize');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
 
   await app.press('label:Lock canvas');
@@ -405,8 +408,8 @@ test('a locked canvas ignores the resizer', async () => {
 });
 
 test('the minimap commits a drag at its release point', async () => {
-  const pressed = await open('./App.tsx', { width: 900, height: 600 });
-  await pressed.waitUntil(() => pressed.texts().includes(INITIAL));
+  const pressed = await openPage('overlays');
+  await pressed.waitUntil(() => pressed.texts().includes(IDENTITY));
   await pressed.press('id:minimap-press');
   await pressed.waitUntil(() =>
     pressed
@@ -421,8 +424,8 @@ test('the minimap commits a drag at its release point', async () => {
     .find((text) => text.startsWith('x ') && text.includes('zoom 1.00'));
   expect(afterPress).toBeDefined();
 
-  const dragged = await open('./App.tsx', { width: 900, height: 600 });
-  await dragged.waitUntil(() => dragged.texts().includes(INITIAL));
+  const dragged = await openPage('overlays');
+  await dragged.waitUntil(() => dragged.texts().includes(IDENTITY));
   await dragged.drag('id:minimap-press', { x: 30, y: 0 });
   await dragged.waitUntil(() =>
     dragged
@@ -443,9 +446,8 @@ test('the minimap commits a drag at its release point', async () => {
 });
 
 test('the minimap centers the canvas on the pressed point', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
-  await app.waitUntil(() => app.texts().includes('x 0 · y 0 · zoom 1.00'));
+  const app = await openPage('overlays');
+  await app.waitUntil(() => app.texts().includes(IDENTITY));
 
   await app.press('id:minimap-press');
   await app.waitUntil(() =>
@@ -459,8 +461,8 @@ test('the minimap centers the canvas on the pressed point', async () => {
 });
 
 test('the overlays appear over the canvas', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
-  await app.waitUntil(() => app.texts().includes(INITIAL));
+  const app = await openPage('overlays');
+  await app.waitUntil(() => app.texts().some(isViewportReadout));
 
   expect(app.texts()).toContain('Canvas overlay');
   expect(app.texts()).toContain('nsh-flow');
@@ -473,7 +475,7 @@ test('the overlays appear over the canvas', async () => {
 });
 
 test('the theme switch restyles the surfaces and restores the default', async () => {
-  const app = await open('./App.tsx', { width: 900, height: 600 });
+  const app = await openPage('theme');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('theme: default')));
 
   // The swatch is filled with `card`, so its resolved color proves a token

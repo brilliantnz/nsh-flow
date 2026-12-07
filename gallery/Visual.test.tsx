@@ -1,4 +1,5 @@
-import { open, test, type App } from 'nsh/test';
+import { test, type App } from 'nsh/test';
+import { openPage } from './tests/gallery';
 
 const missing: string[] = [];
 const mismatched: string[] = [];
@@ -6,6 +7,11 @@ const mismatched: string[] = [];
 function resetShots(): void {
   missing.length = 0;
   mismatched.length = 0;
+}
+
+// Open the gallery on one section, with reduced motion for stable shots.
+function openView(view: string): Promise<App> {
+  return openPage(view, { reducedMotion: true });
 }
 
 function assertShots(): void {
@@ -66,7 +72,7 @@ async function shot(app: App, name: string): Promise<void> {
 
 test('visual: every grid pattern in light and dark', async () => {
   resetShots();
-  const app = await open('./App.tsx', { width: 900, height: 600, reducedMotion: true });
+  const app = await openView('overlays');
   await app.waitUntil(() => app.texts().includes('Grid: dots'));
 
   for (const variant of ['dots', 'lines', 'cross']) {
@@ -99,7 +105,7 @@ test('visual: every grid pattern in light and dark', async () => {
 
 test('visual: the resize control after a drag', async () => {
   resetShots();
-  const app = await open('./App.tsx', { width: 900, height: 600, reducedMotion: true });
+  const app = await openView('resize');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
 
   await app.drag('id:resize-a-handle-bottom-right', { x: 40, y: 20 });
@@ -113,9 +119,48 @@ test('visual: the resize control after a drag', async () => {
   assertShots();
 });
 
+test('visual: the variant handles on the handles page', async () => {
+  resetShots();
+  const app = await openView('handles');
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('a source:')));
+
+  await app.setColorScheme('light');
+  await shot(app, 'handles-light');
+  await app.setColorScheme('dark');
+  await shot(app, 'handles-dark');
+
+  assertShots();
+});
+
+test('visual: the viewport options page', async () => {
+  resetShots();
+  const app = await openView('viewport-options');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('panOnScroll off')));
+
+  await app.setColorScheme('light');
+  await shot(app, 'viewport-options-light');
+  await app.setColorScheme('dark');
+  await shot(app, 'viewport-options-dark');
+
+  assertShots();
+});
+
+test('visual: the controller page', async () => {
+  resetShots();
+  const app = await openView('instance');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('ready')));
+
+  await app.setColorScheme('light');
+  await shot(app, 'instance-light');
+  await app.setColorScheme('dark');
+  await shot(app, 'instance-dark');
+
+  assertShots();
+});
+
 test('visual: the default and the sample theme across the surfaces', async () => {
   resetShots();
-  const app = await open('./App.tsx', { width: 900, height: 600, reducedMotion: true });
+  const app = await openView('theme');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('theme: default')));
 
   await app.setColorScheme('light');
