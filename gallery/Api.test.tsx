@@ -74,6 +74,24 @@ test('the registries page draws the custom node and edge renderers', async () =>
   expect(app.texts().some((text) => text.includes('custom edges: gallery-edge-demo'))).toBe(true);
 });
 
+test('the z-index page cycles the paint mode and adds the built-in kinds', async () => {
+  const app = await openPage('z-index');
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('mode basic')));
+
+  await app.press('id:zindex-cycle');
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('mode auto')));
+
+  await app.press('id:zindex-cycle');
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('mode manual')));
+
+  await app.press('id:kind-add');
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes('kinds: input, output, group')),
+  );
+  await app.waitUntil(() => app.texts().includes('Input node'));
+  await app.waitUntil(() => app.texts().includes('Group node'));
+});
+
 test('the sub-flows page places a child inside its group', async () => {
   const app = await openPage('subflows');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('subflow:')));

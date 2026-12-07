@@ -89,6 +89,7 @@ import {
   zoomOnDoubleClick,
   zoomOnPinch,
   zoomOnScroll,
+  zIndexMode,
 } from '../state';
 import { renderVariantNode } from '../ui';
 
@@ -328,6 +329,7 @@ export function CanvasStage() {
       elevateEdgesOnSelect={route() === 'interaction' ? elevateEdgesOnSelect() : undefined}
       edgeInteractionWidth={route() === 'interaction' ? edgeInteractionWidth() : undefined}
       liveTracking={route() === 'interaction' ? liveTracking() : undefined}
+      zIndexMode={route() === 'z-index' ? zIndexMode() : undefined}
       autoPanOnNodeDrag={route() === 'interaction' ? autoPanOnNodeDrag() : undefined}
       autoPanOnConnect={route() === 'interaction' ? autoPanOnConnect() : undefined}
       autoPanOnSelection={route() === 'interaction' ? autoPanOnSelection() : undefined}

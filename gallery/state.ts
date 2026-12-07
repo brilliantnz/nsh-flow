@@ -19,6 +19,7 @@ import {
   type ToolbarAlign,
   type ToolbarPosition,
   type Viewport,
+  type ZIndexMode,
 } from 'nsh-flow';
 
 // The controller owns the graph; NshFlowView draws it, mirrors its changes and
@@ -273,6 +274,56 @@ export const controlEnd = signal('end none');
 // Registries page: the on-demand custom items.
 export const REGISTRY_NODE_ID = 'g1';
 export const registryReadout = signal('custom nodes: none · custom edges: none');
+
+// Z-index page: the paint-order mode and the built-in node kinds.
+export const Z_INDEX_MODES: ZIndexMode[] = ['basic', 'auto', 'manual'];
+export const zIndexMode = signal<ZIndexMode>('basic');
+export const kindReadout = signal('kinds: none');
+
+export function cycleZIndexMode(): void {
+  const at = Z_INDEX_MODES.indexOf(zIndexMode());
+  zIndexMode.set(Z_INDEX_MODES[(at + 1) % Z_INDEX_MODES.length]);
+}
+
+export function addKindNodes(): void {
+  flow.addNodes([
+    {
+      id: 'kind-in',
+      x: 620,
+      y: 20,
+      width: 120,
+      height: 48,
+      selected: false,
+      label: 'Input node',
+      kind: 'input',
+      data: { label: 'Input node' },
+    },
+    {
+      id: 'kind-out',
+      x: 620,
+      y: 170,
+      width: 120,
+      height: 48,
+      selected: false,
+      label: 'Output node',
+      kind: 'output',
+      data: { label: 'Output node' },
+    },
+    {
+      id: 'kind-group',
+      x: 560,
+      y: 300,
+      width: 180,
+      height: 56,
+      selected: false,
+      label: 'Group node',
+      kind: 'group',
+      data: { label: 'Group node' },
+    },
+  ]);
+
+  kindReadout.set('kinds: input, output, group');
+}
 
 // Sub-flows page: a group added on demand and the child's placed box.
 export const SUBFLOW_GROUP_ID = 'sg';

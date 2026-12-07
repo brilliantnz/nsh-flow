@@ -50,6 +50,7 @@ enum ResizePosition
 enum SelectionMode
 enum ToolbarAlign
 enum ToolbarPosition
+enum ZIndexMode
 fn bezier_control_points
 fn bezier_path
 fn closest_edge

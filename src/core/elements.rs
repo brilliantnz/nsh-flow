@@ -91,7 +91,8 @@ pub struct Node<T> {
     /// `nodes_focusable`.
     pub focusable: Option<bool>,
 
-    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    /// Explicit paint order. `manual` mode uses it as given; `basic` and
+    /// `auto` add 1000 when the item is selected and elevation is on.
     pub z_index: Option<i32>,
 
     /// Fallback source handle side for edges that name no handle.
@@ -106,7 +107,8 @@ pub struct Node<T> {
     /// Accessible role override, as the platform role's name.
     pub aria_role: Option<String>,
 
-    /// App-defined node kind, selecting the component that renders it.
+    /// App-defined node kind, selecting the component that renders it;
+    /// `input`, `output` and `group` also pick the built-in box's shape.
     pub kind: Option<String>,
 
     /// Per-node drag gate; absent follows the view's `nodes_draggable`.
@@ -223,7 +225,8 @@ pub struct Edge<T> {
     /// Hit width override in flow points; absent uses the view prop.
     pub interaction_width: Option<f64>,
 
-    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    /// Explicit paint order. `manual` mode uses it as given; `basic` and
+    /// `auto` add 1000 when the item is selected and elevation is on.
     pub z_index: Option<i32>,
 
     /// Whether the stroke marches with dashes.

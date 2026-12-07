@@ -31,8 +31,8 @@ use crate::bridge::{
     ConnectionLineRender, ConnectionLineStyle, ConnectionRule, ControllerEdge, ControllerNode,
     DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, FALLBACK_NODE_SIZE,
     HandleSide, HandleType, KeySpec, MarkerType, MoveEvent, NodeDragEvent, NodeRender,
-    NodeResizeEvent, PanOnScrollMode, PaneEvent, SelectionEvent, SelectionMode, data_label,
-    flow_side, node_bounds,
+    NodeResizeEvent, PanOnScrollMode, PaneEvent, SelectionEvent, SelectionMode, ZIndexMode,
+    data_label, flow_side, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
@@ -403,6 +403,11 @@ pub struct NshFlowViewProps {
     /// Whether selected nodes draw above the others (default: true).
     #[prop(default = true)]
     pub elevate_nodes_on_select: Prop<bool>,
+
+    /// How node and edge paint order is computed: `auto`, `basic` (default),
+    /// or `manual`.
+    #[prop(default)]
+    pub z_index_mode: Prop<ZIndexMode>,
 
     /// Whether selected edges paint above the others (default: true).
     #[prop(default = true)]
@@ -884,6 +889,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let selection_mode = props.selection_mode;
     let elements_selectable = props.elements_selectable;
     let elevate_nodes_on_select = props.elevate_nodes_on_select;
+    let z_index_mode = props.z_index_mode;
     let elevate_edges_on_select = props.elevate_edges_on_select;
     let delete_key_code = props.delete_key_code;
     let before_delete = props.before_delete;
@@ -1678,6 +1684,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let paint_line_component = connection_line_component.clone();
     let paint_line_style = connection_line_style.clone();
     let paint_above_marker_color = default_marker_color.clone();
+    let paint_selection = selected_ids;
     let paint = move || {
         // Subscribe to handle measurement so an offset handle's edges repaint
         // when the handle registers, not on the next unrelated commit.
@@ -1688,6 +1695,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         let nodes = placed.get();
         let visible = visible_rect();
         let stroke = color(theme().primary);
+        let edge_selection = paint_selection.get();
 
         let mut painter = Painter::new()
             .line_width(2.0)
@@ -1712,7 +1720,9 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 } else {
                     dash_phase.get()
                 },
-                selected_last: elevate_edges_on_select.get(),
+                elevate: elevate_edges_on_select.get(),
+                mode: z_index_mode.get(),
+                selected: &edge_selection,
                 layer: EdgeLayer::BelowNodes,
             },
         );
@@ -1737,12 +1747,17 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     // Edges whose endpoint lives inside a group paint above the nodes, so a
     // group's child never hides its own connections. The layer only mounts
     // when the graph has a sub-flow at all.
+    let paint_above_selection = selected_ids;
     let paint_above_hub = connection_hub.clone();
     let paint_above_defaults = default_edge_options.clone();
     let paint_above = move || {
         let nodes = placed.get();
 
-        if !nodes.iter().any(|node| node.parent_id.is_some()) {
+        // A sub-flow edge only lifts itself above the nodes outside `manual`,
+        // where the edge's own z-index decides and the layer stays put.
+        if z_index_mode.get() == ZIndexMode::Manual
+            || !nodes.iter().any(|node| node.parent_id.is_some())
+        {
             return Painter::new();
         }
 
@@ -1750,6 +1765,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             let _ = version.get();
         }
 
+        let above_selection = paint_above_selection.get();
         let stroke = color(theme().primary);
         let painter = Painter::new()
             .line_width(2.0)
@@ -1774,7 +1790,9 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 } else {
                     dash_phase.get()
                 },
-                selected_last: elevate_edges_on_select.get(),
+                elevate: elevate_edges_on_select.get(),
+                mode: z_index_mode.get(),
+                selected: &above_selection,
                 layer: EdgeLayer::AboveNodes,
             },
         )
@@ -2951,21 +2969,13 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 .collect();
                             let elevated = elevate_nodes.get();
                             let selected = selection.get_untracked();
-                            let by_id: HashMap<&str, &NodeRender> = current_placed
-                                .iter()
-                                .map(|node| (node.id.as_str(), node))
-                                .collect();
-                            let depths: HashMap<&str, usize> = current_placed
-                                .iter()
-                                .map(|node| (node.id.as_str(), node_depth(node, &by_id)))
-                                .collect();
-
-                            visible_nodes.sort_by_key(|node| {
-                                (
-                                    depths.get(node.id.as_str()).copied().unwrap_or(0),
-                                    elevated && selected.contains(&node.id),
-                                )
-                            });
+                            sort_nodes_for_paint(
+                                &mut visible_nodes,
+                                z_index_mode.get(),
+                                elevated,
+                                &selected,
+                                &current_placed,
+                            );
 
                             // Only a mounted node has a focus stop, so only it
                             // keeps a focus handle: a culled or deleted node must
@@ -3025,6 +3035,14 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     .map(|entry| entry.renderer.clone())
                                     .or_else(|| renderer.clone());
 
+                                // The built-in kinds only matter when no
+                                // renderer draws the node.
+                                let built_in = if node_renderer.is_none() {
+                                    BuiltInKind::of(node.kind.as_deref())
+                                } else {
+                                    BuiltInKind::Default
+                                };
+
                                 let content = match node_renderer.as_ref() {
                                     Some(renderer) => renderer
                                         .render(node.id.clone(), node.clone())
@@ -3041,7 +3059,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 // starting on the node.
                                 let mut inner = view().absolute().inset_0().p_2();
 
-                                if node_renderer.is_none() {
+                                if node_renderer.is_none() && built_in != BuiltInKind::Group {
                                     inner = inner.items_center().justify_center();
                                 }
 
@@ -3057,13 +3075,21 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     .rounded(move || theme().radius)
                                     .border_1()
                                     .border_color(move || {
-                                        if selection.get().contains(&border_selected) {
+                                        if built_in == BuiltInKind::Group {
+                                            AdaptiveColor::from(Ink::TRANSPARENT)
+                                        } else if selection.get().contains(&border_selected) {
                                             theme().primary
                                         } else {
                                             theme().border
                                         }
                                     })
-                                    .bg(move || theme().card)
+                                    .bg(move || {
+                                        if built_in == BuiltInKind::Group {
+                                            AdaptiveColor::from(Ink::TRANSPARENT)
+                                        } else {
+                                            theme().card
+                                        }
+                                    })
                                     .role(accessible_role(
                                         node_role.as_deref(),
                                         AccessibilityRole::Group,
@@ -3641,10 +3667,11 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
                                 // The fallback box's decorative dots are real
                                 // handles: a source on its right edge and a
-                                // target on its left, at their midpoints.
+                                // target on its left, at their midpoints. The
+                                // built-in kinds use one of them, or none.
                                 if node_renderer.is_none() {
-                                    node_box = node_box
-                                        .child(
+                                    if built_in.has_source() {
+                                        node_box = node_box.child(
                                             view()
                                                 .absolute()
                                                 .right(px(points(-3.0)))
@@ -3657,8 +3684,11 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                                         .kind(HandleType::Source)
                                                         .position(HandleSide::Right),
                                                 ),
-                                        )
-                                        .child(
+                                        );
+                                    }
+
+                                    if built_in.has_target() {
+                                        node_box = node_box.child(
                                             view()
                                                 .absolute()
                                                 .left(px(points(-3.0)))
@@ -3672,6 +3702,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                                         .position(HandleSide::Left),
                                                 ),
                                         );
+                                    }
                                 }
 
                                 items.push(frame.child(node_box).into_element());
@@ -4947,28 +4978,134 @@ fn edge_endpoint(
     })
 }
 
-/// How many parent links separate a node from a root.
+/// Orders nodes for painting: their z-index under `mode`, ties in graph
+/// order.
 ///
-/// A cycle stops the walk instead of looping, matching the resolver's
-/// cycle handling.
-fn node_depth(node: &NodeRender, nodes: &HashMap<&str, &NodeRender>) -> usize {
-    let mut depth = 0;
-    let mut current = node;
-    let mut seen = BTreeSet::new();
+/// A selected node gains 1000 when `elevate` is on and the mode is not
+/// `manual`. Every other mode also stacks a sub-flow's child above its parent,
+/// so a parent is never buried under its own content.
+fn sort_nodes_for_paint(
+    nodes: &mut [&NodeRender],
+    mode: ZIndexMode,
+    elevate: bool,
+    selected: &BTreeSet<String>,
+    all: &[NodeRender],
+) {
+    let paint = PaintZ::new(all, mode, elevate, selected);
 
-    while seen.insert(current.id.as_str()) {
-        let Some(parent) = current.parent_id.as_deref() else {
-            break;
-        };
-        let Some(found) = nodes.get(parent) else {
-            break;
-        };
+    nodes.sort_by_key(|node| paint.node_z(node));
+}
 
-        depth += 1;
-        current = found;
+/// The paint z-index of nodes and edges under one mode and selection.
+///
+/// `manual` uses the item's own `zIndex`. Every other mode lifts a selected
+/// item by 1000 (when elevation is on), stacks a node above its parent, and
+/// adds a parented or elevated-selected endpoint's z to its edges — the
+/// reference's `calculateZ` and `getElevatedEdgeZIndex`.
+struct PaintZ<'a> {
+    by_id: HashMap<&'a str, &'a NodeRender>,
+    mode: ZIndexMode,
+    elevate: bool,
+    selected: &'a BTreeSet<String>,
+}
+
+impl<'a> PaintZ<'a> {
+    fn new(
+        nodes: &'a [NodeRender],
+        mode: ZIndexMode,
+        elevate: bool,
+        selected: &'a BTreeSet<String>,
+    ) -> Self {
+        Self {
+            by_id: nodes.iter().map(|node| (node.id.as_str(), node)).collect(),
+            mode,
+            elevate,
+            selected,
+        }
     }
 
-    depth
+    /// Whether the node takes the selected-item lift.
+    fn lifts(&self, node: &NodeRender) -> bool {
+        self.mode != ZIndexMode::Manual && self.elevate && self.selected.contains(&node.id)
+    }
+
+    /// A node's own z-index, plus the selection lift.
+    fn base(&self, node: &NodeRender) -> i32 {
+        node.z_index
+            .unwrap_or(0)
+            .saturating_add(if self.lifts(node) { 1000 } else { 0 })
+    }
+
+    /// A node's painted z-index: its own, at least one step above its parent.
+    fn node_z(&self, node: &NodeRender) -> i32 {
+        if self.mode == ZIndexMode::Manual {
+            return self.base(node);
+        }
+
+        let mut z = self.base(node);
+        let mut current = node;
+        let mut seen = BTreeSet::from([node.id.as_str()]);
+        let mut depth: i32 = 1;
+
+        while seen.len() <= self.by_id.len() {
+            let Some(parent) = current
+                .parent_id
+                .as_deref()
+                .and_then(|id| self.by_id.get(id))
+            else {
+                break;
+            };
+
+            if !seen.insert(parent.id.as_str()) {
+                break;
+            }
+
+            z = z.max(self.base(parent).saturating_add(depth));
+            current = parent;
+            depth = depth.saturating_add(1);
+        }
+
+        z
+    }
+
+    /// A node's contribution to an edge: its z when it is parented or lifted,
+    /// nothing otherwise.
+    fn endpoint_z(&self, id: &str) -> i32 {
+        if self.mode == ZIndexMode::Manual {
+            return 0;
+        }
+
+        let Some(node) = self.by_id.get(id) else {
+            return 0;
+        };
+
+        if node.parent_id.is_some() || self.lifts(node) {
+            self.node_z(node)
+        } else {
+            0
+        }
+    }
+
+    /// An edge's painted z-index: its own, the selection lift, and the larger
+    /// endpoint contribution.
+    fn edge_z(&self, edge: &EdgeRender) -> i32 {
+        let own = edge.z_index.unwrap_or(0);
+
+        if self.mode == ZIndexMode::Manual {
+            return own;
+        }
+
+        let lifted = own.saturating_add(if self.elevate && edge.selected {
+            1000
+        } else {
+            0
+        });
+
+        lifted.saturating_add(
+            self.endpoint_z(&edge.source)
+                .max(self.endpoint_z(&edge.target)),
+        )
+    }
 }
 
 /// The ids below `id`: every node whose parent chain reaches it.
@@ -5105,6 +5242,47 @@ fn route_edge(
     ))
 }
 
+/// The node kinds the built-in fallback box draws.
+///
+/// A kind with a registered renderer never reaches this: the registration
+/// draws the node instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BuiltInKind {
+    /// A labelled box with a source and a target handle.
+    Default,
+
+    /// A labelled box with only a source handle.
+    Input,
+
+    /// A labelled box with only a target handle.
+    Output,
+
+    /// A transparent container with no handles.
+    Group,
+}
+
+impl BuiltInKind {
+    /// The built-in kind a payload kind names; an unknown kind is `Default`.
+    fn of(kind: Option<&str>) -> Self {
+        match kind {
+            Some("input") => Self::Input,
+            Some("output") => Self::Output,
+            Some("group") => Self::Group,
+            _ => Self::Default,
+        }
+    }
+
+    /// Whether the box draws a source handle on its right edge.
+    fn has_source(self) -> bool {
+        matches!(self, Self::Default | Self::Input)
+    }
+
+    /// Whether the box draws a target handle on its left edge.
+    fn has_target(self) -> bool {
+        matches!(self, Self::Default | Self::Output)
+    }
+}
+
 /// Which edges one canvas layer paints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EdgeLayer {
@@ -5140,11 +5318,40 @@ struct EdgePaint<'a> {
     /// The animated dash phase for this commit.
     dash_offset: f64,
 
-    /// Whether selected edges paint last.
-    selected_last: bool,
+    /// Whether selected edges paint above the others.
+    elevate: bool,
+
+    /// How the edge's `z_index` and selection combine.
+    mode: ZIndexMode,
+
+    /// The selected node ids, for an edge's endpoint lift.
+    selected: &'a BTreeSet<String>,
 
     /// Which edges this layer paints.
     layer: EdgeLayer,
+}
+
+/// Whether `edge` belongs to `layer`: each edge paints once, so the layer
+/// above the nodes takes the edges that touch a group's child and the layer
+/// below takes the rest.
+fn edge_in_layer(
+    layer: EdgeLayer,
+    edge: &EdgeRender,
+    nodes: &[NodeRender],
+    mode: ZIndexMode,
+) -> bool {
+    // `manual` has no above layer: every edge paints below, ordered by its
+    // own z-index.
+    if mode == ZIndexMode::Manual {
+        return layer == EdgeLayer::BelowNodes;
+    }
+
+    let in_subflow = edge_in_subflow(edge, nodes);
+
+    match layer {
+        EdgeLayer::AboveNodes => in_subflow,
+        EdgeLayer::BelowNodes => !in_subflow,
+    }
 }
 
 /// Whether one endpoint of `edge` lives inside a group.
@@ -5166,28 +5373,18 @@ fn paint_edge_set(
     visible: Option<Rect>,
     paint: EdgePaint<'_>,
 ) -> Painter {
-    // Selected edges paint last within their layer, so a selection is never
-    // buried under another edge at a crossing. The layers are separate
-    // canvases, so a selected root edge still sits under a child edge.
-    let ordered: Vec<&EdgeRender> = if paint.selected_last {
-        edges
-            .iter()
-            .filter(|edge| !edge.selected)
-            .chain(edges.iter().filter(|edge| edge.selected))
-            .collect()
-    } else {
-        edges.iter().collect()
-    };
+    // Edges paint by z-index, ties in graph order. A selected edge gains
+    // 1000 when elevation is on and the mode is not manual, and an edge
+    // touching a parented or elevated-selected endpoint rides that node's z,
+    // so a selection is never buried under another edge at a crossing.
+    let z = PaintZ::new(nodes, paint.mode, paint.elevate, paint.selected);
+    let mut ordered: Vec<&EdgeRender> = edges.iter().collect();
+
+    ordered.sort_by_key(|edge| z.edge_z(edge));
 
     for edge in ordered {
-        // Each edge paints once: the layer above the nodes takes the ones
-        // that touch a group's child, the layer below takes the rest.
-        let in_subflow = edge_in_subflow(edge, nodes);
-
-        match paint.layer {
-            EdgeLayer::AboveNodes if !in_subflow => continue,
-            EdgeLayer::BelowNodes if in_subflow => continue,
-            _ => {}
+        if !edge_in_layer(paint.layer, edge, nodes, paint.mode) {
+            continue;
         }
 
         let Some(source_node) = nodes.iter().find(|node| node.id == edge.source) else {
@@ -7943,6 +8140,245 @@ mod tests {
             extent_box(&expanding, &nodes, &nodes),
             None,
             "a node that expands its parent is not clamped"
+        );
+    }
+
+    /// A node with an id, a z-index and a parent link, for paint-order tests.
+    fn ordered_node(id: &str, z: Option<i32>, parent: Option<&str>) -> NodeRender {
+        let mut node = NodeRender::new(id, 0.0, 0.0, id);
+        node.z_index = z;
+        node.parent_id = parent.map(str::to_owned);
+        node
+    }
+
+    fn paint_order(
+        nodes: &[NodeRender],
+        mode: ZIndexMode,
+        elevate: bool,
+        selected: &[&str],
+    ) -> Vec<String> {
+        let selected: BTreeSet<String> = selected.iter().map(|id| (*id).to_owned()).collect();
+        let mut ordered: Vec<&NodeRender> = nodes.iter().collect();
+        sort_nodes_for_paint(&mut ordered, mode, elevate, &selected, nodes);
+
+        ordered.iter().map(|node| node.id.clone()).collect()
+    }
+
+    #[test]
+    fn basic_paints_by_z_index_and_lifts_the_selection() {
+        let nodes = vec![
+            ordered_node("a", Some(10), None),
+            ordered_node("b", None, None),
+            ordered_node("c", Some(5), None),
+        ];
+
+        assert_eq!(
+            paint_order(&nodes, ZIndexMode::Basic, true, &["b"]),
+            vec!["c", "a", "b"],
+            "a selected node gains 1000; the rest sort by z-index"
+        );
+        assert_eq!(
+            paint_order(&nodes, ZIndexMode::Basic, false, &["b"]),
+            vec!["b", "c", "a"],
+            "elevation off leaves the selection in z order"
+        );
+    }
+
+    #[test]
+    fn manual_keeps_z_index_and_ignores_selection() {
+        let nodes = vec![
+            ordered_node("a", Some(10), None),
+            ordered_node("b", None, None),
+            ordered_node("c", Some(5), None),
+        ];
+
+        assert_eq!(
+            paint_order(&nodes, ZIndexMode::Manual, true, &["b"]),
+            vec!["b", "c", "a"],
+            "manual mode never lifts a selection"
+        );
+    }
+
+    #[test]
+    fn a_child_paints_above_its_parent_in_every_automatic_mode() {
+        // The child comes first and has no z-index of its own; the parent has
+        // a higher one, which must not bury the child.
+        let mut parent = ordered_node("p", Some(100), None);
+        parent.expand_parent = false;
+        let child = ordered_node("c", None, Some("p"));
+        let nodes = vec![child, parent, ordered_node("s", Some(100), None)];
+
+        for mode in [ZIndexMode::Basic, ZIndexMode::Auto] {
+            assert_eq!(
+                paint_order(&nodes, mode, true, &[]),
+                vec!["p", "s", "c"],
+                "a child paints one step above its parent with {mode:?}"
+            );
+        }
+
+        assert_eq!(
+            paint_order(&nodes, ZIndexMode::Manual, true, &[]),
+            vec!["c", "p", "s"],
+            "manual mode keeps graph order"
+        );
+    }
+
+    #[test]
+    fn a_deep_chain_stacks_each_level() {
+        // Input order is the reverse of the chain.
+        let nodes = vec![
+            ordered_node("leaf", None, Some("mid")),
+            ordered_node("mid", None, Some("root")),
+            ordered_node("root", None, None),
+        ];
+
+        assert_eq!(
+            paint_order(&nodes, ZIndexMode::Auto, true, &[]),
+            vec!["root", "mid", "leaf"],
+            "each level sits above the one before it"
+        );
+    }
+
+    #[test]
+    fn a_parent_cycle_still_orders_every_node() {
+        let nodes = vec![
+            ordered_node("a", None, Some("b")),
+            ordered_node("b", None, Some("a")),
+        ];
+
+        let ordered = paint_order(&nodes, ZIndexMode::Auto, true, &[]);
+        assert_eq!(ordered.len(), 2, "a cycle paints both nodes: {ordered:?}");
+    }
+
+    #[test]
+    fn an_edge_belongs_to_exactly_one_layer() {
+        let mut parent = NodeRender::new("p", 0.0, 0.0, "P");
+        parent.width = Some(300.0);
+        parent.height = Some(200.0);
+        let mut child = NodeRender::new("c", 20.0, 20.0, "C");
+        child.parent_id = Some("p".to_owned());
+        let nodes = vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")];
+
+        let child_edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "c".to_owned(),
+            target: "d".to_owned(),
+            ..EdgeRender::default()
+        };
+        let root_edge = EdgeRender {
+            id: "e2".to_owned(),
+            source: "d".to_owned(),
+            target: "p".to_owned(),
+            ..EdgeRender::default()
+        };
+
+        assert!(edge_in_layer(
+            EdgeLayer::AboveNodes,
+            &child_edge,
+            &nodes,
+            ZIndexMode::Basic
+        ));
+        assert!(!edge_in_layer(
+            EdgeLayer::BelowNodes,
+            &child_edge,
+            &nodes,
+            ZIndexMode::Basic
+        ));
+        assert!(edge_in_layer(
+            EdgeLayer::BelowNodes,
+            &root_edge,
+            &nodes,
+            ZIndexMode::Basic
+        ));
+        assert!(!edge_in_layer(
+            EdgeLayer::AboveNodes,
+            &root_edge,
+            &nodes,
+            ZIndexMode::Basic
+        ));
+
+        // Manual mode paints every edge below, whatever it touches.
+        for edge in [&child_edge, &root_edge] {
+            assert!(edge_in_layer(
+                EdgeLayer::BelowNodes,
+                edge,
+                &nodes,
+                ZIndexMode::Manual
+            ));
+            assert!(!edge_in_layer(
+                EdgeLayer::AboveNodes,
+                edge,
+                &nodes,
+                ZIndexMode::Manual
+            ));
+        }
+    }
+
+    #[test]
+    fn an_edge_paints_by_z_index_and_selection() {
+        let mut selected = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            selected: true,
+            ..EdgeRender::default()
+        };
+        selected.z_index = Some(2);
+        let mut plain = EdgeRender {
+            id: "e2".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+        plain.z_index = Some(9);
+
+        let nodes = vec![
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let selected_nodes = BTreeSet::new();
+
+        let z = |mode: ZIndexMode, edge: &EdgeRender| {
+            PaintZ::new(&nodes, mode, true, &selected_nodes).edge_z(edge)
+        };
+
+        assert!(
+            z(ZIndexMode::Basic, &selected) > z(ZIndexMode::Basic, &plain),
+            "a selected edge is lifted above a higher z-index when elevated"
+        );
+        assert_eq!(
+            z(ZIndexMode::Manual, &selected),
+            2,
+            "manual mode keeps the edge's own z-index"
+        );
+    }
+
+    #[test]
+    fn an_edge_rides_a_parented_endpoints_z() {
+        let mut parent = NodeRender::new("p", 0.0, 0.0, "P");
+        parent.z_index = Some(5);
+        let mut child = NodeRender::new("c", 20.0, 20.0, "C");
+        child.parent_id = Some("p".to_owned());
+        let nodes = vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")];
+
+        let edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "c".to_owned(),
+            target: "d".to_owned(),
+            ..EdgeRender::default()
+        };
+        let plain = EdgeRender {
+            id: "e2".to_owned(),
+            source: "d".to_owned(),
+            target: "d".to_owned(),
+            ..EdgeRender::default()
+        };
+        let selected = BTreeSet::new();
+        let paint = PaintZ::new(&nodes, ZIndexMode::Basic, true, &selected);
+
+        assert!(
+            paint.edge_z(&edge) > paint.edge_z(&plain),
+            "an edge touching a child rides that child's stacked z"
         );
     }
 

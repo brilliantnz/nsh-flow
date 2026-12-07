@@ -30,7 +30,7 @@ pub use bridge::{
     PanelPosition, ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent,
     ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection,
     ResizePosition, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode,
-    ShouldResize, Snapshot, node_bounds,
+    ShouldResize, Snapshot, ZIndexMode, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -128,7 +128,7 @@ mod tests {
         HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent, NodeDragEvent,
         NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
         PaneScrollEvent, Point, ReconnectEvent, Rect, ResizeHandler, SelectionContextMenuEvent,
-        SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize, Viewport,
+        SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize, Viewport, ZIndexMode,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::{nsh_flow_edge_type, nsh_flow_node_resizer, nsh_flow_node_type, nsh_flow_view};
@@ -1376,14 +1376,16 @@ mod tests {
     /// Nodes for the connection hosts: four boxes with the fallback handles,
     /// plus the kinds the rule whitelists could use.
     fn connection_nodes() -> Vec<ControllerNode> {
+        // Kinds stay unset: this host tests connection rules, and the
+        // built-in kind handles have their own test.
         [
-            ("a", 40.0, 60.0, "input"),
-            ("b", 200.0, 200.0, "default"),
-            ("c", 40.0, 300.0, "default"),
-            ("d", 200.0, 400.0, "output"),
+            ("a", 40.0, 60.0),
+            ("b", 200.0, 200.0),
+            ("c", 40.0, 300.0),
+            ("d", 200.0, 400.0),
         ]
         .into_iter()
-        .map(|(id, x, y, kind)| ControllerNode {
+        .map(|(id, x, y)| ControllerNode {
             id: id.to_owned(),
             x,
             y,
@@ -1392,7 +1394,7 @@ mod tests {
             selected: false,
             label: Some(id.to_uppercase()),
             draggable: None,
-            kind: Some(kind.to_owned()),
+            kind: None,
             data: JsonValue::Null,
             ..Default::default()
         })
@@ -4235,6 +4237,70 @@ mod tests {
 
         assert_offset(group, child, (20.0, 20.0), "the child")?;
         assert_offset(child, grandchild, (10.0, 10.0), "the grandchild")?;
+
+        Ok(())
+    }
+
+    /// One node of each built-in kind, plus a plain node and an unknown kind.
+    #[component]
+    fn BuiltInKindHost() -> impl IntoElement {
+        let mut input = NodeRender::new("in", 40.0, 60.0, "Input");
+        input.kind = Some("input".to_owned());
+        let mut output = NodeRender::new("out", 240.0, 60.0, "Output");
+        output.kind = Some("output".to_owned());
+        let mut group = NodeRender::new("grp", 440.0, 60.0, "Group");
+        group.kind = Some("group".to_owned());
+        group.width = Some(220.0);
+        group.height = Some(140.0);
+        let plain = NodeRender::new("plain", 40.0, 260.0, "Plain");
+        let mut unknown = NodeRender::new("mystery", 240.0, 260.0, "Mystery");
+        unknown.kind = Some("mystery".to_owned());
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![input, output, group, plain, unknown])
+                .z_index_mode(ZIndexMode::Auto),
+        )
+    }
+
+    #[test]
+    fn a_built_in_node_kind_draws_its_own_handles() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<BuiltInKindHost>())?;
+        app.wait_for("Input")?;
+
+        let screen = app.screen();
+
+        // An input node serves as a source only.
+        if !screen.matches("label:handle in source default")? {
+            return Err("an input node must draw a source handle".to_owned());
+        }
+        if screen.matches("label:handle in target default")? {
+            return Err("an input node must not draw a target handle".to_owned());
+        }
+
+        // An output node is the mirror image.
+        if !screen.matches("label:handle out target default")? {
+            return Err("an output node must draw a target handle".to_owned());
+        }
+        if screen.matches("label:handle out source default")? {
+            return Err("an output node must not draw a source handle".to_owned());
+        }
+
+        // A group is a bare container.
+        if screen.matches("label:handle grp source default")?
+            || screen.matches("label:handle grp target default")?
+        {
+            return Err("a group node must draw no handle".to_owned());
+        }
+
+        // The default kind, and an unknown one falling back to it, draw both.
+        for id in ["plain", "mystery"] {
+            if !screen.matches(&format!("label:handle {id} source default"))?
+                || !screen.matches(&format!("label:handle {id} target default"))?
+            {
+                return Err(format!("node {id} must draw both handles"));
+            }
+        }
 
         Ok(())
     }
