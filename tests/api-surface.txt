@@ -33,6 +33,7 @@ enum DeleteDecision
 enum DimensionAttribute
 enum EdgeChange
 enum EdgeKind
+enum FlowErrorCode
 enum FlowPosition
 enum HandleSide
 enum HandleType
@@ -127,7 +128,9 @@ struct EdgePathOptions
 struct EdgePointerEvent
 struct EdgeRender
 struct EdgesDeleteEvent
+struct ErrorHandler
 struct FitViewOptions
+struct FlowError
 struct Geometry
 struct InitEvent
 struct KeySpec

@@ -24,14 +24,14 @@ pub use bridge::{
     ConnectionRule, ControlHandler, ControllerConfig, ControllerEdge, ControllerEdgePatch,
     ControllerNode, ControllerNodePatch, DefaultEdgeOptions, DeleteDecision, DeleteEvent,
     DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker,
-    EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE,
-    FitViewOptions, HandleSide, HandleType, InitEvent, KeySpec, MarkerType, MoveEvent,
-    NodeConnection, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender,
-    NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
-    ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
-    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
-    SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
-    Snapshot, ToggleHandler, ZIndexMode, node_bounds,
+    EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler,
+    FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide, HandleType,
+    InitEvent, KeySpec, MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent,
+    NodePointerEvent, NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
+    PaneScrollEvent, PanelPosition, ReconnectEndEvent, ReconnectEvent, ReconnectOptions,
+    ReconnectStartEvent, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams,
+    ResizeParamsWithDirection, ResizePosition, SelectionContextMenuEvent, SelectionDragEvent,
+    SelectionEvent, SelectionMode, ShouldResize, Snapshot, ToggleHandler, ZIndexMode, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -128,13 +128,14 @@ mod tests {
         Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControlHandler,
         ControllerConfig, ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent,
         DeleteSet, EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent,
-        FALLBACK_NODE_SIZE, FitViewOptions, HandleType, InitEvent, KeySpec, MoveEvent,
-        NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent,
-        PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect,
-        ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
-        SelectionMode, ShouldResize, ToggleHandler, Viewport, ZIndexMode,
+        ErrorHandler, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleType,
+        InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent,
+        NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
+        Point, ReconnectEvent, Rect, ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent,
+        SelectionEvent, SelectionMode, ShouldResize, ToggleHandler, Viewport, ZIndexMode,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
+    use crate::core::elements::NodeExtent;
     use crate::{
         nsh_flow_control_button, nsh_flow_controls, nsh_flow_edge_type, nsh_flow_node_resizer,
         nsh_flow_node_type, nsh_flow_view,
@@ -4402,6 +4403,84 @@ mod tests {
                 .nodes(vec![NodeRender::new("a", 40.0, 60.0, "A")])
                 .render_node(|node: &NodeRender| text(node.label.clone())),
         )
+    }
+
+    /// A canvas that reports every development diagnostic it can raise.
+    #[component]
+    fn ErrorChannelHost() -> impl IntoElement {
+        let log = signal("errors -".to_owned());
+        let push = move |line: String| {
+            log.update(|text| {
+                text.push_str(" · ");
+                text.push_str(&line);
+            });
+        };
+
+        let mut unknown = NodeRender::new("m", 240.0, 60.0, "M");
+        unknown.kind = Some("mystery".to_owned());
+        let mut orphan_extent = NodeRender::new("x", 440.0, 60.0, "X");
+        orphan_extent.extent = Some(NodeExtent::Parent);
+        let edge = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "m".to_owned(),
+            edge_type: Some("fancy".to_owned()),
+            ..EdgeRender::default()
+        };
+
+        view()
+            .flex_1()
+            .child(text(move || log.get()).test_id("error-log"))
+            .child(
+                nsh_flow_view()
+                    .nodes(vec![
+                        NodeRender::new("a", 40.0, 60.0, "A"),
+                        unknown,
+                        orphan_extent,
+                    ])
+                    .edges(vec![edge])
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
+                    .on_error(Some(ErrorHandler::native(move |error: &FlowError| {
+                        let name = match error.code {
+                            FlowErrorCode::UnknownNodeType => "unknownNodeType",
+                            FlowErrorCode::UnknownEdgeType => "unknownEdgeType",
+                            FlowErrorCode::ParentExtentWithoutParent => "parentExtentWithoutParent",
+                        };
+
+                        push(format!("{} {name}", error.id));
+                    }))),
+            )
+    }
+
+    #[test]
+    fn the_error_channel_reports_unknown_types_and_orphan_extents() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ErrorChannelHost>())?;
+        app.wait_until("the diagnostics", Duration::from_secs(1), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("errors - \u{b7} 003"))
+        })?;
+
+        let log = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("errors -"))
+            .unwrap_or_default()
+            .to_owned();
+
+        for (id, code) in [
+            ("003", "unknownNodeType"),
+            ("011", "unknownEdgeType"),
+            ("005", "parentExtentWithoutParent"),
+        ] {
+            if !log.contains(id) || !log.contains(code) {
+                return Err(format!("the error log is missing {id} {code}: {log}"));
+            }
+        }
+
+        Ok(())
     }
 
     #[test]
