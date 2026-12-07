@@ -30,9 +30,9 @@ use crate::bridge::{
     AriaLabelConfig, BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind,
     ConnectionLineRender, ConnectionLineStyle, ConnectionRule, ControllerEdge, ControllerNode,
     DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, FALLBACK_NODE_SIZE,
-    HandleSide, HandleType, KeySpec, MarkerType, MoveEvent, NodeDragEvent, NodeRender,
-    NodeResizeEvent, PanOnScrollMode, PaneEvent, SelectionEvent, SelectionMode, ZIndexMode,
-    data_label, flow_side, node_bounds,
+    FitViewOptions, HandleSide, HandleType, KeySpec, MarkerType, MoveEvent, NodeDragEvent,
+    NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent, PanelPosition, SelectionEvent,
+    SelectionMode, ZIndexMode, data_label, flow_side, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
@@ -57,8 +57,8 @@ use crate::core::select::{
 };
 use crate::core::subflows::{Placement, absolute_boxes};
 use crate::core::viewport::{
-    DEFAULT_AUTO_PAN_SPEED, DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect,
-    Viewport, ZoomRange, auto_pan_movement, constrain_viewport, get_viewport_for_bounds,
+    DEFAULT_AUTO_PAN_SPEED, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
+    auto_pan_movement, constrain_viewport, fit_padding, fit_zoom_range, get_viewport_for_bounds,
 };
 
 /// The reference implementation's default snap grid, in flow points.
@@ -160,6 +160,9 @@ pub struct NshFlowViewProps {
     /// Fits the nodes into the view once, on the first layout with content.
     #[prop(default)]
     pub fit_view: Prop<bool>,
+
+    /// Padding, zoom bounds and hidden-node handling for that fit.
+    pub fit_view_options: Prop<Option<FitViewOptions>>,
 
     /// Whether the wheel pans the view instead of zooming it (default: false).
     ///
@@ -400,6 +403,10 @@ pub struct NshFlowViewProps {
     /// [`NshFlowMiniMap`](crate::NshFlowMiniMap) there: move one of them when both show.
     #[prop(default = true)]
     pub attribution: Prop<bool>,
+
+    /// The corner or edge the built-in attribution sits in; bottom-right when
+    /// unset.
+    pub attribution_position: Prop<Option<PanelPosition>>,
 
     /// How a box selection counts a node (default: partial).
     #[prop(default)]
@@ -1653,23 +1660,43 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     });
     let scope_fit_view: Rc<dyn Fn()> = {
         let fit_controller = controller.clone();
+        let fit_options = props.fit_view_options;
 
         Rc::new(move || {
+            let options = fit_options.get();
+
             if let Some(handle) = &fit_controller {
-                handle.with_mut(|flow| flow.fit_view(None));
+                handle.with_mut(|flow| flow.fit_view(options));
                 return;
             }
 
             let list = placed.get_untracked();
-            let Some(bounds) = render_bounds(&list) else {
+            let include_hidden = options
+                .as_ref()
+                .and_then(|options| options.include_hidden_nodes)
+                .unwrap_or(false);
+            let Some(bounds) = fit_bounds(&list, include_hidden) else {
                 return;
             };
 
+            let padding = fit_padding(options.as_ref().and_then(|options| options.padding));
+            let range = fit_zoom_range(
+                &limits,
+                options.as_ref().and_then(|options| options.min_zoom),
+                options.as_ref().and_then(|options| options.max_zoom),
+            );
+            let animate = options
+                .as_ref()
+                .and_then(|options| options.animate)
+                .unwrap_or(true);
             let (width, height) = size.get_untracked();
-            if let Some(next) =
-                get_viewport_for_bounds(bounds, width, height, &limits, DEFAULT_FIT_PADDING)
-            {
-                apply_animated(next);
+
+            if let Some(next) = get_viewport_for_bounds(bounds, width, height, &range, padding) {
+                if animate {
+                    apply_animated(next);
+                } else {
+                    apply(next);
+                }
             }
         })
     };
@@ -2842,25 +2869,40 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                         };
 
                         if !fitted.with(|done| *done) && props.fit_view.get_untracked() {
-                            if let Some(handle) = &layout_controller {
-                                if !nodes.get_untracked().is_empty() {
-                                    fitted.with(|done| *done = true);
-                                    handle.with_mut(|flow| flow.fit_view(None));
-                                }
-                            } else {
-                                let nodes = nodes.get_untracked();
+                            let options = props.fit_view_options.get_untracked();
+                            let nodes_now = placed.get_untracked();
+                            let include_hidden = options
+                                .as_ref()
+                                .and_then(|options| options.include_hidden_nodes)
+                                .unwrap_or(false);
 
-                                if let Some(bounds) = render_bounds(&nodes)
-                                    && let Some(fitted_viewport) = get_viewport_for_bounds(
-                                        bounds,
-                                        next.0,
-                                        next.1,
-                                        &limits,
-                                        DEFAULT_FIT_PADDING,
-                                    )
+                            if let Some(bounds) = fit_bounds(&nodes_now, include_hidden) {
+                                let padding = fit_padding(
+                                    options.as_ref().and_then(|options| options.padding),
+                                );
+                                let range = fit_zoom_range(
+                                    &limits,
+                                    options.as_ref().and_then(|options| options.min_zoom),
+                                    options.as_ref().and_then(|options| options.max_zoom),
+                                );
+                                let animate = options
+                                    .as_ref()
+                                    .and_then(|options| options.animate)
+                                    .unwrap_or(false);
+
+                                if let Some(fitted_viewport) =
+                                    get_viewport_for_bounds(bounds, next.0, next.1, &range, padding)
                                 {
                                     fitted.with(|done| *done = true);
-                                    apply(fitted_viewport);
+
+                                    // The same fold the button and gestures use:
+                                    // it writes through a controller, reports
+                                    // `ViewportChange`, and settles the layers.
+                                    if animate {
+                                        apply_animated(fitted_viewport);
+                                    } else {
+                                        apply(fitted_viewport);
+                                    }
                                 }
                             }
                         }
@@ -4123,10 +4165,18 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             view().children(labels).into_element()
         }
     }))
-    .child(
-        crate::components::overlays::default_attribution()
-            .style_when(move || !props.attribution.get(), Styled::hidden),
-    )
+    .child(dynamic({
+        let position = props.attribution_position;
+        let show = props.attribution;
+
+        move || {
+            crate::components::overlays::default_attribution(
+                position.get().unwrap_or(PanelPosition::BottomRight),
+            )
+            .style_when(move || !show.get(), Styled::hidden)
+            .into_element()
+        }
+    }))
     .child(props.children)
 }
 
@@ -4938,9 +4988,13 @@ fn placed_size(node: &NodeRender) -> Size {
     }
 }
 
-/// The flow-space bounds of every render node, unioned.
-fn render_bounds(nodes: &[NodeRender]) -> Option<Rect> {
-    nodes.iter().map(node_bounds).reduce(get_bounds_of_rects)
+/// The box a fit frames: every node, or only the ones that are not hidden.
+fn fit_bounds(nodes: &[NodeRender], include_hidden: bool) -> Option<Rect> {
+    nodes
+        .iter()
+        .filter(|node| include_hidden || !node.hidden)
+        .map(node_bounds)
+        .reduce(get_bounds_of_rects)
 }
 
 /// The flow rectangle the canvas shows; empty before the canvas has a usable
@@ -7003,27 +7057,36 @@ mod tests {
     }
 
     #[test]
-    fn render_bounds_unions_every_node() {
+    fn fit_bounds_unions_the_visible_nodes() {
+        let mut hidden = NodeRender::new("c", 600.0, 400.0, "C");
+        hidden.hidden = true;
         let nodes = [
             NodeRender::new("a", 0.0, 0.0, "A"),
             NodeRender::new("b", 300.0, 200.0, "B"),
+            hidden,
         ];
 
         assert_eq!(
-            render_bounds(&nodes),
+            fit_bounds(&nodes, false),
             Some(Rect {
                 x: 0.0,
                 y: 0.0,
                 width: 450.0,
                 height: 256.0,
             }),
-            "the union must cover both fallback node boxes",
+            "the union must cover the visible fallback boxes only",
         );
         assert_eq!(
-            render_bounds(&[]),
-            None,
-            "an empty node list has no bounds to fit",
+            fit_bounds(&nodes[..2], true),
+            fit_bounds(&nodes, false),
+            "with no hidden node the two calls agree",
         );
+        assert_eq!(
+            fit_bounds(&nodes, true).map(|bounds| (bounds.width, bounds.height)),
+            Some((750.0, 456.0)),
+            "a hidden node joins the box when included",
+        );
+        assert_eq!(fit_bounds(&[], true), None, "an empty list has no bounds");
     }
 
     #[test]
