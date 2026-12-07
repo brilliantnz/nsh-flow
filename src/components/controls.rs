@@ -1,13 +1,14 @@
 //! `NshFlowControls`: zoom, fit, and lock buttons for the canvas.
 
-use std::rc::Rc;
-
-use nsh_base::{ButtonElement, button, theme};
+use nsh_base::{button, theme};
 use nsh_core::element::{Painter, Styled};
 use nsh_core::prelude::*;
 
-use crate::bridge::PanelPosition;
+use crate::bridge::{
+    ControlHandler, ControlHandlerInner, PanelPosition, ToggleHandler, ToggleHandlerInner,
+};
 use crate::components::flow_view::NshFlowViewScope;
+use crate::controller::Controller;
 use crate::core::viewport::{Point, Viewport, ZoomRange};
 
 /// How the controls stack.
@@ -44,6 +45,76 @@ pub struct NshFlowControlsProps {
     /// How the buttons stack (default: vertical).
     #[prop(default)]
     pub orientation: Prop<ControlOrientation>,
+
+    /// Called after the zoom-in button zooms.
+    pub on_zoom_in: Prop<Option<ControlHandler>>,
+
+    /// Called after the zoom-out button zooms.
+    pub on_zoom_out: Prop<Option<ControlHandler>>,
+
+    /// Called after the fit button fits.
+    pub on_fit_view: Prop<Option<ControlHandler>>,
+
+    /// Called with the new state when the lock toggles the canvas.
+    pub on_interactive_change: Prop<Option<ToggleHandler>>,
+
+    /// Extra content after the built-in buttons.
+    pub children: Prop<Children>,
+}
+
+/// The props of [`NshFlowControlButton`].
+#[derive(Debug, Clone, PartialEq, Props)]
+pub struct NshFlowControlButtonProps {
+    /// What the button is for; its accessible name and, on the desktop, its
+    /// hover text.
+    pub label: Prop<Option<String>>,
+
+    /// Whether the button refuses presses (default: false).
+    #[prop(default)]
+    pub disabled: Prop<bool>,
+
+    /// Whether the button is a toggled-on state; screen readers say so.
+    #[prop(default)]
+    pub selected: Prop<bool>,
+
+    /// Called when the button is pressed.
+    pub on_press: Prop<Option<ControlHandler>>,
+
+    /// The button's content, usually an icon.
+    pub children: Prop<Children>,
+}
+
+/// One control-bar button: a 28-point square that hosts any content.
+///
+/// [`NshFlowControls`] uses it for its built-in buttons; an app can put its
+/// own in the controls' `children` slot.
+#[component]
+pub fn NshFlowControlButton(props: NshFlowControlButtonProps) -> impl IntoElement {
+    let label = props.label;
+    let disabled = props.disabled;
+    let selected = props.selected;
+    let on_press = props.on_press;
+
+    button()
+        .w(px(28.0))
+        .h(px(28.0))
+        .items_center()
+        .justify_center()
+        .rounded(move || theme().radius)
+        .bg(move || theme().card)
+        .hover(|style| style.bg(move || theme().muted))
+        .active(|style| style.scale(0.97))
+        .disabled(disabled)
+        .selected(selected)
+        .accessibility_label(move || label.get().map(SharedString::from))
+        .focus_visible(|style| {
+            style
+                .outline(px(2.0))
+                .outline_color(move || theme().ring)
+                .outline_offset(px(1.0))
+        })
+        .on_press(move || fire_control(on_press.get().as_ref()))
+        .child(props.children.get())
 }
 
 /// The icons the buttons draw.
@@ -85,6 +156,11 @@ pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
     let show_zoom = props.show_zoom;
     let show_fit_view = props.show_fit_view;
     let show_interactive = props.show_interactive;
+    let on_zoom_in = props.on_zoom_in;
+    let on_zoom_out = props.on_zoom_out;
+    let on_fit_view = props.on_fit_view;
+    let on_interactive_change = props.on_interactive_change;
+    let children = props.children;
 
     // Rebuilt when the config or a toggle changes, so the names, the visible
     // buttons, and the corner all follow the app.
@@ -95,91 +171,101 @@ pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
         .child(dynamic(move || {
             let labels = labels.get();
             let position = position.get();
+            let limits = effective_limits(&scope);
             let mut buttons: Vec<AnyElement> = Vec::new();
 
             if show_zoom.get() {
                 let zoom_in_scope = scope.clone();
+                let zoom_in_gate = zoom_in_scope.clone();
+                let zoom_in_handler = on_zoom_in;
                 buttons.push(
-                    icon_button(
-                        labels.zoom_in.clone(),
-                        ControlIcon::ZoomIn,
-                        Rc::new(move || zoom_by(&zoom_in_scope, ZOOM_STEP)),
-                    )
-                    .into_element(),
+                    nsh_flow_control_button()
+                        .label(Some(labels.zoom_in.clone()))
+                        .disabled(move || zoom_at_limit(&zoom_in_gate, limits, true))
+                        .on_press(Some(ControlHandler::native(move || {
+                            zoom_by(&zoom_in_scope, ZOOM_STEP, limits);
+                            fire_control(zoom_in_handler.get().as_ref());
+                        })))
+                        .child(icon_element(ControlIcon::ZoomIn))
+                        .into_element(),
                 );
 
                 let zoom_out_scope = scope.clone();
+                let zoom_out_gate = zoom_out_scope.clone();
+                let zoom_out_handler = on_zoom_out;
                 buttons.push(
-                    icon_button(
-                        labels.zoom_out.clone(),
-                        ControlIcon::ZoomOut,
-                        Rc::new(move || zoom_by(&zoom_out_scope, 1.0 / ZOOM_STEP)),
-                    )
-                    .into_element(),
+                    nsh_flow_control_button()
+                        .label(Some(labels.zoom_out.clone()))
+                        .disabled(move || zoom_at_limit(&zoom_out_gate, limits, false))
+                        .on_press(Some(ControlHandler::native(move || {
+                            zoom_by(&zoom_out_scope, 1.0 / ZOOM_STEP, limits);
+                            fire_control(zoom_out_handler.get().as_ref());
+                        })))
+                        .child(icon_element(ControlIcon::ZoomOut))
+                        .into_element(),
                 );
             }
 
             if show_fit_view.get() {
                 let fit_scope = scope.clone();
+                let fit_handler = on_fit_view;
                 buttons.push(
-                    icon_button(
-                        labels.fit_view.clone(),
-                        ControlIcon::Fit,
-                        Rc::new(move || (fit_scope.fit_view)()),
-                    )
-                    .into_element(),
+                    nsh_flow_control_button()
+                        .label(Some(labels.fit_view.clone()))
+                        .on_press(Some(ControlHandler::native(move || {
+                            (fit_scope.fit_view)();
+                            fire_control(fit_handler.get().as_ref());
+                        })))
+                        .child(icon_element(ControlIcon::Fit))
+                        .into_element(),
                 );
             }
 
             if show_interactive.get() {
-                let lock_label: SharedString = labels.lock.clone().into();
-                let unlock_label: SharedString = labels.unlock.clone().into();
+                // One toggle: its name and icon follow the effective gate (the
+                // lock and the app's `interactive` prop), so an app that mounts
+                // a locked canvas shows "Unlock canvas" even though the lock
+                // itself is on.
+                let toggle_enabled = scope.interactive;
+                let toggle_effective = scope.input_enabled;
+                let toggle_app = scope.input_prop;
+                let toggle_handler = on_interactive_change;
+                let lock = labels.lock.clone();
+                let unlock = labels.unlock.clone();
 
-                // Two buttons rather than one relabelled one: the platform reads
-                // a button's accessible name when it is built, so the pair is
-                // hidden and shown reactively instead.
-                //
-                // The label follows the effective gate (the lock and the app's
-                // `interactive` prop), so an app that mounts a locked canvas
-                // shows "Unlock canvas" even though the lock itself is on.
-                let lock_enabled = scope.interactive;
-                let lock_effective = scope.input_enabled;
-                let lock_app = scope.input_prop;
                 buttons.push(
-                    icon_button(
-                        lock_label,
-                        ControlIcon::Lock,
-                        Rc::new(move || {
-                            lock_enabled.set(false);
-                        }),
-                    )
-                    .style_when(
-                        move || !lock_effective.get() || !lock_app.get(),
-                        Styled::hidden,
-                    )
-                    .selected(move || !lock_effective.get())
-                    .into_element(),
-                );
-
-                let unlock_enabled = scope.interactive;
-                let unlock_effective = scope.input_enabled;
-                let unlock_app = scope.input_prop;
-                buttons.push(
-                    icon_button(
-                        unlock_label,
-                        ControlIcon::Unlock,
-                        Rc::new(move || {
-                            unlock_enabled.set(true);
-                        }),
-                    )
-                    .style_when(
-                        move || unlock_effective.get() || !unlock_app.get(),
-                        Styled::hidden,
-                    )
-                    .selected(move || !unlock_effective.get())
-                    .into_element(),
+                    nsh_flow_control_button()
+                        .label(move || {
+                            Some(if toggle_effective.get() {
+                                lock.clone()
+                            } else {
+                                unlock.clone()
+                            })
+                        })
+                        .selected(move || !toggle_effective.get())
+                        .style_when(move || !toggle_app.get(), Styled::hidden)
+                        .on_press(Some(ControlHandler::native(move || {
+                            let next = !toggle_effective.get_untracked();
+                            toggle_enabled.set(next);
+                            fire_toggle(toggle_handler.get().as_ref(), next);
+                        })))
+                        .child(
+                            canvas(move || {
+                                paint_icon(if toggle_effective.get() {
+                                    ControlIcon::Lock
+                                } else {
+                                    ControlIcon::Unlock
+                                })
+                            })
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .pointer_events(PointerEvents::None),
+                        )
+                        .into_element(),
                 );
             }
+
+            buttons.push(children.get().into_element());
 
             let mut toolbar = view()
                 .pointer_events(PointerEvents::Auto)
@@ -240,6 +326,45 @@ pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
         .into_element()
 }
 
+/// Calls a control handler, JS first through its queue.
+fn fire_control(handler: Option<&ControlHandler>) {
+    match handler.map(ControlHandler::inner) {
+        Some(ControlHandlerInner::Js(callback)) => callback.post(()),
+        Some(ControlHandlerInner::Native(call)) => call(),
+        None => {}
+    }
+}
+
+/// Calls an interactive-change handler with the new state.
+fn fire_toggle(handler: Option<&ToggleHandler>, interactive: bool) {
+    match handler.map(ToggleHandler::inner) {
+        Some(ToggleHandlerInner::Js(callback)) => callback.post(interactive),
+        Some(ToggleHandlerInner::Native(call)) => call(interactive),
+        None => {}
+    }
+}
+
+/// The 14-point icon canvas a control button draws.
+fn icon_element(icon: ControlIcon) -> AnyElement {
+    canvas(move || paint_icon(icon))
+        .w(px(14.0))
+        .h(px(14.0))
+        .pointer_events(PointerEvents::None)
+        .into_element()
+}
+
+/// Whether the canvas sits at the zoom limit in one direction, so a zoom
+/// button can disable itself.
+fn zoom_at_limit(scope: &NshFlowViewScope, limits: ZoomRange, zoom_in: bool) -> bool {
+    let zoom = scope.viewport.get().zoom;
+
+    if zoom_in {
+        zoom >= limits.max_zoom()
+    } else {
+        zoom <= limits.min_zoom()
+    }
+}
+
 /// The vertical alignment of the toolbar slot.
 #[derive(Clone, Copy)]
 enum Align {
@@ -253,49 +378,34 @@ enum Align {
     End,
 }
 
-/// One 28-point square button with a drawn icon.
-fn icon_button(
-    label: impl Into<SharedString>,
-    icon: ControlIcon,
-    on_press: Rc<dyn Fn()>,
-) -> ButtonElement {
-    button()
-        .w(px(28.0))
-        .h(px(28.0))
-        .items_center()
-        .justify_center()
-        .rounded(move || theme().radius)
-        .bg(move || theme().card)
-        .hover(|style| style.bg(move || theme().muted))
-        .active(|style| style.scale(0.97))
-        .accessibility_label(Some(label.into()))
-        .focus_visible(|style| {
-            style
-                .outline(px(2.0))
-                .outline_color(move || theme().ring)
-                .outline_offset(px(1.0))
-        })
-        .on_press(move || on_press())
-        .child(
-            canvas(move || paint_icon(icon))
-                .w(px(14.0))
-                .h(px(14.0))
-                .pointer_events(PointerEvents::None),
-        )
-}
-
 /// Zooms the canvas by `factor` around the viewport center.
 ///
 /// Zoom and fit stay live while the canvas is locked: they are how an app
 /// moves a locked view.
-fn zoom_by(scope: &NshFlowViewScope, factor: f64) {
+fn zoom_by(scope: &NshFlowViewScope, factor: f64, limits: ZoomRange) {
     let current = scope.viewport.get_untracked();
     let (width, height) = scope.size.get_untracked();
-    let limits = ZoomRange::try_new(scope.min_zoom, scope.max_zoom).unwrap_or_default();
 
     if let Some(next) = zoomed_by(current, (width, height), factor, &limits) {
         (scope.set_viewport)(next);
     }
+}
+
+/// The range both the zoom step and its disabled gate use: the view props,
+/// tightened by the controller's own range. Resolved once per rebuild so the
+/// per-commit gate never borrows the controller.
+fn effective_limits(scope: &NshFlowViewScope) -> ZoomRange {
+    let view = ZoomRange::try_new(scope.min_zoom, scope.max_zoom).unwrap_or_default();
+    let Some(handle) = scope.controller.as_ref() else {
+        return view;
+    };
+
+    let owned = handle.with(Controller::zoom_limits);
+    ZoomRange::try_new(
+        view.min_zoom().max(owned.min_zoom()),
+        view.max_zoom().min(owned.max_zoom()),
+    )
+    .unwrap_or(view)
 }
 
 /// The viewport one zoom step from `current`, centered on a canvas of `size`.

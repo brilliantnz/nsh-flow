@@ -464,10 +464,6 @@ pub struct NshFlowViewProps {
 /// animated transforms, so a gesture moves an overlay the same way it moves
 /// the nodes.
 #[derive(Clone)]
-#[expect(
-    dead_code,
-    reason = "the overlay components of the following branches read these fields"
-)]
 pub(crate) struct NshFlowViewScope {
     /// The committed viewport.
     pub(crate) viewport: Signal<Viewport>,
@@ -483,10 +479,6 @@ pub(crate) struct NshFlowViewScope {
 
     /// The canvas's size in points.
     pub(crate) size: Signal<(f64, f64)>,
-
-    /// The nodes the canvas draws, as the app writes them: a child's position
-    /// is relative to its parent.
-    pub(crate) nodes: Signal<Vec<NodeRender>>,
 
     /// The same nodes placed in flow coordinates: parent positions resolved,
     /// origins applied, expanding parents grown. Painting, routing, hit
@@ -1707,7 +1699,6 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         pan_y,
         zoom,
         size,
-        nodes,
         placed,
         edges,
         selection: selected_ids,

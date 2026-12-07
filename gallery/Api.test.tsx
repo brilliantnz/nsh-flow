@@ -74,6 +74,28 @@ test('the registries page draws the custom node and edge renderers', async () =>
   expect(app.texts().some((text) => text.includes('custom edges: gallery-edge-demo'))).toBe(true);
 });
 
+test('the controls call back and the custom button presses', async () => {
+  const app = await openPage('panels');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('controls: none')));
+
+  await app.press('label:Zoom in');
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('controls: zoom 1.20')));
+
+  await app.press('label:Custom');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('custom: 1')));
+
+  // One toggle: its label follows the canvas's input state.
+  await app.press('label:Lock canvas');
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes('controls: interactive false')),
+  );
+  // The toggle is one button whose accessible name switched.
+  await app.press('label:Unlock canvas');
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes('controls: interactive true')),
+  );
+});
+
 test('the z-index page cycles the paint mode and adds the built-in kinds', async () => {
   const app = await openPage('z-index');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('mode basic')));

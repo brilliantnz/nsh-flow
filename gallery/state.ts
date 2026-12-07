@@ -271,6 +271,26 @@ export const controlStart = signal('start none');
 export const controlCommit = signal('commit none');
 export const controlEnd = signal('end none');
 
+// Panels page: the controls callbacks and the custom control button.
+export const controlEvents = signal('controls: none');
+export const customPresses = signal(0);
+
+export function recordControlZoom(): void {
+  controlEvents.set(`controls: zoom ${flow.getZoom().toFixed(2)}`);
+}
+
+export function recordControlFit(): void {
+  controlEvents.set('controls: fit');
+}
+
+export function recordControlInteractive(interactive: string): void {
+  controlEvents.set(`controls: interactive ${interactive}`);
+}
+
+export function recordCustomPress(): void {
+  customPresses.update((count) => count + 1);
+}
+
 // Registries page: the on-demand custom items.
 export const REGISTRY_NODE_ID = 'g1';
 export const registryReadout = signal('custom nodes: none · custom edges: none');

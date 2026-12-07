@@ -4,6 +4,7 @@
 # Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
 component NshFlowAttribution
 component NshFlowBackground
+component NshFlowControlButton
 component NshFlowControls
 component NshFlowEdgeLabelRenderer
 component NshFlowEdgeText
@@ -74,6 +75,7 @@ fn node_fully_inside
 fn node_rect
 fn nodes_in_box
 fn nsh_flow_background
+fn nsh_flow_control_button
 fn nsh_flow_controls
 fn nsh_flow_edge_type
 fn nsh_flow_mini_map
@@ -101,6 +103,7 @@ struct Connection
 struct ConnectionLineRender
 struct ConnectionLineStyle
 struct ConnectionRule
+struct ControlHandler
 struct Controller
 struct ControllerConfig
 struct ControllerEdge
@@ -142,6 +145,7 @@ struct NodeResizeEvent
 struct NodesDeleteEvent
 struct NshFlowAttributionProps
 struct NshFlowBackgroundProps
+struct NshFlowControlButtonProps
 struct NshFlowControlsProps
 struct NshFlowEdgeTextProps
 struct NshFlowEdgeToolbarProps
@@ -176,6 +180,7 @@ struct ShouldResize
 struct Size
 struct SmoothStepOptions
 struct Snapshot
+struct ToggleHandler
 struct Viewport
 struct ZoomRange
 trait ElementData
