@@ -1,0 +1,584 @@
+//! The overlay layers of the flow view.
+//!
+//! This module draws what floats above the graph: the grid behind it, the
+//! reconnect dots of selected edges, the in-progress connection line and its
+//! end dot, the selection marquee, the edge labels, and the attribution.
+//! The node layer pulls the reconnect dots in; the composition root places
+//! the rest.
+
+use std::rc::Rc;
+
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use crate::bridge::{
+    ConnectionLineRender, EdgeContextMenuEvent, NodeContextMenuEvent, PaneEvent, PanelPosition,
+    SelectionContextMenuEvent,
+};
+use crate::components::background::paint_background;
+use crate::components::handle::nsh_flow_handle;
+use crate::components::overlays::{default_attribution, nsh_flow_edge_text};
+use crate::components::resizer::{ResizeLayerParts, resize_layer};
+use crate::core::hit::HandleKind;
+use crate::core::viewport::{Point, Rect};
+
+use super::super::emit::{deferred, deferred_seq};
+use super::super::hit::{edge_at_flow_point, node_at_flow_point};
+use super::super::paint::{
+    paint_marquee, points, reconnect_endpoint_view, resolved_connection_line,
+};
+use super::super::payload::{edge_hidden, edge_label, edge_reconnectable};
+use super::super::placement::{BuiltInKind, edge_overlaps, rect_has_area, route_edge};
+use super::super::{
+    DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
+};
+use super::State;
+
+/// The grid behind the graph.
+///
+/// The grid is the first painted layer: behind the edges and the nodes,
+/// and moved by the same animated transform, so it follows a gesture
+/// natively. It covers the visible rectangle plus overscan, and the
+/// committed viewport recenters it when a gesture ends.
+pub(super) fn background_grid(
+    state: &State,
+    auto_gesture_x: AnimatedNode,
+    auto_gesture_y: AnimatedNode,
+) -> impl IntoElement {
+    let background = state.core.background;
+    let viewport = state.core.viewport;
+    let size = state.core.size;
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let zoom = state.core.zoom;
+
+    // The grid sits inside the same gesture translation as the graph, so a
+    // pan moves it with the nodes; the committed viewport recenters its
+    // overscanned area when the gesture ends.
+    view()
+        .absolute()
+        .inset_0()
+        .origin_top_left()
+        .bind_translate_x(&auto_gesture_x)
+        .bind_translate_y(&auto_gesture_y)
+        .pointer_events(PointerEvents::None)
+        .child(
+            canvas(move || {
+                let Some(spec) = background.get().last().copied() else {
+                    return Painter::new();
+                };
+
+                let current = viewport.get();
+                let (width, height) = size.get();
+                let visible = visible_flow_rect(current, (width, height));
+
+                paint_background(
+                    Painter::new(),
+                    spec,
+                    &pan_x,
+                    &pan_y,
+                    &zoom,
+                    visible,
+                    current.zoom,
+                )
+            })
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::None),
+        )
+}
+
+/// The reconnect dots of the selected edges.
+///
+/// Selected edges show one invisible hit view at each end; dragging one
+/// reconnects that end while the other stays fixed.
+pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
+    let mut dots = Vec::new();
+
+    if state.gestures.edges_reconnectable {
+        for edge in state.core.edges.get().iter().filter(|edge| {
+            edge.selected && edge_reconnectable(edge, state.gestures.edges_reconnectable)
+        }) {
+            let source = state.gestures.hub.reconnect_endpoint(
+                &edge.source,
+                HandleKind::Source,
+                edge.source_handle.as_deref(),
+            );
+            let target = state.gestures.hub.reconnect_endpoint(
+                &edge.target,
+                HandleKind::Target,
+                edge.target_handle.as_deref(),
+            );
+
+            let (Some(source), Some(target)) = (source, target) else {
+                continue;
+            };
+
+            dots.push(reconnect_endpoint_view(
+                &state.gestures.hub,
+                edge,
+                &target,
+                &source,
+                state.gestures.reconnect_radius,
+                state.gestures.conn_x,
+                state.gestures.conn_y,
+            ));
+            dots.push(reconnect_endpoint_view(
+                &state.gestures.hub,
+                edge,
+                &source,
+                &target,
+                state.gestures.reconnect_radius,
+                state.gestures.conn_x,
+                state.gestures.conn_y,
+            ));
+        }
+    }
+
+    dots
+}
+
+/// The connection line's end dot.
+///
+/// The line's end dot: its position is the fixed anchor, kept current by a
+/// style binding of the gesture state, plus the animated offset. It floats
+/// over the handle it left; a press there belongs to the handle, not this
+/// decoration.
+pub(super) fn end_dot(state: &State) -> impl IntoElement {
+    // The line's end dot: its position is the fixed anchor, kept current by
+    // a style binding of the gesture state, plus the animated offset.
+    let end_offset_x = state
+        .gestures
+        .conn_x
+        .sub(&state.gestures.auto_x)
+        .div(&state.core.zoom);
+    let end_offset_y = state
+        .gestures
+        .conn_y
+        .sub(&state.gestures.auto_y)
+        .div(&state.core.zoom);
+    let has_custom_line = state.gestures.connection_line_component.is_some();
+    let dot_ink = resolved_connection_line(
+        state.gestures.connection_line_style.as_ref(),
+        color(theme().primary).into(),
+    )
+    .0;
+    let dot_hub = state.gestures.hub.clone();
+    let live_pointer = state.gestures.live_pointer;
+    let connection_state = state.gestures.connection_state;
+    let dot_size = state
+        .gestures
+        .connection_line_style
+        .as_ref()
+        .and_then(|style| style.width)
+        .filter(|width| width.is_finite() && *width >= 0.0)
+        .unwrap_or(6.0);
+
+    view()
+        .absolute()
+        .size(px(points(dot_size)))
+        .rounded_full()
+        .bg(move || {
+            let valid = live_pointer
+                .get()
+                .and_then(|point| dot_hub.live_connection_at(point));
+
+            match valid {
+                Some(live) if !live.valid => AdaptiveColor::from(color(theme().ring)),
+                _ => AdaptiveColor::from(dot_ink),
+            }
+        })
+        .left(move || {
+            px(connection_state.get().map_or(0.0, |active| {
+                points(crate::core::hit::handle_anchor(&active.from).x - dot_size * 0.5)
+            }))
+        })
+        .top(move || {
+            px(connection_state.get().map_or(0.0, |active| {
+                points(crate::core::hit::handle_anchor(&active.from).y - dot_size * 0.5)
+            }))
+        })
+        .bind_translate_x(&end_offset_x)
+        .bind_translate_y(&end_offset_y)
+        .opacity(move || {
+            if connection_state.get().is_some() && !has_custom_line {
+                1.0_f32
+            } else {
+                0.0_f32
+            }
+        })
+        // It floats over the handle it left; a press there belongs to the
+        // handle, not this decoration.
+        .pointer_events(PointerEvents::None)
+        .into_element()
+}
+
+/// The custom connection line layer.
+///
+/// When the app renders the in-progress line itself, the built-in line and
+/// end dot stay hidden; the renderer draws in flow coordinates inside the
+/// canvas transform.
+pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
+    state
+        .gestures
+        .connection_line_component
+        .as_ref()
+        .map(|renderer| {
+            let renderer = renderer.clone();
+            let hub = state.gestures.hub.clone();
+            let container = state.gestures.connection_line_container_class.clone();
+            let kind = state.gestures.connection_line_kind;
+            let pan_x = state.core.pan_x;
+            let pan_y = state.core.pan_y;
+            let zoom = state.core.zoom;
+            let live_pointer = state.gestures.live_pointer;
+
+            view()
+                .absolute()
+                .inset_0()
+                .origin_top_left()
+                .bind_translate_x(&pan_x)
+                .bind_translate_y(&pan_y)
+                .bind_scale(&zoom)
+                .app_class(move || container.clone())
+                .pointer_events(PointerEvents::None)
+                .child(dynamic(move || {
+                    let Some(active) = hub.state().get() else {
+                        return view().into_element();
+                    };
+
+                    let from = crate::core::hit::handle_anchor(&active.from);
+                    let live = live_pointer
+                        .get()
+                        .and_then(|point| hub.live_connection_at(point));
+                    let to = match live {
+                        Some(live) => live.snap.unwrap_or(live.pointer),
+                        None => active.start,
+                    };
+                    let render = ConnectionLineRender {
+                        from,
+                        to,
+                        kind,
+                        valid: live.is_some_and(|live| live.valid),
+                    };
+
+                    renderer.render("connection-line", render).into_element()
+                }))
+                .into_element()
+        })
+}
+
+/// The selection marquee canvas.
+///
+/// The selection marquee floats above the nodes: its own canvas inside the
+/// pan and zoom layer, with the corners following the gesture natively.
+pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
+    let box_gesture = state.gestures.box_gesture;
+    let box_start_x = state.gestures.box_start_x;
+    let box_start_y = state.gestures.box_start_y;
+    let gesture_x = state.gestures.gesture_x;
+    let gesture_y = state.gestures.gesture_y;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
+    let zoom = state.core.zoom;
+
+    canvas(move || {
+        paint_marquee(
+            Painter::new(),
+            box_gesture,
+            box_start_x,
+            box_start_y,
+            gesture_x.sub(&auto_x),
+            gesture_y.sub(&auto_y),
+            zoom,
+        )
+    })
+    .absolute()
+    .inset_0()
+    .pointer_events(PointerEvents::None)
+}
+
+/// The edge labels above the canvas.
+///
+/// Edge labels are flow-space views above the canvas, so they measure their
+/// own text and follow the pan/zoom transform. A registered edge type draws
+/// the edge's content, label included; the built-in label would sit under
+/// it.
+pub(super) fn edge_labels(state: &State) -> AnyElement {
+    let label_edges = state.core.edges;
+    let label_nodes = state.core.placed;
+    let label_types = state.core.edge_types;
+    let label_hub = state.gestures.hub.clone();
+    let label_defaults = state.gestures.default_edge_options.clone();
+    let owned = state.clone();
+
+    dynamic(move || {
+        let node_list = label_nodes.get();
+        let edge_list = label_edges.get();
+        let registered = label_types.get();
+        let visible = owned.visible_rect();
+        let mut labels: Vec<AnyElement> = Vec::new();
+
+        for edge in &edge_list {
+            // A registered edge type draws the edge's content, label
+            // included; the built-in label would sit under it.
+            let custom = edge
+                .edge_type
+                .as_deref()
+                .is_some_and(|name| registered.iter().any(|entry| entry.kind == name));
+
+            if custom {
+                continue;
+            }
+
+            let Some(label) = edge_label(edge) else {
+                continue;
+            };
+
+            let (Some(source), Some(target)) = (
+                node_list.iter().find(|node| node.id == edge.source),
+                node_list.iter().find(|node| node.id == edge.target),
+            ) else {
+                continue;
+            };
+
+            if edge_hidden(edge, source, target) {
+                continue;
+            }
+
+            if let Some(rect) = visible
+                && (!rect_has_area(rect) || !edge_overlaps(source, target, rect))
+            {
+                continue;
+            }
+
+            let Some(routed) = route_edge(
+                edge,
+                &node_list,
+                label_hub.registry(),
+                label_defaults.as_ref(),
+            ) else {
+                continue;
+            };
+
+            labels.push(
+                nsh_flow_edge_text()
+                    .x(routed.path.label_x)
+                    .y(routed.path.label_y)
+                    .label(label)
+                    .show_bg(edge.label_show_bg.unwrap_or(true))
+                    .bg_padding(edge.label_bg_padding.unwrap_or(4.0))
+                    .bg_radius(edge.label_bg_radius.unwrap_or(2.0))
+                    .into_element(),
+            );
+        }
+
+        view().children(labels).into_element()
+    })
+}
+
+/// The attribution overlay.
+pub(super) fn attribution(state: &State) -> AnyElement {
+    let position = state.core.props.attribution_position;
+    let show = state.core.props.attribution;
+
+    dynamic(move || {
+        default_attribution(position.get().unwrap_or(PanelPosition::BottomRight))
+            .style_when(move || !show.get(), Styled::hidden)
+            .into_element()
+    })
+}
+
+/// A selected node's halo outside its border, the reference's 4-point spread.
+pub(super) fn node_halo(state: &State, halo_group: bool, halo_selected: String) -> AnyElement {
+    let selection = state.core.selected_ids;
+
+    view()
+        .absolute()
+        .inset(px(points(-crate::components::tokens::DEFAULT_HALO_WIDTH)))
+        .rounded(move || {
+            px(points(
+                crate::components::tokens::number(
+                    crate::components::tokens::CHROME_RADIUS,
+                    f64::from(theme().radius.0),
+                ) + crate::components::tokens::DEFAULT_HALO_WIDTH,
+            ))
+        })
+        .border(px(points(crate::components::tokens::DEFAULT_HALO_WIDTH)))
+        .border_color(move || {
+            crate::components::tokens::color(crate::components::tokens::NODE_HALO, || theme().ring)
+        })
+        .pointer_events(PointerEvents::None)
+        .style_when(
+            move || halo_group || !selection.get().contains(&halo_selected),
+            Styled::hidden,
+        )
+        .into_element()
+}
+
+/// The fallback box's decorative dots: real handles.
+///
+/// A source on the box's right edge and a target on its left, at their
+/// midpoints. The built-in kinds use one of them, or none.
+pub(super) fn fallback_handles(
+    bounds: Rect,
+    handle_node: String,
+    built_in: BuiltInKind,
+) -> Vec<AnyElement> {
+    use crate::bridge::{HandleSide, HandleType};
+
+    let mut dots = Vec::new();
+
+    if built_in.has_source() {
+        dots.push(
+            view()
+                .absolute()
+                .right(px(points(-3.0)))
+                .top(px(points(bounds.height * 0.5 - 3.0)))
+                .w(px(points(6.0)))
+                .h(px(points(6.0)))
+                .child(
+                    nsh_flow_handle()
+                        .node(handle_node.clone())
+                        .kind(HandleType::Source)
+                        .position(HandleSide::Right),
+                )
+                .into_element(),
+        );
+    }
+
+    if built_in.has_target() {
+        dots.push(
+            view()
+                .absolute()
+                .left(px(points(-3.0)))
+                .top(px(points(bounds.height * 0.5 - 3.0)))
+                .w(px(points(6.0)))
+                .h(px(points(6.0)))
+                .child(
+                    nsh_flow_handle()
+                        .node(handle_node)
+                        .kind(HandleType::Target)
+                        .position(HandleSide::Left),
+                )
+                .into_element(),
+        );
+    }
+
+    dots
+}
+
+/// The resize controls above the nodes.
+///
+/// Each control follows the pointer natively; a press on a corner handle
+/// wins over the node box under it.
+pub(super) fn resize_controls(state: &State) -> impl IntoElement {
+    resize_layer(ResizeLayerParts {
+        registrations: state.core.resize,
+        nodes: state.core.nodes,
+        placed: state.core.placed,
+        node_origin: state.core.node_origin,
+        snap: state.core.props.snap_to_grid,
+        grid: state.core.props.snap_grid,
+        extent: state.core.props.node_extent,
+        selection: state.core.selected_ids,
+        viewport: state.core.viewport,
+        zoom: state.core.zoom,
+        controller: state.core.controller.clone(),
+        emit: Rc::clone(&state.core.emit),
+        interactive: state.core.interactive,
+        interactive_prop: state.core.interactive_prop,
+    })
+}
+
+/// The context menu: node, edge, selection or pane.
+///
+/// A node under the pointer reports first, then an edge, then the pane. A
+/// selected node also reports the selection menu.
+pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'static {
+    let state = state.clone();
+
+    move |event: &ContextMenuEvent| {
+        if !input_allowed(state.core.interactive, state.core.interactive_prop) {
+            return;
+        }
+
+        let flow = state.core.viewport.get_untracked().screen_to_flow(Point {
+            x: f64::from(event.position.x.0),
+            y: f64::from(event.position.y.0),
+        });
+        let current_nodes = state.core.nodes.get_untracked();
+        let placed_nodes = state.core.placed.get_untracked();
+        let selected = state.core.selected_ids.get_untracked();
+
+        let selection_payload = || SelectionContextMenuEvent {
+            nodes: current_nodes
+                .iter()
+                .filter(|node| selected.contains(&node.id))
+                .cloned()
+                .collect(),
+            position: flow,
+        };
+
+        if let Some(hit) = node_at_flow_point(&placed_nodes, flow) {
+            let Some(node) = current_nodes.iter().find(|node| node.id == hit.id).cloned() else {
+                return;
+            };
+
+            let mut events = vec![NshFlowViewEvent::NodeContextMenu(NodeContextMenuEvent {
+                node: node.clone(),
+                position: flow,
+            })];
+
+            if selected.contains(&node.id) {
+                events.push(NshFlowViewEvent::SelectionContextMenu(selection_payload()));
+            }
+
+            deferred_seq(&state.core.emit, events);
+            return;
+        }
+
+        let width = state
+            .core
+            .edge_interaction_width
+            .get_untracked()
+            .filter(|width| width.is_finite() && *width >= 0.0)
+            .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
+        let hit_edge = edge_at_flow_point(
+            &placed_nodes,
+            &state.core.edges.get_untracked(),
+            state.gestures.hub.registry(),
+            state.gestures.default_edge_options.as_ref(),
+            flow,
+            width,
+            state.core.elements_selectable.get_untracked(),
+        );
+
+        if let Some(edge) = hit_edge.and_then(|id| {
+            state
+                .core
+                .edges
+                .get_untracked()
+                .into_iter()
+                .find(|edge| edge.id == id)
+        }) {
+            deferred(
+                &state.core.emit,
+                NshFlowViewEvent::EdgeContextMenu(EdgeContextMenuEvent {
+                    edge,
+                    position: flow,
+                }),
+            );
+            return;
+        }
+
+        let mut events = Vec::new();
+        if !selected.is_empty() {
+            events.push(NshFlowViewEvent::SelectionContextMenu(selection_payload()));
+        }
+        events.push(NshFlowViewEvent::PaneContextMenu(PaneEvent {
+            position: flow,
+        }));
+        deferred_seq(&state.core.emit, events);
+    }
+}

@@ -1,0 +1,647 @@
+//! The edge layer of the flow view.
+//!
+//! This module paints the edges below and above the nodes, ticks the dash
+//! phase of animated edges, lays the paint canvas out (reporting the size
+//! and running the initial fit), routes the pinch zoom the painted layers
+//! follow, and draws the keyboard focus stops and the registered edge kinds
+//! at their label points.
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::time::Duration;
+
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use crate::bridge::{InitEvent, MoveEvent, ZIndexMode};
+use crate::components::tokens;
+use crate::core::viewport::{Point, fit_padding, fit_zoom_range, get_viewport_for_bounds};
+
+use super::super::paint::points;
+
+use super::super::emit::deferred;
+use super::super::focus::pointer_focused;
+use super::super::input::multi_modifier;
+use super::super::paint::{paint_connection, paint_edge_set};
+use super::super::payload::{accessible_label, accessible_role, edge_focusable, edge_hidden};
+use super::super::placement::{
+    EdgeLayer, EdgePaint, edge_overlaps, fit_bounds, rect_has_area, resolved_edge_options,
+    route_edge,
+};
+use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
+use super::super::viewport_ops::{pinch_end_viewport, pinch_step_zoom};
+use super::super::{
+    ANIMATED_DASH_PERIOD, ANIMATED_DASH_SHIFT, ANIMATED_DASH_STEP_MS, NshFlowViewEvent,
+    input_allowed,
+};
+use super::State;
+
+/// Ticks the dash phase while an animated edge exists.
+///
+/// Animated edges march their dashes: a phase signal ticks only while an
+/// animated edge exists and the user accepts motion.
+pub(super) fn register_dash(state: &State) {
+    let ticking_edges = state.core.edges;
+    let dash_phase = state.core.dash_phase;
+
+    effect(move || {
+        if ticking_edges.get().iter().any(|edge| edge.animated) && !reduce_motion() {
+            let task = set_interval(Duration::from_millis(ANIMATED_DASH_STEP_MS), move || {
+                dash_phase.update(|phase| {
+                    *phase = (*phase + ANIMATED_DASH_SHIFT) % ANIMATED_DASH_PERIOD;
+                });
+            });
+            cleanup(move || task.cancel());
+        }
+    });
+}
+
+/// The canvas paint: edges in flow coordinates.
+///
+/// The canvas paints edges in flow coordinates; its transform follows the
+/// same animated values as the node layer, so an edge endpoint and its
+/// handle never drift apart.
+pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
+    let paint_hub = state.gestures.hub.clone();
+    let paint_defaults = state.gestures.default_edge_options.clone();
+    let placed = state.core.placed;
+    let edges = state.core.edges;
+    let paint_selection = state.core.selected_ids;
+    let focused_edge = state.gestures.focused_edge;
+    let connection_state = state.gestures.connection_state;
+    let conn_x = state.gestures.conn_x;
+    let conn_y = state.gestures.conn_y;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
+    let zoom = state.core.zoom;
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let connection_line_kind = state.gestures.connection_line_kind;
+    let paint_line_style = state.gestures.connection_line_style.clone();
+    let paint_line_component = state.gestures.connection_line_component.clone();
+    let default_marker_color = state.gestures.default_marker_color.clone();
+    let dash_phase = state.core.dash_phase;
+    let elevate_edges_on_select = state.core.elevate_edges_on_select;
+    let z_index_mode = state.core.z_index_mode;
+    let owned = state.clone();
+
+    move || {
+        // Subscribe to handle measurement so an offset handle's edges repaint
+        // when the handle registers, not on the next unrelated commit.
+        if let Some(version) = paint_hub.registry().version() {
+            let _ = version.get();
+        }
+
+        let nodes = placed.get();
+        let visible = owned.visible_rect();
+        let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
+        let edge_selection = paint_selection.get();
+
+        let mut painter = Painter::new()
+            .line_width(points(tokens::number(tokens::EDGE_WIDTH, 1.0)))
+            .stroke_color(stroke)
+            .translate(&pan_x, &pan_y)
+            .scale(&zoom, &zoom);
+
+        painter = paint_edge_set(
+            painter,
+            &edges.get(),
+            &nodes,
+            visible,
+            EdgePaint {
+                hub: paint_hub.registry(),
+                defaults: paint_defaults.as_ref(),
+                stroke,
+                marker_fallback: color(tokens::color(tokens::MARKER, || theme().border)).into(),
+                default_marker_color: default_marker_color.as_deref(),
+                focused: focused_edge.get().as_deref(),
+                dash_offset: if reduce_motion() {
+                    0.0
+                } else {
+                    dash_phase.get()
+                },
+                elevate: elevate_edges_on_select.get(),
+                mode: z_index_mode.get(),
+                selected: &edge_selection,
+                layer: EdgeLayer::BelowNodes,
+            },
+        );
+
+        if paint_line_component.is_none()
+            && let Some(active) = connection_state.get()
+        {
+            painter = paint_connection(
+                painter,
+                &active,
+                conn_x.sub(&auto_x),
+                conn_y.sub(&auto_y),
+                zoom,
+                connection_line_kind,
+                paint_line_style.as_ref(),
+            );
+        }
+
+        painter
+    }
+}
+
+/// The above-nodes paint: edges touching a group's child.
+///
+/// Edges whose endpoint lives inside a group paint above the nodes, so a
+/// group's child never hides its own connections. The layer only mounts
+/// when the graph has a sub-flow at all.
+pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
+    let paint_above_selection = state.core.selected_ids;
+    let paint_above_hub = state.gestures.hub.clone();
+    let paint_above_defaults = state.gestures.default_edge_options.clone();
+    let placed = state.core.placed;
+    let edges = state.core.edges;
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let zoom = state.core.zoom;
+    let z_index_mode = state.core.z_index_mode;
+    let focused_edge = state.gestures.focused_edge;
+    let dash_phase = state.core.dash_phase;
+    let elevate_edges_on_select = state.core.elevate_edges_on_select;
+    let paint_above_marker_color = state.gestures.default_marker_color.clone();
+    let owned = state.clone();
+
+    move || {
+        let nodes = placed.get();
+
+        // A sub-flow edge only lifts itself above the nodes outside `manual`,
+        // where the edge's own z-index decides and the layer stays put.
+        if z_index_mode.get() == ZIndexMode::Manual
+            || !nodes.iter().any(|node| node.parent_id.is_some())
+        {
+            return Painter::new();
+        }
+
+        if let Some(version) = paint_above_hub.registry().version() {
+            let _ = version.get();
+        }
+
+        let above_selection = paint_above_selection.get();
+        let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
+        let painter = Painter::new()
+            .line_width(2.0)
+            .stroke_color(stroke)
+            .translate(&pan_x, &pan_y)
+            .scale(&zoom, &zoom);
+
+        paint_edge_set(
+            painter,
+            &edges.get(),
+            &nodes,
+            owned.visible_rect(),
+            EdgePaint {
+                hub: paint_above_hub.registry(),
+                defaults: paint_above_defaults.as_ref(),
+                stroke,
+                marker_fallback: color(tokens::color(tokens::MARKER, || theme().border)).into(),
+                default_marker_color: paint_above_marker_color.as_deref(),
+                focused: focused_edge.get().as_deref(),
+                dash_offset: if reduce_motion() {
+                    0.0
+                } else {
+                    dash_phase.get()
+                },
+                elevate: elevate_edges_on_select.get(),
+                mode: z_index_mode.get(),
+                selected: &above_selection,
+                layer: EdgeLayer::AboveNodes,
+            },
+        )
+    }
+}
+
+/// The paint canvas's layout: size reports and the initial fit.
+///
+/// The first layout is the viewport's initialization: report it once, after
+/// any initial fit.
+pub(super) fn paint_layout(state: &State) -> impl Fn(&Bounds<Points>) + 'static {
+    let size = state.core.size;
+    let size_controller = state.core.controller.clone();
+    let fitted = state.core.fitted;
+    let init_done = state.core.init_done;
+    let fit_view = state.core.props.fit_view;
+    let fit_view_options = state.core.props.fit_view_options;
+    let placed = state.core.placed;
+    let limits = state.core.limits;
+    let viewport = state.core.viewport;
+    let init_emit = Rc::clone(&state.core.emit);
+    let apply = Rc::clone(&state.wiring.apply);
+    let apply_animated = Rc::clone(&state.wiring.apply_animated);
+
+    move |bounds: &Bounds<Points>| {
+        let next = (
+            f64::from(bounds.size.width.0),
+            f64::from(bounds.size.height.0),
+        );
+
+        if size.get_untracked() != next {
+            size.set(next);
+        }
+
+        if let Some(handle) = &size_controller {
+            handle.with_mut(|flow| flow.set_view_size(next.0, next.1));
+        }
+
+        // The first layout is the viewport's initialization: report it once,
+        // after any initial fit.
+        let announce_init = || {
+            if !init_done.replace(true) {
+                deferred(
+                    &init_emit,
+                    NshFlowViewEvent::Init(InitEvent {
+                        viewport: viewport.get_untracked(),
+                    }),
+                );
+            }
+        };
+
+        if !fitted.with(|done| *done) && fit_view.get_untracked() {
+            let options = fit_view_options.get_untracked();
+            let nodes_now = placed.get_untracked();
+            let include_hidden = options
+                .as_ref()
+                .and_then(|options| options.include_hidden_nodes)
+                .unwrap_or(false);
+
+            if let Some(bounds) = fit_bounds(&nodes_now, include_hidden) {
+                let padding = fit_padding(options.as_ref().and_then(|options| options.padding));
+                let range = fit_zoom_range(
+                    &limits,
+                    options.as_ref().and_then(|options| options.min_zoom),
+                    options.as_ref().and_then(|options| options.max_zoom),
+                );
+                let animate = options
+                    .as_ref()
+                    .and_then(|options| options.animate)
+                    .unwrap_or(false);
+
+                if let Some(fitted_viewport) =
+                    get_viewport_for_bounds(bounds, next.0, next.1, &range, padding)
+                {
+                    fitted.with(|done| *done = true);
+
+                    // The same fold the button and gestures use: it writes
+                    // through a controller, reports `ViewportChange`, and
+                    // settles the layers.
+                    if animate {
+                        apply_animated(fitted_viewport);
+                    } else {
+                        apply(fitted_viewport);
+                    }
+                }
+            }
+        }
+
+        announce_init();
+    }
+}
+
+/// The pinch: settles the viewport from the gesture's scale factor.
+pub(super) fn pinch(state: &State) -> impl Fn(&PinchEvent) + 'static {
+    let state = state.clone();
+
+    move |event: &PinchEvent| {
+        if !state.core.zoom_on_pinch.get_untracked()
+            || !input_allowed(state.core.interactive, state.core.interactive_prop)
+        {
+            return;
+        }
+
+        let current = state.core.viewport.get_untracked();
+        let next_zoom = state
+            .core
+            .limits
+            .clamp_zoom(pinch_step_zoom(current.zoom, f64::from(event.delta.0)));
+
+        if (next_zoom - current.zoom).abs() < 0.0001 {
+            return;
+        }
+
+        let anchor = Point {
+            x: f64::from(event.position.x.0),
+            y: f64::from(event.position.y.0),
+        };
+        let final_viewport =
+            (state.wiring.apply)(current.zoomed_around(anchor, next_zoom, &state.core.limits));
+        state.core.cx.emit(NshFlowViewEvent::Move(MoveEvent {
+            viewport: final_viewport,
+        }));
+    }
+}
+
+/// The pinch start announces `MoveStart`, staying balanced with its end.
+pub(super) fn pinch_start(state: &State) -> impl Fn(&GestureEvent) + 'static {
+    let state = state.clone();
+
+    move |_event: &GestureEvent| {
+        if !state.core.zoom_on_pinch.get_untracked()
+            || !input_allowed(state.core.interactive, state.core.interactive_prop)
+        {
+            return;
+        }
+
+        state
+            .core
+            .pinch_start
+            .set(state.core.viewport.get_untracked());
+        state.gestures.pinch_open.replace(true);
+        state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
+            viewport: state.core.viewport.get_untracked(),
+        }));
+    }
+}
+
+/// The pinch end settles the viewport from the gesture's scale factor.
+pub(super) fn pinch_end(state: &State) -> impl Fn(&GestureEvent) + 'static {
+    let state = state.clone();
+
+    move |event: &GestureEvent| {
+        if !state.core.zoom_on_pinch.get_untracked()
+            || !input_allowed(state.core.interactive, state.core.interactive_prop)
+        {
+            // A pinch that started before the lock still reports its end,
+            // so the pair stays balanced.
+            if state.gestures.pinch_open.replace(false) {
+                state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
+                    viewport: state.core.viewport.get_untracked(),
+                }));
+            }
+            return;
+        }
+
+        if !state.gestures.pinch_open.replace(false) {
+            // The pinch began while the canvas was locked: it never
+            // announced a start, so it reports nothing.
+            return;
+        }
+
+        let final_viewport = (state.wiring.apply)(pinch_end_viewport(
+            state.core.pinch_start.get_untracked(),
+            f64::from(event.value),
+            state.core.size.get_untracked(),
+            &state.core.limits,
+        ));
+
+        let event = MoveEvent {
+            viewport: final_viewport,
+        };
+        state.core.cx.emit(NshFlowViewEvent::Move(event.clone()));
+        state.core.cx.emit(NshFlowViewEvent::MoveEnd(event));
+    }
+}
+
+/// The edge focus stops: invisible views at each painted midpoint.
+///
+/// Edges are painted on the canvas, so their focus stops are invisible
+/// views at each painted midpoint: Tab reaches them, Space toggles the
+/// edge, and the canvas paints a ring around the focused one.
+#[expect(clippy::too_many_lines, reason = "one focus stop per painted edge")]
+pub(super) fn focus_stops(state: &State) -> AnyElement {
+    let edges = state.core.edges;
+    let placed = state.core.placed;
+    let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
+    let edges_focusable = state.core.edges_focusable;
+    let aria = state.core.aria;
+    let focused_edge = state.gestures.focused_edge;
+    let focused_node = state.gestures.focused_node;
+    let pointer_focus = state.gestures.pointer_focus;
+    let interactive = state.core.interactive;
+    let interactive_prop = state.core.interactive_prop;
+    let hub = state.gestures.hub.clone();
+    let focus_defaults = state.gestures.default_edge_options.clone();
+    let elements_selectable = state.core.elements_selectable;
+    let multi_selection_key_code = state.core.multi_selection_key_code;
+    let edge_controller = state.core.controller.clone();
+    let nodes = state.core.nodes;
+    let selected_ids = state.core.selected_ids;
+    let owned = state.clone();
+
+    dynamic(move || {
+        let edge_list = edges.get();
+        let node_list = placed.get();
+        let visible = owned.visible_rect();
+        let mut stops: Vec<AnyElement> = Vec::new();
+
+        if !disable_keyboard_a11y.get() {
+            for edge in &edge_list {
+                let (Some(source), Some(target)) = (
+                    node_list.iter().find(|node| node.id == edge.source),
+                    node_list.iter().find(|node| node.id == edge.target),
+                ) else {
+                    continue;
+                };
+
+                if !edge_focusable(edge, edges_focusable.get()) || source.hidden || target.hidden {
+                    continue;
+                }
+
+                let focus_gates = edge.clone();
+
+                // A culled edge has no painted line to focus, so it keeps no
+                // stop either.
+                if let Some(rect) = visible
+                    && (!rect_has_area(rect) || !edge_overlaps(source, target, rect))
+                {
+                    continue;
+                }
+
+                let Some(routed) =
+                    route_edge(edge, &node_list, hub.registry(), focus_defaults.as_ref())
+                else {
+                    continue;
+                };
+                let middle = Point {
+                    x: routed.path.label_x,
+                    y: routed.path.label_y,
+                };
+
+                let edge_id = edge.id.clone();
+                let focus_id = edge.id.clone();
+                let press_id = edge.id.clone();
+                let pointer_id = edge.id.clone();
+                let label =
+                    accessible_label(edge.aria_label.as_deref(), aria.get().edge_label(&edge_id));
+                let focus_label = label.clone();
+                let edge_role = edge.aria_role.clone();
+                let stop_ref = element_ref();
+                let press_controller = edge_controller.clone();
+                let press_selectable =
+                    resolved_edge_options(edge, focus_defaults.as_ref()).selectable;
+                let press_hidden_edge = edge.hidden;
+
+                stops.push(
+                    view()
+                        .absolute()
+                        .left(px(points(middle.x)))
+                        .top(px(points(middle.y)))
+                        .size(px(2.0))
+                        .key(edge_id)
+                        .element_ref(&stop_ref)
+                        .focusable(move || {
+                            !disable_keyboard_a11y.get_untracked()
+                                && edge_focusable(&focus_gates, edges_focusable.get_untracked())
+                        })
+                        .role(accessible_role(
+                            edge_role.as_deref(),
+                            AccessibilityRole::Button,
+                        ))
+                        .label(label)
+                        .focus_visible(|style| {
+                            style
+                                .outline(px(2.0))
+                                .outline_color(move || theme().ring)
+                                .outline_offset(px(1.0))
+                        })
+                        .on_focus(move |_focused: &()| {
+                            let from_pointer = pointer_focused(pointer_focus, &focus_id);
+                            if disable_keyboard_a11y.get_untracked() {
+                                return;
+                            }
+
+                            focused_edge.set(Some(focus_id.clone()));
+                            focused_node.set(None);
+
+                            if from_pointer {
+                                return;
+                            }
+
+                            let spoken = focus_label.clone();
+                            announce_for_accessibility(spoken);
+                        })
+                        .on_press(move |event: &PressEvent| {
+                            if !input_allowed(interactive, interactive_prop) {
+                                return;
+                            }
+
+                            pointer_focus.replace(Some(pointer_id.clone()));
+                            stop_ref.focus();
+
+                            if press_hidden_edge
+                                || !press_selectable.unwrap_or(elements_selectable.get_untracked())
+                            {
+                                return;
+                            }
+
+                            if event.clicks == 0 {
+                                if disable_keyboard_a11y.get_untracked() {
+                                    return;
+                                }
+                                let next = toggle_id(
+                                    selected_edge_ids(&edges.get_untracked()),
+                                    press_id.clone(),
+                                );
+
+                                apply_selection(
+                                    press_controller.as_ref(),
+                                    nodes,
+                                    edges,
+                                    selected_ids,
+                                    BTreeSet::new(),
+                                    &next,
+                                );
+                                return;
+                            }
+
+                            let multi = multi_modifier(
+                                event.modifiers,
+                                multi_selection_key_code.get_untracked().as_ref(),
+                            );
+                            let current = selected_edge_ids(&edges.get_untracked());
+                            let next = if multi {
+                                toggle_id(current, press_id.clone())
+                            } else {
+                                BTreeSet::from([press_id.clone()])
+                            };
+
+                            apply_selection(
+                                press_controller.as_ref(),
+                                nodes,
+                                edges,
+                                selected_ids,
+                                BTreeSet::new(),
+                                &next,
+                            );
+                        })
+                        .into_element(),
+                );
+            }
+        }
+
+        // The layer itself has no size, so it covers nothing: only the stops
+        // take presses.
+        view().children(stops).into_element()
+    })
+}
+
+/// The registered edge kinds at their label points.
+///
+/// A registered edge kind draws its content at the edge's label point; the
+/// path, markers and hit stops stay the canvas's own.
+pub(super) fn custom_types(state: &State) -> AnyElement {
+    let registered = state.core.edge_types;
+    let edge_list = state.core.edges;
+    let node_list = state.core.placed;
+    let hub = state.gestures.hub.clone();
+    let type_defaults = state.gestures.default_edge_options.clone();
+    let owned = state.clone();
+
+    dynamic(move || {
+        let registered = registered.get();
+        let mut items: Vec<AnyElement> = Vec::new();
+
+        if !registered.is_empty() {
+            let edge_list = edge_list.get();
+            let node_list = node_list.get();
+            let visible = owned.visible_rect();
+
+            for edge in &edge_list {
+                let Some(name) = edge.edge_type.as_deref() else {
+                    continue;
+                };
+                let Some(entry) = registered.iter().rev().find(|entry| entry.kind == name) else {
+                    continue;
+                };
+
+                let (Some(source), Some(target)) = (
+                    node_list.iter().find(|node| node.id == edge.source),
+                    node_list.iter().find(|node| node.id == edge.target),
+                ) else {
+                    continue;
+                };
+
+                if edge_hidden(edge, source, target) {
+                    continue;
+                }
+
+                if let Some(rect) = visible
+                    && (!rect_has_area(rect) || !edge_overlaps(source, target, rect))
+                {
+                    continue;
+                }
+
+                let Some(routed) =
+                    route_edge(edge, &node_list, hub.registry(), type_defaults.as_ref())
+                else {
+                    continue;
+                };
+
+                items.push(
+                    view()
+                        .absolute()
+                        .left(px(points(routed.path.label_x)))
+                        .top(px(points(routed.path.label_y)))
+                        .pointer_events(PointerEvents::None)
+                        .child(entry.renderer.render(edge.id.clone(), edge.clone()))
+                        .into_element(),
+                );
+            }
+        }
+
+        view().children(items).into_element()
+    })
+}

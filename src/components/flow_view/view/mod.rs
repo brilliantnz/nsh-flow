@@ -1,0 +1,680 @@
+//! The composition root of the flow view's wiring.
+//!
+//! [`NshFlowView`](super::NshFlowView) delegates its whole body here. This
+//! module owns the shared [`State`], builds it in the setup order the
+//! reference implementation runs in, and assembles the root element from the
+//! layer builders in [`edges`], [`nodes`], [`overlays`], [`gestures`],
+//! [`input`] and [`listeners`]. Behavior lives in those builders; this module
+//! only decides the order they run in and how their pieces combine.
+
+mod edges;
+mod gestures;
+mod input;
+mod listeners;
+mod node_drag;
+mod nodes;
+mod overlays;
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use nsh_base::theme;
+use nsh_core::prelude::*;
+
+use crate::bridge::{
+    BeforeDelete, EdgeRender, Extent, KeySpec, NodeRender, PanOnScrollMode, SelectionMode,
+    ZIndexMode,
+};
+use crate::components::background::BackgroundSpec;
+use crate::components::resizer::ResizeSpec;
+use crate::components::types::{EdgeTypeSpec, NodeTypeSpec};
+use crate::controller::{Controller, ControllerHandle};
+use crate::core::viewport::{
+    Point, Rect, Viewport, ZoomRange, fit_padding, fit_zoom_range, get_viewport_for_bounds,
+};
+
+use super::paint::points;
+use super::placement as domain_placement;
+use super::viewport_ops as domain_viewport_ops;
+use super::{
+    AriaStrings, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, NshFlowViewEvent, NshFlowViewProps,
+    NshFlowViewScope,
+};
+
+/// The state every view builder shares.
+///
+/// The pieces are built in setup order in [`render`]: [`CoreState`] first,
+/// then the gesture state, then the viewport wiring. Builders take `&State`
+/// and clone the handles they capture, so every `get` still runs where the
+/// reference implementation runs it: at event time inside the handler, or
+/// tracked inside the reactive closure.
+#[derive(Clone)]
+pub(super) struct State {
+    /// The canvas's core signals, props and emit.
+    core: CoreState,
+
+    /// The gesture, drag and connection state.
+    gestures: gestures::GestureState,
+
+    /// The viewport write fold the gestures commit through.
+    wiring: listeners::WiringState,
+}
+
+/// The canvas's core signals: the committed viewport, the render payloads,
+/// the selection and the app-facing emit.
+///
+/// Created first, before any gesture or listener wiring, like the
+/// reference implementation's setup.
+#[derive(Clone)]
+pub(super) struct CoreState {
+    /// The component scope the deferred events emit through.
+    pub(super) cx: Scope<NshFlowViewEvent>,
+    /// The component props; builders read toggles through these so an app change takes effect without remounting.
+    pub(super) props: NshFlowViewProps,
+
+    /// The zoom limits, read once at mount.
+    pub(super) limits: ZoomRange,
+    /// The controller, when the canvas has one, and as an owner-kept cell the viewport fold reads.
+    pub(super) controller: Option<ControllerHandle>,
+    pub(super) controller_store: Stored<Option<ControllerHandle>>,
+
+    /// The live translation and zoom, and the committed viewport.
+    pub(super) pan_x: AnimatedValue,
+    pub(super) pan_y: AnimatedValue,
+    pub(super) zoom: AnimatedValue,
+    pub(super) viewport: Signal<Viewport>,
+    /// The viewport a pinch started from.
+    pub(super) pinch_start: Signal<Viewport>,
+    /// The canvas's size in points.
+    pub(super) size: Signal<(f64, f64)>,
+    /// Whether the initial fit and the first layout report already ran.
+    pub(super) fitted: Stored<bool>,
+    pub(super) init_done: Stored<bool>,
+
+    /// A gesture wrote its viewport through the controller just now; the mirror task must not animate that write a second time.
+    pub(super) self_write: Stored<bool>,
+    /// A wheel burst's generation and whether one is open; a stale timer is a no-op.
+    pub(super) wheel_burst: Stored<u64>,
+    pub(super) wheel_active: Stored<bool>,
+
+    /// The render payloads both layers draw.
+    pub(super) nodes: Signal<Vec<NodeRender>>,
+    pub(super) edges: Signal<Vec<EdgeRender>>,
+    /// The flow-space origin the node boxes resolve against, read once.
+    pub(super) node_origin: Point,
+    /// The nodes placed in flow coordinates.
+    pub(super) placed: Memo<Vec<NodeRender>>,
+    /// The selected node ids, kept apart so selecting never rebuilds views.
+    pub(super) selected_ids: Signal<BTreeSet<String>>,
+
+    /// Whether the canvas accepts input; the controls' lock toggles it.
+    pub(super) interactive: Signal<bool>,
+    /// Whether gestures actually run: the lock and the prop together.
+    pub(super) input_enabled: Signal<bool>,
+    /// The grids, resize controls and per-kind renderers mounted children register, oldest first.
+    pub(super) background: Signal<Vec<BackgroundSpec>>,
+    pub(super) resize: Signal<Vec<Rc<ResizeSpec>>>,
+    pub(super) node_types: Signal<Vec<NodeTypeSpec>>,
+    pub(super) edge_types: Signal<Vec<EdgeTypeSpec>>,
+
+    /// The accessible strings, resolved from the app's config.
+    pub(super) aria: Signal<AriaStrings>,
+    /// The animated edges' dash phase; ticks only while one exists.
+    pub(super) dash_phase: Signal<f64>,
+
+    /// The app's translate extent prop.
+    pub(super) translate_extent: Prop<Option<Extent>>,
+    /// The app's wheel behavior props.
+    pub(super) pan_on_scroll: Prop<bool>,
+    pub(super) pan_on_scroll_mode: Prop<PanOnScrollMode>,
+    pub(super) pan_on_scroll_speed: Prop<f64>,
+    pub(super) zoom_on_scroll: Prop<bool>,
+    pub(super) zoom_on_pinch: Prop<bool>,
+    pub(super) zoom_on_double_click: Prop<bool>,
+    /// The app's background drag prop and own input switch.
+    pub(super) pan_on_drag: Prop<bool>,
+    pub(super) interactive_prop: Prop<bool>,
+    /// The app's auto-pan props.
+    pub(super) auto_pan_on_node_drag: Prop<bool>,
+    pub(super) auto_pan_on_connect: Prop<bool>,
+    pub(super) auto_pan_on_selection: Prop<bool>,
+    pub(super) auto_pan_speed: Prop<Option<f64>>,
+    /// The app's gesture tracking, culling and viewport animation props.
+    pub(super) live_tracking: Prop<bool>,
+    pub(super) only_render_visible: Prop<bool>,
+    pub(super) animate_viewport: Prop<bool>,
+    /// The app's selection props.
+    pub(super) selection_on_drag: Prop<bool>,
+    pub(super) selection_mode: Prop<SelectionMode>,
+    pub(super) elements_selectable: Prop<bool>,
+    pub(super) elevate_nodes_on_select: Prop<bool>,
+    pub(super) z_index_mode: Prop<ZIndexMode>,
+    pub(super) elevate_edges_on_select: Prop<bool>,
+    /// The app's delete key props.
+    pub(super) delete_key_code: Prop<Option<KeySpec>>,
+    pub(super) before_delete: Prop<Option<BeforeDelete>>,
+    pub(super) edge_interaction_width: Prop<Option<f64>>,
+    /// The app's key props.
+    pub(super) selection_key_code: Prop<Option<KeySpec>>,
+    pub(super) multi_selection_key_code: Prop<Option<KeySpec>>,
+    pub(super) zoom_activation_key_code: Prop<Option<KeySpec>>,
+    pub(super) pan_activation_key_code: Prop<Option<KeySpec>>,
+    /// The app's focus props.
+    pub(super) nodes_focusable: Prop<bool>,
+    pub(super) edges_focusable: Prop<bool>,
+    pub(super) disable_keyboard_a11y: Prop<bool>,
+    pub(super) auto_pan_on_node_focus: Prop<bool>,
+
+    /// Emits the component's events.
+    pub(super) emit: Rc<dyn Fn(NshFlowViewEvent)>,
+}
+
+/// The viewport the canvas shows first, with its zoom limits and controller.
+struct ViewportSeed {
+    /// The zoom limits, read once at mount.
+    limits: ZoomRange,
+    /// The controller, when the canvas has one.
+    controller: Option<ControllerHandle>,
+    /// The controller as an owner-kept cell the viewport fold reads.
+    controller_store: Stored<Option<ControllerHandle>>,
+    /// The viewport the layers show first.
+    initial: Viewport,
+}
+
+impl ViewportSeed {
+    /// Seeds the viewport the canvas shows first.
+    ///
+    /// Zoom-clamped at mount; the first layout constrains it to the view
+    /// size and `translate_extent`, like the `viewport` prop. With a
+    /// controller, the controller's viewport wins.
+    fn new(props: &NshFlowViewProps) -> Self {
+        let limits = ZoomRange::try_new(
+            props.min_zoom.get().unwrap_or(DEFAULT_MIN_ZOOM),
+            props.max_zoom.get().unwrap_or(DEFAULT_MAX_ZOOM),
+        )
+        .unwrap_or_default();
+
+        let controller = props.controller.get();
+        let controller_store = stored(controller.clone());
+        let initial = controller.as_ref().map_or_else(
+            || {
+                // Zoom-clamped at mount; the first layout constrains it to
+                // the view size and `translate_extent`, like the `viewport` prop.
+                props
+                    .viewport
+                    .get()
+                    .or_else(|| props.default_viewport.get())
+                    .map_or_else(Viewport::default, |viewport| {
+                        domain_viewport_ops::clamp_viewport(viewport, &limits)
+                    })
+            },
+            |handle| handle.with(Controller::get_viewport),
+        );
+
+        Self {
+            limits,
+            controller,
+            controller_store,
+            initial,
+        }
+    }
+}
+
+/// The canvas chrome: input gate, registrations, emit and aria.
+struct ChromeSignals {
+    /// Whether the canvas accepts input; the controls' lock toggles it.
+    interactive: Signal<bool>,
+    /// Whether gestures actually run: the lock and the prop together.
+    input_enabled: Signal<bool>,
+    /// The grids mounted `NshFlowBackground`s register, oldest first.
+    background: Signal<Vec<BackgroundSpec>>,
+    /// The resize controls the mounted resizers register, oldest first.
+    resize: Signal<Vec<Rc<ResizeSpec>>>,
+    /// The node kinds the mounted node types register, oldest first.
+    node_types: Signal<Vec<NodeTypeSpec>>,
+    /// The edge kinds the mounted edge types register, oldest first.
+    edge_types: Signal<Vec<EdgeTypeSpec>>,
+    /// Emits the component's events.
+    emit: Rc<dyn Fn(NshFlowViewEvent)>,
+    /// The accessible strings, resolved from the app's config.
+    aria: Signal<AriaStrings>,
+    /// The animated edges' dash phase; ticks only while one exists.
+    dash_phase: Signal<f64>,
+}
+
+impl ChromeSignals {
+    /// Creates the chrome signals and registers the aria refresh.
+    fn new(cx: Scope<NshFlowViewEvent>, props: &NshFlowViewProps) -> Self {
+        // The accessible names and announcements, resolved from the config and
+        // refreshed when the app changes it.
+        let aria_config = props.aria_label_config.get();
+        let aria = signal(AriaStrings::resolve(aria_config.as_ref()));
+        let aria_label_config = props.aria_label_config;
+        effect(move || {
+            let config = aria_label_config.get();
+            let next = AriaStrings::resolve(config.as_ref());
+            if aria.get_untracked() != next {
+                aria.set(next);
+            }
+        });
+
+        // Whether the canvas accepts input. The app's prop and the controls'
+        // lock both gate it; either one off turns every gesture off.
+        let interactive = signal(true);
+
+        // The same gate as overlays see it: a lock button reads this so its label
+        // matches whether gestures actually run.
+        let input_enabled = signal(super::input::input_gate(
+            interactive.get_untracked(),
+            props.interactive.get_untracked(),
+        ));
+        let interactive_prop = props.interactive;
+        effect(move || {
+            input_enabled.set(interactive.get() && interactive_prop.get());
+        });
+
+        // The grids mounted `NshFlowBackground`s register, oldest first: absent
+        // paints nothing, and the newest wins.
+        let background = signal(Vec::<BackgroundSpec>::new());
+
+        // The controls the mounted resizers register, oldest first: each draws
+        // its own set, so two resizers on different nodes coexist.
+        let resize = signal(Vec::<Rc<ResizeSpec>>::new());
+
+        // The per-kind renderers mounted as children register here; the node and
+        // edge layers look a payload's kind up before the single renderer.
+        let node_types = signal(Vec::<NodeTypeSpec>::new());
+        let edge_types = signal(Vec::<EdgeTypeSpec>::new());
+
+        let emit: Rc<dyn Fn(NshFlowViewEvent)> =
+            Rc::new(move |event: NshFlowViewEvent| cx.emit(event));
+
+        // Animated edges march their dashes: the phase signal ticks only while
+        // an animated edge exists and the user accepts motion. The ticking
+        // itself is registered with the edge layer.
+        let dash_phase = signal(0.0_f64);
+
+        Self {
+            interactive,
+            input_enabled,
+            background,
+            resize,
+            node_types,
+            edge_types,
+            emit,
+            aria,
+            dash_phase,
+        }
+    }
+}
+
+impl CoreState {
+    /// Creates the core signals, exactly as the reference setup does before
+    /// any gesture wiring.
+    pub(super) fn init(cx: Scope<NshFlowViewEvent>, props: NshFlowViewProps) -> Self {
+        let seed = ViewportSeed::new(&props);
+        let chrome = ChromeSignals::new(cx, &props);
+        let initial = seed.initial;
+        let limits = seed.limits;
+
+        let pan_x = animated_value(points(initial.x));
+        let pan_y = animated_value(points(initial.y));
+        let zoom = animated_value(points(initial.zoom));
+        let viewport = signal(initial);
+        let pinch_start = signal(initial);
+        let size = signal((0.0_f64, 0.0_f64));
+        let fitted = stored(false);
+        let init_done = stored(false);
+
+        // A gesture writes its viewport through the controller; the listener
+        // that mirrors that write must not animate it a second time. The flag is
+        // set just before a direct write and consumed by the task.
+        let self_write = stored(false);
+
+        // A wheel burst reports one MoveStart, a Move per event, and a MoveEnd
+        // once it has been idle for WHEEL_END_DEBOUNCE. The generation makes a
+        // stale timer a no-op; each timer task ends after its check.
+        let wheel_burst = stored(0_u64);
+        let wheel_active = stored(false);
+
+        // The render payloads both layers draw. A controller fills them through
+        // its listeners; without one, the props are mirrored into them so a
+        // committed drag can update the nodes locally.
+        let nodes = signal(Vec::<NodeRender>::new());
+        let edges = signal(Vec::<EdgeRender>::new());
+
+        // The nodes placed in flow coordinates: parent positions resolved, origins
+        // applied, expanding parents grown. Painting, routing, hit testing and
+        // culling read this; a commit still writes the payload's relative
+        // position. The origin prop is read once, like the canvas's limits.
+        let node_origin = props.node_origin.get().unwrap_or_default();
+        let placed = computed(move || domain_placement::place_nodes(&nodes.get(), node_origin));
+
+        // Selection is separate from the node list so selecting on a drag does
+        // not rebuild the node views while their native pan is running.
+        let selected_ids = signal(BTreeSet::<String>::new());
+
+        Self {
+            cx,
+            limits,
+            controller: seed.controller,
+            controller_store: seed.controller_store,
+            pan_x,
+            pan_y,
+            zoom,
+            viewport,
+            pinch_start,
+            size,
+            fitted,
+            init_done,
+            self_write,
+            wheel_burst,
+            wheel_active,
+            nodes,
+            edges,
+            node_origin,
+            placed,
+            selected_ids,
+            interactive: chrome.interactive,
+            input_enabled: chrome.input_enabled,
+            background: chrome.background,
+            resize: chrome.resize,
+            node_types: chrome.node_types,
+            edge_types: chrome.edge_types,
+            aria: chrome.aria,
+            dash_phase: chrome.dash_phase,
+            translate_extent: props.translate_extent,
+            pan_on_scroll: props.pan_on_scroll,
+            pan_on_scroll_mode: props.pan_on_scroll_mode,
+            pan_on_scroll_speed: props.pan_on_scroll_speed,
+            zoom_on_scroll: props.zoom_on_scroll,
+            zoom_on_pinch: props.zoom_on_pinch,
+            zoom_on_double_click: props.zoom_on_double_click,
+            pan_on_drag: props.pan_on_drag,
+            interactive_prop: props.interactive,
+            auto_pan_on_node_drag: props.auto_pan_on_node_drag,
+            auto_pan_on_connect: props.auto_pan_on_connect,
+            auto_pan_on_selection: props.auto_pan_on_selection,
+            auto_pan_speed: props.auto_pan_speed,
+            live_tracking: props.live_tracking,
+            only_render_visible: props.only_render_visible_elements,
+            animate_viewport: props.animate_viewport,
+            selection_on_drag: props.selection_on_drag,
+            selection_mode: props.selection_mode,
+            elements_selectable: props.elements_selectable,
+            elevate_nodes_on_select: props.elevate_nodes_on_select,
+            z_index_mode: props.z_index_mode,
+            elevate_edges_on_select: props.elevate_edges_on_select,
+            delete_key_code: props.delete_key_code,
+            before_delete: props.before_delete,
+            edge_interaction_width: props.edge_interaction_width,
+            selection_key_code: props.selection_key_code,
+            multi_selection_key_code: props.multi_selection_key_code,
+            zoom_activation_key_code: props.zoom_activation_key_code,
+            pan_activation_key_code: props.pan_activation_key_code,
+            nodes_focusable: props.nodes_focusable,
+            edges_focusable: props.edges_focusable,
+            disable_keyboard_a11y: props.disable_keyboard_a11y,
+            auto_pan_on_node_focus: props.auto_pan_on_node_focus,
+            emit: chrome.emit,
+            props,
+        }
+    }
+}
+
+impl State {
+    /// The visible flow rectangle when culling is on, `None` when it is off.
+    ///
+    /// Every consumer reads it from committed signals, so the set is fresh
+    /// per commit and never per frame. Before the canvas has a size the
+    /// rectangle is empty, so culling starts blank rather than mounting
+    /// everything for one frame.
+    pub(super) fn visible_rect(&self) -> Option<Rect> {
+        if !self.core.only_render_visible.get() {
+            return None;
+        }
+
+        let (width, height) = self.core.size.get();
+        Some(super::visible_flow_rect(
+            self.core.viewport.get(),
+            (width, height),
+        ))
+    }
+}
+
+/// Provides the canvas's API for its overlay children.
+///
+/// Their own signals and transforms, so a gesture reaches them without a prop or a callback.
+pub(super) fn provide_scope(state: &State) {
+    // The canvas's API for its overlay children: their own signals and
+    // transforms, so a gesture reaches them without a prop or a callback.
+    let scope_set_viewport: Rc<dyn Fn(Viewport)> = {
+        let apply_animated = Rc::clone(&state.wiring.apply_animated);
+
+        Rc::new(move |next: Viewport| {
+            apply_animated(next);
+        })
+    };
+    let scope_fit_view: Rc<dyn Fn()> = {
+        let fit_controller = state.core.controller.clone();
+        let fit_options = state.core.props.fit_view_options;
+        let placed = state.core.placed;
+        let size = state.core.size;
+        let limits = state.core.limits;
+        let apply = Rc::clone(&state.wiring.apply);
+        let apply_animated = Rc::clone(&state.wiring.apply_animated);
+
+        Rc::new(move || {
+            let options = fit_options.get();
+
+            if let Some(handle) = &fit_controller {
+                handle.with_mut(|flow| flow.fit_view(options));
+                return;
+            }
+
+            let list = placed.get_untracked();
+            let include_hidden = options
+                .as_ref()
+                .and_then(|options| options.include_hidden_nodes)
+                .unwrap_or(false);
+            let Some(bounds) = domain_placement::fit_bounds(&list, include_hidden) else {
+                return;
+            };
+
+            let padding = fit_padding(options.as_ref().and_then(|options| options.padding));
+            let range = fit_zoom_range(
+                &limits,
+                options.as_ref().and_then(|options| options.min_zoom),
+                options.as_ref().and_then(|options| options.max_zoom),
+            );
+            let animate = options
+                .as_ref()
+                .and_then(|options| options.animate)
+                .unwrap_or(true);
+            let (width, height) = size.get_untracked();
+
+            if let Some(next) = get_viewport_for_bounds(bounds, width, height, &range, padding) {
+                if animate {
+                    apply_animated(next);
+                } else {
+                    apply(next);
+                }
+            }
+        })
+    };
+
+    provide_context(NshFlowViewScope {
+        viewport: state.core.viewport,
+        pan_x: state.core.pan_x,
+        pan_y: state.core.pan_y,
+        zoom: state.core.zoom,
+        size: state.core.size,
+        placed: state.core.placed,
+        edges: state.core.edges,
+        selection: state.core.selected_ids,
+        background: state.core.background,
+        resize: state.core.resize,
+        node_types: state.core.node_types,
+        edge_types: state.core.edge_types,
+        interactive: state.core.interactive,
+        input_enabled: state.core.input_enabled,
+        input_prop: state.core.interactive_prop,
+        labels: state.core.aria,
+        controller: state.core.controller.clone(),
+        set_viewport: scope_set_viewport,
+        fit_view: scope_fit_view,
+        min_zoom: state.core.limits.min_zoom(),
+        max_zoom: state.core.limits.max_zoom(),
+    });
+}
+
+/// The main layer: the edge canvas and the node layer.
+///
+/// The root gesture's live translation: a background pan moves both layers
+/// with it, while a selection box keeps it at zero and moves only the
+/// marquee's corners.
+fn main_layer(state: &State) -> impl IntoElement {
+    let auto_gesture_x = state.gestures.auto_x.add(&state.gestures.gesture_offset_x);
+    let auto_gesture_y = state.gestures.auto_y.add(&state.gestures.gesture_offset_y);
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let zoom = state.core.zoom;
+
+    view()
+        .absolute()
+        .inset_0()
+        .origin_top_left()
+        .bind_translate_x(&auto_gesture_x)
+        .bind_translate_y(&auto_gesture_y)
+        .child(
+            canvas(edges::paint_canvas(state))
+                .absolute()
+                .inset_0()
+                .on_layout(edges::paint_layout(state)),
+        )
+        .child(
+            view()
+                .absolute()
+                .inset_0()
+                .origin_top_left()
+                .bind_translate_x(&pan_x)
+                .bind_translate_y(&pan_y)
+                .bind_scale(&zoom)
+                .child(nodes::node_island(state))
+                // Edges that touch a group's child paint above the nodes,
+                // so a child never hides its own connections.
+                .child(
+                    canvas(edges::paint_above(state))
+                        .absolute()
+                        .inset_0()
+                        .pointer_events(PointerEvents::None),
+                )
+                // The resize controls sit above the nodes: a press on a
+                // corner handle wins over the node box under it, and
+                // each control follows the pointer natively.
+                .child(overlays::resize_controls(state))
+                // Edges are painted on the canvas, so their focus stops
+                // are invisible views at each painted midpoint: Tab
+                // reaches them, Space toggles the edge, and the canvas
+                // paints a ring around the focused one.
+                .child(edges::focus_stops(state))
+                .child(overlays::end_dot(state))
+                // A registered edge kind draws its content at the edge's
+                // label point; the path, markers and hit stops stay the
+                // canvas's own.
+                .child(edges::custom_types(state))
+                .children(overlays::custom_line(state))
+                .child(overlays::marquee_canvas(state)),
+        )
+}
+
+/// Builds the view: state in setup order, then the root element.
+///
+/// The registration order matches the reference setup: core signals, gesture
+/// state, the armed-connection guard, the controller mirror, the selection
+/// and focus trackers, the viewport prop mirror, the viewport fold, the
+/// canvas scope, the dash ticker, the keys, and the diagnostics.
+pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl IntoElement {
+    let core = CoreState::init(cx, props);
+    let gestures = gestures::GestureState::init(&core);
+    listeners::arm_lock(&core, &gestures);
+    provide_context(gestures.hub.clone());
+    listeners::mirror(&core, &gestures);
+    listeners::report_selection(&core, &gestures);
+    listeners::track_focus(&core, &gestures);
+    listeners::mirror_viewport_prop(&core);
+    let wiring = listeners::init(&core, &gestures);
+    let state = State {
+        core,
+        gestures,
+        wiring,
+    };
+
+    provide_scope(&state);
+
+    edges::register_dash(&state);
+    input::register_delete_key(&state);
+    input::register_arrows(&state);
+    listeners::diagnostics(&state.core);
+
+    let aria = state.core.aria;
+    let root_ref = state.gestures.root_ref;
+    let gesture_x = state.gestures.gesture_x;
+    let gesture_y = state.gestures.gesture_y;
+    let auto_gesture_x = state.gestures.auto_x.add(&state.gestures.gesture_offset_x);
+    let auto_gesture_y = state.gestures.auto_y.add(&state.gestures.gesture_offset_y);
+    let zoom = state.core.zoom;
+
+    let mut root = view()
+        .flex_1()
+        .relative()
+        .bg(move || theme().background)
+        .role(AccessibilityRole::Region)
+        .label(move || aria.get().flow)
+        .test_id("flow")
+        // The root takes the keyboard focus when a gesture starts, so the
+        // delete key reaches `on_key_down` without an extra focus step.
+        .focusable(true)
+        .element_ref(&root_ref)
+        .pan_values(Some(&gesture_x), Some(&gesture_y))
+        // A background drag is a viewport pan, a selection box, or nothing,
+        // depending on the selection props; the platform only starts one when
+        // the gesture can do something.
+        .pan_enabled(input::pan_enabled(&state))
+        .on_layout(input::measure_page_origin(&state))
+        // Pan events carry no modifiers on this platform: the start press is
+        // the stand-in a box selection reads for its multi and selection keys.
+        .on_press_down(input::press_down(&state));
+
+    // A native pinch multiplies the bound value, so it must not be bound at
+    // all when `zoom_on_pinch` is off.
+    if state.core.zoom_on_pinch.get() {
+        root = root.pinch_value(&zoom);
+    }
+
+    root = root
+        .on_pan_start(input::pan_start(&state))
+        .on_pan_end(gestures::pan_end(&state))
+        .on_wheel(input::wheel(&state))
+        // A pinch delta is the scale change since the last event and
+        // `pinch_value` multiplies the value the gesture started from; the
+        // final apply settles the viewport from the gesture's scale factor.
+        .on_pinch(edges::pinch(&state))
+        .on_pinch_start(edges::pinch_start(&state))
+        .on_pinch_end(edges::pinch_end(&state))
+        .on_press(input::pane_press(&state))
+        .on_context_menu(overlays::context_menu(&state));
+
+    root = root.child(overlays::background_grid(
+        &state,
+        auto_gesture_x,
+        auto_gesture_y,
+    ));
+
+    root.child(main_layer(&state))
+        // Edge labels are flow-space views above the canvas, so they measure
+        // their own text and follow the pan/zoom transform.
+        .child(overlays::edge_labels(&state))
+        .child(overlays::attribution(&state))
+        .child(state.core.props.children)
+}

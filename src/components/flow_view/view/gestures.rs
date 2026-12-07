@@ -1,0 +1,690 @@
+//! The gesture, drag and connection state of the flow view.
+//!
+//! This module owns the values the gestures share: the root pan offset, the
+//! selection box, the keyboard focus, the auto-pan loop, the node drag set
+//! and the connection hub. It also resolves a finished gesture: the root pan
+//! end and the node drag end both fold the auto-pan offset into the committed
+//! viewport here.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+
+use nsh_core::keymap::Modifiers;
+use nsh_core::prelude::*;
+
+use crate::bridge::{
+    ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, DefaultEdgeOptions, Extent,
+    MoveEvent, NodeDragEvent, NodeRender, PaneEvent,
+};
+use crate::components::connect::{ActiveConnection, ConnectionContext};
+use crate::core::select::{SelectionMode as CoreSelectionMode, nodes_in_box, rect_from_points};
+use crate::core::viewport::{Point, Viewport, auto_pan_movement, constrain_viewport};
+
+use super::super::drag::{drag_commits, reset_drag};
+use super::super::emit::deferred_scope;
+use super::super::paint::points;
+use super::super::selection::{apply_selection, render_core_nodes};
+use super::super::{
+    AutoPanFold, AutoPanStart, BoxGesture, DEFAULT_RECONNECT_RADIUS, DragItem, DragState,
+    NshFlowViewEvent, input_allowed,
+};
+use super::{CoreState, State};
+
+/// The gesture, drag and connection state.
+///
+/// Built once during setup by [`GestureState::init`]; the builders read it
+/// through [`State`].
+#[derive(Clone)]
+pub(super) struct GestureState {
+    /// The root's pan gesture offset, live while a background pan runs.
+    pub(super) gesture_x: AnimatedValue,
+    pub(super) gesture_y: AnimatedValue,
+    /// Gates the root offset: 1 for a pan, 0 for a selection box.
+    pub(super) gesture_gate: AnimatedValue,
+    /// The gated root offset both layers follow.
+    pub(super) gesture_offset_x: AnimatedNode,
+    pub(super) gesture_offset_y: AnimatedNode,
+
+    /// The selection marquee's start in flow coordinates, and the running box, if any.
+    pub(super) box_start_x: AnimatedValue,
+    pub(super) box_start_y: AnimatedValue,
+    pub(super) box_gesture: Signal<Option<BoxGesture>>,
+    /// Whether a pan or pinch announced its start.
+    pub(super) pan_open: Stored<bool>,
+    pub(super) pinch_open: Stored<bool>,
+
+    /// The root's element ref, for focus and page-origin measurement.
+    pub(super) root_ref: ElementRef,
+    /// The root's page origin, measured once laid out.
+    pub(super) page_origin: Stored<Point>,
+    /// The modifiers held when the last press went down, and whether that press held a multi modifier.
+    pub(super) press_modifiers: Stored<Modifiers>,
+    pub(super) press_multi: Stored<bool>,
+    /// The node a pointer press just focused.
+    pub(super) pointer_focus: Stored<Option<String>>,
+    /// A deletion announced itself; the selection clear must stay quiet.
+    pub(super) deletion_announced: Stored<bool>,
+    /// The node or edge the keyboard last focused.
+    pub(super) focused_node: Signal<Option<String>>,
+    pub(super) focused_edge: Signal<Option<String>>,
+    /// The mounted nodes' focus refs, by id.
+    pub(super) node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>>,
+    /// The selection last reported through `SelectionChange`.
+    pub(super) last_selection: Stored<(BTreeSet<String>, BTreeSet<String>)>,
+
+    /// The gesture's auto-pan offset, and the total a finished gesture folds in.
+    pub(super) auto_x: AnimatedValue,
+    pub(super) auto_y: AnimatedValue,
+    pub(super) auto_total: Stored<Point>,
+    /// The connection gesture's live pointer in flow coordinates.
+    pub(super) live_pointer: Signal<Option<Point>>,
+    /// The late-bound viewport fold a finished gesture applies.
+    pub(super) auto_pan_fold: AutoPanFold,
+    /// Starts a gesture's tracking loop; ends the loop, the next start bumps the generation.
+    pub(super) start_auto_pan: Rc<dyn Fn(AutoPanStart)>,
+    pub(super) stop_auto_pan: Rc<dyn Fn()>,
+
+    /// The node drag's screen-point offset.
+    pub(super) drag_x: AnimatedValue,
+    pub(super) drag_y: AnimatedValue,
+    /// The running node drag, if any, and whether one is running.
+    pub(super) drag_state: Signal<Option<DragState>>,
+    pub(super) dragging: Stored<bool>,
+    /// The per-node drag gates: 1 for carried nodes, 0 for the rest.
+    pub(super) gates: Stored<BTreeMap<String, AnimatedValue>>,
+
+    /// The connection gesture's screen-space offset, and the running gesture, if any.
+    pub(super) conn_x: AnimatedValue,
+    pub(super) conn_y: AnimatedValue,
+    pub(super) connection_state: Signal<Option<ActiveConnection>>,
+
+    /// How the in-progress connection line is drawn.
+    pub(super) connection_line_kind: ConnectionLineKind,
+    /// The defaults every edge falls back to.
+    pub(super) default_edge_options: Option<DefaultEdgeOptions>,
+    /// The ink for markers without their own color.
+    pub(super) default_marker_color: Option<String>,
+    /// The in-progress line's ink, width and dash pattern.
+    pub(super) connection_line_style: Option<ConnectionLineStyle>,
+    /// An app renderer for the in-progress connection line layer.
+    pub(super) connection_line_component: Option<Renderer<ConnectionLineRender>>,
+    /// Tailwind classes for the custom connection line's container.
+    pub(super) connection_line_container_class: Option<SharedString>,
+
+    /// Whether selected edges' endpoints may reconnect, and the hit radius around a reconnect endpoint in points.
+    pub(super) edges_reconnectable: bool,
+    pub(super) reconnect_radius: f64,
+
+    /// The shared connection hub the handles resolve through.
+    pub(super) hub: ConnectionContext,
+}
+
+impl GestureState {
+    /// Creates the gesture state and the connection hub, in setup order.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "setup order mirrors the reference: one block per signal group"
+    )]
+    pub(super) fn init(core: &CoreState) -> Self {
+        // The root's pan gesture offset. It moves the layers live while a
+        // background pan runs and stays at zero while a selection box is drawn;
+        // the viewport takes the offset when the gesture commits. Binding it,
+        // rather than the viewport, lets one gesture mean either a pan or a box.
+        let gesture_x = animated_value(0.0);
+        let gesture_y = animated_value(0.0);
+        let gesture_gate = animated_value(1.0);
+        let gesture_offset_x = gesture_x.mul(&gesture_gate);
+        let gesture_offset_y = gesture_y.mul(&gesture_gate);
+
+        // The selection marquee: its start in flow coordinates, its gesture, and
+        // the corners derived from the live gesture offset divided by the zoom.
+        let box_start_x = animated_value(0.0);
+        let box_start_y = animated_value(0.0);
+        let box_gesture = signal(None::<BoxGesture>);
+        // The gestures that announce a start, so a lock that lands mid-gesture
+        // still reports the matching end.
+        let pan_open = stored(false);
+        let pinch_open = stored(false);
+
+        // The root's page origin, measured once laid out: a pan reports where the
+        // pointer went down in the surface's points, and the flow point of the
+        // box's start needs the canvas's own origin.
+        let root_ref = element_ref();
+        let page_origin = stored(Point::default());
+
+        // The modifiers held when the last press went down. Pan events carry no
+        // modifiers on this platform, so the gesture's start press supplies them
+        // for multi selection and for the box-selection key.
+        let press_modifiers = stored(Modifiers::default());
+        let press_multi = stored(false);
+        // The node a pointer press just focused: such a focus does not announce
+        // or auto-pan, unlike a keyboard or screen-reader one.
+        let pointer_focus = stored(Option::<String>::None);
+        // A deletion announces itself once; the selection clear that follows must
+        // not announce "Nothing selected" on top of it.
+        let deletion_announced = stored(false);
+
+        // Keyboard focus: the node or the edge the keyboard and assistive
+        // technologies last focused. The node refs let arrow navigation move the
+        // focus and keep the focused node in view.
+        let focused_node = signal(None::<String>);
+        let focused_edge = signal(None::<String>);
+        let node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>> =
+            Rc::new(RefCell::new(BTreeMap::new()));
+
+        // The selection last reported through `SelectionChange`, so only a
+        // committed change reports again.
+        let last_selection = stored((BTreeSet::<String>::new(), BTreeSet::<String>::new()));
+
+        // The gesture's screen-point offset, shared by every node in the drag
+        // set; dividing it by the current zoom gives the flow-space offset the
+        // node boxes follow. Each node's box is always bound to that offset
+        // through its own gate, set to 1 for nodes in the drag set and 0 for the
+        // others when a gesture starts: a binding changes, no view is rebuilt,
+        // and the platform's pan keeps its view.
+        // Auto-pan: while a gesture's pointer rests in the canvas edge band the
+        // view pans under it, and the gesture's own offset is corrected so the
+        // dragged node, the connection line or the selection box stays under the
+        // pointer. The correction lives in animated values until the gesture
+        // ends, when it folds into the committed viewport.
+        let auto_x = animated_value(0.0);
+        let auto_y = animated_value(0.0);
+        let auto_total = stored(Point::default());
+        let auto_generation = stored(0_u64);
+        let live_pointer = signal(None::<Point>);
+        let loop_owner = Owner::current();
+
+        // Folds a finished gesture's offset into the viewport. It needs `apply`,
+        // which is built after the connection hub, so the hub reads it through
+        // this slot.
+        let auto_pan_fold: AutoPanFold = Rc::new(std::cell::RefCell::new(None));
+
+        // At most one tracking loop runs per view: gesture claims are exclusive
+        // (a second pointer is refused at start), so starting a new gesture ends
+        // the previous loop through the generation bump below.
+        //
+        // Starts the gesture's tracking loop: one tick every 16 ms reads the
+        // platform's live translation, resolves the pointer and pans the view
+        // when it enters the edge band. A later gesture bumps the generation, so
+        // the old loop ends without touching the new gesture's offset.
+        let start_auto_pan: Rc<dyn Fn(AutoPanStart)> = {
+            let loop_size = core.size;
+            let loop_viewport = core.viewport;
+            let loop_extent = core.translate_extent;
+            let loop_speed = core.auto_pan_speed;
+            let loop_tracking = core.live_tracking;
+
+            Rc::new(move |start| {
+                if !loop_tracking.get_untracked() || (!start.pan && start.connection.is_none()) {
+                    return;
+                }
+
+                let speed = loop_speed
+                    .get_untracked()
+                    .unwrap_or(super::super::DEFAULT_AUTO_PAN_SPEED)
+                    .max(0.0);
+                let generation = auto_generation.get().wrapping_add(1);
+                auto_generation.replace(generation);
+
+                loop_owner.run(move || {
+                    spawn(async move {
+                        loop {
+                            timer(super::super::AUTO_PAN_INTERVAL).await;
+
+                            if auto_generation.get() != generation {
+                                break;
+                            }
+
+                            let value_x = f64::from(start.value_x.value().await);
+                            let value_y = f64::from(start.value_y.value().await);
+
+                            // A gesture that ended while the values were read
+                            // must not write its offset.
+                            if auto_generation.get() != generation {
+                                break;
+                            }
+
+                            let pointer = Point {
+                                x: start.origin.x + value_x,
+                                y: start.origin.y + value_y,
+                            };
+                            let (width, height) = loop_size.get_untracked();
+                            let total = auto_total.get();
+
+                            if let Some(start_flow) = start.connection {
+                                let zoom_now = loop_viewport.get_untracked().zoom;
+                                let flow = Point {
+                                    x: start_flow.x + (value_x - total.x) / zoom_now,
+                                    y: start_flow.y + (value_y - total.y) / zoom_now,
+                                };
+
+                                if live_pointer.get_untracked() != Some(flow) {
+                                    live_pointer.set(Some(flow));
+                                }
+                            }
+
+                            if !start.pan {
+                                continue;
+                            }
+
+                            let movement = auto_pan_movement(pointer, width, height, speed);
+                            if movement == Point::default() {
+                                continue;
+                            }
+
+                            let base = loop_viewport.get_untracked();
+                            let candidate = Viewport {
+                                x: base.x + total.x + movement.x,
+                                y: base.y + total.y + movement.y,
+                                zoom: base.zoom,
+                            };
+                            let clamped = constrain_viewport(
+                                candidate,
+                                crate::core::elements::Size { width, height },
+                                loop_extent.get_untracked().and_then(Extent::rect),
+                            );
+                            let next = Point {
+                                x: clamped.x - base.x,
+                                y: clamped.y - base.y,
+                            };
+
+                            if next != total {
+                                auto_total.replace(next);
+                                auto_x.set(points(next.x));
+                                auto_y.set(points(next.y));
+                            }
+                        }
+                    });
+                });
+            })
+        };
+
+        // Ends the gesture's loop; the next start bumps the generation.
+        let stop_auto_pan: Rc<dyn Fn()> = Rc::new(move || {
+            auto_generation.replace(auto_generation.get().wrapping_add(1));
+        });
+        {
+            // The loop runs under the component's owner, but a task that already
+            // awaits its timer would still tick once: the bump ends it for good.
+            let stop = Rc::clone(&stop_auto_pan);
+            cleanup(move || stop());
+        }
+
+        let drag_x = animated_value(0.0);
+        let drag_y = animated_value(0.0);
+        let drag_state = signal(None::<DragState>);
+        let dragging = stored(false);
+        let gates = stored(BTreeMap::<String, AnimatedValue>::new());
+
+        // The connection gesture's screen-space offset, shared by every handle
+        // and reconnect endpoint. Dividing it by the zoom gives the flow-space
+        // offset the line and its end dot follow.
+        let conn_x = animated_value(0.0);
+        let conn_y = animated_value(0.0);
+        let connection_state = signal(None::<ActiveConnection>);
+        let connection_line_kind = core.props.connection_line_kind.get();
+        let default_edge_options = core.props.default_edge_options.get();
+        let default_marker_color = core.props.default_marker_color.get();
+        let connection_line_style = core.props.connection_line_style.get();
+        let connection_line_component = core.props.connection_line_component.get();
+        let connection_line_container_class = core
+            .props
+            .connection_line_container_class
+            .get()
+            .map(SharedString::from);
+        let edges_reconnectable = core.props.edges_reconnectable.get();
+        let reconnect_radius = core
+            .props
+            .reconnect_radius
+            .get()
+            .unwrap_or(DEFAULT_RECONNECT_RADIUS);
+        let hub = super::listeners::build_hub(
+            core,
+            conn_x,
+            conn_y,
+            connection_state,
+            page_origin,
+            &start_auto_pan,
+            &auto_pan_fold,
+        );
+        Self {
+            gesture_x,
+            gesture_y,
+            gesture_gate,
+            gesture_offset_x,
+            gesture_offset_y,
+            box_start_x,
+            box_start_y,
+            box_gesture,
+            pan_open,
+            pinch_open,
+            root_ref,
+            page_origin,
+            press_modifiers,
+            press_multi,
+            pointer_focus,
+            deletion_announced,
+            focused_node,
+            focused_edge,
+            node_refs,
+            last_selection,
+            auto_x,
+            auto_y,
+            auto_total,
+            live_pointer,
+            auto_pan_fold,
+            start_auto_pan,
+            stop_auto_pan,
+            drag_x,
+            drag_y,
+            drag_state,
+            dragging,
+            gates,
+            conn_x,
+            conn_y,
+            connection_state,
+            connection_line_kind,
+            default_edge_options,
+            default_marker_color,
+            connection_line_style,
+            connection_line_component,
+            connection_line_container_class,
+            edges_reconnectable,
+            reconnect_radius,
+            hub,
+        }
+    }
+}
+
+/// The root pan end: commits a background pan or a selection box.
+///
+/// Only a gesture this view claimed owns the auto-pan offset: a handle's
+/// connection gesture ends on its own view.
+#[expect(clippy::too_many_lines, reason = "one closure per pan event kind")]
+pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
+    let state = state.clone();
+
+    move |event: &PanEvent| {
+        let started = state.gestures.pan_open.replace(false);
+        let had_box = state.gestures.box_gesture.get_untracked().is_some();
+
+        // Only a gesture this view claimed owns the auto-pan offset: a
+        // handle's connection gesture ends on its own view.
+        let auto_offset = if started || had_box {
+            (state.wiring.end_auto_pan)()
+        } else {
+            Point::default()
+        };
+
+        if !input_allowed(state.core.interactive, state.core.interactive_prop) {
+            batch(|| {
+                state.gestures.box_gesture.set(None);
+                state.gestures.gesture_x.set(0.0);
+                state.gestures.gesture_y.set(0.0);
+                state.gestures.gesture_gate.set(1.0);
+            });
+
+            if had_box {
+                let point = Point {
+                    x: f64::from(event.origin.x.0)
+                        - state.gestures.page_origin.with(|origin| origin.x),
+                    y: f64::from(event.origin.y.0)
+                        - state.gestures.page_origin.with(|origin| origin.y),
+                };
+                let flow = state.core.viewport.get_untracked().screen_to_flow(point);
+                deferred_scope(
+                    state.core.cx,
+                    NshFlowViewEvent::SelectionEnd(PaneEvent { position: flow }),
+                );
+            }
+
+            // The pan announced its start before the lock landed, so it
+            // still reports its end at the viewport it reached.
+            if started {
+                state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
+                    viewport: state.core.viewport.get_untracked(),
+                }));
+            }
+            return;
+        }
+
+        if let Some(boxed) = state.gestures.box_gesture.get_untracked() {
+            let zoom = state.core.viewport.get_untracked().zoom;
+            let scale = if zoom > 0.0 { zoom } else { 1.0 };
+            let end = Point {
+                x: boxed.start.x
+                    + (f64::from(event.value_x.unwrap_or(0.0)) - auto_offset.x) / scale,
+                y: boxed.start.y
+                    + (f64::from(event.value_y.unwrap_or(0.0)) - auto_offset.y) / scale,
+            };
+
+            batch(|| {
+                state.gestures.box_gesture.set(None);
+                state.gestures.gesture_x.set(0.0);
+                state.gestures.gesture_y.set(0.0);
+                state.gestures.gesture_gate.set(1.0);
+            });
+
+            deferred_scope(
+                state.core.cx,
+                NshFlowViewEvent::SelectionEnd(PaneEvent { position: end }),
+            );
+
+            if event.cancelled {
+                return;
+            }
+
+            let rect = rect_from_points(boxed.start, end);
+            let core = render_core_nodes(
+                &state.core.placed.get_untracked(),
+                state.core.elements_selectable.get_untracked(),
+            );
+            let mode: CoreSelectionMode = state.core.selection_mode.get_untracked().into();
+            let covered: BTreeSet<String> = nodes_in_box(&core, rect, Point::default(), mode)
+                .into_iter()
+                .map(|node| node.id.clone())
+                .collect();
+            let next_nodes = if boxed.multi {
+                state
+                    .core
+                    .selected_ids
+                    .get_untracked()
+                    .union(&covered)
+                    .cloned()
+                    .collect()
+            } else {
+                covered
+            };
+
+            apply_selection(
+                state.core.controller.as_ref(),
+                state.core.nodes,
+                state.core.edges,
+                state.core.selected_ids,
+                next_nodes,
+                &BTreeSet::new(),
+            );
+            return;
+        }
+
+        if !state.core.pan_on_drag.get_untracked() {
+            state.gestures.gesture_x.set(0.0);
+            state.gestures.gesture_y.set(0.0);
+            state.gestures.gesture_gate.set(1.0);
+            return;
+        }
+
+        // A gesture that began while the canvas was locked never announced
+        // a start, so it reports nothing, not even an end.
+        if !started {
+            state.gestures.gesture_x.set(0.0);
+            state.gestures.gesture_y.set(0.0);
+            state.gestures.gesture_gate.set(1.0);
+            return;
+        }
+
+        let current = state.core.viewport.get_untracked();
+        let offset_x = f64::from(event.value_x.unwrap_or(0.0));
+        let offset_y = f64::from(event.value_y.unwrap_or(0.0));
+        let final_viewport = (state.wiring.apply)(Viewport {
+            x: current.x + offset_x,
+            y: current.y + offset_y,
+            zoom: current.zoom,
+        });
+
+        // The viewport holds the gesture's translation now; the bound
+        // values return to zero for the next gesture.
+        state.gestures.gesture_x.set(0.0);
+        state.gestures.gesture_y.set(0.0);
+
+        let event = MoveEvent {
+            viewport: final_viewport,
+        };
+        state.core.cx.emit(NshFlowViewEvent::Move(event.clone()));
+        state.core.cx.emit(NshFlowViewEvent::MoveEnd(event));
+    }
+}
+
+/// The node drag end: commits the dragged boxes and reports the stop.
+///
+/// The end may reach a frame other than the pressed one; whichever arrives
+/// first settles the gesture, and the next finds no state. The drag
+/// announced its start, so every way it ends reports the matching stop with
+/// the positions the nodes hold now.
+#[expect(clippy::too_many_lines, reason = "one closure per drag end path")]
+pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent) + 'static {
+    let end_nodes = state.core.nodes;
+    let end_placement = state.core.placed;
+    let end_origin = state.core.node_origin;
+    let end_state = state.gestures.drag_state;
+    let end_selection = state.core.selected_ids;
+    let end_dragging = state.gestures.dragging;
+    let end_gates = state.gestures.gates;
+    let end_viewport = state.core.viewport;
+    let end_snap_to_grid = state.core.props.snap_to_grid;
+    let end_snap_grid = state.core.props.snap_grid;
+    let end_extent = state.core.props.node_extent;
+    let end_controller = state.core.controller.clone();
+    let end_drag_x = state.gestures.drag_x;
+    let end_drag_y = state.gestures.drag_y;
+    let end_auto = Rc::clone(&state.wiring.end_auto_pan);
+    let interactive = state.core.interactive;
+    let interactive_prop = state.core.interactive_prop;
+
+    // The drag announced its start, so every way it ends reports the matching
+    // stop with the positions the nodes hold now.
+    let stop_pressed = pressed;
+    let stop_nodes = state.core.nodes;
+    let stop_selection = state.core.selected_ids;
+    let stop_cx = state.core.cx;
+    let emit_stop = move |items: &[DragItem]| {
+        let current = stop_nodes.get_untracked();
+        let selected = stop_selection.get_untracked();
+        let payload_nodes: Vec<NodeRender> = items
+            .iter()
+            .filter_map(|item| {
+                current
+                    .iter()
+                    .find(|node| node.id == item.id)
+                    .cloned()
+                    .map(|node| NodeRender {
+                        selected: selected.contains(&node.id),
+                        ..node
+                    })
+            })
+            .collect();
+
+        let Some(node) = payload_nodes
+            .iter()
+            .find(|node| node.id == stop_pressed)
+            .cloned()
+        else {
+            return;
+        };
+
+        stop_cx.emit(NshFlowViewEvent::NodeDragStop(NodeDragEvent {
+            node,
+            nodes: payload_nodes.clone(),
+        }));
+
+        if payload_nodes.len() > 1 {
+            let drag_event = crate::bridge::SelectionDragEvent {
+                nodes: payload_nodes.clone(),
+            };
+            let stop_event = crate::bridge::SelectionDragEvent {
+                nodes: payload_nodes,
+            };
+            super::super::emit::deferred_scope_seq(
+                stop_cx,
+                vec![
+                    NshFlowViewEvent::SelectionDrag(drag_event),
+                    NshFlowViewEvent::SelectionDragStop(stop_event),
+                ],
+            );
+        }
+    };
+
+    move |event: &PanEvent| {
+        let Some(dragged) = end_state.get_untracked() else {
+            end_drag_x.set(0.0);
+            end_drag_y.set(0.0);
+            return;
+        };
+
+        // The end may reach a frame other than the pressed one; whichever
+        // arrives first settles the gesture, and the next finds no state.
+        let auto_offset = end_auto();
+
+        // A lock that lands mid-drag stops the gesture where it is, but the
+        // started drag still reports its stop.
+        if !input_allowed(interactive, interactive_prop) {
+            reset_drag(end_drag_x, end_drag_y, end_state, end_gates, end_dragging);
+            super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
+            emit_stop(&dragged.items);
+            return;
+        }
+
+        if event.cancelled {
+            reset_drag(end_drag_x, end_drag_y, end_state, end_gates, end_dragging);
+            super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
+            // A cancelled drag still reports its stop: the gesture started.
+            emit_stop(&dragged.items);
+            return;
+        }
+
+        let zoom = end_viewport.get_untracked().zoom;
+        // Both axes are bound, so the platform reports their final values; an
+        // absent one keeps the gesture's start.
+        let screen_x = event.value_x.map_or(0.0, f64::from) - auto_offset.x;
+        let screen_y = event.value_y.map_or(0.0, f64::from) - auto_offset.y;
+
+        let end_placed = end_placement.get_untracked();
+        let commits = drag_commits(
+            &dragged.items,
+            &end_placed,
+            &end_nodes.get_untracked(),
+            Point {
+                x: screen_x,
+                y: screen_y,
+            },
+            zoom,
+            end_snap_to_grid.get_untracked(),
+            end_snap_grid.get_untracked(),
+            end_extent.get_untracked().and_then(Extent::rect),
+        );
+
+        super::super::commit_boxes(
+            end_controller.as_ref(),
+            end_nodes,
+            &commits,
+            &end_placed,
+            end_origin,
+        );
+
+        reset_drag(end_drag_x, end_drag_y, end_state, end_gates, end_dragging);
+        super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
+
+        emit_stop(&dragged.items);
+    }
+}

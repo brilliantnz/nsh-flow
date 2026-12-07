@@ -1,0 +1,684 @@
+//! The controller subscription wiring and the viewport mirror task.
+//!
+//! This module subscribes to the controller when the canvas has one (and
+//! mirrors the app props when it does not), reports committed selection and
+//! focus changes, mirrors the `viewport` prop, folds finished gestures into
+//! the committed viewport, and reports development diagnostics. Every write
+//! goes through the [`WiringState`] fold so gestures, wheels and fits share
+//! one constrained path.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use nsh_core::prelude::*;
+
+use crate::bridge::{
+    ControllerEdge, ControllerNode, EdgeRender, ErrorHandler, Extent, FlowError, FlowErrorCode,
+    NodeRender, SelectionEvent,
+};
+use crate::components::connect::{
+    ActiveConnection, ConnectionContext, ConnectionParts, HandleRegistry,
+};
+use crate::controller::Controller;
+use crate::core::elements::NodeExtent;
+use crate::core::viewport::{Point, Viewport, constrain_viewport};
+
+use super::super::drag::apply_visuals;
+use super::super::payload::{
+    render_controller_edge, render_controller_node, selected_node_ids, selected_render_ids,
+};
+use super::super::placement::{built_in_edge_type_name, built_in_kind_name, report_once};
+use super::super::selection::selected_edge_ids;
+use super::super::viewport_ops::{clamp_viewport, stored_controller_value};
+use super::super::{AutoPanFold, AutoPanStart, NshFlowViewEvent, Wake, input_allowed};
+use super::{CoreState, gestures::GestureState};
+
+/// The viewport write fold the gestures commit through.
+///
+/// Built after the gesture state, which reads the fold through its
+/// late-bound slot.
+#[derive(Clone)]
+pub(super) struct WiringState {
+    /// Writes a viewport into both layers without animation.
+    pub(super) apply: Rc<dyn Fn(Viewport) -> Viewport>,
+
+    /// Writes a viewport into both layers, animated.
+    pub(super) apply_animated: Rc<dyn Fn(Viewport) -> Viewport>,
+
+    /// Ends a gesture's tracking and returns the offset it folded in.
+    pub(super) end_auto_pan: Rc<dyn Fn() -> Point>,
+}
+
+/// Drops an armed click connection when the canvas locks.
+///
+/// A lock also drops an armed click connection: the pane press that would
+/// cancel it is gated while the canvas ignores input.
+pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState) {
+    let armed_hub = gestures.hub.clone();
+    let interactive = core.interactive;
+    let interactive_prop = core.interactive_prop;
+    effect(move || {
+        if !interactive.get() || !interactive_prop.get() {
+            armed_hub.cancel_armed();
+        }
+    });
+}
+
+/// Builds the shared connection hub the handles resolve through.
+///
+/// Every handle below the canvas owner finds the registry, the shared
+/// values, and the rules through this one context.
+pub(super) fn build_hub(
+    core: &CoreState,
+    conn_x: AnimatedValue,
+    conn_y: AnimatedValue,
+    connection_state: Signal<Option<ActiveConnection>>,
+    page_origin: Stored<Point>,
+    start_auto_pan: &Rc<dyn Fn(AutoPanStart)>,
+    auto_pan_fold: &AutoPanFold,
+) -> ConnectionContext {
+    let handle_version = signal(0_u64);
+    let registry = HandleRegistry::with_version(handle_version);
+    let connection_rule = core.props.connection_rule.get().unwrap_or_default();
+    let connection_radius = core.props.connection_radius.get();
+    let connect_on_click = core.props.connect_on_click.get();
+
+    ConnectionContext::new(ConnectionParts {
+        registry,
+        conn_x,
+        conn_y,
+        state: connection_state,
+        nodes: core.nodes,
+        placed: core.placed,
+        edges: core.edges,
+        viewport: core.viewport,
+        rule: &connection_rule,
+        radius: connection_radius,
+        connect_on_click,
+        node_connectable: {
+            let connectable_nodes = core.nodes;
+            let connectable_prop = core.props.nodes_connectable;
+            Rc::new(move |id: &str| {
+                connectable_nodes
+                    .get_untracked()
+                    .iter()
+                    .find(|node| node.id == id)
+                    .and_then(|node| node.connectable)
+                    .unwrap_or_else(|| connectable_prop.get_untracked())
+            })
+        },
+        input_allowed: {
+            let scope_enabled = core.interactive;
+            let prop_enabled = core.interactive_prop;
+            Rc::new(move || input_allowed(scope_enabled, prop_enabled))
+        },
+        emit: Rc::clone(&core.emit),
+        auto_pan_start: {
+            let start = Rc::clone(start_auto_pan);
+            let hub_origin = page_origin;
+            let auto_pan_on_connect = core.auto_pan_on_connect;
+
+            Rc::new(move |origin, flow| {
+                // The band is measured from the canvas edge; the gesture
+                // reports its origin in surface points.
+                let origin = Point {
+                    x: origin.x - hub_origin.with(|page| page.x),
+                    y: origin.y - hub_origin.with(|page| page.y),
+                };
+
+                start(AutoPanStart {
+                    value_x: conn_x,
+                    value_y: conn_y,
+                    origin,
+                    pan: auto_pan_on_connect.get_untracked(),
+                    connection: Some(flow),
+                });
+            })
+        },
+        auto_pan_end: {
+            let fold = Rc::clone(auto_pan_fold);
+
+            Rc::new(move || {
+                fold.borrow()
+                    .as_ref()
+                    .map_or(Point::default(), |fold| fold())
+            })
+        },
+    })
+}
+
+/// Mirrors the controller into the view, or the app props without one.
+///
+/// A controller method called from JavaScript runs where the components'
+/// graph is not entered. The listeners store the latest value and wake a
+/// task, which writes the view's signals inside the runtime.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one subscription per controller surface"
+)]
+pub(super) fn mirror(core: &CoreState, gestures: &GestureState) {
+    let controller = core.controller.clone();
+    let nodes = core.nodes;
+    let edges = core.edges;
+    let viewport_target = core.viewport;
+    let pan_x = core.pan_x;
+    let pan_y = core.pan_y;
+    let zoom = core.zoom;
+    let selected_ids = core.selected_ids;
+    let dragging = gestures.dragging;
+    let animate_viewport = core.animate_viewport;
+    let self_write_task = core.self_write;
+
+    let pending_nodes = Rc::new(RefCell::new(None::<Vec<ControllerNode>>));
+    let pending_edges = Rc::new(RefCell::new(None::<Vec<ControllerEdge>>));
+    let pending_viewport = Rc::new(RefCell::new(None::<Viewport>));
+    let wake = Wake::default();
+
+    if let Some(handle) = &controller {
+        let initial_nodes: Vec<_> = handle.with(Controller::get_nodes);
+        nodes.set(initial_nodes.iter().map(render_controller_node).collect());
+        selected_ids.set(selected_node_ids(&initial_nodes));
+        edges.set(
+            handle
+                .with(Controller::get_edges)
+                .iter()
+                .map(render_controller_edge)
+                .collect(),
+        );
+
+        // A controller method called from JavaScript runs where the
+        // components' graph is not entered. The listeners store the latest
+        // value and wake a task, which writes the view's signals inside the
+        // runtime.
+        let stop_nodes = handle.with(|flow| {
+            let pending = Rc::clone(&pending_nodes);
+            let wake = wake.clone();
+            flow.on_nodes_change_native(move |next| {
+                *pending.borrow_mut() = Some(next.to_vec());
+                wake.wake();
+            })
+        });
+        let stop_edges = handle.with(|flow| {
+            let pending = Rc::clone(&pending_edges);
+            let wake = wake.clone();
+            flow.on_edges_change_native(move |next| {
+                *pending.borrow_mut() = Some(next.to_vec());
+                wake.wake();
+            })
+        });
+        let stop_viewport = handle.with(|flow| {
+            let pending = Rc::clone(&pending_viewport);
+            let wake = wake.clone();
+            flow.on_viewport_change_native(move |next| {
+                *pending.borrow_mut() = Some(*next);
+                wake.wake();
+            })
+        });
+
+        let wake_task = wake;
+        let nodes_task = pending_nodes;
+        let edges_task = pending_edges;
+        let viewport_task = pending_viewport;
+        let node_targets = nodes;
+        let edge_targets = edges;
+        let selection = selected_ids;
+
+        spawn(async move {
+            loop {
+                wake_task.wait().await;
+
+                if let Some(next) = nodes_task.borrow_mut().take() {
+                    selection.set(selected_node_ids(&next));
+
+                    // The native pan belongs to a node view; replacing the
+                    // node layer mid-gesture would end it. The commit
+                    // refreshes the layer once the gesture is over.
+                    if !dragging.get() {
+                        node_targets.set(next.iter().map(render_controller_node).collect());
+                    }
+                }
+
+                if let Some(next) = edges_task.borrow_mut().take() {
+                    edge_targets.set(next.iter().map(render_controller_edge).collect());
+                }
+
+                if let Some(next) = viewport_task.borrow_mut().take() {
+                    // A view-originated write already moved the layers; only
+                    // an app-originated controller change animates.
+                    let from_self = self_write_task.replace(false);
+                    let animate = animate_viewport.get_untracked() && !from_self;
+
+                    apply_visuals(pan_x, pan_y, zoom, viewport_target, next, animate);
+                }
+            }
+        });
+
+        // The stops remove the listeners when the component's owner goes.
+        let _listeners = stored(vec![stop_nodes, stop_edges, stop_viewport]);
+    } else {
+        // The app's props stay the source of truth: mirror them into the
+        // signals the layers read, and a drag commit writes the same signal.
+        // The first values are taken now, so the selection a host starts with
+        // is the baseline `SelectionChange` compares against. Without a list
+        // prop, the defaults seed the signals once and the canvas owns them.
+        let props_nodes = core.props.nodes;
+        let props_edges = core.props.edges;
+        let props_default_nodes = core.props.default_nodes;
+        let props_default_edges = core.props.default_edges;
+        let initial_nodes = props_nodes.get();
+        let initial_edges = props_edges.get();
+        let seeded = initial_nodes.is_empty() && !props_default_nodes.get().is_empty();
+        let first_nodes = if seeded {
+            props_default_nodes.get()
+        } else {
+            initial_nodes
+        };
+        let seeded_edges = initial_edges.is_empty() && !props_default_edges.get().is_empty();
+        let first_edges = if seeded_edges {
+            props_default_edges.get()
+        } else {
+            initial_edges
+        };
+
+        selected_ids.set(selected_render_ids(&first_nodes));
+        nodes.set(first_nodes);
+        edges.set(first_edges);
+
+        // A default-seeded list stays the canvas's own until the app writes a
+        // real one; from then on the prop is the source of truth, empty
+        // included.
+        let nodes_taken = Rc::new(Cell::new(false));
+        let edges_taken = Rc::new(Cell::new(false));
+        let target = nodes;
+        let selection = selected_ids;
+        effect(move || {
+            let next = props_nodes.get();
+
+            if !next.is_empty() {
+                nodes_taken.set(true);
+            }
+
+            if seeded && next.is_empty() && !nodes_taken.get() {
+                return;
+            }
+
+            selection.set(selected_render_ids(&next));
+
+            if !dragging.get() {
+                target.set(next);
+            }
+        });
+
+        let target = edges;
+        effect(move || {
+            let next = props_edges.get();
+
+            if !next.is_empty() {
+                edges_taken.set(true);
+            }
+
+            if seeded_edges && next.is_empty() && !edges_taken.get() {
+                return;
+            }
+
+            target.set(next);
+        });
+    }
+}
+
+/// Reports a committed selection change once, with the selected payloads.
+///
+/// It covers both the view's own gestures and an app's writes through the
+/// controller: both end as a committed node or edge list.
+pub(super) fn report_selection(core: &CoreState, gestures: &GestureState) {
+    // Reports a committed selection change once, with the selected payloads in
+    // graph order. It covers both the view's own gestures and an app's writes
+    // through the controller: both end as a committed node or edge list.
+    let initial_nodes = core.selected_ids.get_untracked();
+    let initial_edges = selected_edge_ids(&core.edges.get_untracked());
+    gestures
+        .last_selection
+        .replace((initial_nodes, initial_edges));
+
+    let emit_selection = Rc::clone(&core.emit);
+    let nodes = core.nodes;
+    let edges = core.edges;
+    let selected_ids = core.selected_ids;
+    let last_selection = gestures.last_selection;
+    let deletion_announced = gestures.deletion_announced;
+    let disable_keyboard_a11y = core.disable_keyboard_a11y;
+    let aria = core.aria;
+    effect(move || {
+        let current_nodes = nodes.get();
+        let current_edges = edges.get();
+        let node_ids = selected_ids.get();
+        let edge_ids = selected_edge_ids(&current_edges);
+
+        let changed = last_selection
+            .with(|(last_nodes, last_edges)| *last_nodes != node_ids || *last_edges != edge_ids);
+        if !changed {
+            return;
+        }
+
+        last_selection.replace((node_ids.clone(), edge_ids.clone()));
+
+        let payload_nodes: Vec<NodeRender> = current_nodes
+            .iter()
+            .filter(|node| node_ids.contains(&node.id))
+            .cloned()
+            .map(|node| NodeRender {
+                selected: true,
+                ..node
+            })
+            .collect();
+        let payload_edges: Vec<EdgeRender> = current_edges
+            .iter()
+            .filter(|edge| edge_ids.contains(&edge.id))
+            .cloned()
+            .map(|edge| EdgeRender {
+                selected: true,
+                ..edge
+            })
+            .collect();
+
+        // A deletion already announced itself once; the selection clear that
+        // follows it must not add "Nothing selected" on top.
+        let deleted = deletion_announced.with(|announced| std::mem::replace(announced, false));
+        if !deleted && !disable_keyboard_a11y.get_untracked() {
+            let spoken =
+                aria.with(|aria| aria.selection_text(payload_nodes.len(), payload_edges.len()));
+            announce_for_accessibility(spoken);
+        }
+
+        emit_selection(NshFlowViewEvent::SelectionChange(SelectionEvent {
+            nodes: payload_nodes,
+            edges: payload_edges,
+        }));
+    });
+}
+
+/// Clears a focus the graph no longer holds.
+///
+/// A node or edge that left the graph cannot keep the focus: arrows would
+/// navigate from a box that no longer exists and the focus state would be
+/// stuck. This covers every removal path, the delete key and an app's own
+/// writes alike. A merely culled element stays, so arrows still leave it
+/// for a mounted neighbor.
+pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
+    let nodes = core.nodes;
+    let edges = core.edges;
+    let focused_node = gestures.focused_node;
+    let focused_edge = gestures.focused_edge;
+    effect(move || {
+        let node_list = nodes.get();
+        let edge_list = edges.get();
+
+        let node_gone = focused_node
+            .get_untracked()
+            .as_deref()
+            .is_some_and(|id| !node_list.iter().any(|node| node.id == id));
+        if node_gone {
+            focused_node.set(None);
+        }
+
+        let edge_gone = focused_edge
+            .get_untracked()
+            .as_deref()
+            .is_some_and(|id| !edge_list.iter().any(|edge| edge.id == id));
+        if edge_gone {
+            focused_edge.set(None);
+        }
+    });
+}
+
+/// Mirrors the `viewport` prop when no controller is given.
+///
+/// Every change it reports moves the layers without waiting for a gesture.
+pub(super) fn mirror_viewport_prop(core: &CoreState) {
+    let props_controller = core.controller.clone();
+    let viewport_prop = core.props.viewport;
+    let limits = core.limits;
+    let pan_x = core.pan_x;
+    let pan_y = core.pan_y;
+    let zoom = core.zoom;
+    let viewport = core.viewport;
+    let animate_viewport = core.animate_viewport;
+    effect(move || {
+        if props_controller.is_some() {
+            return;
+        }
+
+        if let Some(next) = viewport_prop.get() {
+            let next = clamp_viewport(next, &limits);
+            apply_visuals(
+                pan_x,
+                pan_y,
+                zoom,
+                viewport,
+                next,
+                animate_viewport.get_untracked(),
+            );
+        }
+    });
+}
+
+/// Builds the viewport fold the gestures commit through.
+///
+/// Writes a viewport into both layers and the internal signal, then tells
+/// the app. Pan, wheel, pinch, and the initial fit all go through here.
+/// `animate` is used for discrete changes (a double press, a controller
+/// write); a gesture always applies its values directly.
+pub(super) fn init(core: &CoreState, gestures: &GestureState) -> WiringState {
+    let limits = core.limits;
+    let controller_store = core.controller_store;
+    let self_write = core.self_write;
+    let size = core.size;
+    let translate_extent = core.translate_extent;
+    let cx = core.cx;
+    let pan_x = core.pan_x;
+    let pan_y = core.pan_y;
+    let zoom = core.zoom;
+    let viewport = core.viewport;
+
+    // Writes a viewport into both layers and the internal signal, then tells
+    // the app. Pan, wheel, pinch, and the initial fit all go through here.
+    // `animate` is used for discrete changes (a double press, a controller
+    // write); a gesture always applies its values directly.
+    let apply_with = move |next: Viewport, animate: bool| -> Viewport {
+        let finalize = |viewport: Viewport| {
+            let clamped = clamp_viewport(viewport, &limits);
+            let (width, height) = size.get_untracked();
+
+            constrain_viewport(
+                clamped,
+                crate::core::elements::Size { width, height },
+                translate_extent.get_untracked().and_then(Extent::rect),
+            )
+        };
+
+        if let Some(handle) = controller_store.get() {
+            // The controller's notification echoes this write back through
+            // the mirror task; applying that echo directly keeps the timing
+            // from restarting mid-flight.
+            self_write.replace(true);
+
+            let stored = handle.with_mut(|flow| {
+                flow.set_viewport(next);
+                flow.get_viewport()
+            });
+
+            let stored = finalize(stored);
+
+            // The controller constrains with its own extent; when the view's
+            // extent is tighter, the constrained value goes back so the one
+            // source of truth holds what the layers show.
+            if stored != stored_controller_value(&handle) {
+                handle.with_mut(|flow| flow.set_viewport(stored));
+            }
+
+            apply_visuals(pan_x, pan_y, zoom, viewport, stored, animate);
+            cx.emit(NshFlowViewEvent::ViewportChange(stored));
+            return stored;
+        }
+
+        let next = finalize(next);
+        apply_visuals(pan_x, pan_y, zoom, viewport, next, animate);
+        cx.emit(NshFlowViewEvent::ViewportChange(next));
+        next
+    };
+
+    let apply = move |next: Viewport| apply_with(next, false);
+    let apply_animated = move |next: Viewport| apply_with(next, true);
+
+    // Folds a finished gesture's auto-pan offset into the committed
+    // viewport, so the layers stay where the gesture left them. The offset
+    // is read before it is cleared, so a caller can settle the gesture with
+    // the same value.
+    let fold_auto_pan: Rc<dyn Fn() -> Point> = {
+        let finish_apply = apply;
+        let auto_total = gestures.auto_total;
+        let auto_x = gestures.auto_x;
+        let auto_y = gestures.auto_y;
+        let live_pointer = gestures.live_pointer;
+        let viewport = core.viewport;
+
+        Rc::new(move || {
+            let total = auto_total.replace(Point::default());
+            auto_x.set(0.0);
+            auto_y.set(0.0);
+            live_pointer.set(None);
+
+            if total == Point::default() {
+                return total;
+            }
+
+            let current = viewport.get_untracked();
+            finish_apply(Viewport {
+                x: current.x + total.x,
+                y: current.y + total.y,
+                zoom: current.zoom,
+            });
+
+            total
+        })
+    };
+    *gestures.auto_pan_fold.borrow_mut() = Some(Rc::clone(&fold_auto_pan));
+
+    // Ends a gesture's tracking and returns the offset it folded in.
+    let end_auto_pan: Rc<dyn Fn() -> Point> = {
+        let fold = Rc::clone(&fold_auto_pan);
+        let stop = Rc::clone(&gestures.stop_auto_pan);
+
+        Rc::new(move || {
+            stop();
+            fold()
+        })
+    };
+
+    WiringState {
+        apply: Rc::new(apply),
+        apply_animated: Rc::new(apply_animated),
+        end_auto_pan,
+    }
+}
+
+/// Reports development diagnostics once per case and kind.
+///
+/// An unknown node or edge type, or a parent extent on a parentless node.
+/// Each case and kind is reported once per handler; replacing the handler
+/// replays the live ones.
+pub(super) fn diagnostics(core: &CoreState) {
+    let on_error = core.props.on_error;
+    let node_registry = core.node_types;
+    let edge_registry = core.edge_types;
+    let nodes = core.nodes;
+    let edges = core.edges;
+    let reported = stored(BTreeSet::<String>::new());
+    let seen_handler = stored(Option::<ErrorHandler>::None);
+
+    effect(move || {
+        let Some(handler) = on_error.get() else {
+            return;
+        };
+
+        // A new handler has not seen anything yet.
+        if seen_handler.with(|seen| seen.as_ref() != Some(&handler)) {
+            seen_handler.replace(Some(handler.clone()));
+            reported.with(BTreeSet::clear);
+        }
+
+        let node_list = nodes.get();
+        let edge_list = edges.get();
+        let known_nodes = node_registry.get();
+        let known_edges = edge_registry.get();
+        let ids: BTreeSet<&str> = node_list.iter().map(|node| node.id.as_str()).collect();
+        let mut live: BTreeSet<String> = BTreeSet::new();
+
+        for node in &node_list {
+            if let Some(kind) = node.kind.as_deref()
+                && !built_in_kind_name(kind)
+                && !known_nodes.iter().any(|entry| entry.kind == kind)
+            {
+                let key = format!("node:{kind}");
+
+                live.insert(key.clone());
+                report_once(
+                    reported,
+                    &handler,
+                    &key,
+                    FlowError::new(
+                        FlowErrorCode::UnknownNodeType,
+                        format!("Node type \"{kind}\" not found. Using fallback type \"default\"."),
+                    ),
+                );
+            }
+
+            // The reference reports a missing parent, and an expanding
+            // child is never clamped, so it reports neither.
+            let missing_parent = node
+                .parent_id
+                .as_deref()
+                .is_none_or(|parent| !ids.contains(parent));
+
+            if node.extent == Some(NodeExtent::Parent) && !node.expand_parent && missing_parent {
+                let key = format!("extent:{}", node.id);
+
+                live.insert(key.clone());
+                report_once(
+                    reported,
+                    &handler,
+                    &key,
+                    FlowError::new(
+                        FlowErrorCode::ParentExtentWithoutParent,
+                        "Only child nodes can use a parent extent.",
+                    ),
+                );
+            }
+        }
+
+        for edge in &edge_list {
+            if let Some(name) = edge.edge_type.as_deref()
+                && !built_in_edge_type_name(name)
+                && !known_edges.iter().any(|entry| entry.kind == name)
+            {
+                let key = format!("edge:{name}");
+
+                live.insert(key.clone());
+                report_once(
+                    reported,
+                    &handler,
+                    &key,
+                    FlowError::new(
+                        FlowErrorCode::UnknownEdgeType,
+                        format!("Edge type \"{name}\" not found. Using fallback type \"default\"."),
+                    ),
+                );
+            }
+        }
+
+        // Forget a case that no longer applies, so a later regression
+        // reports again.
+        reported.with(|seen| seen.retain(|key| live.contains(key)));
+    });
+}
