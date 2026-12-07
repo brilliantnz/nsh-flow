@@ -4263,6 +4263,184 @@ mod tests {
         )
     }
 
+    /// An uncontrolled canvas: no controller, no node/edge props, defaults
+    /// seeding the lists and the viewport.
+    #[component]
+    fn UncontrolledDefaultsHost() -> impl IntoElement {
+        let init = signal("init -".to_owned());
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .default_nodes(vec![
+                    NodeRender::new("a", 40.0, 60.0, "A"),
+                    NodeRender::new("b", 300.0, 60.0, "B"),
+                ])
+                .default_edges(vec![EdgeRender {
+                    id: "e1".to_owned(),
+                    source: "a".to_owned(),
+                    target: "b".to_owned(),
+                    ..EdgeRender::default()
+                }])
+                .default_viewport(Some(Viewport {
+                    x: 25.0,
+                    y: 15.0,
+                    zoom: 1.0,
+                }))
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .on_init(move |event: &InitEvent| {
+                    init.set(format!(
+                        "init {:.2} @ {:.0},{:.0}",
+                        event.viewport.zoom, event.viewport.x, event.viewport.y
+                    ));
+                })
+                .child(text(move || init.get())),
+        )
+    }
+
+    /// A canvas with both a real node list and defaults: the prop wins.
+    #[component]
+    fn ControlledPropWinsHost() -> impl IntoElement {
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![NodeRender::new("real", 40.0, 60.0, "Real")])
+                .default_nodes(vec![
+                    NodeRender::new("ignored", 40.0, 200.0, "Ignored"),
+                    NodeRender::new("also-ignored", 40.0, 320.0, "Also ignored"),
+                ])
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    /// A controller plus defaults: the controller wins.
+    #[component]
+    fn ControllerBeatsDefaultsHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: vec![ControllerNode {
+                id: "ctl".to_owned(),
+                x: 40.0,
+                y: 60.0,
+                width: Some(150.0),
+                height: Some(56.0),
+                label: Some("Controlled".to_owned()),
+                ..Default::default()
+            }],
+            initial_edges: Vec::new(),
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_separator: false,
+        }));
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .default_nodes(vec![NodeRender::new("seed", 40.0, 200.0, "Seeded")])
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    /// A seeded canvas whose `nodes` prop the app then writes, first with a
+    /// real list, then empty.
+    #[component]
+    fn SeededTakeoverHost() -> impl IntoElement {
+        let nodes = signal(Vec::<NodeRender>::new());
+
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .test_id("takeover-set")
+                    .child(text("Set"))
+                    .on_press(move || {
+                        nodes.set(vec![NodeRender::new("real", 40.0, 60.0, "Real")]);
+                    }),
+            )
+            .child(
+                button()
+                    .test_id("takeover-clear")
+                    .child(text("Clear"))
+                    .on_press(move || nodes.set(Vec::new())),
+            )
+            .child(
+                nsh_flow_view()
+                    .nodes(move || nodes.get())
+                    .default_nodes(vec![NodeRender::new("seed", 40.0, 60.0, "Seeded")])
+                    .render_node(|node: &NodeRender| text(node.label.clone())),
+            )
+    }
+
+    #[test]
+    fn a_controller_wins_over_the_defaults() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ControllerBeatsDefaultsHost>())?;
+        app.wait_for("Controlled")?;
+
+        let texts = app.screen().texts();
+        if texts.contains(&"Seeded") {
+            return Err(format!(
+                "defaults must not seed a controller-backed canvas; got {texts:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_app_write_takes_a_seeded_canvas_over() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SeededTakeoverHost>())?;
+        app.wait_for("Seeded")?;
+
+        app.press("id:takeover-set")?;
+        app.wait_for("Real")?;
+
+        // From the takeover on, an empty prop clears the canvas.
+        app.press("id:takeover-clear")?;
+        app.wait_until("the clear to land", Duration::from_secs(1), |screen| {
+            !screen.texts().contains(&"Real")
+        })?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn defaults_seed_an_uncontrolled_canvas() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<UncontrolledDefaultsHost>())?;
+
+        // The default viewport is the initial one.
+        app.wait_for("init 1.00 @ 25,15")?;
+        app.wait_for("A")?;
+
+        // A drag commits into the canvas's own list: the node moves by the
+        // gesture's flow delta, even though no node prop changed.
+        let before = corner(&app, "label:node a")?;
+        app.drag(
+            "label:node a",
+            point(px(40.0), px(20.0)),
+            DragOptions::default(),
+        )?;
+        let after = corner(&app, "label:node a")?;
+
+        assert_offset(before, after, (40.0, 20.0), "the dragged node")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_nodes_prop_wins_over_the_defaults() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ControlledPropWinsHost>())?;
+        app.wait_for("Real")?;
+
+        let texts = app.screen().texts();
+        if texts.contains(&"Ignored") || texts.contains(&"Also ignored") {
+            return Err(format!(
+                "defaults must not seed a controlled canvas; got {texts:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
     #[test]
     fn a_built_in_node_kind_draws_its_own_handles() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<BuiltInKindHost>())?;
