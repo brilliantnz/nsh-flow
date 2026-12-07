@@ -5,7 +5,64 @@
 
 use crate::bridge::AriaLabelConfig;
 
-use super::AriaStrings;
+/// The strings assistive technologies read, with their English defaults
+/// resolved.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AriaStrings {
+    /// The canvas landmark's name.
+    pub(crate) flow: String,
+
+    /// One node's name template.
+    pub(crate) node: String,
+
+    /// One edge's name template.
+    pub(crate) edge: String,
+
+    /// The selection announcement template.
+    pub(crate) selection: String,
+
+    /// The move announcement template.
+    pub(crate) move_node: String,
+
+    /// The deletion announcement template.
+    pub(crate) deletion: String,
+
+    /// The announcement when nothing is selected.
+    pub(crate) nothing: String,
+
+    /// The zoom-in button's name.
+    pub(crate) zoom_in: String,
+
+    /// The zoom-out button's name.
+    pub(crate) zoom_out: String,
+
+    /// The fit-view button's name.
+    pub(crate) fit_view: String,
+
+    /// The lock button's name while interactive.
+    pub(crate) lock: String,
+
+    /// The lock button's name while locked.
+    pub(crate) unlock: String,
+
+    /// The controls group's name.
+    pub(crate) controls: String,
+
+    /// The minimap's name.
+    pub(crate) minimap: String,
+
+    /// The edge-label layer's name.
+    pub(crate) edge_labels: String,
+
+    /// The viewport portal's name.
+    pub(crate) viewport_overlay: String,
+
+    /// The node toolbar's name.
+    pub(crate) node_toolbar: String,
+
+    /// The edge toolbar's name.
+    pub(crate) edge_toolbar: String,
+}
 
 impl AriaStrings {
     /// Resolves `config` over the English defaults.

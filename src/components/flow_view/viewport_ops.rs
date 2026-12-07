@@ -4,9 +4,10 @@
 //! here so gesture wiring reads one small vocabulary.
 
 use super::{
-    Controller, ControllerHandle, PanOnScrollMode, Point, Viewport, WHEEL_LINE_POINTS, WheelDelta,
+    Controller, ControllerHandle, PanOnScrollMode, Viewport, WHEEL_LINE_POINTS, WheelDelta,
     ZoomRange,
 };
+use crate::core::viewport::Point;
 
 /// The controller's current viewport.
 pub(super) fn stored_controller_value(handle: &ControllerHandle) -> Viewport {

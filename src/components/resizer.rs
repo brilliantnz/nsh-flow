@@ -16,26 +16,22 @@ use nsh_core::element::{Color, EdgeInsets};
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    NodeRender, NodeResizeEvent, ResizeControlVariant, ResizeDirection, ResizeHandler,
-    ResizeHandlerInner, ResizeParams, ResizeParamsWithDirection, ResizePosition, ShouldResize,
-    ShouldResizeInner, node_bounds,
+    NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizePosition,
+    ShouldResize, node_bounds,
 };
-use crate::components::flow_view::{
-    NodeBoxCommit, NshFlowViewEvent, NshFlowViewScope, commit_boxes, extent_box, input_allowed,
-    refresh_nodes,
-};
+use crate::components::flow_view::{NshFlowViewEvent, NshFlowViewScope, extent_box, input_allowed};
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
 use crate::core::viewport::{Point, Rect, Viewport};
 
-/// The side of a corner handle, in flow points.
-const HANDLE_SIZE: f64 = 8.0;
+mod commit;
+mod geometry;
+
+pub(crate) use commit::*;
+pub(crate) use geometry::*;
 
 /// How far a press may land from a control and still grab it, in points.
 const CONTROL_HIT_SLOP: f64 = 5.0;
-
-/// The thickness of a side line, in flow points.
-const LINE_WIDTH: f64 = 1.5;
 
 /// The corner radius of a handle, in points.
 const HANDLE_RADIUS: f32 = 2.0;
@@ -295,7 +291,7 @@ pub(crate) struct ResizeLayerParts {
 /// A resize gesture's start: the node, its committed box, and the render the
 /// node had, so an end after the node left the graph still carries it.
 #[derive(Debug, Clone, PartialEq)]
-struct ResizeGesture {
+pub(crate) struct ResizeGesture {
     /// The node the gesture resizes.
     node: String,
 
@@ -361,16 +357,6 @@ fn resolve_target<'a>(
     let id = selected.iter().next()?;
 
     nodes.iter().find(|node| &node.id == id)
-}
-
-/// Whether a node box is finite with a non-negative size.
-fn usable_box(bounds: Rect) -> bool {
-    bounds.x.is_finite()
-        && bounds.y.is_finite()
-        && bounds.width.is_finite()
-        && bounds.height.is_finite()
-        && bounds.width >= 0.0
-        && bounds.height >= 0.0
 }
 
 /// Draws one control of one registration, with its own pan claim.
@@ -669,43 +655,6 @@ fn snapped_resize_delta(
     snapped
 }
 
-/// Snaps one coordinate to a positive step.
-fn snap_to(value: f64, step: f64) -> f64 {
-    step * (value / step).round()
-}
-
-/// Whether a control drags the box's left edge.
-fn moves_left(position: ResizePosition) -> bool {
-    matches!(
-        position,
-        ResizePosition::Left | ResizePosition::TopLeft | ResizePosition::BottomLeft
-    )
-}
-
-/// Whether a control drags the box's right edge.
-fn moves_right(position: ResizePosition) -> bool {
-    matches!(
-        position,
-        ResizePosition::Right | ResizePosition::TopRight | ResizePosition::BottomRight
-    )
-}
-
-/// Whether a control drags the box's top edge.
-fn moves_top(position: ResizePosition) -> bool {
-    matches!(
-        position,
-        ResizePosition::Top | ResizePosition::TopLeft | ResizePosition::TopRight
-    )
-}
-
-/// Whether a control drags the box's bottom edge.
-fn moves_bottom(position: ResizePosition) -> bool {
-    matches!(
-        position,
-        ResizePosition::Bottom | ResizePosition::BottomLeft | ResizePosition::BottomRight
-    )
-}
-
 /// The box a resize keeps the node inside: its own extent, else the view's.
 fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
     let placed = parts.placed.get_untracked();
@@ -775,286 +724,6 @@ fn clamp_resized(next: Rect, start: Rect, position: ResizePosition, extent: Opti
         width,
         height,
     }
-}
-
-/// The flow rectangle a control occupies on the node's box.
-fn control_rect(bounds: Rect, control: ResizeControlSpec) -> Rect {
-    match control.variant {
-        ResizeControlVariant::Handle => handle_rect(bounds, control.position),
-        ResizeControlVariant::Line => line_rect(bounds, control.position),
-    }
-}
-
-/// A handle's box: `HANDLE_SIZE` square, centered on its corner or side.
-fn handle_rect(bounds: Rect, position: ResizePosition) -> Rect {
-    let center = match position {
-        ResizePosition::TopLeft => Point {
-            x: bounds.x,
-            y: bounds.y,
-        },
-        ResizePosition::TopRight => Point {
-            x: bounds.x + bounds.width,
-            y: bounds.y,
-        },
-        ResizePosition::BottomLeft => Point {
-            x: bounds.x,
-            y: bounds.y + bounds.height,
-        },
-        ResizePosition::BottomRight => Point {
-            x: bounds.x + bounds.width,
-            y: bounds.y + bounds.height,
-        },
-        ResizePosition::Top => Point {
-            x: bounds.x + bounds.width / 2.0,
-            y: bounds.y,
-        },
-        ResizePosition::Right => Point {
-            x: bounds.x + bounds.width,
-            y: bounds.y + bounds.height / 2.0,
-        },
-        ResizePosition::Bottom => Point {
-            x: bounds.x + bounds.width / 2.0,
-            y: bounds.y + bounds.height,
-        },
-        ResizePosition::Left => Point {
-            x: bounds.x,
-            y: bounds.y + bounds.height / 2.0,
-        },
-    };
-
-    Rect {
-        x: center.x - HANDLE_SIZE / 2.0,
-        y: center.y - HANDLE_SIZE / 2.0,
-        width: HANDLE_SIZE,
-        height: HANDLE_SIZE,
-    }
-}
-
-/// A line's box: `LINE_WIDTH` thick, flush with its side and spanning it.
-fn line_rect(bounds: Rect, position: ResizePosition) -> Rect {
-    let half = LINE_WIDTH / 2.0;
-
-    match position {
-        ResizePosition::Top => Rect {
-            x: bounds.x,
-            y: bounds.y - half,
-            width: bounds.width,
-            height: LINE_WIDTH,
-        },
-        ResizePosition::Right => Rect {
-            x: bounds.x + bounds.width - half,
-            y: bounds.y,
-            width: LINE_WIDTH,
-            height: bounds.height,
-        },
-        ResizePosition::Bottom => Rect {
-            x: bounds.x,
-            y: bounds.y + bounds.height - half,
-            width: bounds.width,
-            height: LINE_WIDTH,
-        },
-        ResizePosition::Left => Rect {
-            x: bounds.x - half,
-            y: bounds.y,
-            width: LINE_WIDTH,
-            height: bounds.height,
-        },
-        // A corner line would cover two sides; the control draws the side its
-        // line is named for, matching the default position of a line.
-        ResizePosition::TopLeft | ResizePosition::BottomLeft => {
-            line_rect(bounds, ResizePosition::Left)
-        }
-        ResizePosition::TopRight | ResizePosition::BottomRight => {
-            line_rect(bounds, ResizePosition::Right)
-        }
-    }
-}
-
-/// A control's test id: its node, variant and position.
-fn control_test_id(node: &str, control: ResizeControlSpec) -> String {
-    let variant = match control.variant {
-        ResizeControlVariant::Handle => "handle",
-        ResizeControlVariant::Line => "line",
-    };
-
-    let position = match control.position {
-        ResizePosition::TopLeft => "top-left",
-        ResizePosition::TopRight => "top-right",
-        ResizePosition::BottomLeft => "bottom-left",
-        ResizePosition::BottomRight => "bottom-right",
-        ResizePosition::Top => "top",
-        ResizePosition::Right => "right",
-        ResizePosition::Bottom => "bottom",
-        ResizePosition::Left => "left",
-    };
-
-    format!("resize-{node}-{variant}-{position}")
-}
-
-/// The event payload for `id` at `params`, when the node is still drawn.
-fn resize_event(nodes: &[NodeRender], id: &str, params: ResizeParams) -> Option<NodeResizeEvent> {
-    let node = nodes.iter().find(|node| node.id == id)?.clone();
-    // `params` is the placed box; the event's node keeps the payload position
-    // the app wrote, which is relative to its parent.
-    let node = NodeRender {
-        width: Some(params.width),
-        height: Some(params.height),
-        ..node
-    };
-
-    Some(NodeResizeEvent {
-        node,
-        params,
-        nodes: nodes.to_vec(),
-    })
-}
-
-/// Calls a component's resize lifecycle handler, if the app gave one.
-fn fire_handler(handler: Option<&ResizeHandler>, event: &NodeResizeEvent) {
-    let Some(handler) = handler else {
-        return;
-    };
-
-    match handler.inner() {
-        ResizeHandlerInner::Js(callback) => callback.post(event.clone()),
-        ResizeHandlerInner::Native(call) => call(event),
-    }
-}
-
-/// Reports a gesture that changed nothing: its end is still a resize end.
-fn finish_without_commit(parts: &ResizeLayerParts, spec: &ResizeSpec, state: &ResizeGesture) {
-    let node_list = parts.nodes.get_untracked();
-
-    // A node that left the graph mid-gesture still ends it: the event carries
-    // the box the gesture started from, so a start never goes unanswered.
-    let (node, params) = if let Some(node) = node_list.iter().find(|node| node.id == state.node) {
-        (node.clone(), ResizeParams::from_rect(node_bounds(node)))
-    } else {
-        // The node left the graph mid-gesture: report the render the gesture
-        // started from, at the box it started from.
-        let mut node = state.render.clone();
-        node.x = state.start.x;
-        node.y = state.start.y;
-        node.width = Some(state.start.width);
-        node.height = Some(state.start.height);
-        (node, ResizeParams::from_rect(state.start))
-    };
-
-    let event = NodeResizeEvent {
-        node,
-        params,
-        nodes: node_list,
-    };
-
-    fire_handler(spec.on_end.as_ref(), &event);
-    (parts.emit)(NshFlowViewEvent::NodeResizeEnd(event));
-}
-
-/// Asks the guard, then commits and reports the resize when it allows it.
-fn commit_guarded(
-    parts: &ResizeLayerParts,
-    spec: &Rc<ResizeSpec>,
-    state: &ResizeGesture,
-    next: Rect,
-    direction: Point,
-) {
-    let params = ResizeParamsWithDirection::new(next, direction);
-
-    match spec.should_resize.as_ref().map(ShouldResize::inner) {
-        None => commit_resize(parts, spec, state, next),
-        Some(ShouldResizeInner::Native(guard)) => {
-            if guard(&params) {
-                commit_resize(parts, spec, state, next);
-            } else {
-                finish_without_commit(parts, spec, state);
-            }
-        }
-        Some(ShouldResizeInner::Js(callback)) => {
-            // The task outlives the guard borrow; the commit and both events
-            // wait for its answer, so the order matches the native guard.
-            let callback = callback.clone();
-            let parts = parts.clone();
-            let spec = Rc::clone(spec);
-            let state = state.clone();
-
-            spawn(async move {
-                if matches!(callback.call_async(params).await, Ok(true)) {
-                    commit_resize(&parts, &spec, &state, next);
-                } else {
-                    finish_without_commit(&parts, &spec, &state);
-                }
-            });
-        }
-    }
-}
-
-/// Writes the resized box, then reports the resize and its end.
-fn commit_resize(parts: &ResizeLayerParts, spec: &ResizeSpec, state: &ResizeGesture, next: Rect) {
-    let placed = parts.placed.get_untracked();
-    let mut commits = vec![NodeBoxCommit {
-        id: state.node.clone(),
-        x: next.x,
-        y: next.y,
-        width: Some(next.width),
-        height: Some(next.height),
-    }];
-
-    // A child keeps its flow position when the parent's left or top edge
-    // moves: its committed box is the one it already draws at, and the
-    // conversion to a relative position absorbs the parent's move. A resize
-    // that leaves the corner alone needs no child write.
-    if (next.x - state.start.x).abs() >= 1e-9 || (next.y - state.start.y).abs() >= 1e-9 {
-        for child in placed
-            .iter()
-            .filter(|node| node.parent_id.as_deref() == Some(state.node.as_str()))
-        {
-            commits.push(NodeBoxCommit {
-                id: child.id.clone(),
-                x: child.x,
-                y: child.y,
-                width: None,
-                height: None,
-            });
-        }
-    }
-
-    commit_boxes(
-        parts.controller.as_ref(),
-        parts.nodes,
-        &commits,
-        &placed,
-        parts.node_origin,
-    );
-    refresh_nodes(parts.controller.as_ref(), parts.nodes, parts.selection);
-
-    let node_list = parts.nodes.get_untracked();
-    let params = ResizeParams::from_rect(next);
-
-    if let Some(event) = resize_event(&node_list, &state.node, params) {
-        fire_handler(spec.on_resize.as_ref(), &event);
-        (parts.emit)(NshFlowViewEvent::NodeResize(event));
-    }
-
-    let Some(event) = resize_event(&node_list, &state.node, params) else {
-        // The node left while an async guard was pending: nothing committed,
-        // but the start still gets its end.
-        finish_without_commit(parts, spec, state);
-        return;
-    };
-
-    fire_handler(spec.on_end.as_ref(), &event);
-    (parts.emit)(NshFlowViewEvent::NodeResizeEnd(event));
-}
-
-/// Registers a spec with the canvas for as long as the effect lives.
-fn register(target: Signal<Vec<Rc<ResizeSpec>>>, spec: Rc<ResizeSpec>) {
-    target.update(|registered| registered.push(Rc::clone(&spec)));
-
-    // The registration belongs to the effect: a prop change or an unmount
-    // takes it back, and a sibling's registration stays untouched.
-    cleanup(move || {
-        target.update(|registered| registered.retain(|entry| !Rc::ptr_eq(entry, &spec)));
-    });
 }
 
 /// Resize handles and lines around one node.
@@ -1188,14 +857,4 @@ pub fn NshFlowNodeResizeControl(props: NshFlowNodeResizeControlProps) -> impl In
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .into_element()
-}
-
-/// The renderer's lengths are `f32` points.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "view lengths are f32 points"
-)]
-fn points(value: f64) -> f32 {
-    value as f32
 }

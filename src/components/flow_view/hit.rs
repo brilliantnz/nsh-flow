@@ -6,9 +6,10 @@
 use super::payload::edge_hit_width;
 use super::placement::{edge_endpoints, resolved_edge_options};
 use super::{
-    DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, NodeRender, Point, distance_to_edge,
+    DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, NodeRender, distance_to_edge,
     node_bounds,
 };
+use crate::core::viewport::Point;
 
 /// The topmost visible node containing `flow`, if any.
 pub(super) fn node_at_flow_point(nodes: &[NodeRender], flow: Point) -> Option<&NodeRender> {

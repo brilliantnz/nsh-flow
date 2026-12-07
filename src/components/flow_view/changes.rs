@@ -5,8 +5,9 @@
 
 use super::{
     BTreeSet, ControllerEdge, ControllerNode, Edge, EdgeChangeset, EdgePatch, EdgeRender,
-    JsonValue, Node, NodeChangeset, NodePatch, NodeRender, Point, node_bounds,
+    JsonValue, Node, NodeChangeset, NodePatch, NodeRender, node_bounds,
 };
+use crate::core::viewport::Point;
 
 /// Whether a field that was set is now absent, which only a whole-item
 /// change can express.

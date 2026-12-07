@@ -4,9 +4,8 @@
 //! toggles and the subtree expansion a delete seeds from.
 
 use super::payload::{node_deletable, node_selectable};
-use super::{
-    BTreeSet, ControllerHandle, EdgeRender, Node, NodeRender, Point, Signal, batch, node_bounds,
-};
+use super::{BTreeSet, ControllerHandle, EdgeRender, Node, NodeRender, Signal, batch, node_bounds};
+use crate::core::viewport::Point;
 
 /// The ids of the selected render edges.
 pub(super) fn selected_edge_ids(edges: &[EdgeRender]) -> BTreeSet<String> {

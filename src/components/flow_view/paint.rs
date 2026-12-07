@@ -12,10 +12,11 @@ use super::{
     AnimatedNode, AnimatedValue, AnyElement, BoxGesture, CONNECTION_CURVATURE_FRACTION,
     CONNECTION_DASH, CONNECTION_GAP, CanvasArg, ConnectionContext, ConnectionLineKind,
     ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
-    Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, NodeRender, Painter, PanEvent, Point,
-    Rect, RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP,
-    Signal, Styled, color, handle_anchor, marker_triangle, px, theme, tokens, view,
+    Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, NodeRender, Painter, PanEvent, Rect,
+    RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal,
+    Styled, color, handle_anchor, marker_triangle, px, theme, tokens, view,
 };
+use crate::core::viewport::Point;
 
 /// Paints the edges `paint.layer` selects onto `painter`.
 pub(super) fn paint_edge_set(

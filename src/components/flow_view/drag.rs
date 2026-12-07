@@ -9,9 +9,10 @@ use super::payload::node_draggable;
 use super::placement::place_nodes;
 use super::{
     AnimatedValue, BTreeMap, BTreeSet, ControllerHandle, DEFAULT_SNAP_GRID, DragItem, DragState,
-    NodeBoxCommit, NodeRender, Point, Rect, Signal, Size, Stored, VIEWPORT_ANIMATION_MS,
-    VIEWPORT_EASING, Viewport, batch, commit_boxes, extent_box, node_bounds,
+    NodeBoxCommit, NodeRender, Rect, Signal, Size, Stored, VIEWPORT_ANIMATION_MS, VIEWPORT_EASING,
+    Viewport, batch, commit_boxes, extent_box, node_bounds,
 };
+use crate::core::viewport::Point;
 
 /// Selects the pressed node and clears every other selection, through the
 /// controller when there is one and through the local selection signal
