@@ -1,7 +1,7 @@
 //! `NshFlowMiniMap`: a small picture of the graph with the viewport rectangle.
 
 use nsh_base::theme;
-use nsh_core::element::{Painter, Points};
+use nsh_core::element::{Color as Ink, Painter, Points};
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
@@ -35,6 +35,36 @@ pub struct NshFlowMiniMapProps {
 
     /// Flow points of margin around the graph in the picture (default: 24).
     pub padding: Prop<Option<f64>>,
+
+    /// The accessible name of the picture; the canvas's minimap label when
+    /// unset.
+    pub aria_label: Prop<Option<String>>,
+
+    /// A node's fill, as a CSS color; the `muted-foreground` role when unset.
+    pub node_color: Prop<Option<String>>,
+
+    /// A node's stroke, as a CSS color; none when unset.
+    pub node_stroke_color: Prop<Option<String>>,
+
+    /// A node's stroke width in picture points; 1 when a stroke color is set.
+    pub node_stroke_width: Prop<Option<f64>>,
+
+    /// The picture's fill, as a CSS color; the `popover` role when unset.
+    pub bg_color: Prop<Option<String>>,
+
+    /// The mask outside the viewport rectangle, as a CSS color; the
+    /// `background` role when unset.
+    pub mask_color: Prop<Option<String>>,
+
+    /// The viewport rectangle's stroke, as a CSS color; the `primary` role
+    /// when unset.
+    pub mask_stroke_color: Prop<Option<String>>,
+
+    /// The viewport rectangle's stroke width in picture points (default: 1.5).
+    pub mask_stroke_width: Prop<Option<f64>>,
+
+    /// Scales the wheel's zoom step (default: 1; positive).
+    pub zoom_step: Prop<Option<f64>>,
 }
 
 /// The default picture width.
@@ -198,13 +228,37 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
     let pannable = props.pannable;
     let zoomable = props.zoomable;
     let labels = scope.labels;
+    let node_color = props.node_color;
+    let node_stroke_color = props.node_stroke_color;
+    let node_stroke_width = props.node_stroke_width;
+    let bg_color = props.bg_color;
+    let mask_color = props.mask_color;
+    let mask_stroke_color = props.mask_stroke_color;
+    let mask_stroke_width = props.mask_stroke_width;
+    let aria_label = props.aria_label;
+    let zoom_step = props.zoom_step;
 
     let paint_scope = scope.clone();
     let picture = canvas(move || {
-        let background = color(theme().popover);
-        let node_color = color(theme().muted_foreground);
-        let viewport_color = color(theme().primary);
-        let mask = color(theme().background);
+        let node_color = node_color.get();
+        let node_stroke_color = node_stroke_color.get();
+        let node_stroke_width = node_stroke_width.get();
+        let bg_color = bg_color.get();
+        let mask_color = mask_color.get();
+        let mask_stroke_color = mask_stroke_color.get();
+        let mask_stroke_width = mask_stroke_width.get();
+
+        let background = ink_or(bg_color.as_deref(), || color(theme().popover));
+        let node_fill = ink_or(node_color.as_deref(), || color(theme().muted_foreground));
+        let node_stroke = node_stroke_color
+            .as_deref()
+            .and_then(Ink::parse)
+            .map(Hsla::from);
+        let viewport_color = ink_or(mask_stroke_color.as_deref(), || color(theme().primary));
+        let mask = ink_or(mask_color.as_deref(), || color(theme().background));
+        let outline_width = mask_stroke_width
+            .filter(|width| width.is_finite() && *width >= 0.0)
+            .unwrap_or(1.5);
 
         let mut painter = Painter::new()
             .fill_color(background)
@@ -233,16 +287,28 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                 y: node_box.y,
             });
 
+            let width = node_box.width * projection.scale;
+            let height = node_box.height * projection.scale;
+            let rect = bounds_of(top_left.x, top_left.y, width, height);
+
             painter = painter
-                .fill_color(node_color.opacity(NODE_OPACITY))
+                .fill_color(node_fill.opacity(NODE_OPACITY))
                 .begin_path()
-                .rect(bounds_of(
-                    top_left.x,
-                    top_left.y,
-                    node_box.width * projection.scale,
-                    node_box.height * projection.scale,
-                ))
+                .rect(rect)
                 .fill();
+
+            if let Some(stroke) = node_stroke {
+                let stroke_width = node_stroke_width
+                    .filter(|value| value.is_finite() && *value >= 0.0)
+                    .unwrap_or(1.0);
+
+                painter = painter
+                    .stroke_color(stroke.opacity(NODE_OPACITY))
+                    .line_width(points(stroke_width))
+                    .begin_path()
+                    .rect(rect)
+                    .stroke();
+            }
         }
 
         let visible = visible_flow_rect(viewport, (canvas_width, canvas_height));
@@ -291,7 +357,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
 
         painter
             .stroke_color(viewport_color)
-            .line_width(1.5)
+            .line_width(points(outline_width))
             .begin_path()
             .rect(bounds_of(
                 top_left.x,
@@ -410,6 +476,15 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                 event.modifiers.ctrl,
                 os() == Os::MacOs,
             );
+            let step = zoom_step
+                .get_untracked()
+                .filter(|step| step.is_finite() && *step > 0.0)
+                .unwrap_or(1.0);
+            let target = if (step - 1.0).abs() < f64::EPSILON {
+                target
+            } else {
+                current.zoom * (target / current.zoom).powf(step)
+            };
             let next = current.zoomed_around(
                 Point {
                     x: canvas_width / 2.0,
@@ -468,7 +543,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             .shadow_sm()
             .overflow_hidden()
             .role(AccessibilityRole::Group)
-            .label(move || labels.get().minimap)
+            .label(move || aria_label.get().unwrap_or_else(|| labels.get().minimap))
             .child(picture)
             .child(press_area),
     )
@@ -531,6 +606,11 @@ fn center_on(scope: &NshFlowViewScope, flow: Point) {
     (scope.set_viewport)(next);
 }
 
+/// A named color, else the role it falls back to.
+fn ink_or(name: Option<&str>, fallback: impl FnOnce() -> Hsla) -> Hsla {
+    name.and_then(Ink::parse).map_or_else(fallback, Hsla::from)
+}
+
 /// A rectangle in picture points.
 fn bounds_of(x: f64, y: f64, width: f64, height: f64) -> Bounds<Points> {
     Bounds {
@@ -563,6 +643,23 @@ fn points(value: f64) -> Points {
 mod tests {
     use super::*;
     use crate::bridge::NodeRender;
+
+    #[test]
+    fn a_named_color_wins_and_an_unreadable_one_falls_back() {
+        let fallback = Hsla::default;
+
+        assert_ne!(
+            ink_or(Some("red"), fallback),
+            fallback(),
+            "a named color replaces the role"
+        );
+        assert_eq!(
+            ink_or(Some("not a color"), fallback),
+            fallback(),
+            "an unreadable name keeps the role"
+        );
+        assert_eq!(ink_or(None, fallback), fallback(), "no name keeps the role");
+    }
 
     #[test]
     fn the_projection_preserves_aspect_and_centers_each_axis() {

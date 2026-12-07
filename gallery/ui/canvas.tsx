@@ -119,7 +119,7 @@ function customConnectionLine(line: ConnectionLineRender) {
 function panelOverlays() {
   return (
     <>
-      <NshFlowBackground offset={{ x: 12, y: 8 }} />
+      <NshFlowBackground offset={{ x: 12, y: 8 }} color="#cbd5e1" bgColor="#f8fafc" />
       <NshFlowPanel position="topLeft">
         <Text class="text-popover-foreground text-xs">Panel topLeft</Text>
       </NshFlowPanel>
@@ -151,6 +151,15 @@ function panelOverlays() {
         padding={16}
         pannable
         zoomable
+        ariaLabel="Gallery minimap"
+        nodeColor="#0ea5e9"
+        nodeStrokeColor="#1e3a8a"
+        nodeStrokeWidth={1}
+        bgColor="#f8fafc"
+        maskColor="#e2e8f0"
+        maskStrokeColor="#0284c7"
+        maskStrokeWidth={2}
+        zoomStep={1.4}
       />
       <NshFlowAttribution label="Custom attribution" />
       <NshFlowNodeToolbar
