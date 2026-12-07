@@ -4,6 +4,8 @@ import {
   cycleEdgeToolbarPosition,
   cycleNodeToolbarAlign,
   cycleNodeToolbarPosition,
+  controlEvents,
+  customPresses,
   edgeToolbarAlign,
   edgeToolbarPosition,
   formatToolbar,
@@ -25,6 +27,8 @@ export function PanelsPage() {
         title="Toolbars"
         description="Cycle the node and edge toolbars through every ToolbarPosition and ToolbarAlign value; the canvas follows the readout."
       >
+        {readout('controls-events', () => controlEvents())}
+        {readout('custom-presses', () => `custom: ${customPresses()}`)}
         <View class="flex-row flex-wrap items-center gap-2">
           {textAction({
             testID: 'panel-node-position',

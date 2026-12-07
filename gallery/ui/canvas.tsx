@@ -3,6 +3,7 @@ import {
   Geometry,
   NshFlowAttribution,
   NshFlowBackground,
+  NshFlowControlButton,
   NshFlowControls,
   NshFlowEdgeLabelRenderer,
   NshFlowEdgeText,
@@ -74,6 +75,10 @@ import {
   panOnScrollMode,
   panOnScrollSpeed,
   recordControlCommit,
+  recordCustomPress,
+  recordControlFit,
+  recordControlInteractive,
+  recordControlZoom,
   recordControlEnd,
   recordControlStart,
   recordEvent,
@@ -172,7 +177,15 @@ function panelOverlays() {
         showZoom
         showFitView
         showInteractive
-      />
+        onZoomIn={recordControlZoom}
+        onZoomOut={recordControlZoom}
+        onFitView={recordControlFit}
+        onInteractiveChange={(interactive) => recordControlInteractive(String(interactive))}
+      >
+        <NshFlowControlButton label="Custom" onPress={recordCustomPress}>
+          <Text class="text-foreground text-xs">+</Text>
+        </NshFlowControlButton>
+      </NshFlowControls>
       <NshFlowEdgeText x={340} y={280} label="Bare edge text" showBg={false} />
       <NshFlowEdgeText x={340} y={310} label="Boxed edge text" bgPadding={6} bgRadius={4} />
       <NshFlowEdgeLabelRenderer label="Edge annotations">

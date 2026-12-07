@@ -376,6 +376,14 @@ impl std::fmt::Debug for Controller {
     }
 }
 
+/// The controller's own accessors, kept out of the TSX class surface.
+impl Controller {
+    /// The zoom range the controller clamps to.
+    pub(crate) fn zoom_limits(&self) -> ZoomRange {
+        self.limits
+    }
+}
+
 #[class]
 impl Controller {
     /// Creates a controller over the config's nodes and edges.

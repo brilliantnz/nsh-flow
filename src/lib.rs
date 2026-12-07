@@ -21,22 +21,24 @@ pub mod core;
 pub use bridge::{
     AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
     Connection, ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, ConnectionMode,
-    ConnectionRule, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
-    ControllerNodePatch, DefaultEdgeOptions, DeleteDecision, DeleteEvent, DeleteRequest, DeleteSet,
-    Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker, EdgePathOptions, EdgePointerEvent,
-    EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE, FitViewOptions, HandleSide, HandleType,
-    InitEvent, KeySpec, MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent,
-    NodePointerEvent, NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
-    PaneScrollEvent, PanelPosition, ReconnectEndEvent, ReconnectEvent, ReconnectOptions,
-    ReconnectStartEvent, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams,
-    ResizeParamsWithDirection, ResizePosition, SelectionContextMenuEvent, SelectionDragEvent,
-    SelectionEvent, SelectionMode, ShouldResize, Snapshot, ZIndexMode, node_bounds,
+    ConnectionRule, ControlHandler, ControllerConfig, ControllerEdge, ControllerEdgePatch,
+    ControllerNode, ControllerNodePatch, DefaultEdgeOptions, DeleteDecision, DeleteEvent,
+    DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker,
+    EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE,
+    FitViewOptions, HandleSide, HandleType, InitEvent, KeySpec, MarkerType, MoveEvent,
+    NodeConnection, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender,
+    NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
+    ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
+    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
+    SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
+    Snapshot, ToggleHandler, ZIndexMode, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
 };
 pub use components::controls::{
-    ControlOrientation, NshFlowControls, NshFlowControlsProps, nsh_flow_controls,
+    ControlOrientation, NshFlowControlButton, NshFlowControlButtonProps, NshFlowControls,
+    NshFlowControlsProps, nsh_flow_control_button, nsh_flow_controls,
 };
 pub use components::flow_view::{NshFlowView, NshFlowViewEvent, NshFlowViewProps, nsh_flow_view};
 pub use components::handle::{NshFlowHandle, NshFlowHandleProps};
@@ -90,6 +92,7 @@ fn native(registry: &mut Registry) {
         .register::<NshFlowView>()
         .register::<NshFlowBackground>()
         .register::<NshFlowControls>()
+        .register::<NshFlowControlButton>()
         .register::<NshFlowMiniMap>()
         .register::<NshFlowPanel>()
         .register::<NshFlowViewportPortal>()
@@ -122,17 +125,20 @@ mod tests {
 
     use crate::bridge::{
         AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
-        Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControllerConfig,
-        ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent, DeleteSet,
-        EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE,
-        FitViewOptions, HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent,
-        NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
-        PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect, ResizeHandler,
-        SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
-        Viewport, ZIndexMode,
+        Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControlHandler,
+        ControllerConfig, ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent,
+        DeleteSet, EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent,
+        FALLBACK_NODE_SIZE, FitViewOptions, HandleType, InitEvent, KeySpec, MoveEvent,
+        NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent,
+        PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect,
+        ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
+        SelectionMode, ShouldResize, ToggleHandler, Viewport, ZIndexMode,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
-    use crate::{nsh_flow_edge_type, nsh_flow_node_resizer, nsh_flow_node_type, nsh_flow_view};
+    use crate::{
+        nsh_flow_control_button, nsh_flow_controls, nsh_flow_edge_type, nsh_flow_node_resizer,
+        nsh_flow_node_type, nsh_flow_view,
+    };
 
     fn sample_nodes() -> Vec<NodeRender> {
         vec![
@@ -4242,6 +4248,74 @@ mod tests {
         Ok(())
     }
 
+    /// A controls bar with every callback wired, a custom child button, and a
+    /// viewport readout.
+    #[component]
+    fn ControlsHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: vec![ControllerNode {
+                id: "a".to_owned(),
+                x: 40.0,
+                y: 60.0,
+                width: Some(150.0),
+                height: Some(56.0),
+                label: Some("A".to_owned()),
+                ..Default::default()
+            }],
+            initial_edges: Vec::new(),
+            viewport: Some(Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            }),
+            min_zoom: None,
+            max_zoom: Some(1.2),
+            translate_extent: None,
+            edge_id_separator: false,
+        }));
+
+        let log = signal("controls -".to_owned());
+        let zoom = signal("zoom 1.00".to_owned());
+        let push = move |line: &str| {
+            log.update(|text| {
+                text.push_str(" · ");
+                text.push_str(line);
+            });
+        };
+
+        view()
+            .flex_1()
+            .child(text(move || log.get()).test_id("controls-log"))
+            .child(text(move || zoom.get()).test_id("controls-zoom"))
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
+                    .on_viewport_change(move |next: &Viewport| {
+                        zoom.set(format!("zoom {:.2}", next.zoom));
+                    })
+                    .child(
+                        nsh_flow_controls()
+                            .on_zoom_in(Some(ControlHandler::native(move || push("zoomin"))))
+                            .on_zoom_out(Some(ControlHandler::native(move || push("zoomout"))))
+                            .on_fit_view(Some(ControlHandler::native(move || push("fit"))))
+                            .on_interactive_change(Some(ToggleHandler::native(move |state| {
+                                push(if state {
+                                    "interactive true"
+                                } else {
+                                    "interactive false"
+                                });
+                            })))
+                            .child(
+                                nsh_flow_control_button()
+                                    .label(Some("Custom".to_owned()))
+                                    .on_press(Some(ControlHandler::native(move || push("custom")))),
+                            ),
+                    ),
+            )
+    }
+
     /// One node of each built-in kind, plus a plain node and an unknown kind.
     #[component]
     fn BuiltInKindHost() -> impl IntoElement {
@@ -4328,6 +4402,64 @@ mod tests {
                 .nodes(vec![NodeRender::new("a", 40.0, 60.0, "A")])
                 .render_node(|node: &NodeRender| text(node.label.clone())),
         )
+    }
+
+    #[test]
+    fn the_controls_fire_their_callbacks_and_toggle_one_lock() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ControlsHost>())?;
+        app.wait_for("zoom 1.00")?;
+
+        // Zoom in zooms and calls back; the max zoom then disables the button.
+        app.press("label:Zoom in")?;
+        app.wait_for("zoom 1.20")?;
+        if !app.screen().texts().contains(&"controls - · zoomin") {
+            return Err("the zoom-in callback did not fire".to_owned());
+        }
+        if app.screen().enabled("label:Zoom in")? {
+            return Err("zoom in must disable at the max zoom".to_owned());
+        }
+
+        // Zoom out reports too, and the fit button runs its callback.
+        app.press("label:Zoom out")?;
+        app.wait_for("zoom 1.00")?;
+        app.press("label:Fit view")?;
+
+        // One lock button: its name and icon follow the state.
+        app.press("label:Lock canvas")?;
+        if !app.screen().matches("label:Unlock canvas")?
+            || app.screen().matches("label:Lock canvas")?
+        {
+            return Err("the lock must become the unlock toggle".to_owned());
+        }
+
+        // A custom child button runs its handler.
+        app.press("label:Custom")?;
+
+        let log = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("controls -"))
+            .unwrap_or_default()
+            .to_owned();
+        for line in ["zoomin", "zoomout", "fit", "interactive false", "custom"] {
+            if !log.contains(line) {
+                return Err(format!("the controls log is missing {line}: {log}"));
+            }
+        }
+
+        // Zoom out to the min zoom; the button then disables itself.
+        let mut presses = 0;
+        while !app.screen().texts().contains(&"zoom 0.50") && presses < 12 {
+            app.press("label:Zoom out")?;
+            presses += 1;
+        }
+        app.wait_for("zoom 0.50")?;
+        if app.screen().enabled("label:Zoom out")? {
+            return Err("zoom out must disable at the min zoom".to_owned());
+        }
+
+        Ok(())
     }
 
     #[test]
