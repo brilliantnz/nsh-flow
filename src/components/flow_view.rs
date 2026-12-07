@@ -42,6 +42,7 @@ use crate::components::connect::{
 use crate::components::handle::nsh_flow_handle;
 use crate::components::overlays::nsh_flow_edge_text;
 use crate::components::resizer::{ResizeLayerParts, ResizeSpec, resize_layer};
+use crate::components::tokens;
 use crate::components::types::{EdgeTypeSpec, NodeTypeSpec};
 use crate::controller::{Controller, ControllerHandle};
 use crate::core::changes::{EdgeChangeset, EdgePatch, NodeChangeset, NodePatch};
@@ -1775,11 +1776,11 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
         let nodes = placed.get();
         let visible = visible_rect();
-        let stroke = color(theme().primary);
+        let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
         let edge_selection = paint_selection.get();
 
         let mut painter = Painter::new()
-            .line_width(2.0)
+            .line_width(points(tokens::number(tokens::EDGE_WIDTH, 1.0)))
             .stroke_color(stroke)
             .translate(&pan_x, &pan_y)
             .scale(&zoom, &zoom);
@@ -1793,7 +1794,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 hub: paint_hub.registry(),
                 defaults: paint_defaults.as_ref(),
                 stroke,
-                marker_fallback: color(theme().border).into(),
+                marker_fallback: color(tokens::color(tokens::MARKER, || theme().border)).into(),
                 default_marker_color: default_marker_color.as_deref(),
                 focused: focused_edge.get().as_deref(),
                 dash_offset: if reduce_motion() {
@@ -1847,7 +1848,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         }
 
         let above_selection = paint_above_selection.get();
-        let stroke = color(theme().primary);
+        let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
         let painter = Painter::new()
             .line_width(2.0)
             .stroke_color(stroke)
@@ -1863,7 +1864,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 hub: paint_above_hub.registry(),
                 defaults: paint_above_defaults.as_ref(),
                 stroke,
-                marker_fallback: color(theme().border).into(),
+                marker_fallback: color(tokens::color(tokens::MARKER, || theme().border)).into(),
                 default_marker_color: paint_above_marker_color.as_deref(),
                 focused: focused_edge.get().as_deref(),
                 dash_offset: if reduce_motion() {
@@ -3245,8 +3246,17 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                         .render(node.id.clone(), node.clone())
                                         .into_element(),
                                     None => text(node.label.clone())
-                                        .text_sm()
-                                        .text_color(move || theme().card_foreground)
+                                        .text_size(move || {
+                                            px(points(tokens::number(
+                                                tokens::CHROME_TEXT_SIZE,
+                                                12.0,
+                                            )))
+                                        })
+                                        .text_color(move || {
+                                            tokens::color(tokens::NODE_FOREGROUND, || {
+                                                theme().card_foreground
+                                            })
+                                        })
                                         .into_element(),
                                 };
 
@@ -3254,7 +3264,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 // presses: a native text child would win hit
                                 // testing on the desktop and keep the pan from
                                 // starting on the node.
-                                let mut inner = view().absolute().inset_0().p_2();
+                                let mut inner = view()
+                                    .absolute()
+                                    .inset_0()
+                                    .p(px(points(tokens::number(tokens::CHROME_PADDING, 10.0))));
 
                                 if node_renderer.is_none() && built_in != BuiltInKind::Group {
                                     inner = inner.items_center().justify_center();
@@ -3264,29 +3277,39 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 let press = node_id.clone();
                                 let press_entry_selection = press_selection;
                                 let press_entry_controller = press_controller.clone();
+                                let halo_selected = node_id.clone();
+                                let halo_group = built_in == BuiltInKind::Group;
                                 let accessibility_selected = node_id;
                                 let node_role = node.aria_role.clone();
                                 let box_view = view()
                                     .absolute()
                                     .inset_0()
-                                    .rounded(move || theme().radius)
+                                    .rounded(move || {
+                                        px(points(tokens::number(
+                                            tokens::CHROME_RADIUS,
+                                            f64::from(theme().radius.0),
+                                        )))
+                                    })
                                     .border_1()
                                     .border_color(move || {
                                         if built_in == BuiltInKind::Group {
                                             AdaptiveColor::from(Ink::TRANSPARENT)
                                         } else if selection.get().contains(&border_selected) {
-                                            theme().primary
+                                            tokens::color(tokens::NODE_BORDER_SELECTED, || {
+                                                theme().primary
+                                            })
                                         } else {
-                                            theme().border
+                                            tokens::color(tokens::NODE_BORDER, || theme().border)
                                         }
                                     })
                                     .bg(move || {
                                         if built_in == BuiltInKind::Group {
                                             AdaptiveColor::from(Ink::TRANSPARENT)
                                         } else {
-                                            theme().card
+                                            tokens::color(tokens::NODE_BACKGROUND, || theme().card)
                                         }
                                     })
+                                    .shadow_sm()
                                     .role(accessible_role(
                                         node_role.as_deref(),
                                         AccessibilityRole::Group,
@@ -3860,7 +3883,32 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                     });
                                 }
 
-                                let mut node_box = box_view.child(inner.child(content));
+                                // A selected node carries a halo outside its
+                                // border, the reference's 4-point spread.
+                                let halo = view()
+                                    .absolute()
+                                    .inset(px(points(-tokens::DEFAULT_HALO_WIDTH)))
+                                    .rounded(move || {
+                                        px(points(
+                                            tokens::number(
+                                                tokens::CHROME_RADIUS,
+                                                f64::from(theme().radius.0),
+                                            ) + tokens::DEFAULT_HALO_WIDTH,
+                                        ))
+                                    })
+                                    .border(px(points(tokens::DEFAULT_HALO_WIDTH)))
+                                    .border_color(move || {
+                                        tokens::color(tokens::NODE_HALO, || theme().ring)
+                                    })
+                                    .pointer_events(PointerEvents::None)
+                                    .style_when(
+                                        move || {
+                                            halo_group || !selection.get().contains(&halo_selected)
+                                        },
+                                        Styled::hidden,
+                                    );
+
+                                let mut node_box = box_view.child(halo).child(inner.child(content));
 
                                 // The fallback box's decorative dots are real
                                 // handles: a source on its right edge and a
@@ -5631,6 +5679,12 @@ fn paint_edge_set(
     // touching a parented or elevated-selected endpoint rides that node's z,
     // so a selection is never buried under another edge at a crossing.
     let z = PaintZ::new(nodes, paint.mode, paint.elevate, paint.selected);
+    // The stroke width and the selected ink are the same for every edge in
+    // this pass; read them once, not per edge.
+    let width = points(tokens::number(tokens::EDGE_WIDTH, 1.0));
+    let selected_stroke = color(tokens::color(tokens::EDGE_STROKE_SELECTED, || {
+        theme().primary
+    }));
     let mut ordered: Vec<&EdgeRender> = edges.iter().collect();
 
     ordered.sort_by_key(|edge| z.edge_z(edge));
@@ -5662,7 +5716,13 @@ fn paint_edge_set(
         };
         let resolved = resolved_edge_options(edge, paint.defaults);
 
-        painter = painter.stroke_color(paint.stroke).line_width(2.0);
+        let stroke = if edge.selected {
+            selected_stroke
+        } else {
+            paint.stroke
+        };
+
+        painter = painter.stroke_color(stroke).line_width(width);
 
         if resolved.animated {
             painter = painter
@@ -5679,10 +5739,10 @@ fn paint_edge_set(
 
             painter = painter
                 .stroke_color(ring)
-                .line_width(2.5)
+                .line_width(width + 0.5)
                 .stroke_svg(&routed.path.path)
-                .stroke_color(paint.stroke)
-                .line_width(2.0);
+                .stroke_color(stroke)
+                .line_width(width);
         }
 
         painter = paint_edge_markers(
@@ -7136,8 +7196,8 @@ fn paint_marquee(
     let right = start_x.add(&offset_x.div(&zoom));
     let bottom = start_y.add(&offset_y.div(&zoom));
     // Canvas paints take packed colors, not the adaptive pair.
-    let base = color(theme().primary);
-    let ring = color(theme().ring);
+    let base = color(tokens::color(tokens::SELECTION_FILL, || theme().primary));
+    let ring = color(tokens::color(tokens::SELECTION_STROKE, || theme().ring));
 
     painter
         .begin_path()

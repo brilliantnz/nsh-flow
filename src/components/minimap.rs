@@ -9,6 +9,7 @@ use crate::bridge::{PanelPosition, node_bounds};
 use crate::components::flow_view::{
     NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
+use crate::components::tokens;
 use crate::core::viewport::{Point, Rect, Viewport, ZoomRange};
 
 /// The props of [`NshFlowMiniMap`].
@@ -249,13 +250,19 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         let mask_stroke_width = mask_stroke_width.get();
 
         let background = ink_or(bg_color.as_deref(), || color(theme().popover));
-        let node_fill = ink_or(node_color.as_deref(), || color(theme().muted_foreground));
+        let node_fill = ink_or(node_color.as_deref(), || {
+            color(tokens::color(tokens::MINIMAP_NODE, || {
+                theme().muted_foreground
+            }))
+        });
         let node_stroke = node_stroke_color
             .as_deref()
             .and_then(Ink::parse)
             .map(Hsla::from);
         let viewport_color = ink_or(mask_stroke_color.as_deref(), || color(theme().primary));
-        let mask = ink_or(mask_color.as_deref(), || color(theme().background));
+        let mask = ink_or(mask_color.as_deref(), || {
+            color(tokens::color(tokens::MINIMAP_MASK, || theme().background))
+        });
         let outline_width = mask_stroke_width
             .filter(|width| width.is_finite() && *width >= 0.0)
             .unwrap_or(1.5);

@@ -2,7 +2,12 @@
   "name": "nsh-flow neutral",
   "cssVars": {
     "theme": {
-      "radius": "0.5rem"
+      "radius": "0.5rem",
+      "nshf-edge-width": "1px",
+      "nshf-grid-gap": "20px",
+      "nshf-grid-size": "1px",
+      "nshf-chrome-padding": "10px",
+      "nshf-chrome-text-size": "12px"
     },
     "light": {
       "background": "#f7f9fb",

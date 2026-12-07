@@ -1,0 +1,175 @@
+//! The optional `nshf-*` token layer over the app's theme roles.
+//!
+//! Every surface reads its ink through one of these helpers: a theme may set
+//! an `nshf-*` key to restyle just this library, and a theme that sets none
+//! keeps the role look. Colors fall back to a role per surface and numbers to
+//! the reference's default.
+
+use nsh_base::{Theme, theme};
+use nsh_core::element::AdaptiveColor;
+
+/// A node's fill.
+pub(crate) const NODE_BACKGROUND: &str = "nshf-node-background";
+
+/// Text on a node.
+pub(crate) const NODE_FOREGROUND: &str = "nshf-node-foreground";
+
+/// A node's border.
+pub(crate) const NODE_BORDER: &str = "nshf-node-border";
+
+/// A selected node's border.
+pub(crate) const NODE_BORDER_SELECTED: &str = "nshf-node-border-selected";
+
+/// The halo around a selected node.
+pub(crate) const NODE_HALO: &str = "nshf-node-halo";
+
+/// An edge's stroke.
+pub(crate) const EDGE_STROKE: &str = "nshf-edge-stroke";
+
+/// A selected edge's stroke.
+pub(crate) const EDGE_STROKE_SELECTED: &str = "nshf-edge-stroke-selected";
+
+/// An edge's stroke width, in flow points.
+pub(crate) const EDGE_WIDTH: &str = "nshf-edge-width";
+
+/// A handle's fill.
+pub(crate) const HANDLE_FILL: &str = "nshf-handle-fill";
+
+/// A handle's border.
+pub(crate) const HANDLE_BORDER: &str = "nshf-handle-border";
+
+/// The selection box's fill.
+pub(crate) const SELECTION_FILL: &str = "nshf-selection-fill";
+
+/// The selection box's stroke.
+pub(crate) const SELECTION_STROKE: &str = "nshf-selection-stroke";
+
+/// The background pattern's ink.
+pub(crate) const BACKGROUND_PATTERN: &str = "nshf-background-pattern";
+
+/// The background pattern's gap, in flow points.
+pub(crate) const GRID_GAP: &str = "nshf-grid-gap";
+
+/// The background pattern's mark size, in flow points.
+pub(crate) const GRID_SIZE: &str = "nshf-grid-size";
+
+/// The default marker ink.
+pub(crate) const MARKER: &str = "nshf-marker";
+
+/// A node's fill in the minimap.
+pub(crate) const MINIMAP_NODE: &str = "nshf-minimap-node";
+
+/// The minimap's mask.
+pub(crate) const MINIMAP_MASK: &str = "nshf-minimap-mask";
+
+/// The built-in node's padding and the chrome's, in flow points.
+pub(crate) const CHROME_PADDING: &str = "nshf-chrome-padding";
+
+/// The built-in node's corner radius, in points.
+pub(crate) const CHROME_RADIUS: &str = "nshf-chrome-radius";
+
+/// The built-in node's text size, in points.
+pub(crate) const CHROME_TEXT_SIZE: &str = "nshf-chrome-text-size";
+
+/// The halo width around a selected node, in flow points.
+pub(crate) const DEFAULT_HALO_WIDTH: f64 = 4.0;
+
+/// The ink named `name`, else the role `fallback` picks.
+pub(crate) fn color(name: &str, fallback: impl FnOnce() -> AdaptiveColor) -> AdaptiveColor {
+    color_with(&theme(), name, fallback)
+}
+
+/// [`color`] against one theme.
+pub(crate) fn color_with(
+    theme: &Theme,
+    name: &str,
+    fallback: impl FnOnce() -> AdaptiveColor,
+) -> AdaptiveColor {
+    theme.color(name).unwrap_or_else(fallback)
+}
+
+/// The number named `name`, else `default`.
+///
+/// A non-finite or non-positive theme value falls back too, so a malformed
+/// theme cannot make a stroke, padding or text size invalid. A radius token
+/// may be zero (square corners).
+pub(crate) fn number(name: &str, default: f64) -> f64 {
+    let value = number_with(&theme(), name, default);
+
+    if value.is_finite() && (value > 0.0 || (name == CHROME_RADIUS && value >= 0.0)) {
+        value
+    } else {
+        default
+    }
+}
+
+/// [`number`] against one theme, without the positivity check.
+pub(crate) fn number_with(theme: &Theme, name: &str, default: f64) -> f64 {
+    theme.number(name).map_or(default, f64::from)
+}
+
+/// The number named `name`, or `None` when the theme does not set it or sets
+/// an unusable value.
+pub(crate) fn number_opt(name: &str) -> Option<f64> {
+    number_opt_with(&theme(), name)
+}
+
+/// [`number_opt`] against one theme.
+pub(crate) fn number_opt_with(theme: &Theme, name: &str) -> Option<f64> {
+    theme
+        .number(name)
+        .map(f64::from)
+        .filter(|value| value.is_finite() && *value > 0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn theme_of(json: &str) -> Theme {
+        Theme::from_json_lenient(json)
+            .expect("the test theme parses")
+            .0
+    }
+
+    #[test]
+    fn a_token_restyles_and_a_role_is_the_fallback() {
+        let themed = theme_of(
+            r#"{
+                "cssVars": {
+                    "theme": { "nshf-edge-width": "3px" },
+                    "light": { "nshf-node-background": "red" }
+                }
+            }"#,
+        );
+
+        assert_ne!(
+            color_with(&themed, NODE_BACKGROUND, || AdaptiveColor::TRANSPARENT),
+            AdaptiveColor::TRANSPARENT,
+            "the token replaces the role"
+        );
+        assert_eq!(
+            color_with(&themed, EDGE_STROKE, || AdaptiveColor::TRANSPARENT),
+            AdaptiveColor::TRANSPARENT,
+            "an unset token keeps the role"
+        );
+        assert!(
+            (number_with(&themed, EDGE_WIDTH, 1.0) - 3.0).abs() < 1e-6,
+            "a numeric token is read"
+        );
+        assert!(
+            (number_with(&themed, GRID_GAP, 20.0) - 20.0).abs() < 1e-6,
+            "an unset number keeps its default"
+        );
+        assert_eq!(
+            number_opt_with(&themed, GRID_GAP),
+            None,
+            "an unset number has no option"
+        );
+        assert_eq!(
+            number_opt_with(&themed, EDGE_WIDTH),
+            Some(3.0),
+            "a set number is an option"
+        );
+    }
+}

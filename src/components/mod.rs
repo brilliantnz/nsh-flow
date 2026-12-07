@@ -15,6 +15,9 @@ pub mod overlays;
 /// Resize handles and lines around a node.
 pub mod resizer;
 
+/// The optional `nshf-*` token layer over the theme roles.
+pub(crate) mod tokens;
+
 /// Per-kind renderers registered with the canvas.
 pub mod types;
 
