@@ -14,14 +14,15 @@ import { readout, textAction } from './ui';
 import { Demo, Page, Section } from './ui/layout';
 
 // The standalone no-controller demo: this app mounts one NshFlowView with no
-// controller, so the view draws the props it is given and reports gestures
-// back through onViewportChange.
+// controller. `defaultNodes` / `defaultEdges` seed the canvas's own lists once,
+// and the viewport prop plus `onViewportChange` keep the buttons and the
+// gesture reports in step.
 function UncontrolledApp() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <Page
         title="Uncontrolled"
-        description="One canvas mounted with no controller: it draws the node and edge payloads below and reports every gesture through onViewportChange."
+        description="One canvas mounted with no controller: defaultNodes and defaultEdges seed its own lists once, and the viewport prop keeps the buttons and the gesture reports in step."
       >
         <Section
           title="Prop-driven viewport"
@@ -54,8 +55,8 @@ function UncontrolledApp() {
       </Page>
       <Demo class="flex-1 min-h-0">
         <NshFlowView
-          nodes={UNCONTROLLED_NODES}
-          edges={UNCONTROLLED_EDGES}
+          defaultNodes={UNCONTROLLED_NODES}
+          defaultEdges={UNCONTROLLED_EDGES}
           viewport={uncontrolledViewport()}
           onViewportChange={(event) => uncontrolledViewport.set(event.viewport)}
           ariaLabelConfig={{ flow: 'Zone de flux' }}

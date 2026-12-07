@@ -11,7 +11,7 @@
 //! starts on a draggable node moves the node box natively and commits its
 //! flow position through the controller when the gesture ends.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::rc::Rc;
@@ -134,6 +134,20 @@ pub struct NshFlowViewProps {
     /// The viewport to show when no controller is given. Changing it moves
     /// both layers; gestures report their result through `onViewportChange`.
     pub viewport: Prop<Option<Viewport>>,
+
+    /// Nodes an uncontrolled canvas starts with. Ignored when `nodes` is
+    /// non-empty or a controller is given; the canvas then owns the list.
+    #[prop(default)]
+    pub default_nodes: Prop<Vec<NodeRender>>,
+
+    /// Edges an uncontrolled canvas starts with. Ignored when `edges` is
+    /// non-empty or a controller is given.
+    #[prop(default)]
+    pub default_edges: Prop<Vec<EdgeRender>>,
+
+    /// The viewport an uncontrolled canvas starts with, when `viewport` names
+    /// none. Read once at mount.
+    pub default_viewport: Prop<Option<Viewport>>,
 
     /// Smallest zoom a gesture may reach. Read once at mount; an invalid
     /// range (min above max, non-finite) falls back to the default 0.5–2.
@@ -845,9 +859,12 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let controller_store = stored(controller.clone());
     let initial = controller.as_ref().map_or_else(
         || {
+            // Zoom-clamped at mount; the first layout constrains it to the
+            // view size and `translate_extent`, like the `viewport` prop.
             props
                 .viewport
                 .get()
+                .or_else(|| props.default_viewport.get())
                 .map_or_else(Viewport::default, |viewport| {
                     clamp_viewport(viewport, &limits)
                 })
@@ -1373,16 +1390,45 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         // The app's props stay the source of truth: mirror them into the
         // signals the layers read, and a drag commit writes the same signal.
         // The first values are taken now, so the selection a host starts with
-        // is the baseline `SelectionChange` compares against.
+        // is the baseline `SelectionChange` compares against. Without a list
+        // prop, the defaults seed the signals once and the canvas owns them.
         let initial_nodes = props.nodes.get();
-        selected_ids.set(selected_render_ids(&initial_nodes));
-        nodes.set(initial_nodes);
-        edges.set(props.edges.get());
+        let initial_edges = props.edges.get();
+        let seeded = initial_nodes.is_empty() && !props.default_nodes.get().is_empty();
+        let first_nodes = if seeded {
+            props.default_nodes.get()
+        } else {
+            initial_nodes
+        };
+        let seeded_edges = initial_edges.is_empty() && !props.default_edges.get().is_empty();
+        let first_edges = if seeded_edges {
+            props.default_edges.get()
+        } else {
+            initial_edges
+        };
 
+        selected_ids.set(selected_render_ids(&first_nodes));
+        nodes.set(first_nodes);
+        edges.set(first_edges);
+
+        // A default-seeded list stays the canvas's own until the app writes a
+        // real one; from then on the prop is the source of truth, empty
+        // included.
+        let nodes_taken = Rc::new(Cell::new(false));
+        let edges_taken = Rc::new(Cell::new(false));
         let target = nodes;
         let selection = selected_ids;
         effect(move || {
             let next = props.nodes.get();
+
+            if !next.is_empty() {
+                nodes_taken.set(true);
+            }
+
+            if seeded && next.is_empty() && !nodes_taken.get() {
+                return;
+            }
+
             selection.set(selected_render_ids(&next));
 
             if !dragging.get() {
@@ -1391,7 +1437,19 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         });
 
         let target = edges;
-        effect(move || target.set(props.edges.get()));
+        effect(move || {
+            let next = props.edges.get();
+
+            if !next.is_empty() {
+                edges_taken.set(true);
+            }
+
+            if seeded_edges && next.is_empty() && !edges_taken.get() {
+                return;
+            }
+
+            target.set(next);
+        });
     }
 
     // Reports a committed selection change once, with the selected payloads in
