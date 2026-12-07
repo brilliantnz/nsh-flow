@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::core::edges::{FlowPosition, MarkerSpec, PathKind, PathOptions};
-use crate::core::elements::{Edge, ElementData, Node, Size};
+use crate::core::elements::{Edge, ElementData, Node, NodeExtent, Size};
 use crate::core::viewport::Point;
 
 /// What a dimensions change writes back onto the node's own size fields.
@@ -230,6 +230,24 @@ pub struct NodePatch<T> {
 
     /// Accessible role override to write, when set.
     pub aria_role: Option<String>,
+
+    /// Parent node id to write, when set.
+    pub parent_id: Option<String>,
+
+    /// Position extent to write, when set.
+    pub extent: Option<NodeExtent>,
+
+    /// Whether the node grows its parent, when set.
+    pub expand_parent: Option<bool>,
+
+    /// Position origin to write, when set.
+    pub origin: Option<Point>,
+
+    /// Pre-measurement width to write, when set.
+    pub initial_width: Option<f64>,
+
+    /// Pre-measurement height to write, when set.
+    pub initial_height: Option<f64>,
 }
 
 /// Partial edge update (reference `UpdateChange.item` partial).
@@ -1094,6 +1112,30 @@ impl<T: ElementData> ElementChange for NodeChange<T> {
 
                 if let Some(aria_label) = &patch.aria_label {
                     element.aria_label = Some(aria_label.clone());
+                }
+
+                if let Some(parent_id) = &patch.parent_id {
+                    element.parent_id = Some(parent_id.clone());
+                }
+
+                if let Some(extent) = patch.extent {
+                    element.extent = Some(extent);
+                }
+
+                if let Some(expand_parent) = patch.expand_parent {
+                    element.expand_parent = expand_parent;
+                }
+
+                if let Some(origin) = patch.origin {
+                    element.origin = Some(origin);
+                }
+
+                if let Some(initial_width) = patch.initial_width {
+                    element.initial_width = Some(initial_width);
+                }
+
+                if let Some(initial_height) = patch.initial_height {
+                    element.initial_height = Some(initial_height);
                 }
             }
 

@@ -5,7 +5,7 @@
 //! partial data updates without tying the core to a single payload type.
 
 use crate::core::edges::{FlowPosition, MarkerSpec, PathKind, PathOptions};
-use crate::core::viewport::Point;
+use crate::core::viewport::{Point, Rect};
 
 /// Width and height in flow coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -15,6 +15,18 @@ pub struct Size {
 
     /// Extent along the flow y-axis.
     pub height: f64,
+}
+
+/// Where a node's position may be clamped.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum NodeExtent {
+    /// The node stays inside its parent's box; a parentless node keeps its
+    /// position, and a node that expands its parent is never clamped.
+    Parent,
+
+    /// The node stays inside this flow-space rectangle.
+    Rect(Rect),
 }
 
 /// Data payload of a node or edge that supports partial updates.
@@ -99,6 +111,26 @@ pub struct Node<T> {
 
     /// Per-node drag gate; absent follows the view's `nodes_draggable`.
     pub draggable: Option<bool>,
+
+    /// The node this one is placed inside; its position is then relative to
+    /// the parent's box.
+    pub parent_id: Option<String>,
+
+    /// Where the node's position is clamped, when it is clamped.
+    pub extent: Option<NodeExtent>,
+
+    /// Whether the parent's box grows to hold this node's box.
+    pub expand_parent: bool,
+
+    /// The fraction of the node's own size its position refers to, overriding
+    /// the view's node origin.
+    pub origin: Option<Point>,
+
+    /// Width used before measurement, in flow coordinates.
+    pub initial_width: Option<f64>,
+
+    /// Height used before measurement, in flow coordinates.
+    pub initial_height: Option<f64>,
 }
 
 impl<T: Default> Default for Node<T> {
@@ -125,6 +157,12 @@ impl<T: Default> Default for Node<T> {
             aria_role: None,
             kind: None,
             draggable: None,
+            parent_id: None,
+            extent: None,
+            expand_parent: false,
+            origin: None,
+            initial_width: None,
+            initial_height: None,
         }
     }
 }

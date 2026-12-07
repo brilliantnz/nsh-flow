@@ -11,7 +11,7 @@ use crate::core::changes::{
     EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
 };
 use crate::core::edges::{FlowPosition, MarkerKind, MarkerSpec, PathKind, PathOptions};
-use crate::core::elements::{Edge, Node, Size};
+use crate::core::elements::{Edge, Node, NodeExtent, Size};
 use crate::core::hit::{
     ConnectionMode as CoreConnectionMode, ConnectionRule as CoreConnectionRule,
 };
@@ -664,6 +664,29 @@ pub struct NodeRender {
     /// Accessible role override (`group`, `list`, `listitem`, `region`,
     /// `button`); absent keeps the built-in role.
     pub aria_role: Option<String>,
+
+    /// The node this one is placed inside. Its `x` and `y` are then relative
+    /// to the parent's box rather than to the flow origin.
+    pub parent_id: Option<String>,
+
+    /// Where the node's position is clamped: `'parent'` or a flow-space
+    /// rectangle. Absent leaves it unclamped.
+    pub extent: Option<NodeExtent>,
+
+    /// Whether the parent's box grows to hold this node. A growing parent
+    /// never moves and never clamps this node.
+    #[prop(default)]
+    pub expand_parent: bool,
+
+    /// The fraction of its own size the node's `x` and `y` refer to,
+    /// overriding the view's node origin. `{ x: 0.5, y: 0.5 }` centers it.
+    pub origin: Option<Point>,
+
+    /// Width used before measurement, in flow points.
+    pub initial_width: Option<f64>,
+
+    /// Height used before measurement, in flow points.
+    pub initial_height: Option<f64>,
 }
 
 impl NodeRender {
@@ -692,6 +715,12 @@ impl NodeRender {
             target_position: None,
             aria_label: None,
             aria_role: None,
+            parent_id: None,
+            extent: None,
+            expand_parent: false,
+            origin: None,
+            initial_width: None,
+            initial_height: None,
         }
     }
 }
@@ -1588,6 +1617,26 @@ pub struct ControllerNode {
     /// Accessible role override (`group`, `list`, `listitem`, `region`,
     /// `button`); absent keeps the built-in role.
     pub aria_role: Option<String>,
+
+    /// The node this one is placed inside; `x` and `y` are then relative to
+    /// the parent's box.
+    pub parent_id: Option<String>,
+
+    /// Where the node's position is clamped.
+    pub extent: Option<NodeExtent>,
+
+    /// Whether the parent's box grows to hold this node.
+    #[prop(default)]
+    pub expand_parent: bool,
+
+    /// The fraction of its own size the node's `x` and `y` refer to.
+    pub origin: Option<Point>,
+
+    /// Width used before measurement, in flow points.
+    pub initial_width: Option<f64>,
+
+    /// Height used before measurement, in flow points.
+    pub initial_height: Option<f64>,
 }
 
 impl From<ControllerNode> for Node<JsonValue> {
@@ -1624,6 +1673,12 @@ impl From<ControllerNode> for Node<JsonValue> {
             aria_role: node.aria_role,
             kind: node.kind,
             draggable: node.draggable,
+            parent_id: node.parent_id,
+            extent: node.extent,
+            expand_parent: node.expand_parent,
+            origin: node.origin,
+            initial_width: node.initial_width,
+            initial_height: node.initial_height,
         }
     }
 }
@@ -1653,6 +1708,12 @@ impl From<NodeRender> for ControllerNode {
             target_position: node.target_position,
             aria_label: node.aria_label,
             aria_role: node.aria_role,
+            parent_id: node.parent_id,
+            extent: node.extent,
+            expand_parent: node.expand_parent,
+            origin: node.origin,
+            initial_width: node.initial_width,
+            initial_height: node.initial_height,
         }
     }
 }
@@ -1684,6 +1745,12 @@ impl From<Node<JsonValue>> for ControllerNode {
             target_position: node.target_position.map(handle_side),
             aria_label: node.aria_label,
             aria_role: node.aria_role,
+            parent_id: node.parent_id,
+            extent: node.extent,
+            expand_parent: node.expand_parent,
+            origin: node.origin,
+            initial_width: node.initial_width,
+            initial_height: node.initial_height,
         }
     }
 }
@@ -1914,6 +1981,11 @@ impl From<Edge<JsonValue>> for ControllerEdge {
 }
 
 /// Partial node update: each set field is written, unset fields stay.
+///
+/// A patch sets a field; it cannot clear one, because `None` means "no write".
+/// Clearing a node's `parent_id`, `extent`, `origin` or initial size therefore
+/// takes a full write (`set_nodes` or `update_node` with a whole node), not a
+/// patch.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct ControllerNodePatch {
     /// Horizontal position to write, when set.
@@ -1980,6 +2052,24 @@ pub struct ControllerNodePatch {
 
     /// Accessible role override to write, when set.
     pub aria_role: Option<String>,
+
+    /// Parent node id to write, when set.
+    pub parent_id: Option<String>,
+
+    /// Position extent to write, when set.
+    pub extent: Option<NodeExtent>,
+
+    /// Whether the node grows its parent, when set.
+    pub expand_parent: Option<bool>,
+
+    /// Position origin to write, when set.
+    pub origin: Option<Point>,
+
+    /// Pre-measurement width to write, when set.
+    pub initial_width: Option<f64>,
+
+    /// Pre-measurement height to write, when set.
+    pub initial_height: Option<f64>,
 }
 
 impl ControllerNodePatch {
@@ -2014,6 +2104,12 @@ impl ControllerNodePatch {
             target_position: self.target_position.map(flow_side),
             aria_label: self.aria_label,
             aria_role: self.aria_role,
+            parent_id: self.parent_id,
+            extent: self.extent,
+            expand_parent: self.expand_parent,
+            origin: self.origin,
+            initial_width: self.initial_width,
+            initial_height: self.initial_height,
         }
     }
 }
@@ -2157,6 +2253,10 @@ pub struct ControllerConfig {
     /// no limit.
     pub translate_extent: Option<Rect>,
 
+    /// The fraction of a node's own size its `x` and `y` refer to; the
+    /// top-left corner when absent. A node's own `origin` overrides it.
+    pub node_origin: Option<Point>,
+
     /// Whether generated edge ids separate their parts (default: false).
     ///
     /// With it on, an id reads `nshf-edge__{source}[{sourceHandle}]->{target}
@@ -2248,6 +2348,36 @@ pub struct Snapshot {
 
     /// The current viewport.
     pub viewport: Viewport,
+}
+
+/// TS: `'parent' | Rect`.
+impl JsValue for NodeExtent {
+    fn ts_type(types: &mut TsTypes) -> String {
+        types.declare("NodeExtent", |_| {
+            "export type NodeExtent = 'parent' | Rect;".to_owned()
+        })
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        if let Ok(name) = <String as JsValue>::from_js(value) {
+            return if name == "parent" {
+                Ok(Self::Parent)
+            } else {
+                Err(PropError(format!(
+                    "expected 'parent' or a rectangle, got '{name}'"
+                )))
+            };
+        }
+
+        Ok(Self::Rect(<Rect as JsValue>::from_js(value)?))
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        match self {
+            Self::Parent => "parent".to_owned().to_js(host),
+            Self::Rect(rect) => rect.to_js(host),
+        }
+    }
 }
 
 /// TS: an object with `x` and `y` numbers.
@@ -2542,6 +2672,24 @@ fn node_patch_js(patch: &NodePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRa
     }
     if let Some(aria_role) = &patch.aria_role {
         entries.push(("ariaRole", js_string(host, aria_role)?));
+    }
+    if let Some(parent_id) = &patch.parent_id {
+        entries.push(("parentId", js_string(host, parent_id)?));
+    }
+    if let Some(extent) = patch.extent {
+        entries.push(("extent", extent.to_js(host)?.into_raw()));
+    }
+    if let Some(expand_parent) = patch.expand_parent {
+        entries.push(("expandParent", js_bool(host, expand_parent)?));
+    }
+    if let Some(origin) = patch.origin {
+        entries.push(("origin", origin.to_js(host)?.into_raw()));
+    }
+    if let Some(initial_width) = patch.initial_width {
+        entries.push(("initialWidth", js_number(host, initial_width)?));
+    }
+    if let Some(initial_height) = patch.initial_height {
+        entries.push(("initialHeight", js_number(host, initial_height)?));
     }
 
     js_object(host, entries)

@@ -21,7 +21,8 @@ use crate::bridge::{
     ShouldResizeInner, node_bounds,
 };
 use crate::components::flow_view::{
-    NodeBoxCommit, NshFlowViewEvent, NshFlowViewScope, commit_boxes, input_allowed, refresh_nodes,
+    NodeBoxCommit, NshFlowViewEvent, NshFlowViewScope, commit_boxes, extent_box, input_allowed,
+    refresh_nodes,
 };
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
@@ -251,8 +252,23 @@ pub(crate) struct ResizeLayerParts {
     /// Registrations, oldest first.
     pub(crate) registrations: Signal<Vec<Rc<ResizeSpec>>>,
 
-    /// The nodes the canvas draws.
+    /// The nodes the canvas draws, as the app writes them.
     pub(crate) nodes: Signal<Vec<NodeRender>>,
+
+    /// The same nodes placed in flow coordinates.
+    pub(crate) placed: Memo<Vec<NodeRender>>,
+
+    /// The fraction of a node's own size its position refers to.
+    pub(crate) node_origin: Point,
+
+    /// Whether a committed resize snaps its moved edges to `grid`.
+    pub(crate) snap: Prop<bool>,
+
+    /// The grid a committed resize snaps to.
+    pub(crate) grid: Prop<Option<Point>>,
+
+    /// The flow-space rectangle a resized box stays inside.
+    pub(crate) extent: Prop<Option<Rect>>,
 
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
@@ -298,7 +314,7 @@ struct ResizeGesture {
 pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
     dynamic(move || {
         let registrations = parts.registrations.get();
-        let node_list = parts.nodes.get();
+        let node_list = parts.placed.get();
         let selected = parts.selection.get();
         let mut items: Vec<AnyElement> = Vec::new();
 
@@ -459,15 +475,22 @@ fn resize_start_handler(
         }
 
         let node_list = parts.nodes.get_untracked();
+        let placed = parts.placed.get_untracked();
         let selected = parts.selection.get_untracked();
-        let Some(node) = resolve_target(&spec, &node_list, &selected).cloned() else {
+        let Some(target) = resolve_target(&spec, &placed, &selected) else {
             return;
         };
 
-        let start = node_bounds(&node);
+        let start = node_bounds(target);
         if !usable_box(start) {
             return;
         }
+
+        // The gesture's render is the payload node: an event carries the
+        // position the app writes, not the placed one.
+        let Some(node) = node_list.iter().find(|node| node.id == target.id).cloned() else {
+            return;
+        };
 
         // The control's own values start each gesture at zero and follow the
         // pointer from there.
@@ -547,6 +570,15 @@ fn resize_end_handler(
                 x: f64::from(value_x) / scale,
                 y: f64::from(value_y) / scale,
             };
+            let delta = snapped_resize_delta(
+                state.start,
+                control.position,
+                delta,
+                end_parts
+                    .snap
+                    .get_untracked()
+                    .then(|| end_parts.grid.get_untracked().unwrap_or(DEFAULT_SNAP_GRID)),
+            );
 
             let (next, direction) = resized_box(
                 state.start,
@@ -555,6 +587,12 @@ fn resize_end_handler(
                 end_spec.limits,
                 end_spec.keep_aspect,
                 control.direction,
+            );
+            let next = clamp_resized(
+                next,
+                state.start,
+                control.position,
+                resize_extent(&end_parts, &state.node),
             );
 
             if next == state.start {
@@ -576,6 +614,160 @@ fn resize_end_handler(
 
             commit_guarded(&end_parts, &end_spec, &state, next, direction);
         });
+    }
+}
+
+/// The grid a resize snaps to when the view names none.
+const DEFAULT_SNAP_GRID: Point = Point { x: 15.0, y: 15.0 };
+
+/// Snaps the control's travelled delta to the grid, the reference's way: both
+/// the gesture's start edge and its current edge land on the grid, so a box
+/// that started off the grid moves in whole steps instead of jumping onto it.
+///
+/// Only the axes the control resizes are touched: a side line moves one
+/// coordinate, a corner moves both.
+fn snapped_resize_delta(
+    start: Rect,
+    position: ResizePosition,
+    delta: Point,
+    grid: Option<Point>,
+) -> Point {
+    let Some(grid) = grid else {
+        return delta;
+    };
+
+    let mut snapped = delta;
+
+    if moves_left(position) || moves_right(position) {
+        let step = if grid.x > 0.0 {
+            grid.x
+        } else {
+            DEFAULT_SNAP_GRID.x
+        };
+        let edge = if moves_left(position) {
+            start.x
+        } else {
+            start.x + start.width
+        };
+        snapped.x = snap_to(edge + delta.x, step) - snap_to(edge, step);
+    }
+
+    if moves_top(position) || moves_bottom(position) {
+        let step = if grid.y > 0.0 {
+            grid.y
+        } else {
+            DEFAULT_SNAP_GRID.y
+        };
+        let edge = if moves_top(position) {
+            start.y
+        } else {
+            start.y + start.height
+        };
+        snapped.y = snap_to(edge + delta.y, step) - snap_to(edge, step);
+    }
+
+    snapped
+}
+
+/// Snaps one coordinate to a positive step.
+fn snap_to(value: f64, step: f64) -> f64 {
+    step * (value / step).round()
+}
+
+/// Whether a control drags the box's left edge.
+fn moves_left(position: ResizePosition) -> bool {
+    matches!(
+        position,
+        ResizePosition::Left | ResizePosition::TopLeft | ResizePosition::BottomLeft
+    )
+}
+
+/// Whether a control drags the box's right edge.
+fn moves_right(position: ResizePosition) -> bool {
+    matches!(
+        position,
+        ResizePosition::Right | ResizePosition::TopRight | ResizePosition::BottomRight
+    )
+}
+
+/// Whether a control drags the box's top edge.
+fn moves_top(position: ResizePosition) -> bool {
+    matches!(
+        position,
+        ResizePosition::Top | ResizePosition::TopLeft | ResizePosition::TopRight
+    )
+}
+
+/// Whether a control drags the box's bottom edge.
+fn moves_bottom(position: ResizePosition) -> bool {
+    matches!(
+        position,
+        ResizePosition::Bottom | ResizePosition::BottomLeft | ResizePosition::BottomRight
+    )
+}
+
+/// The box a resize keeps the node inside: its own extent, else the view's.
+fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
+    let placed = parts.placed.get_untracked();
+    let payload = parts.nodes.get_untracked();
+    let Some(node) = placed.iter().find(|node| node.id == id) else {
+        return parts.extent.get_untracked();
+    };
+
+    // A node that names its own extent is clamped by that extent alone; only
+    // a node without one follows the view's rectangle.
+    match node.extent {
+        None => parts.extent.get_untracked(),
+        Some(_) => extent_box(node, &placed, &payload),
+    }
+}
+
+/// Clamps a resized box into `extent` while the opposite edge stays fixed.
+///
+/// Only the axes the control moves are clamped: a side line must not resize
+/// the box along the other axis.
+fn clamp_resized(next: Rect, start: Rect, position: ResizePosition, extent: Option<Rect>) -> Rect {
+    let Some(extent) = extent else {
+        return next;
+    };
+
+    let mut x = next.x;
+    let mut width = next.width;
+    let mut y = next.y;
+    let mut height = next.height;
+
+    let extent_right = extent.x + extent.width;
+    let extent_bottom = extent.y + extent.height;
+
+    if moves_left(position) {
+        // The right edge stays; a fixed edge that already lies outside the
+        // extent is pulled inside first, so the whole box ends up contained.
+        let right = (start.x + start.width).min(extent_right);
+        x = x.max(extent.x).min(right);
+        width = (right - x).max(0.0);
+    } else if moves_right(position) {
+        let left = start.x.max(extent.x).min(extent_right);
+        let right = (x + width).min(extent_right);
+        x = left;
+        width = (right - left).max(0.0);
+    }
+
+    if moves_top(position) {
+        let bottom = (start.y + start.height).min(extent_bottom);
+        y = y.max(extent.y).min(bottom);
+        height = (bottom - y).max(0.0);
+    } else if moves_bottom(position) {
+        let top = start.y.max(extent.y).min(extent_bottom);
+        let bottom = (y + height).min(extent_bottom);
+        y = top;
+        height = (bottom - top).max(0.0);
+    }
+
+    Rect {
+        x,
+        y,
+        width,
+        height,
     }
 }
 
@@ -696,9 +888,9 @@ fn control_test_id(node: &str, control: ResizeControlSpec) -> String {
 /// The event payload for `id` at `params`, when the node is still drawn.
 fn resize_event(nodes: &[NodeRender], id: &str, params: ResizeParams) -> Option<NodeResizeEvent> {
     let node = nodes.iter().find(|node| node.id == id)?.clone();
+    // `params` is the placed box; the event's node keeps the payload position
+    // the app wrote, which is relative to its parent.
     let node = NodeRender {
-        x: params.x,
-        y: params.y,
         width: Some(params.width),
         height: Some(params.height),
         ..node
@@ -792,16 +984,40 @@ fn commit_guarded(
 
 /// Writes the resized box, then reports the resize and its end.
 fn commit_resize(parts: &ResizeLayerParts, spec: &ResizeSpec, state: &ResizeGesture, next: Rect) {
+    let placed = parts.placed.get_untracked();
+    let mut commits = vec![NodeBoxCommit {
+        id: state.node.clone(),
+        x: next.x,
+        y: next.y,
+        width: Some(next.width),
+        height: Some(next.height),
+    }];
+
+    // A child keeps its flow position when the parent's left or top edge
+    // moves: its committed box is the one it already draws at, and the
+    // conversion to a relative position absorbs the parent's move. A resize
+    // that leaves the corner alone needs no child write.
+    if (next.x - state.start.x).abs() >= 1e-9 || (next.y - state.start.y).abs() >= 1e-9 {
+        for child in placed
+            .iter()
+            .filter(|node| node.parent_id.as_deref() == Some(state.node.as_str()))
+        {
+            commits.push(NodeBoxCommit {
+                id: child.id.clone(),
+                x: child.x,
+                y: child.y,
+                width: None,
+                height: None,
+            });
+        }
+    }
+
     commit_boxes(
         parts.controller.as_ref(),
         parts.nodes,
-        &[NodeBoxCommit {
-            id: state.node.clone(),
-            x: next.x,
-            y: next.y,
-            width: Some(next.width),
-            height: Some(next.height),
-        }],
+        &commits,
+        &placed,
+        parts.node_origin,
     );
     refresh_nodes(parts.controller.as_ref(), parts.nodes, parts.selection);
 

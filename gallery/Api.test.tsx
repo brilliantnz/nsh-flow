@@ -74,6 +74,14 @@ test('the registries page draws the custom node and edge renderers', async () =>
   expect(app.texts().some((text) => text.includes('custom edges: gallery-edge-demo'))).toBe(true);
 });
 
+test('the sub-flows page places a child inside its group', async () => {
+  const app = await openPage('subflows');
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith('subflow:')));
+
+  await app.press('id:subflow-add');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('child box 650,350 160x56')));
+});
+
 test('the edge options page cycles the line kind and toggles a flag', async () => {
   const app = await openPage('edge-options');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('line bezier')));

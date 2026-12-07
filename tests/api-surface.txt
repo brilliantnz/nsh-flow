@@ -39,6 +39,7 @@ enum IntersectionMode
 enum MarkerKind
 enum MarkerType
 enum NodeChange
+enum NodeExtent
 enum NshFlowViewEvent
 enum PanOnScrollMode
 enum PanelPosition

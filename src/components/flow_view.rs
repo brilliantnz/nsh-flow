@@ -12,7 +12,7 @@
 //! flow position through the controller when the gesture ends.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
@@ -29,9 +29,10 @@ use nsh_core::prelude::*;
 use crate::bridge::{
     AriaLabelConfig, BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind,
     ConnectionLineRender, ConnectionLineStyle, ConnectionRule, ControllerEdge, ControllerNode,
-    DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, HandleSide, HandleType,
-    KeySpec, MarkerType, MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode,
-    PaneEvent, SelectionEvent, SelectionMode, data_label, flow_side, node_bounds,
+    DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, FALLBACK_NODE_SIZE,
+    HandleSide, HandleType, KeySpec, MarkerType, MoveEvent, NodeDragEvent, NodeRender,
+    NodeResizeEvent, PanOnScrollMode, PaneEvent, SelectionEvent, SelectionMode, data_label,
+    flow_side, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
@@ -46,7 +47,7 @@ use crate::core::changes::{EdgeChangeset, EdgePatch, NodeChangeset, NodePatch};
 use crate::core::edges::{
     EdgeEndpoint, FlowPosition, PathKind, PathOptions, RoutedPath, marker_triangle, routed_path,
 };
-use crate::core::elements::{Edge, Node};
+use crate::core::elements::{Edge, Node, NodeExtent, Size};
 use crate::core::graph::{
     IntersectionMode, get_bounds_of_rects, get_overlapping_area, is_node_intersecting,
 };
@@ -54,6 +55,7 @@ use crate::core::hit::{HandleKind, RegisteredHandle, handle_anchor};
 use crate::core::select::{
     EdgeHit, SelectionMode as CoreSelectionMode, distance_to_edge, nodes_in_box, rect_from_points,
 };
+use crate::core::subflows::{Placement, absolute_boxes};
 use crate::core::viewport::{
     DEFAULT_AUTO_PAN_SPEED, DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect,
     Viewport, ZoomRange, auto_pan_movement, constrain_viewport, get_viewport_for_bounds,
@@ -237,10 +239,14 @@ pub struct NshFlowViewProps {
     /// The flow-space rectangle every dragged node box stays inside.
     ///
     /// The whole node box is clamped: a node stops when its right or bottom
-    /// edge reaches the rectangle's right or bottom edge. This is one
-    /// rectangle for every node, unlike the reference implementation's
-    /// per-node two-corner extent.
+    /// edge reaches the rectangle's right or bottom edge. A node with a
+    /// parent is also clamped inside the parent's box.
     pub node_extent: Prop<Option<Rect>>,
+
+    /// The fraction of a node's own size its `x` and `y` refer to; `{ x: 0,
+    /// y: 0 }` (the top-left corner) when unset. A node's own `origin`
+    /// overrides it. Read once at mount, like the canvas's zoom limits.
+    pub node_origin: Prop<Option<Point>>,
 
     /// Whether a node drag near the canvas edge pans the view (default:
     /// true).
@@ -452,8 +458,14 @@ pub(crate) struct NshFlowViewScope {
     /// The canvas's size in points.
     pub(crate) size: Signal<(f64, f64)>,
 
-    /// The nodes the canvas draws.
+    /// The nodes the canvas draws, as the app writes them: a child's position
+    /// is relative to its parent.
     pub(crate) nodes: Signal<Vec<NodeRender>>,
+
+    /// The same nodes placed in flow coordinates: parent positions resolved,
+    /// origins applied, expanding parents grown. Painting, routing, hit
+    /// testing and culling read this.
+    pub(crate) placed: Memo<Vec<NodeRender>>,
 
     /// The edges the canvas draws.
     pub(crate) edges: Signal<Vec<EdgeRender>>,
@@ -918,6 +930,13 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let nodes = signal(Vec::<NodeRender>::new());
     let edges = signal(Vec::<EdgeRender>::new());
 
+    // The nodes placed in flow coordinates: parent positions resolved, origins
+    // applied, expanding parents grown. Painting, routing, hit testing and
+    // culling read this; a commit still writes the payload's relative
+    // position. The origin prop is read once, like the canvas's limits.
+    let node_origin = props.node_origin.get().unwrap_or_default();
+    let placed = computed(move || place_nodes(&nodes.get(), node_origin));
+
     // Selection is separate from the node list so selecting on a drag does
     // not rebuild the node views while their native pan is running.
     let selected_ids = signal(BTreeSet::<String>::new());
@@ -1190,6 +1209,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         conn_y,
         state: connection_state,
         nodes,
+        placed,
         edges,
         viewport,
         rule: &connection_rule,
@@ -1576,7 +1596,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 return;
             }
 
-            let list = nodes.get_untracked();
+            let list = placed.get_untracked();
             let Some(bounds) = render_bounds(&list) else {
                 return;
             };
@@ -1597,6 +1617,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         zoom,
         size,
         nodes,
+        placed,
         edges,
         selection: selected_ids,
         background,
@@ -1656,6 +1677,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     let focus_defaults = default_edge_options.clone();
     let paint_line_component = connection_line_component.clone();
     let paint_line_style = connection_line_style.clone();
+    let paint_above_marker_color = default_marker_color.clone();
     let paint = move || {
         // Subscribe to handle measurement so an offset handle's edges repaint
         // when the handle registers, not on the next unrelated commit.
@@ -1663,7 +1685,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             let _ = version.get();
         }
 
-        let nodes = nodes.get();
+        let nodes = placed.get();
         let visible = visible_rect();
         let stroke = color(theme().primary);
 
@@ -1673,85 +1695,27 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             .translate(&pan_x, &pan_y)
             .scale(&zoom, &zoom);
 
-        let current_edges = edges.get();
-        // Selected edges paint last, so a selection is never buried under
-        // another edge at a crossing.
-        let elevate = elevate_edges_on_select.get();
-        let ordered: Vec<&EdgeRender> = if elevate {
-            current_edges
-                .iter()
-                .filter(|edge| !edge.selected)
-                .chain(current_edges.iter().filter(|edge| edge.selected))
-                .collect()
-        } else {
-            current_edges.iter().collect()
-        };
-
-        let marker_fallback: Ink = color(theme().border).into();
-
-        for edge in ordered {
-            let Some(source_node) = nodes.iter().find(|node| node.id == edge.source) else {
-                continue;
-            };
-            let Some(target_node) = nodes.iter().find(|node| node.id == edge.target) else {
-                continue;
-            };
-
-            if edge_hidden(edge, source_node, target_node) {
-                continue;
-            }
-
-            if let Some(visible) = visible
-                && (!rect_has_area(visible) || !edge_overlaps(source_node, target_node, visible))
-            {
-                continue;
-            }
-
-            let Some(routed) =
-                route_edge(edge, &nodes, paint_hub.registry(), paint_defaults.as_ref())
-            else {
-                continue;
-            };
-            let resolved = resolved_edge_options(edge, paint_defaults.as_ref());
-
-            painter = painter.stroke_color(stroke).line_width(2.0);
-
-            if resolved.animated {
-                let offset = if reduce_motion() {
+        painter = paint_edge_set(
+            painter,
+            &edges.get(),
+            &nodes,
+            visible,
+            EdgePaint {
+                hub: paint_hub.registry(),
+                defaults: paint_defaults.as_ref(),
+                stroke,
+                marker_fallback: color(theme().border).into(),
+                default_marker_color: default_marker_color.as_deref(),
+                focused: focused_edge.get().as_deref(),
+                dash_offset: if reduce_motion() {
                     0.0
                 } else {
                     dash_phase.get()
-                };
-
-                painter = painter
-                    .line_dash(&[ANIMATED_DASH, ANIMATED_DASH_GAP])
-                    .line_dash_offset(points(offset));
-            } else {
-                painter = painter.line_dash(&[]);
-            }
-
-            painter = painter.stroke_svg(&routed.path.path);
-
-            if focused_edge.get().as_deref() == Some(edge.id.as_str()) {
-                let ring = color(theme().ring);
-
-                painter = painter
-                    .stroke_color(ring)
-                    .line_width(2.5)
-                    .stroke_svg(&routed.path.path)
-                    .stroke_color(stroke)
-                    .line_width(2.0);
-            }
-
-            painter = paint_edge_markers(
-                painter,
-                resolved.marker_start.as_ref(),
-                resolved.marker_end.as_ref(),
-                &routed,
-                marker_fallback,
-                default_marker_color.as_deref(),
-            );
-        }
+                },
+                selected_last: elevate_edges_on_select.get(),
+                layer: EdgeLayer::BelowNodes,
+            },
+        );
 
         if paint_line_component.is_none()
             && let Some(active) = connection_state.get()
@@ -1768,6 +1732,52 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         }
 
         painter
+    };
+
+    // Edges whose endpoint lives inside a group paint above the nodes, so a
+    // group's child never hides its own connections. The layer only mounts
+    // when the graph has a sub-flow at all.
+    let paint_above_hub = connection_hub.clone();
+    let paint_above_defaults = default_edge_options.clone();
+    let paint_above = move || {
+        let nodes = placed.get();
+
+        if !nodes.iter().any(|node| node.parent_id.is_some()) {
+            return Painter::new();
+        }
+
+        if let Some(version) = paint_above_hub.registry().version() {
+            let _ = version.get();
+        }
+
+        let stroke = color(theme().primary);
+        let painter = Painter::new()
+            .line_width(2.0)
+            .stroke_color(stroke)
+            .translate(&pan_x, &pan_y)
+            .scale(&zoom, &zoom);
+
+        paint_edge_set(
+            painter,
+            &edges.get(),
+            &nodes,
+            visible_rect(),
+            EdgePaint {
+                hub: paint_above_hub.registry(),
+                defaults: paint_above_defaults.as_ref(),
+                stroke,
+                marker_fallback: color(theme().border).into(),
+                default_marker_color: paint_above_marker_color.as_deref(),
+                focused: focused_edge.get().as_deref(),
+                dash_offset: if reduce_motion() {
+                    0.0
+                } else {
+                    dash_phase.get()
+                },
+                selected_last: elevate_edges_on_select.get(),
+                layer: EdgeLayer::AboveNodes,
+            },
+        )
     };
 
     // The selection marquee floats above the nodes: its own canvas inside the
@@ -2037,6 +2047,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         let move_draggable = props.nodes_draggable;
         let move_grid = props.snap_grid;
         let move_extent = props.node_extent;
+        let move_origin = node_origin;
 
         for (key, dx, dy, direction) in arrows {
             for (shifted, factor) in [(false, 1.0), (true, 4.0)] {
@@ -2058,6 +2069,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                     let target = MoveTarget {
                         controller: move_controller.clone(),
                         nodes,
+                        node_origin: move_origin,
                         selection: selected_ids,
                         draggable: move_draggable.get_untracked(),
                         snap: move_snap.get_untracked(),
@@ -2227,7 +2239,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
                 let rect = rect_from_points(boxed.start, end);
                 let core =
-                    render_core_nodes(&nodes.get_untracked(), elements_selectable.get_untracked());
+                    render_core_nodes(&placed.get_untracked(), elements_selectable.get_untracked());
                 let mode: CoreSelectionMode = selection_mode.get_untracked().into();
                 let covered: BTreeSet<String> = nodes_in_box(&core, rect, Point::default(), mode)
                     .into_iter()
@@ -2499,7 +2511,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
 
             let hit_edge = edge_at_flow_point(
-                &nodes.get_untracked(),
+                &placed.get_untracked(),
                 &edges.get_untracked(),
                 press_hub.registry(),
                 press_defaults.as_ref(),
@@ -2595,6 +2607,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 y: f64::from(event.position.y.0),
             });
             let current_nodes = nodes.get_untracked();
+            let placed_nodes = placed.get_untracked();
             let selected = selected_ids.get_untracked();
 
             let selection_payload = || crate::bridge::SelectionContextMenuEvent {
@@ -2606,7 +2619,12 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 position: flow,
             };
 
-            if let Some(node) = node_at_flow_point(&current_nodes, flow) {
+            if let Some(hit) = node_at_flow_point(&placed_nodes, flow) {
+                let Some(node) = current_nodes.iter().find(|node| node.id == hit.id).cloned()
+                else {
+                    return;
+                };
+
                 let mut events = vec![NshFlowViewEvent::NodeContextMenu(
                     crate::bridge::NodeContextMenuEvent {
                         node: node.clone(),
@@ -2627,7 +2645,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                 .filter(|width| width.is_finite() && *width >= 0.0)
                 .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
             let hit_edge = edge_at_flow_point(
-                &current_nodes,
+                &placed_nodes,
                 &edges.get_untracked(),
                 context_hub.registry(),
                 context_defaults.as_ref(),
@@ -2888,7 +2906,12 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 current.iter().map(|node| node.id.clone()).collect();
                             gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
 
-                            let visible_nodes: Vec<&NodeRender> = current
+                            let current_placed = placed.get();
+
+                            // A visible child forces its ancestors into the
+                            // set for depth ordering; a hidden node draws
+                            // nothing either way.
+                            let mut visible_ids: BTreeSet<String> = current_placed
                                 .iter()
                                 .filter(|node| {
                                     !node.hidden
@@ -2896,7 +2919,53 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                             rect_has_area(rect) && node_visible(node, rect)
                                         })
                                 })
+                                .map(|node| node.id.clone())
                                 .collect();
+                            let mut frontier: Vec<String> = visible_ids.iter().cloned().collect();
+
+                            while let Some(id) = frontier.pop() {
+                                let parent = current_placed
+                                    .iter()
+                                    .find(|node| node.id == id)
+                                    .and_then(|node| node.parent_id.clone());
+
+                                if let Some(parent) = parent
+                                    && visible_ids.insert(parent.clone())
+                                {
+                                    frontier.push(parent);
+                                }
+                            }
+
+                            // Parents build before children, and selected nodes
+                            // build last within their depth, so a parent is never
+                            // buried under its own child. The selection signal is
+                            // read untracked for the same reason the border binding
+                            // is: a tracked read would re-run this island at a drag
+                            // start and orphan the claimed pan.
+                            // An ancestor may be in the set only to keep the
+                            // depth order; a hidden one still draws nothing,
+                            // as the reference's hidden node renders nothing.
+                            let mut visible_nodes: Vec<&NodeRender> = current_placed
+                                .iter()
+                                .filter(|node| visible_ids.contains(&node.id) && !node.hidden)
+                                .collect();
+                            let elevated = elevate_nodes.get();
+                            let selected = selection.get_untracked();
+                            let by_id: HashMap<&str, &NodeRender> = current_placed
+                                .iter()
+                                .map(|node| (node.id.as_str(), node))
+                                .collect();
+                            let depths: HashMap<&str, usize> = current_placed
+                                .iter()
+                                .map(|node| (node.id.as_str(), node_depth(node, &by_id)))
+                                .collect();
+
+                            visible_nodes.sort_by_key(|node| {
+                                (
+                                    depths.get(node.id.as_str()).copied().unwrap_or(0),
+                                    elevated && selected.contains(&node.id),
+                                )
+                            });
 
                             // Only a mounted node has a focus stop, so only it
                             // keeps a focus handle: a culled or deleted node must
@@ -2907,29 +2976,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                             keyboard_node_refs
                                 .borrow_mut()
                                 .retain(|id, _| mounted_ids.contains(id.as_str()));
-                            // Selected nodes build last, so a selection is never
-                            // buried under another node. The selection signal is read
-                            // untracked here for the same reason the border binding
-                            // is: a tracked read would re-run this island at a drag
-                            // start and orphan the claimed pan.
-                            let ordered_nodes: Vec<&NodeRender> = if elevate_nodes.get() {
-                                let selected = selection.get_untracked();
-                                visible_nodes
-                                    .iter()
-                                    .copied()
-                                    .filter(|node| !selected.contains(&node.id))
-                                    .chain(
-                                        visible_nodes
-                                            .iter()
-                                            .copied()
-                                            .filter(|node| selected.contains(&node.id)),
-                                    )
-                                    .collect()
-                            } else {
-                                visible_nodes
-                            };
 
-                            for node in ordered_nodes {
+                            for node in visible_nodes {
                                 let bounds = node_bounds(node);
                                 let node_id = node.id.clone();
                                 let handle_node = node.id.clone();
@@ -3225,6 +3273,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 if draggable {
                                     let pressed = node.id.clone();
                                     let start_nodes = nodes;
+                                    let start_placed = placed;
                                     let start_state = drag_state;
                                     let start_selection = selected_ids;
                                     let start_dragging = dragging_flag;
@@ -3271,6 +3320,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                             let select_on_drag =
                                                 start_select.get_untracked() && drag_selectable;
                                             let current = start_nodes.get_untracked();
+                                            let current_placed = start_placed.get_untracked();
                                             let pressed_selected =
                                                 start_selection.get_untracked().contains(&pressed);
 
@@ -3299,7 +3349,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                             // drags the whole selection.
                                             let only_pressed = !pressed_selected;
                                             let global = nodes_draggable.get_untracked();
-                                            let items: Vec<DragItem> = current
+                                            // The drag set is placed geometry: a
+                                            // commit writes absolute boxes and
+                                            // converts back to each node's parent.
+                                            let items: Vec<DragItem> = current_placed
                                                 .iter()
                                                 .filter(|node| {
                                                     if only_pressed {
@@ -3344,14 +3397,28 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                                 })
                                                 .collect();
 
-                                            // Only the drag set's gates follow the
-                                            // shared offset; every other node keeps
-                                            // its box in place.
+                                            // The drag set and everything below it
+                                            // follow the shared offset; only the set
+                                            // itself is committed, because a child's
+                                            // absolute move is derived from its moved
+                                            // parent.
+                                            let mut carried: BTreeSet<String> =
+                                                items.iter().map(|item| item.id.clone()).collect();
+
+                                            for item in &items {
+                                                carried.extend(descendant_ids(
+                                                    &item.id,
+                                                    &current_placed,
+                                                ));
+                                            }
+
                                             start_gates.with(|gates| {
                                                 for (id, gate) in gates {
-                                                    let in_set =
-                                                        items.iter().any(|item| &item.id == id);
-                                                    gate.set(if in_set { 1.0 } else { 0.0 });
+                                                    gate.set(if carried.contains(id) {
+                                                        1.0
+                                                    } else {
+                                                        0.0
+                                                    });
                                                 }
                                             });
 
@@ -3398,6 +3465,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
                                     let ended = node.id.clone();
                                     let end_nodes = nodes;
+                                    let end_placement = placed;
+                                    let end_origin = node_origin;
                                     let end_state = drag_state;
                                     let end_selection = selected_ids;
                                     let end_dragging = dragging_flag;
@@ -3528,8 +3597,10 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                         let screen_y =
                                             event.value_y.map_or(0.0, f64::from) - auto_offset.y;
 
+                                        let end_placed = end_placement.get_untracked();
                                         let commits = drag_commits(
                                             &state.items,
+                                            &end_placed,
                                             &end_nodes.get_untracked(),
                                             Point {
                                                 x: screen_x,
@@ -3541,7 +3612,13 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                             end_extent.get_untracked(),
                                         );
 
-                                        commit_boxes(end_controller.as_ref(), end_nodes, &commits);
+                                        commit_boxes(
+                                            end_controller.as_ref(),
+                                            end_nodes,
+                                            &commits,
+                                            &end_placed,
+                                            end_origin,
+                                        );
 
                                         reset_drag(
                                             end_drag_x,
@@ -3603,12 +3680,25 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                             view().absolute().inset_0().children(items)
                         }
                     }))
+                    // Edges that touch a group's child paint above the nodes,
+                    // so a child never hides its own connections.
+                    .child(
+                        canvas(paint_above)
+                            .absolute()
+                            .inset_0()
+                            .pointer_events(PointerEvents::None),
+                    )
                     // The resize controls sit above the nodes: a press on a
                     // corner handle wins over the node box under it, and
                     // each control follows the pointer natively.
                     .child(resize_layer(ResizeLayerParts {
                         registrations: resize,
                         nodes,
+                        placed,
+                        node_origin,
+                        snap: props.snap_to_grid,
+                        grid: props.snap_grid,
+                        extent: props.node_extent,
                         selection: selected_ids,
                         viewport,
                         zoom,
@@ -3623,7 +3713,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                     // paints a ring around the focused one.
                     .child(dynamic(move || {
                         let edge_list = edges.get();
-                        let node_list = nodes.get();
+                        let node_list = placed.get();
                         let visible = visible_rect();
                         let mut stops: Vec<AnyElement> = Vec::new();
 
@@ -3800,7 +3890,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
                         if !registered.is_empty() {
                             let edge_list = edges.get();
-                            let node_list = nodes.get();
+                            let node_list = placed.get();
                             let visible = visible_rect();
 
                             for edge in &edge_list {
@@ -3877,7 +3967,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     // their own text and follow the pan/zoom transform.
     .child(dynamic({
         let label_edges = edges;
-        let label_nodes = nodes;
+        let label_nodes = placed;
         let label_types = edge_types;
 
         move || {
@@ -3977,6 +4067,12 @@ fn render_controller_node(node: &ControllerNode) -> NodeRender {
         target_position: node.target_position,
         aria_label: node.aria_label.clone(),
         aria_role: node.aria_role.clone(),
+        parent_id: node.parent_id.clone(),
+        extent: node.extent,
+        expand_parent: node.expand_parent,
+        origin: node.origin,
+        initial_width: node.initial_width,
+        initial_height: node.initial_height,
     }
 }
 
@@ -4188,9 +4284,14 @@ fn select_pressed_node(
 
 /// The flow boxes a committed drag writes: the base position plus the
 /// gesture's flow-space offset, snapped and clamped.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a drag carries its set, both node lists, and the commit switches"
+)]
 fn drag_commits(
     items: &[DragItem],
     nodes: &[NodeRender],
+    payload: &[NodeRender],
     screen: Point,
     zoom: f64,
     snap: bool,
@@ -4226,9 +4327,17 @@ fn drag_commits(
             let mut x = item.x + offset.0;
             let mut y = item.y + offset.1;
 
-            if let Some(extent) = extent {
-                x = clamp_axis(x, extent.x, extent.x + extent.width - bounds.width);
-                y = clamp_axis(y, extent.y, extent.y + extent.height - bounds.height);
+            // A node that names its own extent is clamped by it alone; only a
+            // node without one follows the view's rectangle, as the reference
+            // resolves a per-node extent first.
+            let clamp = match node.extent {
+                Some(_) => extent_box(node, nodes, payload),
+                None => extent,
+            };
+
+            if let Some(clamp) = clamp {
+                x = clamp_axis(x, clamp.x, clamp.x + clamp.width - bounds.width);
+                y = clamp_axis(y, clamp.y, clamp.y + clamp.height - bounds.height);
             }
 
             Some(NodeBoxCommit {
@@ -4242,6 +4351,37 @@ fn drag_commits(
         .collect()
 }
 
+/// The box a node's own extent clamps into, from the placed and payload
+/// lists.
+///
+/// `'parent'` clamps a node that does not expand its parent into the parent's
+/// declared box — the same box the placement resolver clamps into, so a commit
+/// and the next placement agree — and a rectangle clamps in flow coordinates.
+/// A parentless node has no box to clamp into.
+pub(crate) fn extent_box(
+    node: &NodeRender,
+    placed: &[NodeRender],
+    payload: &[NodeRender],
+) -> Option<Rect> {
+    match node.extent? {
+        NodeExtent::Rect(rect) => Some(rect),
+        NodeExtent::Parent if !node.expand_parent => {
+            let parent = node.parent_id.as_deref()?;
+            let corner = placed.iter().find(|candidate| candidate.id == parent)?;
+            let declared = payload.iter().find(|candidate| candidate.id == parent)?;
+            let size = placed_size(declared);
+
+            Some(Rect {
+                x: corner.x,
+                y: corner.y,
+                width: size.width,
+                height: size.height,
+            })
+        }
+        NodeExtent::Parent => None,
+    }
+}
+
 /// The nodes a keyboard move targets, and the switches it commits with.
 ///
 /// The keyboard branch builds one of these and calls
@@ -4250,6 +4390,7 @@ fn drag_commits(
 struct MoveTarget {
     controller: Option<ControllerHandle>,
     nodes: Signal<Vec<NodeRender>>,
+    node_origin: Point,
     selection: Signal<BTreeSet<String>>,
     draggable: bool,
     snap: bool,
@@ -4264,8 +4405,11 @@ impl MoveTarget {
     /// position also snaps, so a node already off the grid lands on it. The
     /// whole node box stays inside `extent`.
     fn move_selected(&self, dx: f64, dy: f64, factor: f64) -> Option<NodeBoxCommit> {
+        let payload = self.nodes.get_untracked();
+        let placed = place_nodes(&payload, self.node_origin);
         let commits = move_commits(
-            &self.nodes.get_untracked(),
+            &placed,
+            &payload,
             &self.selection.get_untracked(),
             dx,
             dy,
@@ -4279,7 +4423,13 @@ impl MoveTarget {
         let first = commits.first().cloned();
 
         if !commits.is_empty() {
-            commit_boxes(self.controller.as_ref(), self.nodes, &commits);
+            commit_boxes(
+                self.controller.as_ref(),
+                self.nodes,
+                &commits,
+                &placed,
+                self.node_origin,
+            );
         }
 
         first
@@ -4294,6 +4444,7 @@ impl MoveTarget {
 )]
 fn move_commits(
     nodes: &[NodeRender],
+    payload: &[NodeRender],
     selection: &BTreeSet<String>,
     dx: f64,
     dy: f64,
@@ -4339,6 +4490,7 @@ fn move_commits(
     drag_commits(
         &items,
         nodes,
+        payload,
         Point { x: dx, y: dy },
         1.0,
         snap,
@@ -4362,21 +4514,35 @@ fn snap_move(delta: f64, step: f64) -> f64 {
 /// Writes committed boxes through the controller, or into the local nodes
 /// signal when the view has none.
 ///
-/// A commit without a size (a drag) leaves the node's width and height as
-/// they are; a resize sets them.
+/// A commit carries an absolute box in flow coordinates; a node with a parent
+/// writes the position relative to the parent's placed box, so a child stays
+/// where it was dropped. A commit without a size (a drag) leaves the node's
+/// width and height as they are; a resize sets them.
 pub(crate) fn commit_boxes(
     controller: Option<&ControllerHandle>,
     nodes: Signal<Vec<NodeRender>>,
     commits: &[NodeBoxCommit],
+    placed: &[NodeRender],
+    node_origin: Point,
 ) {
+    let positions: Vec<(String, Point)> = commits
+        .iter()
+        .map(|commit| {
+            (
+                commit.id.clone(),
+                payload_position(commit, commits, placed, node_origin),
+            )
+        })
+        .collect();
+
     if let Some(handle) = controller {
         handle.with_mut(|flow| {
-            for commit in commits {
+            for (commit, (id, position)) in commits.iter().zip(&positions) {
                 flow.update_node(
-                    commit.id.clone(),
+                    id.clone(),
                     crate::bridge::ControllerNodePatch {
-                        x: Some(commit.x),
-                        y: Some(commit.y),
+                        x: Some(position.x),
+                        y: Some(position.y),
                         width: commit.width,
                         height: commit.height,
                         ..crate::bridge::ControllerNodePatch::default()
@@ -4389,20 +4555,76 @@ pub(crate) fn commit_boxes(
 
     nodes.update(|nodes| {
         for node in nodes {
-            if let Some(commit) = commits.iter().find(|commit| commit.id == node.id) {
-                node.x = commit.x;
-                node.y = commit.y;
+            let Some((_, position)) = positions.iter().find(|(id, _)| *id == node.id) else {
+                continue;
+            };
+            let Some(commit) = commits.iter().find(|commit| commit.id == node.id) else {
+                continue;
+            };
 
-                if let Some(width) = commit.width {
-                    node.width = Some(width);
-                }
+            node.x = position.x;
+            node.y = position.y;
 
-                if let Some(height) = commit.height {
-                    node.height = Some(height);
-                }
+            if let Some(width) = commit.width {
+                node.width = Some(width);
+            }
+
+            if let Some(height) = commit.height {
+                node.height = Some(height);
             }
         }
     });
+}
+
+/// Converts one committed absolute box back to the payload's position.
+///
+/// The payload position is the box corner minus the parent's placed corner
+/// plus the node's origin fraction of its own size. A parent that is also
+/// committed contributes its committed corner, so a parent and its dragged
+/// child keep their relative offset.
+fn payload_position(
+    commit: &NodeBoxCommit,
+    commits: &[NodeBoxCommit],
+    placed: &[NodeRender],
+    node_origin: Point,
+) -> Point {
+    let Some(node) = placed.iter().find(|node| node.id == commit.id) else {
+        return Point {
+            x: commit.x,
+            y: commit.y,
+        };
+    };
+
+    let parent_corner = node.parent_id.as_deref().and_then(|parent| {
+        commits
+            .iter()
+            .find(|candidate| candidate.id == parent)
+            .map(|candidate| Point {
+                x: candidate.x,
+                y: candidate.y,
+            })
+            .or_else(|| {
+                placed
+                    .iter()
+                    .find(|candidate| candidate.id == parent)
+                    .map(|candidate| Point {
+                        x: candidate.x,
+                        y: candidate.y,
+                    })
+            })
+    });
+
+    let corner = parent_corner.unwrap_or_default();
+    let origin = node.origin.unwrap_or(node_origin);
+    let size = Size {
+        width: commit.width.or(node.width).unwrap_or(0.0),
+        height: commit.height.or(node.height).unwrap_or(0.0),
+    };
+
+    Point {
+        x: commit.x - corner.x + size.width * origin.x,
+        y: commit.y - corner.y + size.height * origin.y,
+    }
 }
 
 /// Snaps one coordinate to `step` flow points.
@@ -4570,6 +4792,63 @@ fn pinch_end_viewport(
     start.zoomed_around(center, start.zoom * scale, limits)
 }
 
+/// The nodes placed in flow coordinates: every parent-relative position
+/// resolved, origins applied, and expanding parents grown to hold their
+/// children.
+///
+/// The result carries the same fields as the payload with absolute boxes, so
+/// painting, routing, hit testing and culling all read one geometry. A commit
+/// converts back to the payload's relative position.
+fn place_nodes(nodes: &[NodeRender], node_origin: Point) -> Vec<NodeRender> {
+    let placements: Vec<Placement<'_>> = nodes.iter().map(placeable).collect();
+    let boxes = absolute_boxes(&placements, node_origin);
+
+    nodes
+        .iter()
+        .map(|node| match boxes.get(&node.id) {
+            Some(rect) => NodeRender {
+                x: rect.x,
+                y: rect.y,
+                width: Some(rect.width),
+                height: Some(rect.height),
+                ..node.clone()
+            },
+            None => node.clone(),
+        })
+        .collect()
+}
+
+/// One render node as the sub-flow resolver reads it.
+fn placeable(node: &NodeRender) -> Placement<'_> {
+    Placement {
+        id: &node.id,
+        position: Point {
+            x: node.x,
+            y: node.y,
+        },
+        size: placed_size(node),
+        origin: node.origin,
+        parent_id: node.parent_id.as_deref(),
+        extent: node.extent,
+        expand_parent: node.expand_parent,
+    }
+}
+
+/// A render node's box size: its declared size, else its initial size, else
+/// the fallback box.
+fn placed_size(node: &NodeRender) -> Size {
+    Size {
+        width: node
+            .width
+            .or(node.initial_width)
+            .unwrap_or(FALLBACK_NODE_SIZE.width),
+        height: node
+            .height
+            .or(node.initial_height)
+            .unwrap_or(FALLBACK_NODE_SIZE.height),
+    }
+}
+
 /// The flow-space bounds of every render node, unioned.
 fn render_bounds(nodes: &[NodeRender]) -> Option<Rect> {
     nodes.iter().map(node_bounds).reduce(get_bounds_of_rects)
@@ -4666,6 +4945,48 @@ fn edge_endpoint(
         point: side_midpoint(bounds, side),
         side,
     })
+}
+
+/// How many parent links separate a node from a root.
+///
+/// A cycle stops the walk instead of looping, matching the resolver's
+/// cycle handling.
+fn node_depth(node: &NodeRender, nodes: &HashMap<&str, &NodeRender>) -> usize {
+    let mut depth = 0;
+    let mut current = node;
+    let mut seen = BTreeSet::new();
+
+    while seen.insert(current.id.as_str()) {
+        let Some(parent) = current.parent_id.as_deref() else {
+            break;
+        };
+        let Some(found) = nodes.get(parent) else {
+            break;
+        };
+
+        depth += 1;
+        current = found;
+    }
+
+    depth
+}
+
+/// The ids below `id`: every node whose parent chain reaches it.
+fn descendant_ids(id: &str, nodes: &[NodeRender]) -> BTreeSet<String> {
+    let mut descendants = BTreeSet::new();
+    let mut frontier = vec![id.to_owned()];
+
+    while let Some(current) = frontier.pop() {
+        for node in nodes {
+            if node.parent_id.as_deref() == Some(current.as_str())
+                && descendants.insert(node.id.clone())
+            {
+                frontier.push(node.id.clone());
+            }
+        }
+    }
+
+    descendants
 }
 
 /// The midpoint of one node side, in flow coordinates.
@@ -4782,6 +5103,149 @@ fn route_edge(
         target,
         resolved.path_options,
     ))
+}
+
+/// Which edges one canvas layer paints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EdgeLayer {
+    /// Every edge, painted under the nodes.
+    BelowNodes,
+
+    /// Only edges with a parented endpoint, painted above the nodes.
+    AboveNodes,
+}
+
+/// What one edge layer needs from the canvas: its hub, the stroke, and the
+/// focus and dash state of this commit.
+#[derive(Clone, Copy)]
+struct EdgePaint<'a> {
+    /// The handle registry edges route through.
+    hub: &'a HandleRegistry,
+
+    /// The view's default edge options.
+    defaults: Option<&'a DefaultEdgeOptions>,
+
+    /// The edge stroke.
+    stroke: nsh_core::color::Hsla,
+
+    /// The marker ink when neither the marker nor the view names one.
+    marker_fallback: Ink,
+
+    /// The view's default marker color.
+    default_marker_color: Option<&'a str>,
+
+    /// The focused edge, if any.
+    focused: Option<&'a str>,
+
+    /// The animated dash phase for this commit.
+    dash_offset: f64,
+
+    /// Whether selected edges paint last.
+    selected_last: bool,
+
+    /// Which edges this layer paints.
+    layer: EdgeLayer,
+}
+
+/// Whether one endpoint of `edge` lives inside a group.
+fn edge_in_subflow(edge: &EdgeRender, nodes: &[NodeRender]) -> bool {
+    [edge.source.as_str(), edge.target.as_str()]
+        .iter()
+        .any(|id| {
+            nodes
+                .iter()
+                .any(|node| node.id == *id && node.parent_id.is_some())
+        })
+}
+
+/// Paints the edges `paint.layer` selects onto `painter`.
+fn paint_edge_set(
+    mut painter: Painter,
+    edges: &[EdgeRender],
+    nodes: &[NodeRender],
+    visible: Option<Rect>,
+    paint: EdgePaint<'_>,
+) -> Painter {
+    // Selected edges paint last within their layer, so a selection is never
+    // buried under another edge at a crossing. The layers are separate
+    // canvases, so a selected root edge still sits under a child edge.
+    let ordered: Vec<&EdgeRender> = if paint.selected_last {
+        edges
+            .iter()
+            .filter(|edge| !edge.selected)
+            .chain(edges.iter().filter(|edge| edge.selected))
+            .collect()
+    } else {
+        edges.iter().collect()
+    };
+
+    for edge in ordered {
+        // Each edge paints once: the layer above the nodes takes the ones
+        // that touch a group's child, the layer below takes the rest.
+        let in_subflow = edge_in_subflow(edge, nodes);
+
+        match paint.layer {
+            EdgeLayer::AboveNodes if !in_subflow => continue,
+            EdgeLayer::BelowNodes if in_subflow => continue,
+            _ => {}
+        }
+
+        let Some(source_node) = nodes.iter().find(|node| node.id == edge.source) else {
+            continue;
+        };
+        let Some(target_node) = nodes.iter().find(|node| node.id == edge.target) else {
+            continue;
+        };
+
+        if edge_hidden(edge, source_node, target_node) {
+            continue;
+        }
+
+        if let Some(visible) = visible
+            && (!rect_has_area(visible) || !edge_overlaps(source_node, target_node, visible))
+        {
+            continue;
+        }
+
+        let Some(routed) = route_edge(edge, nodes, paint.hub, paint.defaults) else {
+            continue;
+        };
+        let resolved = resolved_edge_options(edge, paint.defaults);
+
+        painter = painter.stroke_color(paint.stroke).line_width(2.0);
+
+        if resolved.animated {
+            painter = painter
+                .line_dash(&[ANIMATED_DASH, ANIMATED_DASH_GAP])
+                .line_dash_offset(points(paint.dash_offset));
+        } else {
+            painter = painter.line_dash(&[]);
+        }
+
+        painter = painter.stroke_svg(&routed.path.path);
+
+        if paint.focused == Some(edge.id.as_str()) {
+            let ring = color(theme().ring);
+
+            painter = painter
+                .stroke_color(ring)
+                .line_width(2.5)
+                .stroke_svg(&routed.path.path)
+                .stroke_color(paint.stroke)
+                .line_width(2.0);
+        }
+
+        painter = paint_edge_markers(
+            painter,
+            resolved.marker_start.as_ref(),
+            resolved.marker_end.as_ref(),
+            &routed,
+            paint.marker_fallback,
+            paint.default_marker_color,
+        );
+    }
+
+    painter
 }
 
 /// The ink a marker paints with: its own color, else the view's default
@@ -5413,6 +5877,11 @@ fn node_changes_between(old: &[NodeRender], new: &[NodeRender]) -> NodeChangeset
         // the kind and drag gate directly: those commits take the whole item.
         let cleared = previous.kind != node.kind
             || previous.draggable != node.draggable
+            || cleared(&previous.parent_id, &node.parent_id)
+            || cleared(&previous.extent, &node.extent)
+            || cleared(&previous.origin, &node.origin)
+            || cleared(&previous.initial_width, &node.initial_width)
+            || cleared(&previous.initial_height, &node.initial_height)
             || cleared(&previous.connectable, &node.connectable)
             || cleared(&previous.selectable, &node.selectable)
             || cleared(&previous.deletable, &node.deletable)
@@ -5498,6 +5967,24 @@ fn node_changes_between(old: &[NodeRender], new: &[NodeRender]) -> NodeChangeset
         if previous.aria_role != node.aria_role {
             patch.aria_role.clone_from(&node.aria_role);
         }
+        if previous.expand_parent != node.expand_parent {
+            patch.expand_parent = Some(node.expand_parent);
+        }
+        if previous.parent_id != node.parent_id {
+            patch.parent_id.clone_from(&node.parent_id);
+        }
+        if previous.extent != node.extent {
+            patch.extent = node.extent;
+        }
+        if previous.origin != node.origin {
+            patch.origin = node.origin;
+        }
+        if previous.initial_width != node.initial_width {
+            patch.initial_width = node.initial_width;
+        }
+        if previous.initial_height != node.initial_height {
+            patch.initial_height = node.initial_height;
+        }
 
         if patch.dragging.is_some()
             || patch.resizing.is_some()
@@ -5511,6 +5998,12 @@ fn node_changes_between(old: &[NodeRender], new: &[NodeRender]) -> NodeChangeset
             || patch.target_position.is_some()
             || patch.aria_label.is_some()
             || patch.aria_role.is_some()
+            || patch.expand_parent.is_some()
+            || patch.parent_id.is_some()
+            || patch.extent.is_some()
+            || patch.origin.is_some()
+            || patch.initial_width.is_some()
+            || patch.initial_height.is_some()
         {
             changes.update_change(node.id.clone(), patch);
         }
@@ -5803,15 +6296,54 @@ fn toggle_id(mut set: BTreeSet<String>, id: String) -> BTreeSet<String> {
 
 /// The elements a delete would remove: every selected node, and every selected
 /// edge plus the edges touching a selected node.
+/// The ids a delete removes from its seed: the seed itself plus every child
+/// that may be removed.
+///
+/// A subtree goes with its parent; a node that forbids deletion keeps itself
+/// and hides its own children from the walk, as the reference's
+/// `getElementsToRemove` does.
+fn with_descendants<'a>(
+    nodes: &[NodeRender],
+    seed: impl Iterator<Item = &'a str>,
+) -> BTreeSet<String> {
+    let known: BTreeSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
+    let mut included: BTreeSet<String> = seed
+        .filter(|id| known.contains(id))
+        .map(str::to_owned)
+        .collect();
+    let mut frontier: Vec<String> = included.iter().cloned().collect();
+
+    while let Some(parent) = frontier.pop() {
+        for node in nodes {
+            if node.parent_id.as_deref() == Some(parent.as_str())
+                && node_deletable(node)
+                && included.insert(node.id.clone())
+            {
+                frontier.push(node.id.clone());
+            }
+        }
+    }
+
+    included
+}
+
 fn delete_set(
     nodes: &[NodeRender],
     edges: &[EdgeRender],
     selection: &BTreeSet<String>,
     defaults: Option<&DefaultEdgeOptions>,
 ) -> DeleteSet {
+    let included = with_descendants(
+        nodes,
+        nodes
+            .iter()
+            .filter(|node| selection.contains(&node.id) && node_deletable(node))
+            .map(|node| node.id.as_str()),
+    );
+
     let selected_nodes: Vec<NodeRender> = nodes
         .iter()
-        .filter(|node| selection.contains(&node.id) && node_deletable(node))
+        .filter(|node| included.contains(node.id.as_str()))
         .cloned()
         .map(|node| NodeRender {
             selected: true,
@@ -5949,10 +6481,18 @@ fn substitute_delete_set(
     let wanted_edges: BTreeSet<&str> = edge_ids.iter().map(String::as_str).collect();
 
     // The guard names the ids, so the nodes keep their own flags: the
-    // selection remap belongs to the selection-based set only.
+    // selection remap belongs to the selection-based set only. The subtree
+    // rule still applies, so naming a group never orphans its children.
+    let included = with_descendants(
+        nodes,
+        nodes
+            .iter()
+            .filter(|node| wanted_nodes.contains(node.id.as_str()) && node_deletable(node))
+            .map(|node| node.id.as_str()),
+    );
     let selected_nodes: Vec<NodeRender> = nodes
         .iter()
-        .filter(|node| wanted_nodes.contains(node.id.as_str()) && node_deletable(node))
+        .filter(|node| included.contains(node.id.as_str()))
         .cloned()
         .collect();
     let removed_node_ids: BTreeSet<&str> =
@@ -6566,6 +7106,7 @@ mod tests {
         let commits = drag_commits(
             &items,
             &nodes,
+            &nodes,
             Point { x: 40.0, y: 20.0 },
             1.0,
             false,
@@ -6609,6 +7150,7 @@ mod tests {
         let commits = drag_commits(
             &items,
             &nodes,
+            &nodes,
             Point { x: 37.0, y: 23.0 },
             1.0,
             true,
@@ -6646,6 +7188,7 @@ mod tests {
 
         let commits = drag_commits(
             &items,
+            &nodes,
             &nodes,
             Point { x: 500.0, y: 500.0 },
             1.0,
@@ -7269,7 +7812,9 @@ mod tests {
         ];
         let selection = BTreeSet::from(["a".to_owned()]);
 
-        let commits = move_commits(&nodes, &selection, 5.0, 5.0, 1.0, false, None, None, true);
+        let commits = move_commits(
+            &nodes, &nodes, &selection, 5.0, 5.0, 1.0, false, None, None, true,
+        );
 
         assert_eq!(commits.len(), 1, "only the selected node moves");
         assert_eq!(commits[0].id, "a");
@@ -7283,6 +7828,7 @@ mod tests {
         let grid = Point { x: 20.0, y: 20.0 };
 
         let commits = move_commits(
+            &nodes,
             &nodes,
             &selection,
             5.0,
@@ -7299,6 +7845,160 @@ mod tests {
             (120.0, 60.0),
             "a shifted press takes four cells, not one",
         );
+    }
+
+    #[test]
+    fn a_commit_clamps_into_the_parents_declared_box() {
+        let mut parent_payload = NodeRender::new("p", 100.0, 60.0, "P");
+        parent_payload.width = Some(100.0);
+        parent_payload.height = Some(100.0);
+        parent_payload.expand_parent = true;
+
+        // A child elsewhere grew the placed parent; the extent still clamps
+        // into the declared box, exactly as the placement resolver does.
+        let mut parent_placed = parent_payload.clone();
+        parent_placed.width = Some(400.0);
+
+        let mut child = NodeRender::new("c", 10.0, 10.0, "C");
+        child.parent_id = Some("p".to_owned());
+        child.extent = Some(NodeExtent::Parent);
+
+        assert_eq!(
+            extent_box(&child, &[parent_placed], &[parent_payload]),
+            Some(Rect {
+                x: 100.0,
+                y: 60.0,
+                width: 100.0,
+                height: 100.0,
+            }),
+            "the clamp uses the parent's declared size, not its grown box"
+        );
+    }
+
+    #[test]
+    fn a_substituted_delete_still_removes_a_groups_children() {
+        let parent = NodeRender::new("p", 0.0, 0.0, "P");
+        let mut child = NodeRender::new("c", 10.0, 10.0, "C");
+        child.parent_id = Some("p".to_owned());
+        let mut blocked = NodeRender::new("x", 20.0, 0.0, "X");
+        blocked.parent_id = Some("p".to_owned());
+        blocked.deletable = Some(false);
+        let mut beneath = NodeRender::new("y", 5.0, 5.0, "Y");
+        beneath.parent_id = Some("x".to_owned());
+        let nodes = vec![parent, child, blocked, beneath];
+
+        let set = substitute_delete_set(&nodes, &[], &["p".to_owned()], &[], None);
+        let removed: Vec<&str> = set.nodes.iter().map(|node| node.id.as_str()).collect();
+
+        assert_eq!(
+            removed,
+            vec!["p", "c"],
+            "naming a group removes its children but not a non-deletable branch"
+        );
+    }
+
+    #[test]
+    fn a_commit_clamps_to_the_nodes_own_extent() {
+        let mut parent = NodeRender::new("p", 100.0, 60.0, "P");
+        parent.width = Some(200.0);
+        parent.height = Some(100.0);
+        let mut child = NodeRender::new("c", 10.0, 10.0, "C");
+        child.parent_id = Some("p".to_owned());
+        child.extent = Some(NodeExtent::Parent);
+        let nodes = vec![parent, child];
+
+        let by_parent = extent_box(&nodes[1], &nodes, &nodes);
+        assert_eq!(
+            by_parent,
+            Some(Rect {
+                x: 100.0,
+                y: 60.0,
+                width: 200.0,
+                height: 100.0,
+            }),
+            "a parent extent clamps into the parent's box"
+        );
+
+        let mut rect_child = nodes[1].clone();
+        rect_child.extent = Some(NodeExtent::Rect(Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 50.0,
+            height: 50.0,
+        }));
+        assert_eq!(
+            extent_box(&rect_child, &nodes, &nodes),
+            Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 50.0,
+                height: 50.0,
+            }),
+            "a rect extent clamps in flow coordinates"
+        );
+
+        let mut expanding = nodes[1].clone();
+        expanding.expand_parent = true;
+        assert_eq!(
+            extent_box(&expanding, &nodes, &nodes),
+            None,
+            "a node that expands its parent is not clamped"
+        );
+    }
+
+    #[test]
+    fn an_edge_with_a_parented_endpoint_paints_above_the_nodes() {
+        let mut parent = NodeRender::new("p", 0.0, 0.0, "P");
+        parent.width = Some(300.0);
+        parent.height = Some(200.0);
+        let mut child = NodeRender::new("c", 20.0, 20.0, "C");
+        child.parent_id = Some("p".to_owned());
+        let nodes = vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")];
+
+        let child_edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "c".to_owned(),
+            target: "d".to_owned(),
+            ..EdgeRender::default()
+        };
+        let root_edge = EdgeRender {
+            id: "e2".to_owned(),
+            source: "d".to_owned(),
+            target: "p".to_owned(),
+            ..EdgeRender::default()
+        };
+
+        assert!(edge_in_subflow(&child_edge, &nodes), "a child's edge");
+        assert!(
+            !edge_in_subflow(&root_edge, &nodes),
+            "an edge between roots stays under the nodes"
+        );
+    }
+
+    #[test]
+    fn a_parent_link_and_its_extent_round_trip_through_a_changeset() {
+        let old = NodeRender::new("c", 10.0, 10.0, "C");
+        let mut new = old.clone();
+        new.parent_id = Some("p".to_owned());
+        new.extent = Some(crate::core::elements::NodeExtent::Parent);
+        new.expand_parent = true;
+        new.origin = Some(Point { x: 0.5, y: 0.5 });
+        new.initial_width = Some(80.0);
+        new.initial_height = Some(40.0);
+
+        let changes = node_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let applied = changes.apply_to(&[Node::from(ControllerNode::from(old))]);
+
+        assert_eq!(applied[0].parent_id.as_deref(), Some("p"));
+        assert_eq!(
+            applied[0].extent,
+            Some(crate::core::elements::NodeExtent::Parent),
+            "the applied patch carries the extent"
+        );
+        assert!(applied[0].expand_parent);
+        assert_eq!(applied[0].origin, Some(Point { x: 0.5, y: 0.5 }));
+        assert_eq!(applied[0].initial_width, Some(80.0));
+        assert_eq!(applied[0].initial_height, Some(40.0));
     }
 
     #[test]
@@ -7333,12 +8033,15 @@ mod tests {
         let nodes = vec![locked, open];
         let selection = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
 
-        let commits = move_commits(&nodes, &selection, 5.0, 0.0, 1.0, false, None, None, true);
+        let commits = move_commits(
+            &nodes, &nodes, &selection, 5.0, 0.0, 1.0, false, None, None, true,
+        );
         assert_eq!(commits.len(), 1, "a node that forbids dragging stays");
         assert_eq!(commits[0].id, "b");
 
-        let locked_globally =
-            move_commits(&nodes, &selection, 5.0, 0.0, 1.0, false, None, None, false);
+        let locked_globally = move_commits(
+            &nodes, &nodes, &selection, 5.0, 0.0, 1.0, false, None, None, false,
+        );
         assert!(
             locked_globally.is_empty(),
             "a view that forbids dragging moves nothing",
@@ -7352,6 +8055,7 @@ mod tests {
         let grid = Point { x: 20.0, y: 20.0 };
 
         let commits = move_commits(
+            &nodes,
             &nodes,
             &selection,
             5.0,
@@ -7370,6 +8074,7 @@ mod tests {
         );
 
         let commits = move_commits(
+            &nodes,
             &nodes,
             &selection,
             0.0,
@@ -7399,6 +8104,7 @@ mod tests {
         };
 
         let commits = move_commits(
+            &nodes,
             &nodes,
             &selection,
             200.0,

@@ -14,6 +14,7 @@ import { PanelsPage } from './pages/panels';
 import { RegistriesPage } from './pages/registries';
 import { ResizeControlsPage } from './pages/resize-controls';
 import { ResizePage } from './pages/resize';
+import { SubflowsPage } from './pages/subflows';
 import { ThemePage } from './pages/theme';
 import { UncontrolledPage } from './pages/uncontrolled';
 import { ViewportOptionsPage } from './pages/viewport-options';
@@ -57,6 +58,7 @@ export const catalog: PageGroup[] = [
       { id: 'registries', label: 'Type registries', page: RegistriesPage },
       { id: 'edge-options', label: 'Edge options', page: EdgeOptionsPage },
       { id: 'flags', label: 'Item flags', page: FlagsPage },
+      { id: 'subflows', label: 'Sub-flows', page: SubflowsPage },
     ],
   },
   {

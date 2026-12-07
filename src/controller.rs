@@ -27,8 +27,9 @@ use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_nod
 use crate::core::elements::{Edge, ElementData, Node, Size};
 use crate::core::graph::{
     IntersectionMode, get_intersecting_nodes, get_nodes_bounds as collect_nodes_bounds,
-    is_node_intersecting, node_rect,
+    rects_intersect,
 };
+use crate::core::subflows::absolute_box_of;
 use crate::core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
     constrain_viewport, get_viewport_for_bounds,
@@ -334,6 +335,9 @@ pub struct Controller {
     /// The flow-space rectangle the visible view stays inside.
     translate_extent: Option<Rect>,
 
+    /// The fraction of a node's own size its position refers to.
+    node_origin: Point,
+
     /// Whether generated edge ids separate the endpoint parts.
     edge_id_separator: bool,
 
@@ -405,6 +409,7 @@ impl Controller {
             view_size: None,
             pending_viewport: None,
             translate_extent: config.translate_extent,
+            node_origin: config.node_origin.unwrap_or_default(),
             edge_id_separator: config.edge_id_separator,
             nodes_listeners: new_listeners(),
             edges_listeners: new_listeners(),
@@ -496,10 +501,9 @@ impl Controller {
         node: String,
         partially: Option<bool>,
     ) -> Vec<ControllerNode> {
-        let Some(reference) = self.nodes.iter().find(|item| item.id == node) else {
+        let Some(rect) = self.node_rect(&node) else {
             return Vec::new();
         };
-        let rect = node_rect(reference, Point::default());
 
         // The reference node is never part of its own result, matching the
         // reference's `getIntersectingNodes`.
@@ -524,7 +528,7 @@ impl Controller {
         reason = "a TSX member takes its arguments by value"
     )]
     pub fn is_node_intersecting(&self, node: String, rect: Rect, partially: Option<bool>) -> bool {
-        let Some(reference) = self.nodes.iter().find(|item| item.id == node) else {
+        let Some(reference) = self.node_rect(&node) else {
             return false;
         };
         let mode = if partially.unwrap_or(true) {
@@ -533,7 +537,7 @@ impl Controller {
             IntersectionMode::Contained
         };
 
-        is_node_intersecting(reference, rect, Point::default(), mode)
+        rects_intersect(reference, rect, mode)
     }
 
     /// Returns the current boxes of the named nodes.
@@ -548,10 +552,7 @@ impl Controller {
         reason = "a TSX member takes its arguments by value"
     )]
     pub fn measure(&self, ids: Vec<String>) -> Vec<Rect> {
-        ids.iter()
-            .filter_map(|id| self.nodes.iter().find(|node| &node.id == id))
-            .map(|node| node_rect(node, Point::default()))
-            .collect()
+        ids.iter().filter_map(|id| self.node_rect(id)).collect()
     }
 
     /// The nodes intersecting `rect`, through the core query.
@@ -562,10 +563,15 @@ impl Controller {
             IntersectionMode::Contained
         };
 
-        get_intersecting_nodes(rect, &self.nodes, Point::default(), mode)
+        get_intersecting_nodes(rect, &self.nodes, self.node_origin, mode)
             .into_iter()
             .map(|node| self.node_view(node))
             .collect()
+    }
+
+    /// The placed box of one node, resolving its parent chain.
+    fn node_rect(&self, id: &str) -> Option<Rect> {
+        absolute_box_of(id, &self.nodes, self.node_origin)
     }
 
     /// Replaces every node with `nodes`.
@@ -821,12 +827,35 @@ impl Controller {
     )]
     pub fn delete_elements(&mut self, nodes: Vec<String>, edges: Vec<String>) -> Deletion {
         let requested_nodes: BTreeSet<&str> = nodes.iter().map(String::as_str).collect();
-        let removed_nodes: Vec<Node<JsonValue>> = self
+
+        // A subtree goes with its parent: every child of a removed node that
+        // may be removed joins the set. A node that forbids deletion keeps
+        // itself and hides its own children from the walk.
+        let mut included: BTreeSet<&str> = self
             .nodes
             .iter()
             .filter(|node| {
                 node.deletable != Some(false) && requested_nodes.contains(node.id.as_str())
             })
+            .map(|node| node.id.as_str())
+            .collect();
+        let mut frontier: Vec<&str> = included.iter().copied().collect();
+
+        while let Some(parent) = frontier.pop() {
+            for node in &self.nodes {
+                if node.parent_id.as_deref() == Some(parent)
+                    && node.deletable != Some(false)
+                    && included.insert(node.id.as_str())
+                {
+                    frontier.push(node.id.as_str());
+                }
+            }
+        }
+
+        let removed_nodes: Vec<Node<JsonValue>> = self
+            .nodes
+            .iter()
+            .filter(|node| included.contains(node.id.as_str()))
             .cloned()
             .collect();
         let removed_node_ids: BTreeSet<&str> =
@@ -1600,6 +1629,7 @@ mod tests {
 
     fn controller(nodes: Vec<ControllerNode>, edges: Vec<ControllerEdge>) -> Controller {
         Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: nodes,
             initial_edges: edges,
             ..ControllerConfig::default()
@@ -1627,6 +1657,7 @@ mod tests {
     #[test]
     fn new_honors_the_config_and_its_zoom_limits() {
         let mut flow = Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![node("a", 10.0, 20.0)],
             initial_edges: vec![edge("e", "a", "b")],
             viewport: Some(Viewport {
@@ -1670,6 +1701,7 @@ mod tests {
     #[test]
     fn invalid_zoom_limits_fall_back_to_the_defaults() {
         let mut flow = Controller::new(ControllerConfig {
+            node_origin: None,
             min_zoom: Some(2.0),
             max_zoom: Some(0.5),
             ..ControllerConfig::default()
@@ -1685,6 +1717,7 @@ mod tests {
     #[test]
     fn each_zoom_limit_defaults_on_its_own() {
         let mut min_only = Controller::new(ControllerConfig {
+            node_origin: None,
             min_zoom: Some(0.25),
             ..ControllerConfig::default()
         });
@@ -1700,6 +1733,7 @@ mod tests {
         assert_close(min_only.get_zoom(), 2.0, "the default maximum still clamps");
 
         let mut max_only = Controller::new(ControllerConfig {
+            node_origin: None,
             max_zoom: Some(4.0),
             ..ControllerConfig::default()
         });
@@ -1776,6 +1810,7 @@ mod tests {
     #[test]
     fn extent_clamps_out_of_range_writes() {
         let mut flow = Controller::new(ControllerConfig {
+            node_origin: None,
             translate_extent: Some(demo_extent()),
             ..ControllerConfig::default()
         });
@@ -1813,6 +1848,7 @@ mod tests {
     #[test]
     fn fit_honors_the_extent() {
         let mut flow = Controller::new(ControllerConfig {
+            node_origin: None,
             translate_extent: Some(demo_extent()),
             ..ControllerConfig::default()
         });
@@ -1831,6 +1867,7 @@ mod tests {
         assert_viewport_inside(flow.get_viewport(), 900.0, 600.0, demo_extent());
 
         let mut nodes = Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![sized_node("far", 5000.0, 5000.0, 150.0, 56.0)],
             translate_extent: Some(demo_extent()),
             ..ControllerConfig::default()
@@ -2811,6 +2848,7 @@ mod tests {
 
         let snapshot = flow.to_snapshot();
         let restored = Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: snapshot.nodes.clone(),
             initial_edges: snapshot.edges.clone(),
             viewport: Some(snapshot.viewport),
@@ -3271,6 +3309,7 @@ mod tests {
     #[test]
     fn edge_id_separator_keeps_concat_parts_apart() {
         let flow = Controller::new(ControllerConfig {
+            node_origin: None,
             edge_id_separator: true,
             ..ControllerConfig::default()
         });
