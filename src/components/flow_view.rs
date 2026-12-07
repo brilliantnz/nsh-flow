@@ -29,10 +29,11 @@ use nsh_core::prelude::*;
 use crate::bridge::{
     AriaLabelConfig, BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind,
     ConnectionLineRender, ConnectionLineStyle, ConnectionRule, ControllerEdge, ControllerNode,
-    DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, FALLBACK_NODE_SIZE,
-    FitViewOptions, HandleSide, HandleType, KeySpec, MarkerType, MoveEvent, NodeDragEvent,
-    NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent, PanelPosition, SelectionEvent,
-    SelectionMode, ZIndexMode, data_label, flow_side, node_bounds,
+    DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, ErrorHandler,
+    ErrorHandlerInner, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide,
+    HandleType, KeySpec, MarkerType, MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent,
+    PanOnScrollMode, PaneEvent, PanelPosition, SelectionEvent, SelectionMode, ZIndexMode,
+    data_label, flow_side, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
@@ -407,6 +408,10 @@ pub struct NshFlowViewProps {
     /// The corner or edge the built-in attribution sits in; bottom-right when
     /// unset.
     pub attribution_position: Prop<Option<PanelPosition>>,
+
+    /// Receives development diagnostics, once per case and kind: an unknown
+    /// node or edge type, or a parent extent on a parentless node.
+    pub on_error: Prop<Option<ErrorHandler>>,
 
     /// How a box selection counts a node (default: partial).
     #[prop(default)]
@@ -2770,6 +2775,107 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             }));
             deferred_seq(&context_emit, events);
         });
+
+    // Development diagnostics: unknown node and edge types, and a parent
+    // extent with no parent to clamp into. Each case and kind is reported
+    // once per handler; replacing the handler replays the live ones.
+    {
+        let on_error = props.on_error;
+        let node_registry = node_types;
+        let edge_registry = edge_types;
+        let reported = stored(BTreeSet::<String>::new());
+        let seen_handler = stored(Option::<ErrorHandler>::None);
+
+        effect(move || {
+            let Some(handler) = on_error.get() else {
+                return;
+            };
+
+            // A new handler has not seen anything yet.
+            if seen_handler.with(|seen| seen.as_ref() != Some(&handler)) {
+                seen_handler.replace(Some(handler.clone()));
+                reported.with(BTreeSet::clear);
+            }
+
+            let node_list = nodes.get();
+            let edge_list = edges.get();
+            let known_nodes = node_registry.get();
+            let known_edges = edge_registry.get();
+            let ids: BTreeSet<&str> = node_list.iter().map(|node| node.id.as_str()).collect();
+            let mut live: BTreeSet<String> = BTreeSet::new();
+
+            for node in &node_list {
+                if let Some(kind) = node.kind.as_deref()
+                    && !built_in_kind_name(kind)
+                    && !known_nodes.iter().any(|entry| entry.kind == kind)
+                {
+                    let key = format!("node:{kind}");
+
+                    live.insert(key.clone());
+                    report_once(
+                        reported,
+                        &handler,
+                        &key,
+                        FlowError::new(
+                            FlowErrorCode::UnknownNodeType,
+                            format!(
+                                "Node type \"{kind}\" not found. Using fallback type \"default\"."
+                            ),
+                        ),
+                    );
+                }
+
+                // The reference reports a missing parent, and an expanding
+                // child is never clamped, so it reports neither.
+                let missing_parent = node
+                    .parent_id
+                    .as_deref()
+                    .is_none_or(|parent| !ids.contains(parent));
+
+                if node.extent == Some(NodeExtent::Parent) && !node.expand_parent && missing_parent
+                {
+                    let key = format!("extent:{}", node.id);
+
+                    live.insert(key.clone());
+                    report_once(
+                        reported,
+                        &handler,
+                        &key,
+                        FlowError::new(
+                            FlowErrorCode::ParentExtentWithoutParent,
+                            "Only child nodes can use a parent extent.",
+                        ),
+                    );
+                }
+            }
+
+            for edge in &edge_list {
+                if let Some(name) = edge.edge_type.as_deref()
+                    && !built_in_edge_type_name(name)
+                    && !known_edges.iter().any(|entry| entry.kind == name)
+                {
+                    let key = format!("edge:{name}");
+
+                    live.insert(key.clone());
+                    report_once(
+                        reported,
+                        &handler,
+                        &key,
+                        FlowError::new(
+                            FlowErrorCode::UnknownEdgeType,
+                            format!(
+                                "Edge type \"{name}\" not found. Using fallback type \"default\"."
+                            ),
+                        ),
+                    );
+                }
+            }
+
+            // Forget a case that no longer applies, so a later regression
+            // reports again.
+            reported.with(|seen| seen.retain(|key| live.contains(key)));
+        });
+    }
 
     // Changeset callbacks diff every committed node/edge list against the
     // previous one inside the node layer, which re-runs on each commit.
@@ -5343,6 +5449,50 @@ fn route_edge(
         target,
         resolved.path_options,
     ))
+}
+
+/// Whether `kind` names a built-in node kind (the fallback box is the
+/// renderer, so it is never an unknown type).
+fn built_in_kind_name(kind: &str) -> bool {
+    matches!(kind, "default" | "input" | "output" | "group")
+}
+
+/// Whether `name` is a built-in edge content name, which the reference never
+/// reports as missing. Both the reference's keys and this crate's edge kinds
+/// are accepted.
+fn built_in_edge_type_name(name: &str) -> bool {
+    matches!(
+        name,
+        "default"
+            | "straight"
+            | "step"
+            | "smoothstep"
+            | "smoothStep"
+            | "simplebezier"
+            | "simpleBezier"
+    )
+}
+
+/// Marks `key` as reported; true the first time, false afterwards.
+fn mark_once(seen: &mut BTreeSet<String>, key: &str) -> bool {
+    seen.insert(key.to_owned())
+}
+
+/// Reports one diagnostic unless the same case and kind was already reported.
+fn report_once(
+    reported: Stored<BTreeSet<String>>,
+    handler: &ErrorHandler,
+    key: &str,
+    error: FlowError,
+) {
+    if !reported.with(|seen| mark_once(seen, key)) {
+        return;
+    }
+
+    match handler.inner() {
+        ErrorHandlerInner::Js(callback) => callback.post(error),
+        ErrorHandlerInner::Native(call) => call(&error),
+    }
 }
 
 /// The node kinds the built-in fallback box draws.
@@ -8204,6 +8354,16 @@ mod tests {
             vec!["p", "c"],
             "naming a group removes its children but not a non-deletable branch"
         );
+    }
+
+    #[test]
+    fn a_diagnostic_key_is_marked_once() {
+        let mut seen = BTreeSet::<String>::new();
+
+        assert!(mark_once(&mut seen, "node:card"), "the first report lands");
+        assert!(!mark_once(&mut seen, "node:card"), "the second does not");
+        assert!(!mark_once(&mut seen, "node:card"), "nor the third");
+        assert!(mark_once(&mut seen, "node:note"), "a new key reports");
     }
 
     #[test]

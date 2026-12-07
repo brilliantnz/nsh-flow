@@ -425,6 +425,9 @@ export function CanvasStage() {
       onInit={(event) => {
         recordEvent(`init ${event.viewport.zoom.toFixed(2)}`);
       }}
+      onError={(error) => {
+        recordEvent(`error ${error.id}`);
+      }}
       onNodesChange={(changes) => {
         recordEvent(`nchanges ${changes.length}`);
       }}
