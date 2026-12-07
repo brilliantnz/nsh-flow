@@ -372,7 +372,7 @@ pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
         return view().into_element();
     };
 
-    let nodes = scope.nodes;
+    let nodes = scope.placed;
     let selection = scope.selection;
     let node = props.node;
     let is_visible = props.is_visible;
@@ -414,7 +414,7 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
         return view().into_element();
     };
 
-    let nodes = scope.nodes;
+    let nodes = scope.placed;
     let edges = scope.edges;
     let edge = props.edge;
     let is_visible = props.is_visible;

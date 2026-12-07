@@ -10,7 +10,8 @@
 
 use super::edges::{EdgeEndpoint, PathKind, PathOptions, bezier_control_points, routed_path};
 use super::elements::Node;
-use super::graph::{IntersectionMode, get_intersecting_nodes, node_rect};
+use super::graph::{IntersectionMode, get_intersecting_nodes};
+use super::subflows::{Placement, PlacementNode, absolute_boxes};
 use super::viewport::{Point, Rect};
 
 /// How a box selection decides that a node is covered.
@@ -233,10 +234,20 @@ pub fn nodes_in_box<T>(
         SelectionMode::Partial => {
             get_intersecting_nodes(rect, nodes, origin, IntersectionMode::Partial)
         }
-        SelectionMode::Full => nodes
-            .iter()
-            .filter(|node| node_fully_inside(rect, node_rect(node, origin)))
-            .collect(),
+        SelectionMode::Full => {
+            let placements: Vec<Placement<'_>> =
+                nodes.iter().map(PlacementNode::placement).collect();
+            let boxes = absolute_boxes(&placements, origin);
+
+            nodes
+                .iter()
+                .filter(|node| {
+                    boxes
+                        .get(&node.id)
+                        .is_some_and(|box_| node_fully_inside(rect, *box_))
+                })
+                .collect()
+        }
     }
 }
 

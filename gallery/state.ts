@@ -274,6 +274,11 @@ export const controlEnd = signal('end none');
 export const REGISTRY_NODE_ID = 'g1';
 export const registryReadout = signal('custom nodes: none · custom edges: none');
 
+// Sub-flows page: a group added on demand and the child's placed box.
+export const SUBFLOW_GROUP_ID = 'sg';
+export const SUBFLOW_CHILD_ID = 'sg1';
+export const subflowReadout = signal('subflow: none');
+
 // Edge-options page: the live view options and the demo edge's flags.
 export const CONNECTION_LINE_KINDS: ConnectionLineKind[] = [
   'bezier',
@@ -516,6 +521,41 @@ export function addRegistryNode(): void {
     },
   ]);
   refreshRegistryReadout();
+}
+
+export function addSubflowNodes(): void {
+  flow.addNodes([
+    {
+      id: SUBFLOW_GROUP_ID,
+      x: 620,
+      y: 320,
+      width: 320,
+      height: 200,
+      selected: false,
+      label: 'Group',
+      data: { label: 'Group' },
+    },
+    {
+      id: SUBFLOW_CHILD_ID,
+      x: 30,
+      y: 30,
+      width: 160,
+      height: 56,
+      selected: false,
+      label: 'Child',
+      parentId: SUBFLOW_GROUP_ID,
+      extent: 'parent',
+      data: { label: 'Child' },
+    },
+  ]);
+
+  // `measure` resolves the parent chain, so the child reports its flow box.
+  const box = flow.measure([SUBFLOW_CHILD_ID])[0];
+  subflowReadout.set(
+    box
+      ? `child box ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}x${Math.round(box.height)}`
+      : 'child box none',
+  );
 }
 
 export function addRegistryEdge(): void {

@@ -65,7 +65,7 @@ pub use core::edges::{
     marker_triangle, routed_path, simple_bezier_control_points, simple_bezier_path,
     smoothstep_path, straight_path,
 };
-pub use core::elements::{Edge, ElementData, Node, Size};
+pub use core::elements::{Edge, ElementData, Node, NodeExtent, Size};
 pub use core::graph::{
     IntersectionMode, get_bounds_of_rects, get_connected_edges, get_incomers,
     get_intersecting_nodes, get_nodes_bounds, get_nodes_bounds_for_ids, get_outgoers,
@@ -127,7 +127,7 @@ mod tests {
         EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE,
         HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent, NodeDragEvent,
         NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
-        PaneScrollEvent, ReconnectEvent, Rect, ResizeHandler, SelectionContextMenuEvent,
+        PaneScrollEvent, Point, ReconnectEvent, Rect, ResizeHandler, SelectionContextMenuEvent,
         SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize, Viewport,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
@@ -244,6 +244,7 @@ mod tests {
     #[component]
     fn ControllerHost() -> impl IntoElement {
         let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![
                 ControllerNode {
                     id: "a".into(),
@@ -760,6 +761,7 @@ mod tests {
         use crate::components::handle::nsh_flow_handle;
 
         let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![
                 ControllerNode {
                     connectable: Some(true),
@@ -820,6 +822,7 @@ mod tests {
         use crate::components::handle::nsh_flow_handle;
 
         let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![
                 ControllerNode {
                     connectable: Some(true),
@@ -958,6 +961,7 @@ mod tests {
         use crate::components::handle::nsh_flow_handle;
 
         let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![
                 ControllerNode {
                     id: "a".into(),
@@ -1223,6 +1227,7 @@ mod tests {
     #[component]
     fn OptOutHost() -> impl IntoElement {
         let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![
                 ControllerNode {
                     id: "a".into(),
@@ -1453,6 +1458,7 @@ mod tests {
     #[component]
     fn ConnectionHost() -> impl IntoElement {
         let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: connection_nodes(),
             initial_edges: connection_edges(),
             viewport: Some(Viewport {
@@ -2045,6 +2051,7 @@ mod tests {
     )]
     fn viewport_host(config: ViewportHostConfig) -> impl IntoElement {
         let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: config.nodes,
             initial_edges: Vec::new(),
             viewport: config.initial_viewport,
@@ -2613,6 +2620,7 @@ mod tests {
     /// The selection fixture: three nodes and two edges on a desktop surface.
     fn selection_controller() -> Instance<Controller> {
         let mut controller = Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![
                 selection_node("a", 40.0, 60.0, false),
                 selection_node("b", 300.0, 60.0, false),
@@ -2919,6 +2927,7 @@ mod tests {
     #[component]
     fn SelectionVetoHost() -> impl IntoElement {
         let controller = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![selection_node("a", 40.0, 60.0, true)],
             initial_edges: Vec::new(),
             viewport: None,
@@ -3853,6 +3862,7 @@ mod tests {
 
     fn build_resize_host(config: ResizeHostConfig) -> impl IntoElement {
         let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
             initial_nodes: vec![ControllerNode {
                 id: "a".into(),
                 x: 20.0,
@@ -4105,6 +4115,482 @@ mod tests {
         app.wait_for("updates 0")?;
 
         Ok(())
+    }
+
+    // ---- sub-flows -------------------------------------------------------
+
+    /// A node with an explicit box, placed inside `parent` when it names one.
+    fn subflow_node(id: &str, x: f64, y: f64, parent: Option<&str>) -> NodeRender {
+        let mut node = NodeRender::new(id, x, y, id.to_uppercase());
+        node.width = Some(150.0);
+        node.height = Some(56.0);
+        node.parent_id = parent.map(str::to_owned);
+        node
+    }
+
+    /// A group with a child and a grandchild, and a group that grows to hold
+    /// its child.
+    #[component]
+    fn SubflowHost() -> impl IntoElement {
+        let mut group = subflow_node("g", 100.0, 60.0, None);
+        group.width = Some(300.0);
+        group.height = Some(200.0);
+        let child = subflow_node("c1", 20.0, 20.0, Some("g"));
+        let grandchild = subflow_node("c2", 10.0, 10.0, Some("c1"));
+
+        let mut growing = subflow_node("x", 40.0, 400.0, None);
+        growing.width = Some(100.0);
+        growing.height = Some(50.0);
+        growing.expand_parent = true;
+        let mut wide = subflow_node("y", 150.0, 10.0, Some("x"));
+        wide.width = Some(150.0);
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![group, child, grandchild, growing, wide])
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    /// A node centered on its own position, a node whose corner sits where
+    /// that center lands, and a node that overrides the global origin.
+    #[component]
+    fn NodeOriginHost() -> impl IntoElement {
+        let mut centered = NodeRender::new("a", 200.0, 140.0, "A");
+        centered.width = Some(150.0);
+        centered.height = Some(56.0);
+        centered.origin = Some(Point { x: 0.5, y: 0.5 });
+
+        // The box the centered node should land on, written as a corner.
+        let mut corner = NodeRender::new("b", 125.0, 112.0, "B");
+        corner.width = Some(150.0);
+        corner.height = Some(56.0);
+        corner.origin = Some(Point::default());
+
+        let mut own = NodeRender::new("c", 200.0, 140.0, "C");
+        own.width = Some(150.0);
+        own.height = Some(56.0);
+        own.origin = Some(Point { x: 0.0, y: 0.0 });
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .node_origin(Some(Point { x: 0.5, y: 0.5 }))
+                .nodes(vec![centered, corner, own])
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    /// The top-left corner of a laid-out view, in points.
+    fn corner(app: &Headless, selector: &str) -> Result<(f64, f64), String> {
+        let layout = app
+            .screen()
+            .layout(selector)?
+            .ok_or_else(|| format!("`{selector}` is not laid out"))?;
+
+        Ok((
+            f64::from(layout.bounds.origin.x.0),
+            f64::from(layout.bounds.origin.y.0),
+        ))
+    }
+
+    /// The size of a laid-out view, in points.
+    fn layout_size(app: &Headless, selector: &str) -> Result<(f64, f64), String> {
+        let layout = app
+            .screen()
+            .layout(selector)?
+            .ok_or_else(|| format!("`{selector}` is not laid out"))?;
+
+        Ok((
+            f64::from(layout.bounds.size.width.0),
+            f64::from(layout.bounds.size.height.0),
+        ))
+    }
+
+    /// Asserts that `to` sits `offset` points from `from`.
+    fn assert_offset(
+        from: (f64, f64),
+        to: (f64, f64),
+        offset: (f64, f64),
+        what: &str,
+    ) -> Result<(), String> {
+        let actual = (to.0 - from.0, to.1 - from.1);
+
+        if (actual.0 - offset.0).abs() > 0.6 || (actual.1 - offset.1).abs() > 0.6 {
+            return Err(format!(
+                "{what} must sit {offset:?} inside its parent; it is at {actual:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_child_is_placed_inside_its_parent_two_levels_deep() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SubflowHost>())?;
+        app.wait_for("G")?;
+
+        let group = corner(&app, "label:node g")?;
+        let child = corner(&app, "label:node c1")?;
+        let grandchild = corner(&app, "label:node c2")?;
+
+        assert_offset(group, child, (20.0, 20.0), "the child")?;
+        assert_offset(child, grandchild, (10.0, 10.0), "the grandchild")?;
+
+        Ok(())
+    }
+
+    /// A hidden group with a visible child, and a visible group with a hidden
+    /// child.
+    #[component]
+    fn HiddenSubflowHost() -> impl IntoElement {
+        let mut hidden_group = subflow_node("h", 100.0, 60.0, None);
+        hidden_group.hidden = true;
+        let visible_child = subflow_node("hc", 20.0, 20.0, Some("h"));
+
+        let shown_group = subflow_node("s", 400.0, 60.0, None);
+        let mut hidden_child = subflow_node("sc", 20.0, 20.0, Some("s"));
+        hidden_child.hidden = true;
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![hidden_group, visible_child, shown_group, hidden_child])
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[test]
+    fn a_visible_child_does_not_draw_its_hidden_parent() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<HiddenSubflowHost>())?;
+        app.wait_for("HC")?;
+
+        let texts = app.screen().texts();
+
+        if texts.contains(&"H") {
+            return Err(format!(
+                "a hidden parent draws nothing even with a visible child; got {texts:?}"
+            ));
+        }
+
+        if !texts.contains(&"S") {
+            return Err(format!("the visible group mounts; got {texts:?}"));
+        }
+
+        if texts.contains(&"SC") {
+            return Err(format!(
+                "a hidden child under a visible group stays out; got {texts:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_expanding_parent_grows_to_hold_its_child() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SubflowHost>())?;
+        app.wait_for("X")?;
+
+        // The child sits 150 points into the group and is 150 wide, so the
+        // group's box reaches 300 points even though it declares 100.
+        let (width, _) = layout_size(&app, "label:node x")?;
+
+        if (width - 300.0).abs() > 0.6 {
+            return Err(format!(
+                "the expanding group must be 300 wide; it is {width}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_node_origin_offsets_its_box() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<NodeOriginHost>())?;
+        app.wait_for("A")?;
+
+        let centered = corner(&app, "label:node a")?;
+        let corner_node = corner(&app, "label:node b")?;
+        let overriding = corner(&app, "label:node c")?;
+
+        // The global half origin centers `a` on (200, 140), which is exactly
+        // where `b` puts its corner.
+        if (centered.0 - corner_node.0).abs() > 0.6 || (centered.1 - corner_node.1).abs() > 0.6 {
+            return Err(format!(
+                "a centered node must box at its center minus half its size; {centered:?} vs {corner_node:?}"
+            ));
+        }
+
+        // `c` overrides the global origin and keeps its corner.
+        let offset = (overriding.0 - centered.0, overriding.1 - centered.1);
+        if (offset.0 - 75.0).abs() > 0.6 || (offset.1 - 28.0).abs() > 0.6 {
+            return Err(format!(
+                "a node's own origin must override the global one; got {offset:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// What the sub-flow controller host demonstrates.
+    #[derive(Clone, Copy, PartialEq)]
+    enum SubflowMode {
+        /// A child clamped by its parent's box.
+        Drag,
+
+        /// A subtree with a node that forbids deletion.
+        Delete,
+
+        /// A group whose left and top edges can be resized.
+        Resize,
+
+        /// A group dragged whole, with a child that must follow it.
+        Move,
+    }
+
+    /// A parent id and a box, with every other node field at its default.
+    fn group_node(
+        id: &str,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        parent: Option<&str>,
+    ) -> ControllerNode {
+        ControllerNode {
+            id: id.to_owned(),
+            x,
+            y,
+            width: Some(width),
+            height: Some(height),
+            label: Some(id.to_uppercase()),
+            parent_id: parent.map(str::to_owned),
+            ..Default::default()
+        }
+    }
+
+    fn build_subflow_controller_host(mode: SubflowMode) -> impl IntoElement {
+        let nodes = match mode {
+            SubflowMode::Drag => vec![
+                group_node("p", 100.0, 60.0, 200.0, 100.0, None),
+                ControllerNode {
+                    extent: Some(crate::core::elements::NodeExtent::Parent),
+                    ..group_node("c", 10.0, 10.0, 150.0, 56.0, Some("p"))
+                },
+            ],
+            SubflowMode::Delete => vec![
+                group_node("p", 100.0, 60.0, 200.0, 100.0, None),
+                group_node("c1", 10.0, 10.0, 150.0, 56.0, Some("p")),
+                group_node("c2", 5.0, 5.0, 150.0, 56.0, Some("c1")),
+                ControllerNode {
+                    deletable: Some(false),
+                    ..group_node("x", 400.0, 60.0, 150.0, 56.0, Some("p"))
+                },
+                group_node("y", 5.0, 5.0, 150.0, 56.0, Some("x")),
+            ],
+            SubflowMode::Resize => vec![
+                group_node("p", 100.0, 60.0, 200.0, 200.0, None),
+                group_node("c", 40.0, 40.0, 60.0, 40.0, Some("p")),
+            ],
+            SubflowMode::Move => vec![
+                group_node("p", 100.0, 60.0, 400.0, 300.0, None),
+                group_node("c", 350.0, 240.0, 150.0, 56.0, Some("p")),
+            ],
+        };
+
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: nodes,
+            initial_edges: Vec::new(),
+            viewport: Some(Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            }),
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_separator: false,
+        }));
+
+        let positions = signal(position_readout(&flow.with(Controller::get_nodes)));
+        let deleted = signal("deleted -".to_owned());
+        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+
+        let update_stop = flow.with(move |controller| {
+            controller.on_nodes_change_native(move |nodes| positions.set(position_readout(nodes)))
+        });
+        stops.with(|stops| stops.push(update_stop));
+
+        view()
+            .flex_1()
+            .child(text(move || positions.get()).test_id("subflow-positions"))
+            .child(text(move || deleted.get()).test_id("subflow-deleted"))
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .delete_key_code(Some(KeySpec::single("Backspace")))
+                    .render_node(move |node: &NodeRender| {
+                        let mut content = view();
+
+                        if mode == SubflowMode::Resize && node.id == "p" {
+                            content = content
+                                .child(nsh_flow_node_resizer().node_id(Some(node.id.clone())));
+                        }
+
+                        content.child(text(node.label.clone())).into_element()
+                    })
+                    .on_nodes_delete(move |event: &NodesDeleteEvent| {
+                        let ids: Vec<&str> =
+                            event.nodes.iter().map(|node| node.id.as_str()).collect();
+                        deleted.set(format!("deleted {}", ids.join(",")));
+                    }),
+            )
+    }
+
+    #[component]
+    fn SubflowDragHost() -> impl IntoElement {
+        build_subflow_controller_host(SubflowMode::Drag)
+    }
+
+    #[component]
+    fn SubflowDeleteHost() -> impl IntoElement {
+        build_subflow_controller_host(SubflowMode::Delete)
+    }
+
+    #[component]
+    fn SubflowResizeHost() -> impl IntoElement {
+        build_subflow_controller_host(SubflowMode::Resize)
+    }
+
+    #[component]
+    fn SubflowMoveHost() -> impl IntoElement {
+        build_subflow_controller_host(SubflowMode::Move)
+    }
+
+    #[test]
+    fn dragging_a_child_past_its_parent_commits_at_the_parent_edge() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SubflowDragHost>())?;
+        app.wait_for("p 100,60; c 10,10")?;
+
+        app.drag(
+            "label:node c",
+            point(px(300.0), px(300.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until(
+            "the clamped child position to reach the controller",
+            Duration::from_secs(1),
+            |screen| screen.texts().contains(&"p 100,60; c 50,44"),
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn deleting_a_group_removes_its_subtree_but_not_an_undeletable_node() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SubflowDeleteHost>())?;
+        app.wait_for("p 100,60; c1 10,10; c2 5,5; x 400,60; y 5,5")?;
+
+        app.press("label:node p")?;
+        app.press_key("backspace")?;
+
+        app.wait_until(
+            "the cascade delete to reach the controller",
+            Duration::from_secs(1),
+            |screen| screen.texts().contains(&"x 400,60; y 5,5"),
+        )?;
+        app.wait_for("deleted p,c1,c2")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn resizing_a_group_from_its_corner_keeps_its_children_in_place() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SubflowResizeHost>())?;
+        app.wait_for("p 100,60; c 40,40")?;
+
+        app.drag(
+            "id:resize-p-handle-top-left",
+            point(px(-40.0), px(-20.0)),
+            DragOptions::default(),
+        )?;
+
+        // The group's corner moves to (60, 40); its child keeps its flow
+        // position, so its relative position becomes (80, 60).
+        app.wait_until(
+            "the child's compensating position to reach the controller",
+            Duration::from_secs(1),
+            |screen| screen.texts().contains(&"p 60,40; c 80,60"),
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn moving_a_parent_moves_its_child_without_writing_it() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SubflowMoveHost>())?;
+        app.wait_for("p 100,60; c 350,240")?;
+
+        let before = corner(&app, "label:node c")?;
+
+        app.drag(
+            "label:node p",
+            point(px(40.0), px(20.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until(
+            "the parent move to reach the controller",
+            Duration::from_secs(1),
+            |screen| screen.texts().contains(&"p 140,80; c 350,240"),
+        )?;
+
+        let after = corner(&app, "label:node c")?;
+        assert_offset(before, after, (40.0, 20.0), "the child")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn controller_queries_resolve_a_child_against_its_parent() {
+        let flow = Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: vec![
+                group_node("p", 100.0, 60.0, 200.0, 100.0, None),
+                group_node("c", 20.0, 30.0, 150.0, 56.0, Some("p")),
+            ],
+            initial_edges: Vec::new(),
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_separator: false,
+        });
+
+        assert_eq!(
+            flow.measure(vec!["c".to_owned()]),
+            vec![Rect {
+                x: 120.0,
+                y: 90.0,
+                width: 150.0,
+                height: 56.0,
+            }],
+            "measure must report the child's flow-space box"
+        );
+
+        let inside = Rect {
+            x: 125.0,
+            y: 95.0,
+            width: 1.0,
+            height: 1.0,
+        };
+        let hits = flow.get_intersecting_nodes_in(inside, Some(true));
+        assert!(
+            hits.iter().any(|node| node.id == "c"),
+            "a query must find the child where it is drawn"
+        );
+        assert!(
+            flow.is_node_intersecting("c".to_owned(), inside, Some(true)),
+            "the single-node query must resolve the parent too"
+        );
     }
 }
 

@@ -388,8 +388,9 @@ test('the resizer keeps the aspect ratio', async () => {
   // The bottom-right handle of `c`, which resizes with `keepAspectRatio`.
   await app.drag('id:resize-c-handle-bottom-right', { x: 0, y: 20 });
 
-  // 76 points of height at the 150:56 ratio is 203.6, rounded to 204.
-  await app.waitUntil(() => app.texts().some((text) => text.includes('c 204x76')));
+  // 76 points of height at the 150:56 ratio is 203.6, but the node's right
+  // edge stops at the 760-point node extent, so its width clamps to 200.
+  await app.waitUntil(() => app.texts().some((text) => text.includes('c 200x76')));
 });
 
 test('a locked canvas ignores the resizer', async () => {

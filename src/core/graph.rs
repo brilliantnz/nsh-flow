@@ -1,6 +1,7 @@
 //! Graph utilities: bounds, overlap, intersecting nodes, and connectivity.
 
 use crate::core::elements::{Edge, Node, Size};
+use crate::core::subflows::{Placement, PlacementNode, absolute_boxes};
 use crate::core::viewport::{Point, Rect};
 use std::collections::HashSet;
 
@@ -15,12 +16,10 @@ pub enum IntersectionMode {
     Contained,
 }
 
-/// Returns a node's measured size, or its declared size, or zero per axis.
+/// Returns a node's measured size, or its declared size, or its initial size,
+/// or zero per axis.
 fn node_dimensions<T>(node: &Node<T>) -> Size {
-    node.measured.unwrap_or_else(|| Size {
-        width: node.width.unwrap_or(0.0),
-        height: node.height.unwrap_or(0.0),
-    })
+    crate::core::subflows::node_size(node)
 }
 
 /// Returns the top-left and bottom-right corners of a node's box.
@@ -82,7 +81,7 @@ fn rect_to_box(rect: Rect) -> (Point, Point) {
 /// Only a positive overlap counts, or a contained positive-area rectangle on
 /// either side: a zero-area rectangle (an unmeasured node) never intersects.
 /// This is a deliberate fix of the reference's `0 >= 0` containment quirk.
-fn rects_intersect(node: Rect, area: Rect, mode: IntersectionMode) -> bool {
+pub fn rects_intersect(node: Rect, area: Rect, mode: IntersectionMode) -> bool {
     let overlap = get_overlapping_area(node, area);
     let node_area = node.width * node.height;
     let area_area = area.width * area.height;
@@ -96,28 +95,50 @@ fn rects_intersect(node: Rect, area: Rect, mode: IntersectionMode) -> bool {
 }
 
 /// Returns the rectangle of one node in flow coordinates (reference `nodeToRect`).
+///
+/// The node's position is taken as flow coordinates: a node with a
+/// `parent_id` is resolved through [`absolute_boxes`](crate::core::subflows::absolute_boxes)
+/// instead, which needs the whole graph.
 #[must_use]
 pub fn node_rect<T>(node: &Node<T>, node_origin: Point) -> Rect {
     box_to_rect(node_box(node, node_origin))
 }
 
-/// Bounding box of nodes (reference `getNodesBounds`): position offset by
-/// `node_origin` fractions of the node size, size = measured, else width/height, else zero.
+/// The box of every node, parent chains resolved.
+fn placed_boxes<T>(nodes: &[Node<T>], node_origin: Point) -> Vec<(usize, Rect)> {
+    let placements: Vec<Placement<'_>> = nodes.iter().map(PlacementNode::placement).collect();
+    let boxes = absolute_boxes(&placements, node_origin);
+
+    nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(position, node)| boxes.get(&node.id).map(|rect| (position, *rect)))
+        .collect()
+}
+
+/// Bounding box of nodes (reference `getNodesBounds`): each node's box is its
+/// position offset by its origin fractions of its size, with parent chains
+/// resolved. Size falls back measured → declared → initial → zero.
 #[must_use]
 pub fn get_nodes_bounds<T>(nodes: &[Node<T>], node_origin: Point) -> Rect {
     if nodes.is_empty() {
         return Rect::default();
     }
 
-    bounds_of(nodes.iter(), node_origin)
+    bounds_of_rects(
+        placed_boxes(nodes, node_origin)
+            .into_iter()
+            .map(|(_, rect)| rect),
+    )
 }
 
 /// Bounding box of the nodes named by `ids` (reference `getNodesBounds`
 /// accepting ids).
 ///
 /// Unknown ids contribute nothing, and an empty list or no matching id
-/// returns a zero rectangle, like the node slice form. The ids are resolved
-/// against `nodes` without a separate lookup.
+/// returns a zero rectangle, like the node slice form. Parent chains resolve
+/// through the whole of `nodes`, so a child's box includes its parent's
+/// corner even when the parent is not requested.
 #[must_use]
 pub fn get_nodes_bounds_for_ids<T>(ids: &[String], nodes: &[Node<T>], node_origin: Point) -> Rect {
     if ids.is_empty() {
@@ -125,22 +146,24 @@ pub fn get_nodes_bounds_for_ids<T>(ids: &[String], nodes: &[Node<T>], node_origi
     }
 
     let requested: HashSet<&str> = ids.iter().map(String::as_str).collect();
-    let mut selected = nodes
-        .iter()
-        .filter(|node| requested.contains(node.id.as_str()))
-        .peekable();
+    let selected: Vec<Rect> = placed_boxes(nodes, node_origin)
+        .into_iter()
+        .filter_map(|(position, rect)| {
+            requested
+                .contains(nodes[position].id.as_str())
+                .then_some(rect)
+        })
+        .collect();
 
-    if selected.peek().is_none() {
+    if selected.is_empty() {
         return Rect::default();
     }
 
-    bounds_of(selected, node_origin)
+    bounds_of_rects(selected.into_iter())
 }
 
-/// The union of the node boxes in `nodes` as a rectangle.
-///
-/// Every node in `nodes` is measured; the caller guarantees at least one.
-fn bounds_of<'a, T: 'a>(nodes: impl Iterator<Item = &'a Node<T>>, node_origin: Point) -> Rect {
+/// The union of rectangles, or a zero rectangle for an empty iterator.
+fn bounds_of_rects(rects: impl Iterator<Item = Rect>) -> Rect {
     let initial = (
         Point {
             x: f64::INFINITY,
@@ -152,8 +175,8 @@ fn bounds_of<'a, T: 'a>(nodes: impl Iterator<Item = &'a Node<T>>, node_origin: P
         },
     );
 
-    let accumulated = nodes.fold(initial, |accumulated, node| {
-        bounds_of_boxes(accumulated, node_box(node, node_origin))
+    let accumulated = rects.fold(initial, |accumulated, rect| {
+        bounds_of_boxes(accumulated, rect_to_box(rect))
     });
 
     box_to_rect(accumulated)
@@ -187,9 +210,12 @@ pub fn get_intersecting_nodes<T>(
     node_origin: Point,
     mode: IntersectionMode,
 ) -> Vec<&Node<T>> {
-    nodes
-        .iter()
-        .filter(|node| rects_intersect(node_rect(node, node_origin), rect, mode))
+    let placed = placed_boxes(nodes, node_origin);
+
+    placed
+        .into_iter()
+        .filter(|(_, node_rect)| rects_intersect(*node_rect, rect, mode))
+        .map(|(position, _)| &nodes[position])
         .collect()
 }
 

@@ -241,6 +241,7 @@ struct ConnectionInner {
     conn_y: AnimatedValue,
     state: Signal<Option<ActiveConnection>>,
     nodes: Signal<Vec<NodeRender>>,
+    placed: Memo<Vec<NodeRender>>,
     edges: Signal<Vec<EdgeRender>>,
     viewport: Signal<Viewport>,
     rule: CoreConnectionRule,
@@ -283,6 +284,7 @@ pub(crate) struct ConnectionParts<'a> {
     pub conn_y: AnimatedValue,
     pub state: Signal<Option<ActiveConnection>>,
     pub nodes: Signal<Vec<NodeRender>>,
+    pub placed: Memo<Vec<NodeRender>>,
     pub edges: Signal<Vec<EdgeRender>>,
     pub viewport: Signal<Viewport>,
     pub rule: &'a ConnectionRule,
@@ -310,6 +312,7 @@ impl ConnectionContext {
             conn_y: parts.conn_y,
             state: parts.state,
             nodes: parts.nodes,
+            placed: parts.placed,
             edges: parts.edges,
             viewport: parts.viewport,
             rule: parts.rule.to_core(),
@@ -371,7 +374,7 @@ impl ConnectionContext {
     /// The flow-space bounds of a node, when the view knows it.
     pub(crate) fn node_bounds(&self, node: &str) -> Option<Rect> {
         self.0
-            .nodes
+            .placed
             .get()
             .iter()
             .find(|candidate| candidate.id == node)
@@ -381,7 +384,7 @@ impl ConnectionContext {
     /// The flow-space bounds of a node, without tracking the node list.
     pub(crate) fn node_bounds_untracked(&self, node: &str) -> Option<Rect> {
         self.0
-            .nodes
+            .placed
             .get_untracked()
             .iter()
             .find(|candidate| candidate.id == node)
@@ -602,7 +605,7 @@ impl ConnectionContext {
 
     /// Whether `flow` lies inside any node's drawn box.
     pub(crate) fn point_on_node(&self, flow: Point) -> bool {
-        self.0.nodes.get_untracked().iter().any(|node| {
+        self.0.placed.get_untracked().iter().any(|node| {
             if node.hidden {
                 return false;
             }

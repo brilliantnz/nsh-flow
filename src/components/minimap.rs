@@ -213,7 +213,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             .fill();
 
         // Tracked reads: the picture follows node and viewport commits.
-        let nodes = paint_scope.nodes.get();
+        let nodes = paint_scope.placed.get();
         let viewport = paint_scope.viewport.get();
         let (canvas_width, canvas_height) = paint_scope.size.get();
 
@@ -496,7 +496,7 @@ fn fit_picture(
     padding: f64,
 ) -> Option<Projection> {
     Projection::fit(
-        graph_bounds_of(&scope.nodes.get_untracked(), padding)?,
+        graph_bounds_of(&scope.placed.get_untracked(), padding)?,
         width,
         height,
     )
