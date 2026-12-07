@@ -837,6 +837,33 @@ pub struct NodeDragEvent {
     pub nodes: Vec<NodeRender>,
 }
 
+/// Options for the initial and controller fits.
+///
+/// `duration`, `ease`, `interpolate` and `nodes` stay unported: the canvas
+/// animates through its own viewport animation, and a fit frames the graph.
+#[derive(Debug, Clone, PartialEq, Default, JsObject)]
+pub struct FitViewOptions {
+    /// Padding around the graph, as a fraction of each view dimension
+    /// removed from every side; 5% when unset or outside `[0, 0.5)`.
+    pub padding: Option<f64>,
+
+    /// Whether hidden nodes count toward the framed box (default: false).
+    pub include_hidden_nodes: Option<bool>,
+
+    /// The smallest zoom the fit may choose; the view's limit when unset. An
+    /// option may widen the range, matching the reference.
+    pub min_zoom: Option<f64>,
+
+    /// The largest zoom the fit may choose; the view's limit when unset.
+    pub max_zoom: Option<f64>,
+
+    /// Whether the view animates to the fitted viewport. The mount fit
+    /// follows it (`false` when unset), with or without a controller; the
+    /// controls' fit defaults to `true`, and an explicit
+    /// `Controller.fit_view` follows `animateViewport` instead.
+    pub animate: Option<bool>,
+}
+
 /// How the canvas orders nodes and edges for painting.
 ///
 /// `manual` uses each item's `zIndex` as given. `basic` and `auto` add 1000 to

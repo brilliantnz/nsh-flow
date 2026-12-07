@@ -311,6 +311,11 @@ export function CanvasStage() {
       }
       onlyRenderVisibleElements={route() === 'viewport-options' ? onlyRenderVisible() : undefined}
       animateViewport={route() === 'viewport-options' ? animateViewport() : undefined}
+      fitViewOptions={
+        route() === 'viewport-options'
+          ? { padding: 0.02, includeHiddenNodes: false, minZoom: 0.5, maxZoom: 2 }
+          : undefined
+      }
       nodesDraggable={route() === 'interaction' ? nodesDraggable() : undefined}
       nodesConnectable={route() === 'interaction' ? nodesConnectable() : undefined}
       selectNodesOnDrag={route() === 'interaction' ? selectNodesOnDrag() : undefined}

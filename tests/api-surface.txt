@@ -57,6 +57,8 @@ fn closest_edge
 fn constrain_viewport
 fn distance_to_bezier
 fn distance_to_edge
+fn fit_padding
+fn fit_zoom_range
 fn get_bounds_of_rects
 fn get_connected_edges
 fn get_incomers
@@ -122,6 +124,7 @@ struct EdgePathOptions
 struct EdgePointerEvent
 struct EdgeRender
 struct EdgesDeleteEvent
+struct FitViewOptions
 struct Geometry
 struct InitEvent
 struct KeySpec

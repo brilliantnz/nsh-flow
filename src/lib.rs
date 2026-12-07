@@ -24,13 +24,13 @@ pub use bridge::{
     ConnectionRule, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
     ControllerNodePatch, DefaultEdgeOptions, DeleteDecision, DeleteEvent, DeleteRequest, DeleteSet,
     Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker, EdgePathOptions, EdgePointerEvent,
-    EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE, HandleSide, HandleType, InitEvent, KeySpec,
-    MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent,
-    NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent,
-    PanelPosition, ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent,
-    ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection,
-    ResizePosition, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode,
-    ShouldResize, Snapshot, ZIndexMode, node_bounds,
+    EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE, FitViewOptions, HandleSide, HandleType,
+    InitEvent, KeySpec, MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent,
+    NodePointerEvent, NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
+    PaneScrollEvent, PanelPosition, ReconnectEndEvent, ReconnectEvent, ReconnectOptions,
+    ReconnectStartEvent, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams,
+    ResizeParamsWithDirection, ResizePosition, SelectionContextMenuEvent, SelectionDragEvent,
+    SelectionEvent, SelectionMode, ShouldResize, Snapshot, ZIndexMode, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -78,7 +78,7 @@ pub use core::select::{
 };
 pub use core::viewport::{
     DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
-    constrain_viewport, get_viewport_for_bounds,
+    constrain_viewport, fit_padding, fit_zoom_range, get_viewport_for_bounds,
 };
 
 use nsh_core::prelude::*;
@@ -125,10 +125,11 @@ mod tests {
         Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControllerConfig,
         ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent, DeleteSet,
         EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, FALLBACK_NODE_SIZE,
-        HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent, NodeDragEvent,
-        NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
-        PaneScrollEvent, Point, ReconnectEvent, Rect, ResizeHandler, SelectionContextMenuEvent,
-        SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize, Viewport, ZIndexMode,
+        FitViewOptions, HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent,
+        NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
+        PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect, ResizeHandler,
+        SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
+        Viewport, ZIndexMode,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::{nsh_flow_edge_type, nsh_flow_node_resizer, nsh_flow_node_type, nsh_flow_view};
@@ -4261,6 +4262,108 @@ mod tests {
                 .nodes(vec![input, output, group, plain, unknown])
                 .z_index_mode(ZIndexMode::Auto),
         )
+    }
+
+    /// A fit that frames the visible nodes with exact padding and zoom
+    /// bounds, and one that includes the hidden node.
+    fn build_fit_options_host(include_hidden: bool) -> impl IntoElement {
+        let init = signal("init -".to_owned());
+        let mut hidden = NodeRender::new("hidden", 0.0, 500.0, "Hidden");
+        hidden.width = Some(100.0);
+        hidden.height = Some(100.0);
+        hidden.hidden = true;
+        let mut first = NodeRender::new("a", 0.0, 0.0, "A");
+        first.width = Some(100.0);
+        first.height = Some(100.0);
+        let mut second = NodeRender::new("b", 200.0, 0.0, "B");
+        second.width = Some(100.0);
+        second.height = Some(100.0);
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![first, second, hidden])
+                .fit_view(true)
+                .fit_view_options(Some(FitViewOptions {
+                    padding: Some(0.0),
+                    include_hidden_nodes: Some(include_hidden),
+                    min_zoom: Some(0.5),
+                    max_zoom: Some(1.0),
+                    animate: None,
+                }))
+                .on_init(move |event: &InitEvent| {
+                    init.set(format!(
+                        "init {:.2} @ {:.0},{:.0}",
+                        event.viewport.zoom, event.viewport.x, event.viewport.y
+                    ));
+                })
+                .child(text(move || init.get())),
+        )
+    }
+
+    #[component]
+    fn FitOptionsHost() -> impl IntoElement {
+        build_fit_options_host(false)
+    }
+
+    #[component]
+    fn FitOptionsWithHiddenHost() -> impl IntoElement {
+        build_fit_options_host(true)
+    }
+
+    /// The attribution mark in the top-left corner instead of its default.
+    #[component]
+    fn AttributionPositionHost() -> impl IntoElement {
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![NodeRender::new("a", 40.0, 60.0, "A")])
+                .attribution_position(Some(PanelPosition::TopLeft))
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[component]
+    fn DefaultAttributionHost() -> impl IntoElement {
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![NodeRender::new("a", 40.0, 60.0, "A")])
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[test]
+    fn fit_view_options_frame_the_graph_and_honour_hidden_nodes() -> Result<(), String> {
+        // Padding 0 and zoom capped at 1: the 300 × 100 box centres at (300,
+        // 250) in the 900 × 600 canvas.
+        let mut app = start_desktop(Root::of::<FitOptionsHost>())?;
+        app.wait_for("init 1.00 @ 300,250")?;
+
+        // Counting the hidden node grows the box to 300 × 600, which pins it
+        // to the top edge.
+        let mut with_hidden = start_desktop(Root::of::<FitOptionsWithHiddenHost>())?;
+        with_hidden.wait_for("init 1.00 @ 300,0")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn attribution_position_moves_the_default_mark() -> Result<(), String> {
+        let mut top_left = start_desktop(Root::of::<AttributionPositionHost>())?;
+        top_left.wait_for("A")?;
+        let moved = corner(&top_left, "text:nsh-flow")?;
+        if moved.0 > 120.0 || moved.1 > 120.0 {
+            return Err(format!("the mark must sit top-left; it is at {moved:?}"));
+        }
+
+        let mut bottom_right = start_desktop(Root::of::<DefaultAttributionHost>())?;
+        bottom_right.wait_for("A")?;
+        let default = corner(&bottom_right, "text:nsh-flow")?;
+        if default.0 < 600.0 || default.1 < 400.0 {
+            return Err(format!(
+                "the default mark must sit bottom-right; it is at {default:?}"
+            ));
+        }
+
+        Ok(())
     }
 
     /// An uncontrolled canvas: no controller, no node/edge props, defaults

@@ -60,7 +60,7 @@ function UncontrolledApp() {
           viewport={uncontrolledViewport()}
           onViewportChange={(event) => uncontrolledViewport.set(event.viewport)}
           ariaLabelConfig={{ flow: 'Zone de flux' }}
-          attribution={false}
+          attributionPosition="topLeft"
           testID="flow"
           class="flex-1 min-h-0"
         />

@@ -197,6 +197,32 @@ fn is_positive_finite(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 
+/// A fit padding the view can use: the option when it lies in the valid
+/// range, else the default. A NaN or out-of-range padding would otherwise
+/// turn the whole fit into a silent no-op.
+#[must_use]
+pub fn fit_padding(padding: Option<f64>) -> f64 {
+    padding
+        .filter(|padding| (0.0..0.5).contains(padding))
+        .unwrap_or(DEFAULT_FIT_PADDING)
+}
+
+/// The zoom range a fit may choose: the view's limits, with each bound the
+/// options set replacing it. An invalid pair falls back to the view's range,
+/// and an unset bound keeps the view's.
+#[must_use]
+pub fn fit_zoom_range(
+    limits: &ZoomRange,
+    min_zoom: Option<f64>,
+    max_zoom: Option<f64>,
+) -> ZoomRange {
+    ZoomRange::try_new(
+        min_zoom.unwrap_or(limits.min_zoom()),
+        max_zoom.unwrap_or(limits.max_zoom()),
+    )
+    .unwrap_or(*limits)
+}
+
 /// Builds a viewport that fits flow-space bounds inside a padded view.
 ///
 /// `padding` is a fraction of each view dimension removed from every side, so
@@ -382,6 +408,42 @@ fn clamp_translation(low: f64, high: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fit_padding_outside_the_valid_range_falls_back() {
+        assert_eq!(fit_padding(None), DEFAULT_FIT_PADDING);
+        assert_eq!(fit_padding(Some(0.1)), 0.1);
+        assert_eq!(fit_padding(Some(0.9)), DEFAULT_FIT_PADDING);
+        assert_eq!(fit_padding(Some(-0.1)), DEFAULT_FIT_PADDING);
+        assert_eq!(fit_padding(Some(f64::NAN)), DEFAULT_FIT_PADDING);
+        assert_eq!(fit_padding(Some(0.5)), DEFAULT_FIT_PADDING);
+    }
+
+    #[test]
+    fn a_fit_zoom_range_takes_each_bound_the_options_set() {
+        let limits = ZoomRange::try_new(0.5, 2.0).expect("valid limits");
+
+        assert_eq!(fit_zoom_range(&limits, None, None), limits);
+        assert_eq!(
+            fit_zoom_range(&limits, Some(1.0), None),
+            ZoomRange::try_new(1.0, 2.0).expect("valid")
+        );
+        assert_eq!(
+            fit_zoom_range(&limits, None, Some(3.0)),
+            ZoomRange::try_new(0.5, 3.0).expect("valid"),
+            "an option bound replaces the view's, even when it widens it"
+        );
+        assert_eq!(
+            fit_zoom_range(&limits, Some(4.0), Some(1.0)),
+            limits,
+            "an invalid pair falls back to the view's range"
+        );
+        assert_eq!(
+            fit_zoom_range(&limits, Some(f64::NAN), None),
+            limits,
+            "a NaN bound falls back too"
+        );
+    }
 
     fn assert_scalar_close(got: f64, want: f64, context: &str) {
         assert!(

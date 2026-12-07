@@ -21,7 +21,8 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     Connection, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
-    ControllerNodePatch, DefaultEdgeOptions, Deletion, NodeConnection, ReconnectOptions, Snapshot,
+    ControllerNodePatch, DefaultEdgeOptions, Deletion, FitViewOptions, NodeConnection,
+    ReconnectOptions, Snapshot,
 };
 use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_node_changes};
 use crate::core::elements::{Edge, ElementData, Node, Size};
@@ -31,8 +32,8 @@ use crate::core::graph::{
 };
 use crate::core::subflows::absolute_box_of;
 use crate::core::viewport::{
-    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
-    constrain_viewport, get_viewport_for_bounds,
+    DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange, constrain_viewport,
+    fit_padding, fit_zoom_range, get_viewport_for_bounds,
 };
 
 /// The zoom step of `zoom_in` and `zoom_out`, matching the reference's
@@ -44,7 +45,7 @@ const ZOOM_STEP: f64 = 1.2;
 /// Only the last operation is kept: applying every earlier one would be
 /// invisible, and a queued fit must use the nodes as they are when the size
 /// arrives.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum PendingViewport {
     /// Set an explicit viewport.
     Set(Viewport),
@@ -61,8 +62,8 @@ enum PendingViewport {
     /// Zoom to a target around the view center.
     ZoomTo(f64),
 
-    /// Fit the current nodes with the given padding.
-    FitView { padding: Option<f64> },
+    /// Fit the current nodes with the given options.
+    FitView { options: Option<FitViewOptions> },
 
     /// Fit a rectangle with the given padding.
     FitBounds { bounds: Rect, padding: Option<f64> },
@@ -1107,14 +1108,17 @@ impl Controller {
         self.notify_viewport();
     }
 
-    /// Fits every node into the view, with 5% padding per side by default.
+    /// Fits every node into the view, with the options' padding (5% by
+    /// default), hidden-node handling and zoom range.
     ///
-    /// Before a view size is reported the fit is queued and applied when the
-    /// size arrives, using the nodes as they are at that moment. With no
-    /// nodes it does nothing.
-    pub fn fit_view(&mut self, padding: Option<f64>) {
+    /// The options' zoom bounds replace the controller's own; `animate` is
+    /// inert here because the view decides how a controller change is
+    /// applied. Before a view size is reported the fit is queued and applied
+    /// when the size arrives, using the nodes as they are at that moment. With
+    /// no nodes (or none visible) it does nothing.
+    pub fn fit_view(&mut self, options: Option<FitViewOptions>) {
         if self.view_size.is_none() {
-            self.pending_viewport = Some(PendingViewport::FitView { padding });
+            self.pending_viewport = Some(PendingViewport::FitView { options });
             return;
         }
 
@@ -1122,8 +1126,50 @@ impl Controller {
             return;
         }
 
-        let bounds = collect_nodes_bounds(&self.nodes, Point::default());
-        self.fit_bounds(bounds, padding);
+        let include_hidden = options
+            .as_ref()
+            .and_then(|options| options.include_hidden_nodes)
+            .unwrap_or(false);
+        // The whole-node bounds resolve parent chains, so a child inside a
+        // group frames where it is drawn.
+        let framed: Vec<Node<JsonValue>> = self
+            .nodes
+            .iter()
+            .filter(|node| include_hidden || !node.hidden)
+            .cloned()
+            .collect();
+
+        if framed.is_empty() {
+            return;
+        }
+
+        let bounds = collect_nodes_bounds(&framed, self.node_origin);
+        let padding = fit_padding(options.as_ref().and_then(|options| options.padding));
+        let range = fit_zoom_range(
+            &self.limits,
+            options.as_ref().and_then(|options| options.min_zoom),
+            options.as_ref().and_then(|options| options.max_zoom),
+        );
+
+        self.fit_bounds_in(bounds, Some(padding), range);
+    }
+
+    /// Fits `bounds` with `padding` and a zoom range, keeping the controller's
+    /// translate extent.
+    fn fit_bounds_in(&mut self, bounds: Rect, padding: Option<f64>, range: ZoomRange) {
+        let Some((width, height)) = self.view_size else {
+            self.pending_viewport = Some(PendingViewport::FitBounds { bounds, padding });
+            return;
+        };
+
+        let Some(viewport) =
+            get_viewport_for_bounds(bounds, width, height, &range, fit_padding(padding))
+        else {
+            return;
+        };
+
+        self.viewport = self.constrained(viewport);
+        self.notify_viewport();
     }
 
     /// Fits `bounds` into the view, with 5% padding per side by default.
@@ -1131,23 +1177,7 @@ impl Controller {
     /// Before a view size is reported the fit is queued and applied when the
     /// size arrives.
     pub fn fit_bounds(&mut self, bounds: Rect, padding: Option<f64>) {
-        let Some((width, height)) = self.view_size else {
-            self.pending_viewport = Some(PendingViewport::FitBounds { bounds, padding });
-            return;
-        };
-
-        let Some(viewport) = get_viewport_for_bounds(
-            bounds,
-            width,
-            height,
-            &self.limits,
-            padding.unwrap_or(DEFAULT_FIT_PADDING),
-        ) else {
-            return;
-        };
-
-        self.viewport = self.constrained(viewport);
-        self.notify_viewport();
+        self.fit_bounds_in(bounds, padding, self.limits);
     }
 
     /// Returns the flow-space bounding box of every node.
@@ -1220,7 +1250,7 @@ impl Controller {
             PendingViewport::ZoomIn => self.zoom_in(),
             PendingViewport::ZoomOut => self.zoom_out(),
             PendingViewport::ZoomTo(zoom) => self.zoom_to(zoom),
-            PendingViewport::FitView { padding } => self.fit_view(padding),
+            PendingViewport::FitView { options } => self.fit_view(options),
             PendingViewport::FitBounds { bounds, padding } => self.fit_bounds(bounds, padding),
         }
     }
@@ -3128,7 +3158,10 @@ mod tests {
         );
         assert_close(flow.get_viewport().y, 35.0, "the bounds center is centered");
 
-        flow.fit_view(Some(0.0));
+        flow.fit_view(Some(FitViewOptions {
+            padding: Some(0.0),
+            ..FitViewOptions::default()
+        }));
         assert_close(
             flow.get_zoom(),
             700.0 / 600.0,
@@ -3139,6 +3172,87 @@ mod tests {
         huge.set_view_size(1200.0, 700.0);
         huge.fit_view(None);
         assert_close(huge.get_zoom(), 0.5, "an oversized bounds clamps to min");
+    }
+
+    #[test]
+    fn a_queued_fit_keeps_its_options_until_the_size_arrives() {
+        let mut hidden = sized_node("hidden", 0.0, 500.0, 100.0, 100.0);
+        hidden.hidden = true;
+        let mut flow = controller(
+            vec![
+                sized_node("a", 0.0, 0.0, 100.0, 100.0),
+                sized_node("b", 200.0, 0.0, 100.0, 100.0),
+                hidden,
+            ],
+            vec![],
+        );
+
+        // Queued before the view reports its size.
+        flow.fit_view(Some(FitViewOptions {
+            padding: Some(0.0),
+            max_zoom: Some(1.0),
+            ..FitViewOptions::default()
+        }));
+        flow.set_view_size(900.0, 600.0);
+
+        assert_close(flow.get_zoom(), 1.0, "the queued option caps the zoom");
+        assert_close(flow.get_viewport().y, 250.0, "the hidden node stays out");
+    }
+
+    #[test]
+    fn an_invalid_fit_padding_uses_the_default() {
+        let mut flow = controller(
+            vec![
+                sized_node("a", 0.0, 0.0, 400.0, 300.0),
+                sized_node("b", 400.0, 300.0, 400.0, 300.0),
+            ],
+            vec![],
+        );
+        flow.set_view_size(1200.0, 700.0);
+
+        flow.fit_view(Some(FitViewOptions {
+            padding: Some(0.9),
+            ..FitViewOptions::default()
+        }));
+        assert_close(
+            flow.get_zoom(),
+            1.05,
+            "an out-of-range padding fits with the 5% default",
+        );
+    }
+
+    #[test]
+    fn fit_view_options_frame_hidden_nodes_only_when_asked() {
+        let mut hidden = sized_node("hidden", 0.0, 500.0, 100.0, 100.0);
+        hidden.hidden = true;
+        let mut flow = controller(
+            vec![
+                sized_node("a", 0.0, 0.0, 100.0, 100.0),
+                sized_node("b", 200.0, 0.0, 100.0, 100.0),
+                hidden,
+            ],
+            vec![],
+        );
+        flow.set_view_size(900.0, 600.0);
+
+        // The visible pair is 300 wide: capped at zoom 1 it centres at x 300
+        // and y 250.
+        flow.fit_view(Some(FitViewOptions {
+            padding: Some(0.0),
+            max_zoom: Some(1.0),
+            ..FitViewOptions::default()
+        }));
+        assert_close(flow.get_zoom(), 1.0, "the zoom option caps the fit");
+        assert_close(flow.get_viewport().x, 300.0, "the visible pair centres");
+        assert_close(flow.get_viewport().y, 250.0, "the hidden node is left out");
+
+        // Including it grows the box to the full height, which pins y to 0.
+        flow.fit_view(Some(FitViewOptions {
+            padding: Some(0.0),
+            include_hidden_nodes: Some(true),
+            ..FitViewOptions::default()
+        }));
+        assert_close(flow.get_viewport().y, 0.0, "the hidden node joins the box");
     }
 
     #[test]

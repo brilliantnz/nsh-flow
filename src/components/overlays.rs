@@ -639,8 +639,8 @@ pub fn NshFlowAttribution(props: NshFlowAttributionProps) -> impl IntoElement {
 
 /// The default attribution [`NshFlowView`](crate::NshFlowView) shows unless turned
 /// off.
-pub(crate) fn default_attribution() -> View {
-    panel_slot(PanelPosition::BottomRight).child(
+pub(crate) fn default_attribution(position: PanelPosition) -> View {
+    panel_slot(position).child(
         text("nsh-flow")
             .text_xs()
             .text_color(move || theme().muted_foreground)
