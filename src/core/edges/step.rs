@@ -1,0 +1,520 @@
+//! Orthogonal step routes: the route-point builder, square-corner bends,
+//! and the dispatcher that paints every [`PathKind`](super::PathKind).
+
+use super::bezier::{
+    bezier_control_points, bezier_path, simple_bezier_control_points, simple_bezier_path,
+};
+use super::smoothstep::{cubic_tangents, polyline_tangents, sample_cubic, smoothstep_parts};
+use super::straight::straight_path;
+use super::{
+    Axis, DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, PathKind, PathOptions, RoutedPath,
+    SmoothStepOptions, edge_center, handle_direction, is_between,
+};
+use crate::core::viewport::Point;
+
+/// Chooses the dominant travel direction between two gapped points.
+fn get_direction(source: Point, source_position: FlowPosition, target: Point) -> Point {
+    if matches!(source_position, FlowPosition::Left | FlowPosition::Right) {
+        if source.x < target.x {
+            Point { x: 1.0, y: 0.0 }
+        } else {
+            Point { x: -1.0, y: 0.0 }
+        }
+    } else if source.y < target.y {
+        Point { x: 0.0, y: 1.0 }
+    } else {
+        Point { x: 0.0, y: -1.0 }
+    }
+}
+
+/// Straight-line distance between two points.
+fn distance(a: Point, b: Point) -> f64 {
+    ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()
+}
+
+/// Builds the points of an orthogonal route, its label data, and its bend center.
+#[expect(
+    clippy::float_cmp,
+    clippy::manual_midpoint,
+    clippy::too_many_lines,
+    reason = "the route builder mirrors the reference function: exact float comparisons and 0.5 * (a + b) are observable behavior"
+)]
+pub(super) fn points_for_route(
+    source: Point,
+    source_position: FlowPosition,
+    target: Point,
+    target_position: FlowPosition,
+    center: Option<Point>,
+    offset: f64,
+    step_position: f64,
+) -> (Vec<Point>, f64, f64, f64, f64) {
+    let source_dir = handle_direction(source_position);
+    let target_dir = handle_direction(target_position);
+
+    let source_gapped = Point {
+        x: source.x + source_dir.x * offset,
+        y: source.y + source_dir.y * offset,
+    };
+    let target_gapped = Point {
+        x: target.x + target_dir.x * offset,
+        y: target.y + target_dir.y * offset,
+    };
+
+    let dir = get_direction(source_gapped, source_position, target_gapped);
+    let axis = if dir.x == 0.0 { Axis::Y } else { Axis::X };
+    let curr_dir = axis.of(dir);
+
+    let center_x: f64;
+    let center_y: f64;
+    let mut source_gap_offset = Point::default();
+    let mut target_gap_offset = Point::default();
+
+    let (_, _, default_offset_x, default_offset_y) = edge_center(source, target);
+
+    let mut route_points: Vec<Point>;
+
+    if axis.of(source_dir) * axis.of(target_dir) == -1.0 {
+        if axis == Axis::X {
+            center_x = center.map_or(
+                source_gapped.x + (target_gapped.x - source_gapped.x) * step_position,
+                |point| point.x,
+            );
+            center_y = center.map_or((source_gapped.y + target_gapped.y) / 2.0, |point| point.y);
+        } else {
+            center_x = center.map_or((source_gapped.x + target_gapped.x) / 2.0, |point| point.x);
+            center_y = center.map_or(
+                source_gapped.y + (target_gapped.y - source_gapped.y) * step_position,
+                |point| point.y,
+            );
+        }
+
+        let vertical_split = vec![
+            Point {
+                x: center_x,
+                y: source_gapped.y,
+            },
+            Point {
+                x: center_x,
+                y: target_gapped.y,
+            },
+        ];
+        let horizontal_split = vec![
+            Point {
+                x: source_gapped.x,
+                y: center_y,
+            },
+            Point {
+                x: target_gapped.x,
+                y: center_y,
+            },
+        ];
+
+        route_points = if axis.of(source_dir) == curr_dir {
+            if axis == Axis::X {
+                vertical_split
+            } else {
+                horizontal_split
+            }
+        } else if axis == Axis::X {
+            horizontal_split
+        } else {
+            vertical_split
+        };
+    } else {
+        let source_target = Point {
+            x: source_gapped.x,
+            y: target_gapped.y,
+        };
+        let target_source = Point {
+            x: target_gapped.x,
+            y: source_gapped.y,
+        };
+
+        if axis == Axis::X {
+            let corner = if source_dir.x == curr_dir {
+                target_source
+            } else {
+                source_target
+            };
+            route_points = vec![corner];
+        } else {
+            let corner = if source_dir.y == curr_dir {
+                source_target
+            } else {
+                target_source
+            };
+            route_points = vec![corner];
+        }
+
+        if source_position == target_position {
+            let diff = (axis.of(source) - axis.of(target)).abs();
+            if diff <= offset {
+                let gap_offset = (offset - 1.0).min(offset - diff);
+                if axis.of(source_dir) == curr_dir {
+                    let sign = if axis.of(source_gapped) > axis.of(source) {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    axis.set(&mut source_gap_offset, sign * gap_offset);
+                } else {
+                    let sign = if axis.of(target_gapped) > axis.of(target) {
+                        -1.0
+                    } else {
+                        1.0
+                    };
+                    axis.set(&mut target_gap_offset, sign * gap_offset);
+                }
+            }
+        }
+
+        if source_position != target_position {
+            let axis_opposite = axis.opposite();
+            let is_same_dir = axis.of(source_dir) == axis_opposite.of(target_dir);
+            let ahead = axis_opposite.of(source_gapped) > axis_opposite.of(target_gapped);
+            let behind = axis_opposite.of(source_gapped) < axis_opposite.of(target_gapped);
+            let flip_source_target = (axis.of(source_dir) == 1.0
+                && ((!is_same_dir && ahead) || (is_same_dir && behind)))
+                || (axis.of(source_dir) != 1.0
+                    && ((!is_same_dir && behind) || (is_same_dir && ahead)));
+
+            if flip_source_target {
+                let corner = if axis == Axis::X {
+                    source_target
+                } else {
+                    target_source
+                };
+                route_points = vec![corner];
+            }
+        }
+
+        let source_gap_point = Point {
+            x: source_gapped.x + source_gap_offset.x,
+            y: source_gapped.y + source_gap_offset.y,
+        };
+        let target_gap_point = Point {
+            x: target_gapped.x + target_gap_offset.x,
+            y: target_gapped.y + target_gap_offset.y,
+        };
+
+        let horizontal_reach = (source_gap_point.x - route_points[0].x)
+            .abs()
+            .max((target_gap_point.x - route_points[0].x).abs());
+        let vertical_reach = (source_gap_point.y - route_points[0].y)
+            .abs()
+            .max((target_gap_point.y - route_points[0].y).abs());
+
+        if horizontal_reach >= vertical_reach {
+            center_x = (source_gap_point.x + target_gap_point.x) / 2.0;
+            center_y = route_points[0].y;
+        } else {
+            center_x = route_points[0].x;
+            center_y = (source_gap_point.y + target_gap_point.y) / 2.0;
+        }
+    }
+
+    let gapped_source = Point {
+        x: source_gapped.x + source_gap_offset.x,
+        y: source_gapped.y + source_gap_offset.y,
+    };
+    let gapped_target = Point {
+        x: target_gapped.x + target_gap_offset.x,
+        y: target_gapped.y + target_gap_offset.y,
+    };
+
+    let mut candidates = vec![source, gapped_source];
+    candidates.extend(route_points);
+    candidates.extend([gapped_target, target]);
+
+    let mut path_points = Vec::new();
+    for point in candidates {
+        if path_points.len() >= 2 {
+            let a = path_points[path_points.len() - 2];
+            let b = path_points[path_points.len() - 1];
+
+            if is_between(a, b, point) {
+                path_points.pop();
+            }
+        }
+
+        path_points.push(point);
+    }
+
+    (
+        path_points,
+        center_x,
+        center_y,
+        default_offset_x,
+        default_offset_y,
+    )
+}
+
+/// Formats one rounded corner of an orthogonal path.
+#[expect(
+    clippy::float_cmp,
+    reason = "the reference branches on exact coordinate equality; a tolerance would round different corners"
+)]
+pub(super) fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
+    let bend_size = (distance(a, b) / 2.0).min(distance(b, c) / 2.0).min(size);
+    let Point { x, y } = b;
+
+    if (a.x == x && x == c.x) || (a.y == y && y == c.y) {
+        return format!("L{x} {y}");
+    }
+
+    if a.y == y {
+        let x_dir = if a.x < c.x { -1.0 } else { 1.0 };
+        let y_dir = if a.y < c.y { 1.0 } else { -1.0 };
+
+        return format!(
+            "L {},{}Q {},{} {},{}",
+            x + bend_size * x_dir,
+            y,
+            x,
+            y,
+            x,
+            y + bend_size * y_dir,
+        );
+    }
+
+    let x_dir = if a.x < c.x { 1.0 } else { -1.0 };
+    let y_dir = if a.y < c.y { -1.0 } else { 1.0 };
+
+    format!(
+        "L {},{}Q {},{} {},{}",
+        x,
+        y + bend_size * y_dir,
+        x,
+        y,
+        x + bend_size * x_dir,
+        y,
+    )
+}
+
+/// Paints the route `kind` asks for, with its sampling polyline and end
+/// tangents.
+///
+/// `PathOptions` fields only apply to the kinds that use them. An orthogonal
+/// route uses the endpoints' handle sides; a straight route ignores them.
+#[must_use = "the routed path is returned; no state is changed"]
+pub fn routed_path(
+    kind: PathKind,
+    source: EdgeEndpoint,
+    target: EdgeEndpoint,
+    options: PathOptions,
+) -> RoutedPath {
+    match kind {
+        PathKind::Bezier => {
+            let curvature = options.curvature.unwrap_or(DEFAULT_CURVATURE);
+            let (source_control, target_control) = bezier_control_points(source, target, curvature);
+            let (source_tangent, target_tangent) =
+                cubic_tangents(source.point, target.point, source_control, target_control);
+
+            RoutedPath {
+                path: bezier_path(source, target, curvature),
+                points: sample_cubic(source.point, source_control, target_control, target.point),
+                source_tangent,
+                target_tangent,
+            }
+        }
+        PathKind::SimpleBezier => {
+            let (source_control, target_control) = simple_bezier_control_points(source, target);
+            let (source_tangent, target_tangent) =
+                cubic_tangents(source.point, target.point, source_control, target_control);
+
+            RoutedPath {
+                path: simple_bezier_path(source, target),
+                points: sample_cubic(source.point, source_control, target_control, target.point),
+                source_tangent,
+                target_tangent,
+            }
+        }
+        PathKind::Straight => {
+            let points = vec![source.point, target.point];
+            let (source_tangent, target_tangent) = polyline_tangents(&points);
+
+            RoutedPath {
+                path: straight_path(source.point, target.point),
+                points,
+                source_tangent,
+                target_tangent,
+            }
+        }
+        PathKind::Step => {
+            let smooth = SmoothStepOptions {
+                border_radius: 0.0,
+                offset: options
+                    .offset
+                    .unwrap_or_else(|| SmoothStepOptions::default().offset),
+                step_position: 0.5,
+                center: options.center,
+            };
+            let (path, points) = smoothstep_parts(source, target, smooth);
+            let (source_tangent, target_tangent) = polyline_tangents(&points);
+
+            RoutedPath {
+                path,
+                points,
+                source_tangent,
+                target_tangent,
+            }
+        }
+        PathKind::SmoothStep => {
+            let default = SmoothStepOptions::default();
+            let smooth = SmoothStepOptions {
+                border_radius: options.border_radius.unwrap_or(default.border_radius),
+                offset: options.offset.unwrap_or(default.offset),
+                step_position: options.step_position.unwrap_or(default.step_position),
+                center: options.center,
+            };
+            let (path, points) = smoothstep_parts(source, target, smooth);
+            let (source_tangent, target_tangent) = polyline_tangents(&points);
+
+            RoutedPath {
+                path,
+                points,
+                source_tangent,
+                target_tangent,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::edges::{EdgeEndpoint, FlowPosition, PathKind, PathOptions};
+    use crate::core::viewport::Point;
+
+    #[test]
+    fn routed_path_matches_each_kind_golden() {
+        let source = EdgeEndpoint {
+            point: Point { x: 0.0, y: 0.0 },
+            side: FlowPosition::Right,
+        };
+        let target = EdgeEndpoint {
+            point: Point { x: 100.0, y: 100.0 },
+            side: FlowPosition::Left,
+        };
+
+        let cases = [
+            (
+                PathKind::Bezier,
+                "M0,0 C50,0 50,100 100,100",
+                "bezier routes through the cubic control offsets",
+            ),
+            (
+                PathKind::Straight,
+                "M 0,0L 100,100",
+                "a straight edge joins the endpoints",
+            ),
+            (
+                PathKind::Step,
+                "M0 0L 50,0Q 50,0 50,0L 50,100Q 50,100 50,100L100 100",
+                "a step is the smoothstep route with square corners",
+            ),
+            (
+                PathKind::SmoothStep,
+                "M0 0L 45,0Q 50,0 50,5L 50,95Q 50,100 55,100L100 100",
+                "a smoothstep rounds its corners at the reference radius",
+            ),
+        ];
+
+        for (kind, path, context) in cases {
+            let routed = routed_path(kind, source, target, PathOptions::default());
+
+            assert_eq!(
+                routed.path.path, path,
+                "{context}: got {}",
+                routed.path.path
+            );
+            assert!(
+                routed.points.len() >= 2,
+                "{context}: a route keeps at least its two endpoints",
+            );
+        }
+
+        let simple = routed_path(
+            PathKind::SimpleBezier,
+            EdgeEndpoint {
+                point: Point { x: 0.0, y: 0.0 },
+                side: FlowPosition::Bottom,
+            },
+            EdgeEndpoint {
+                point: Point { x: 0.0, y: 100.0 },
+                side: FlowPosition::Top,
+            },
+            PathOptions::default(),
+        );
+        assert_eq!(
+            simple.path.path, "M0,0 C0,50 0,50 0,100",
+            "a simple bezier uses midpoint controls",
+        );
+    }
+
+    #[test]
+    fn path_options_only_apply_where_the_kind_uses_them() {
+        let source = EdgeEndpoint {
+            point: Point { x: 0.0, y: 0.0 },
+            side: FlowPosition::Right,
+        };
+        let target = EdgeEndpoint {
+            point: Point { x: 100.0, y: 100.0 },
+            side: FlowPosition::Left,
+        };
+        let options = PathOptions {
+            curvature: Some(0.5),
+            border_radius: Some(10.0),
+            offset: Some(30.0),
+            step_position: Some(0.25),
+            center: None,
+        };
+
+        let close = |kind| {
+            routed_path(
+                kind,
+                EdgeEndpoint {
+                    point: Point { x: 200.0, y: 50.0 },
+                    side: FlowPosition::Left,
+                },
+                EdgeEndpoint {
+                    point: Point { x: 100.0, y: 50.0 },
+                    side: FlowPosition::Left,
+                },
+                options,
+            )
+        };
+        let default_curved = routed_path(
+            PathKind::Bezier,
+            EdgeEndpoint {
+                point: Point { x: 200.0, y: 50.0 },
+                side: FlowPosition::Left,
+            },
+            EdgeEndpoint {
+                point: Point { x: 100.0, y: 50.0 },
+                side: FlowPosition::Left,
+            },
+            PathOptions {
+                curvature: None,
+                ..options
+            },
+        );
+        assert_ne!(
+            close(PathKind::Bezier).path.path,
+            default_curved.path.path,
+            "a negative control distance scales with curvature",
+        );
+
+        let straight = routed_path(PathKind::Straight, source, target, options);
+        assert_eq!(
+            straight.path.path, "M 0,0L 100,100",
+            "a straight edge ignores every route option",
+        );
+
+        let smooth = routed_path(PathKind::SmoothStep, source, target, options);
+        assert_eq!(
+            smooth.path.path, "M0 0L 30,0Q 40,0 40,10L 40,90Q 40,100 50,100L100 100",
+            "border radius, offset and step position shape a smoothstep",
+        );
+    }
+}
