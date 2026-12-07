@@ -1,8 +1,9 @@
 //! `NshFlowBackground`: the canvas grid behind every edge and node.
 
 use nsh_base::theme;
-use nsh_core::element::{AnimatedValue, Painter, Points, Radians};
+use nsh_core::element::{AnimatedValue, Color as Ink, Painter, Points, Radians};
 use nsh_core::prelude::*;
+use nsh_core::{Bounds, Size as CoreSize};
 
 use crate::components::flow_view::NshFlowViewScope;
 use crate::core::viewport::{Point, Rect};
@@ -29,15 +30,21 @@ pub struct NshFlowBackgroundProps {
     #[prop(default)]
     pub variant: Prop<BackgroundVariant>,
 
-    /// Flow points between pattern origins (default: 24; at least 4).
+    /// Flow points between pattern origins (default: 20; at least 4).
     pub gap: Prop<Option<f64>>,
 
     /// The pattern's size in flow points: dot diameter, line width, or cross
-    /// arm (default: 1.5; positive, at most 64).
+    /// arm (default: 1, or 6 for crosses; positive, at most 64).
     pub size: Prop<Option<f64>>,
 
     /// The pattern's flow-space shift (default: none).
     pub offset: Prop<Option<Point>>,
+
+    /// The pattern's ink, as a CSS color; the `border` role when unset.
+    pub color: Prop<Option<String>>,
+
+    /// The fill behind the pattern, as a CSS color; none when unset.
+    pub bg_color: Prop<Option<String>>,
 }
 
 /// What the canvas paints behind the graph, registered by a mounted
@@ -58,6 +65,12 @@ pub(crate) struct BackgroundSpec {
 
     /// The pattern's flow-space shift.
     offset: Point,
+
+    /// The pattern's ink, when the app names one.
+    color: Option<Ink>,
+
+    /// The fill behind the pattern, when the app names one.
+    bg: Option<Ink>,
 }
 
 impl BackgroundSpec {
@@ -69,14 +82,21 @@ impl BackgroundSpec {
         gap: Option<f64>,
         size: Option<f64>,
         offset: Option<Point>,
+        color: Option<&str>,
+        bg: Option<&str>,
     ) -> Self {
         let gap = match gap {
             Some(gap) if gap.is_finite() && gap > 0.0 => gap.max(MIN_GAP),
             _ => DEFAULT_GAP,
         };
+        let default_size = if variant == BackgroundVariant::Cross {
+            DEFAULT_CROSS_SIZE
+        } else {
+            DEFAULT_SIZE
+        };
         let size = size
             .filter(|size| size.is_finite() && *size > 0.0)
-            .map_or(DEFAULT_SIZE, |size| size.min(MAX_SIZE));
+            .map_or(default_size, |size| size.min(MAX_SIZE));
         let offset = offset.map_or_else(Point::default, |offset| {
             if offset.x.is_finite() && offset.y.is_finite() {
                 Point {
@@ -87,12 +107,16 @@ impl BackgroundSpec {
                 Point::default()
             }
         });
+        let color = color.and_then(Ink::parse);
+        let bg = bg.and_then(Ink::parse);
 
         Self {
             variant,
             gap,
             size,
             offset,
+            color,
+            bg,
         }
     }
 
@@ -115,6 +139,16 @@ impl BackgroundSpec {
     pub(crate) fn offset(self) -> Point {
         self.offset
     }
+
+    /// The pattern's ink, when the app names one.
+    pub(crate) fn color(self) -> Option<Ink> {
+        self.color
+    }
+
+    /// The fill behind the pattern, when the app names one.
+    pub(crate) fn bg(self) -> Option<Ink> {
+        self.bg
+    }
 }
 
 /// The smallest flow gap the canvas draws; below it the pattern is so dense
@@ -122,10 +156,13 @@ impl BackgroundSpec {
 const MIN_GAP: f64 = 4.0;
 
 /// The reference's default gap, in flow points.
-const DEFAULT_GAP: f64 = 24.0;
+const DEFAULT_GAP: f64 = 20.0;
 
 /// The reference's default pattern size, in flow points.
-const DEFAULT_SIZE: f64 = 1.5;
+const DEFAULT_SIZE: f64 = 1.0;
+
+/// The reference's default cross arm, in flow points.
+const DEFAULT_CROSS_SIZE: f64 = 6.0;
 
 /// The largest pattern size a request may set, in flow points: beyond it a
 /// mark is larger than any node and its radius overflows the canvas's
@@ -137,6 +174,14 @@ const MAX_SIZE: f64 = 64.0;
 /// pattern natively, and the padding keeps its edge out of view until the
 /// gesture commits and the canvas repaints.
 const PATTERN_OVERSCAN: f64 = 2.0;
+
+/// A rectangle in flow points, for the painter.
+fn bounds_of(x: f64, y: f64, width: f64, height: f64) -> Bounds<Points> {
+    Bounds {
+        origin: nsh_core::Point::new(points(x), points(y)),
+        size: CoreSize::new(points(width.max(0.0)), points(height.max(0.0))),
+    }
+}
 
 /// The canvas grid as a child of [`NshFlowView`](crate::NshFlowView).
 ///
@@ -156,9 +201,18 @@ pub fn NshFlowBackground(props: NshFlowBackgroundProps) -> impl IntoElement {
     let gap = props.gap;
     let size = props.size;
     let offset = props.offset;
+    let color = props.color;
+    let bg = props.bg_color;
 
     effect(move || {
-        let spec = BackgroundSpec::resolve(variant.get(), gap.get(), size.get(), offset.get());
+        let spec = BackgroundSpec::resolve(
+            variant.get(),
+            gap.get(),
+            size.get(),
+            offset.get(),
+            color.get().as_deref(),
+            bg.get().as_deref(),
+        );
         target.update(|registered| register(registered, spec));
 
         // The registration belongs to this effect: a prop change or an unmount
@@ -192,6 +246,10 @@ fn unregister(registered: &mut Vec<BackgroundSpec>, spec: BackgroundSpec) {
 ///
 /// The pattern is drawn as scene content, so the painted translation and
 /// zoom move it without a per-frame callback.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one paint pass over the visible pattern is the clearest form"
+)]
 pub(crate) fn paint_background(
     mut painter: Painter,
     spec: BackgroundSpec,
@@ -213,6 +271,9 @@ pub(crate) fn paint_background(
         return painter;
     }
 
+    let ink = spec
+        .color()
+        .map_or_else(|| color(theme().border), Hsla::from);
     let overscan_x = visible.width * PATTERN_OVERSCAN;
     let overscan_y = visible.height * PATTERN_OVERSCAN;
     let left = visible.x - overscan_x;
@@ -240,17 +301,24 @@ pub(crate) fn paint_background(
     let columns = axis_marks(start_x, right, spacing);
     let rows = axis_marks(start_y, bottom, spacing);
 
-    // The canvas paints packed colors, not the adaptive pair.
-    let ink = color(theme().border);
-
     // Sizes are flow points, but a mark never shrinks below a point on
     // screen: the zoom converts the floor back to flow points.
     let screen_min = 1.0 / zoom_value;
     let line = spec.size().max(screen_min);
 
+    painter = painter.translate(pan_x, pan_y).scale(zoom, zoom);
+
+    // The fill shares the pattern's flow-space transform and covers the same
+    // overscanned area, so a gesture never reveals the canvas through it.
+    if let Some(bg) = spec.bg() {
+        painter = painter
+            .fill_color(bg)
+            .begin_path()
+            .rect(bounds_of(left, top, right - left, bottom - top))
+            .fill();
+    }
+
     painter = painter
-        .translate(pan_x, pan_y)
-        .scale(zoom, zoom)
         .stroke_color(ink)
         .fill_color(ink)
         .line_width(points(line.min(2.0)));
@@ -314,7 +382,7 @@ pub(crate) fn paint_background(
 }
 
 /// The most pattern marks one frame may draw. The worst default frame
-/// (0.5 zoom, 900 × 600, gap 24, overscan) is well under this; a denser one
+/// (0.5 zoom, 900 × 600, gap 20, overscan) is well under this; a denser one
 /// is coarsened until it fits.
 const MAX_MARKS: f64 = 262_144.0;
 
@@ -435,7 +503,46 @@ mod tests {
         size: Option<f64>,
         offset: Option<Point>,
     ) -> BackgroundSpec {
-        BackgroundSpec::resolve(variant, gap, size, offset)
+        BackgroundSpec::resolve(variant, gap, size, offset, None, None)
+    }
+
+    #[test]
+    fn crosses_default_to_their_own_size() {
+        let dots = spec(BackgroundVariant::Dots, None, None, None);
+        let crosses = spec(BackgroundVariant::Cross, None, None, None);
+
+        assert_eq!(dots.size(), DEFAULT_SIZE);
+        assert_eq!(crosses.size(), DEFAULT_CROSS_SIZE);
+        assert_eq!(
+            spec(BackgroundVariant::Cross, None, Some(2.0), None).size(),
+            2.0,
+            "an explicit size still wins"
+        );
+    }
+
+    #[test]
+    fn colors_are_parsed_and_bad_ones_fall_back() {
+        let named = BackgroundSpec::resolve(
+            BackgroundVariant::Dots,
+            None,
+            None,
+            None,
+            Some("red"),
+            Some("black"),
+        );
+        assert!(named.color().is_some(), "a named color is read");
+        assert!(named.bg().is_some(), "a CSS color is read");
+
+        let bad = BackgroundSpec::resolve(
+            BackgroundVariant::Dots,
+            None,
+            None,
+            None,
+            Some("not a color"),
+            Some(""),
+        );
+        assert_eq!(bad.color(), None, "an unreadable ink keeps the role");
+        assert_eq!(bad.bg(), None, "an unreadable fill keeps the background");
     }
 
     #[test]
