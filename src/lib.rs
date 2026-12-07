@@ -24,7 +24,7 @@ pub use bridge::{
     ConnectionRule, ControlHandler, ControllerConfig, ControllerEdge, ControllerEdgePatch,
     ControllerNode, ControllerNodePatch, DefaultEdgeOptions, DeleteDecision, DeleteEvent,
     DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker,
-    EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler,
+    EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent,
     FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide, HandleType,
     InitEvent, KeySpec, MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent,
     NodePointerEvent, NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
@@ -128,11 +128,12 @@ mod tests {
         Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControlHandler,
         ControllerConfig, ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent,
         DeleteSet, EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent,
-        ErrorHandler, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleType,
-        InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent,
-        NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
-        Point, ReconnectEvent, Rect, ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent,
-        SelectionEvent, SelectionMode, ShouldResize, ToggleHandler, Viewport, ZIndexMode,
+        ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode,
+        HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent, NodeDragEvent,
+        NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
+        PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect, ResizeHandler,
+        SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
+        ToggleHandler, Viewport, ZIndexMode,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::core::elements::NodeExtent;
@@ -1990,7 +1991,7 @@ mod tests {
         zoom_on_double_click: bool,
         animate: bool,
         culling: bool,
-        extent: Option<Rect>,
+        extent: Option<Extent>,
         /// Constrains only through the view prop, leaving the controller
         /// extent unset.
         extent_prop_only: bool,
@@ -2232,12 +2233,12 @@ mod tests {
     #[component]
     fn PropOnlyExtentHost() -> impl IntoElement {
         viewport_host(ViewportHostConfig {
-            extent: Some(Rect {
+            extent: Some(Extent::Rect(Rect {
                 x: -200.0,
                 y: -200.0,
                 width: 1400.0,
                 height: 1000.0,
-            }),
+            })),
             extent_prop_only: true,
             ..ViewportHostConfig::default()
         })
@@ -2340,7 +2341,7 @@ mod tests {
     #[component]
     fn ExtentHost() -> impl IntoElement {
         viewport_host(ViewportHostConfig {
-            extent: Some(extent_bounds()),
+            extent: Some(Extent::Rect(extent_bounds())),
             ..ViewportHostConfig::default()
         })
     }

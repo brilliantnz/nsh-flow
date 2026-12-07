@@ -267,8 +267,8 @@ pub(crate) struct ResizeLayerParts {
     /// The grid a committed resize snaps to.
     pub(crate) grid: Prop<Option<Point>>,
 
-    /// The flow-space rectangle a resized box stays inside.
-    pub(crate) extent: Prop<Option<Rect>>,
+    /// The flow-space extent a resized box stays inside.
+    pub(crate) extent: Prop<Option<crate::bridge::Extent>>,
 
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
@@ -711,13 +711,19 @@ fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
     let placed = parts.placed.get_untracked();
     let payload = parts.nodes.get_untracked();
     let Some(node) = placed.iter().find(|node| node.id == id) else {
-        return parts.extent.get_untracked();
+        return parts
+            .extent
+            .get_untracked()
+            .and_then(crate::bridge::Extent::rect);
     };
 
     // A node that names its own extent is clamped by that extent alone; only
     // a node without one follows the view's rectangle.
     match node.extent {
-        None => parts.extent.get_untracked(),
+        None => parts
+            .extent
+            .get_untracked()
+            .and_then(crate::bridge::Extent::rect),
         Some(_) => extent_box(node, &placed, &payload),
     }
 }

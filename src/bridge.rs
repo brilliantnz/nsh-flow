@@ -864,6 +864,93 @@ pub struct FitViewOptions {
     pub animate: Option<bool>,
 }
 
+/// A flow-space extent, written as a rectangle or as its two corners.
+///
+/// TSX takes `{x, y, width, height}` or `[[x, y], [x, y]]`; the corners form
+/// matches the reference's `CoordinateExtent`. A corner pair whose max is
+/// below its min, and any non-finite value, is ignored (no clamp).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Extent {
+    /// A rectangle.
+    Rect(Rect),
+
+    /// The top-left and bottom-right corners.
+    Corners {
+        /// The smaller corner.
+        min: Point,
+
+        /// The larger corner.
+        max: Point,
+    },
+}
+
+impl Extent {
+    /// The extent as a rectangle, or `None` when it is invalid.
+    #[must_use]
+    pub fn rect(self) -> Option<Rect> {
+        let rect = match self {
+            Self::Rect(rect) => rect,
+            Self::Corners { min, max } => Rect {
+                x: min.x,
+                y: min.y,
+                width: max.x - min.x,
+                height: max.y - min.y,
+            },
+        };
+
+        if rect.x.is_finite()
+            && rect.y.is_finite()
+            && rect.width.is_finite()
+            && rect.height.is_finite()
+            && rect.width >= 0.0
+            && rect.height >= 0.0
+        {
+            Some(rect)
+        } else {
+            None
+        }
+    }
+}
+
+/// TS: `Rect | [[number, number], [number, number]]`.
+impl JsValue for Extent {
+    fn ts_type(types: &mut TsTypes) -> String {
+        types.declare("Extent", |_| {
+            "export type Extent = Rect | [[number, number], [number, number]];".to_owned()
+        })
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        if let Ok(corners) = <Vec<Vec<f64>> as JsValue>::from_js(value) {
+            let [min, max] = corners.as_slice() else {
+                return Err(PropError("an extent needs exactly two corners".to_owned()));
+            };
+            let (Some(min), Some(max)) = (corner(min), corner(max)) else {
+                return Err(PropError("an extent corner needs two numbers".to_owned()));
+            };
+
+            return Ok(Self::Corners { min, max });
+        }
+
+        <Rect as JsValue>::from_js(value).map(Self::Rect)
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        let rect = self.rect().unwrap_or_default();
+
+        rect.to_js(host)
+    }
+}
+
+/// A corner from a `[x, y]` pair.
+fn corner(values: &[f64]) -> Option<Point> {
+    match values {
+        [x, y] => Some(Point { x: *x, y: *y }),
+        _ => None,
+    }
+}
+
 /// How the canvas orders nodes and edges for painting.
 ///
 /// `manual` uses each item's `zIndex` as given. `basic` and `auto` add 1000 to
@@ -2537,9 +2624,9 @@ pub struct ControllerConfig {
     /// is absent or the pair is invalid.
     pub max_zoom: Option<f64>,
 
-    /// The flow-space rectangle the visible view stays inside; absent means
-    /// no limit.
-    pub translate_extent: Option<Rect>,
+    /// The flow-space extent the visible view stays inside; absent means no
+    /// limit.
+    pub translate_extent: Option<Extent>,
 
     /// The fraction of a node's own size its `x` and `y` refer to; the
     /// top-left corner when absent. A node's own `origin` overrides it.
@@ -3363,6 +3450,45 @@ mod tests {
                 zoom: 1.0,
             },
             "the default viewport must be the identity transform",
+        );
+    }
+
+    #[test]
+    fn an_extent_normalises_to_a_rect_or_is_ignored() {
+        let rect = Rect {
+            x: -10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 50.0,
+        };
+
+        assert_eq!(Extent::Rect(rect).rect(), Some(rect));
+        assert_eq!(
+            Extent::Corners {
+                min: Point { x: -10.0, y: 20.0 },
+                max: Point { x: 90.0, y: 70.0 },
+            }
+            .rect(),
+            Some(rect),
+            "two corners become the same rectangle"
+        );
+        assert_eq!(
+            Extent::Corners {
+                min: Point { x: 90.0, y: 20.0 },
+                max: Point { x: -10.0, y: 70.0 },
+            }
+            .rect(),
+            None,
+            "a max below its min is ignored"
+        );
+        assert_eq!(
+            Extent::Rect(Rect {
+                x: f64::NAN,
+                ..rect
+            })
+            .rect(),
+            None,
+            "a non-finite extent is ignored"
         );
     }
 

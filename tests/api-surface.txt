@@ -33,6 +33,7 @@ enum DeleteDecision
 enum DimensionAttribute
 enum EdgeChange
 enum EdgeKind
+enum Extent
 enum FlowErrorCode
 enum FlowPosition
 enum HandleSide
