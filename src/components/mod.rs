@@ -15,6 +15,9 @@ pub mod overlays;
 /// Resize handles and lines around a node.
 pub mod resizer;
 
+/// Per-kind renderers registered with the canvas.
+pub mod types;
+
 /// Connection machinery shared by the flow canvas and its handles.
 pub(crate) mod connect;
 

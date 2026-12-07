@@ -784,6 +784,10 @@ pub struct EdgeRender {
     /// Accessible role override (`group`, `list`, `listitem`, `region`,
     /// `button`); absent keeps the built-in role.
     pub aria_role: Option<String>,
+
+    /// App-defined edge type name, selecting the renderer that draws the
+    /// edge's content. The route kind is separate.
+    pub edge_type: Option<String>,
 }
 
 /// The nodes a drag gesture moves, as a single event payload.
@@ -1800,6 +1804,10 @@ pub struct ControllerEdge {
     /// Accessible role override (`group`, `list`, `listitem`, `region`,
     /// `button`); absent keeps the built-in role.
     pub aria_role: Option<String>,
+
+    /// App-defined edge type name, selecting the renderer that draws the
+    /// edge's content. The route kind is separate.
+    pub edge_type: Option<String>,
 }
 
 impl From<ControllerEdge> for Edge<JsonValue> {
@@ -1826,6 +1834,7 @@ impl From<ControllerEdge> for Edge<JsonValue> {
             animated: edge.animated,
             aria_label: edge.aria_label,
             aria_role: edge.aria_role,
+            edge_type: edge.edge_type,
             label: edge.label,
             label_show_bg: edge.label_show_bg,
             label_bg_padding: edge.label_bg_padding,
@@ -1862,6 +1871,7 @@ impl From<EdgeRender> for ControllerEdge {
             animated: edge.animated,
             aria_label: edge.aria_label,
             aria_role: edge.aria_role,
+            edge_type: edge.edge_type,
         }
     }
 }
@@ -1898,6 +1908,7 @@ impl From<Edge<JsonValue>> for ControllerEdge {
             animated: edge.animated,
             aria_label: edge.aria_label,
             aria_role: edge.aria_role,
+            edge_type: edge.edge_type,
         }
     }
 }
@@ -2081,6 +2092,10 @@ pub struct ControllerEdgePatch {
 
     /// Accessible role override to write, when set.
     pub aria_role: Option<String>,
+
+    /// App-defined edge type name, selecting the renderer that draws the
+    /// edge's content. The route kind is separate.
+    pub edge_type: Option<String>,
 }
 
 impl ControllerEdgePatch {
@@ -2107,6 +2122,7 @@ impl ControllerEdgePatch {
             animated: self.animated,
             aria_label: self.aria_label,
             aria_role: self.aria_role,
+            edge_type: self.edge_type,
             label: self.label,
             label_show_bg: self.label_show_bg,
             label_bg_padding: self.label_bg_padding,
@@ -2603,6 +2619,9 @@ fn edge_patch_js(patch: &EdgePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRa
     }
     if let Some(aria_role) = &patch.aria_role {
         entries.push(("ariaRole", js_string(host, aria_role)?));
+    }
+    if let Some(edge_type) = &patch.edge_type {
+        entries.push(("edgeType", js_string(host, edge_type)?));
     }
     if let Some(label) = &patch.label {
         entries.push(("label", js_string(host, label)?));

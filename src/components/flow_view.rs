@@ -40,6 +40,7 @@ use crate::components::connect::{
 use crate::components::handle::nsh_flow_handle;
 use crate::components::overlays::nsh_flow_edge_text;
 use crate::components::resizer::{ResizeLayerParts, ResizeSpec, resize_layer};
+use crate::components::types::{EdgeTypeSpec, NodeTypeSpec};
 use crate::controller::{Controller, ControllerHandle};
 use crate::core::changes::{EdgeChangeset, EdgePatch, NodeChangeset, NodePatch};
 use crate::core::edges::{
@@ -467,6 +468,13 @@ pub(crate) struct NshFlowViewScope {
 
     /// The resize controls the mounted resizers register, oldest first.
     pub(crate) resize: Signal<Vec<Rc<ResizeSpec>>>,
+
+    /// The node kinds the mounted node types register, oldest first: the
+    /// newest registration for a kind wins.
+    pub(crate) node_types: Signal<Vec<NodeTypeSpec>>,
+
+    /// The edge kinds the mounted edge types register, oldest first.
+    pub(crate) edge_types: Signal<Vec<EdgeTypeSpec>>,
 
     /// Whether the canvas accepts input; the controls' lock toggles it.
     pub(crate) interactive: Signal<bool>,
@@ -1157,6 +1165,11 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     // its own set, so two resizers on different nodes coexist.
     let resize = signal(Vec::<Rc<ResizeSpec>>::new());
 
+    // The per-kind renderers mounted as children register here; the node and
+    // edge layers look a payload's kind up before the single renderer.
+    let node_types = signal(Vec::<NodeTypeSpec>::new());
+    let edge_types = signal(Vec::<EdgeTypeSpec>::new());
+
     // Whether the canvas accepts input. The app's prop and the controls'
     // lock both gate it; either one off turns every gesture off.
     let interactive = signal(true);
@@ -1588,6 +1601,8 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
         selection: selected_ids,
         background,
         resize,
+        node_types,
+        edge_types,
         interactive,
         input_enabled,
         input_prop: interactive_prop,
@@ -1635,6 +1650,9 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     // handle never drift apart.
     let paint_hub = connection_hub.clone();
     let paint_defaults = default_edge_options.clone();
+    // The registered edge kinds route through the same hub as the stops.
+    let type_hub = connection_hub.clone();
+    let type_defaults = default_edge_options.clone();
     let focus_defaults = default_edge_options.clone();
     let paint_line_component = connection_line_component.clone();
     let paint_line_style = connection_line_style.clone();
@@ -2791,6 +2809,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 
                         move || {
                             let renderer = render_node.get();
+                            let type_registry = node_types.get();
                             let _connectable_global = nodes_connectable.get();
                             let global_draggable = nodes_draggable.get();
                             let current = nodes.get();
@@ -2946,7 +2965,19 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 let node_armed_hub = armed_press_hub.clone();
                                 let node_armed_viewport = viewport;
 
-                                let content = match renderer.as_ref() {
+                                // A registered node kind wins over the single
+                                // renderer; an unknown kind falls through to
+                                // it, then to the built-in box.
+                                let node_renderer = node
+                                    .kind
+                                    .as_deref()
+                                    .and_then(|kind| {
+                                        type_registry.iter().rev().find(|entry| entry.kind == kind)
+                                    })
+                                    .map(|entry| entry.renderer.clone())
+                                    .or_else(|| renderer.clone());
+
+                                let content = match node_renderer.as_ref() {
                                     Some(renderer) => renderer
                                         .render(node.id.clone(), node.clone())
                                         .into_element(),
@@ -2962,7 +2993,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 // starting on the node.
                                 let mut inner = view().absolute().inset_0().p_2();
 
-                                if renderer.is_none() {
+                                if node_renderer.is_none() {
                                     inner = inner.items_center().justify_center();
                                 }
 
@@ -3534,7 +3565,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                 // The fallback box's decorative dots are real
                                 // handles: a source on its right edge and a
                                 // target on its left, at their midpoints.
-                                if renderer.is_none() {
+                                if node_renderer.is_none() {
                                     node_box = node_box
                                         .child(
                                             view()
@@ -3760,6 +3791,69 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                         view().children(stops).into_element()
                     }))
                     .child(end_dot)
+                    // A registered edge kind draws its content at the edge's
+                    // label point; the path, markers and hit stops stay the
+                    // canvas's own.
+                    .child(dynamic(move || {
+                        let registered = edge_types.get();
+                        let mut items: Vec<AnyElement> = Vec::new();
+
+                        if !registered.is_empty() {
+                            let edge_list = edges.get();
+                            let node_list = nodes.get();
+                            let visible = visible_rect();
+
+                            for edge in &edge_list {
+                                let Some(name) = edge.edge_type.as_deref() else {
+                                    continue;
+                                };
+                                let Some(entry) =
+                                    registered.iter().rev().find(|entry| entry.kind == name)
+                                else {
+                                    continue;
+                                };
+
+                                let (Some(source), Some(target)) = (
+                                    node_list.iter().find(|node| node.id == edge.source),
+                                    node_list.iter().find(|node| node.id == edge.target),
+                                ) else {
+                                    continue;
+                                };
+
+                                if edge_hidden(edge, source, target) {
+                                    continue;
+                                }
+
+                                if let Some(rect) = visible
+                                    && (!rect_has_area(rect)
+                                        || !edge_overlaps(source, target, rect))
+                                {
+                                    continue;
+                                }
+
+                                let Some(routed) = route_edge(
+                                    edge,
+                                    &node_list,
+                                    type_hub.registry(),
+                                    type_defaults.as_ref(),
+                                ) else {
+                                    continue;
+                                };
+
+                                items.push(
+                                    view()
+                                        .absolute()
+                                        .left(px(points(routed.path.label_x)))
+                                        .top(px(points(routed.path.label_y)))
+                                        .pointer_events(PointerEvents::None)
+                                        .child(entry.renderer.render(edge.id.clone(), edge.clone()))
+                                        .into_element(),
+                                );
+                            }
+                        }
+
+                        view().children(items).into_element()
+                    }))
                     .children(custom_line_layer)
                     .child(
                         canvas(move || {
@@ -3784,14 +3878,27 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     .child(dynamic({
         let label_edges = edges;
         let label_nodes = nodes;
+        let label_types = edge_types;
 
         move || {
             let node_list = label_nodes.get();
             let edge_list = label_edges.get();
+            let registered = label_types.get();
             let visible = visible_rect();
             let mut labels: Vec<AnyElement> = Vec::new();
 
             for edge in &edge_list {
+                // A registered edge type draws the edge's content, label
+                // included; the built-in label would sit under it.
+                let custom = edge
+                    .edge_type
+                    .as_deref()
+                    .is_some_and(|name| registered.iter().any(|entry| entry.kind == name));
+
+                if custom {
+                    continue;
+                }
+
                 let Some(label) = edge_label(edge) else {
                     continue;
                 };
@@ -3901,6 +4008,7 @@ fn render_controller_edge(edge: &ControllerEdge) -> EdgeRender {
         animated: edge.animated,
         aria_label: edge.aria_label.clone(),
         aria_role: edge.aria_role.clone(),
+        edge_type: edge.edge_type.clone(),
     }
 }
 
@@ -5454,6 +5562,7 @@ fn edge_changes_between(old: &[EdgeRender], new: &[EdgeRender]) -> EdgeChangeset
             || cleared(&previous.z_index, &edge.z_index)
             || cleared(&previous.aria_label, &edge.aria_label)
             || cleared(&previous.aria_role, &edge.aria_role)
+            || cleared(&previous.edge_type, &edge.edge_type)
             || cleared(&previous.label, &edge.label)
             || cleared(&previous.label_show_bg, &edge.label_show_bg)
             || cleared(&previous.label_bg_padding, &edge.label_bg_padding)
@@ -5529,6 +5638,9 @@ fn edge_changes_between(old: &[EdgeRender], new: &[EdgeRender]) -> EdgeChangeset
         if previous.aria_role != edge.aria_role {
             patch.aria_role.clone_from(&edge.aria_role);
         }
+        if previous.edge_type != edge.edge_type {
+            patch.edge_type.clone_from(&edge.edge_type);
+        }
         if previous.label != edge.label {
             patch.label.clone_from(&edge.label);
         }
@@ -5560,6 +5672,7 @@ fn edge_changes_between(old: &[EdgeRender], new: &[EdgeRender]) -> EdgeChangeset
             || patch.animated.is_some()
             || patch.aria_label.is_some()
             || patch.aria_role.is_some()
+            || patch.edge_type.is_some()
             || patch.label.is_some()
             || patch.label_show_bg.is_some()
             || patch.label_bg_padding.is_some()
@@ -7185,6 +7298,30 @@ mod tests {
             (commits[0].x, commits[0].y),
             (120.0, 60.0),
             "a shifted press takes four cells, not one",
+        );
+    }
+
+    #[test]
+    fn an_edge_type_change_round_trips_through_a_changeset() {
+        use crate::core::elements::Edge;
+
+        let old = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+        let mut new = old.clone();
+        new.edge_type = Some("fancy".to_owned());
+
+        let changes = edge_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let core_old: Vec<Edge<JsonValue>> = vec![Edge::from(ControllerEdge::from(old))];
+        let applied = changes.apply_to(&core_old);
+
+        assert_eq!(
+            applied[0].edge_type.as_deref(),
+            Some("fancy"),
+            "the applied patch carries the edge type",
         );
     }
 
