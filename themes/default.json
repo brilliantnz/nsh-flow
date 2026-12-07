@@ -7,6 +7,7 @@
       "nshf-grid-gap": "20px",
       "nshf-grid-size": "1px",
       "nshf-chrome-padding": "10px",
+      "nshf-chrome-radius": "0.5rem",
       "nshf-chrome-text-size": "12px"
     },
     "light": {
