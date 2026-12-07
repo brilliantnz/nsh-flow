@@ -295,6 +295,9 @@ pub struct EdgePatch<T> {
     /// Accessible role override to write, when set.
     pub aria_role: Option<String>,
 
+    /// Edge type name to write, when set.
+    pub edge_type: Option<String>,
+
     /// Label to write, when set.
     pub label: Option<String>,
 
@@ -1226,6 +1229,10 @@ impl<T: ElementData> ElementChange for EdgeChange<T> {
 
                 if let Some(aria_role) = &patch.aria_role {
                     element.aria_role = Some(aria_role.clone());
+                }
+
+                if let Some(edge_type) = &patch.edge_type {
+                    element.edge_type = Some(edge_type.clone());
                 }
 
                 if let Some(aria_label) = &patch.aria_label {

@@ -197,6 +197,10 @@ pub struct Edge<T> {
     /// Accessible role override, as the platform role's name.
     pub aria_role: Option<String>,
 
+    /// App-defined edge type name, selecting the renderer that draws the
+    /// edge's content. The route kind is separate.
+    pub edge_type: Option<String>,
+
     /// Text label; absent falls back to `data.label`.
     pub label: Option<String>,
 
@@ -235,6 +239,7 @@ impl<T: Default> Default for Edge<T> {
             animated: false,
             aria_label: None,
             aria_role: None,
+            edge_type: None,
             label: None,
             label_show_bg: None,
             label_bg_padding: None,

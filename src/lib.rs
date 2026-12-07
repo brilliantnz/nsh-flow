@@ -51,6 +51,10 @@ pub use components::resizer::{
     NshFlowNodeResizeControl, NshFlowNodeResizeControlProps, NshFlowNodeResizer,
     NshFlowNodeResizerProps, nsh_flow_node_resize_control, nsh_flow_node_resizer,
 };
+pub use components::types::{
+    NshFlowEdgeType, NshFlowEdgeTypeProps, NshFlowNodeType, NshFlowNodeTypeProps,
+    nsh_flow_edge_type, nsh_flow_node_type,
+};
 pub use controller::{Controller, ControllerHandle, Geometry};
 pub use core::changes::{
     DimensionAttribute, EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
@@ -97,6 +101,8 @@ fn native(registry: &mut Registry) {
         .register::<NshFlowNodeResizer>()
         .register::<NshFlowNodeResizeControl>()
         .register::<crate::components::handle::NshFlowHandle>()
+        .register::<crate::components::types::NshFlowNodeType>()
+        .register::<crate::components::types::NshFlowEdgeType>()
         .class::<Controller>()
         .module::<Geometry>();
 }
@@ -125,7 +131,7 @@ mod tests {
         SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize, Viewport,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
-    use crate::{nsh_flow_node_resizer, nsh_flow_view};
+    use crate::{nsh_flow_edge_type, nsh_flow_node_resizer, nsh_flow_node_type, nsh_flow_view};
 
     fn sample_nodes() -> Vec<NodeRender> {
         vec![
@@ -2746,6 +2752,86 @@ mod tests {
                 .nodes(vec![first, second])
                 .render_node(|node: &NodeRender| text(node.label.clone())),
         )
+    }
+
+    /// The same payloads without a registry.
+    #[component]
+    fn FallbackHost() -> impl IntoElement {
+        let mut card = NodeRender::new("a", 40.0, 60.0, "A");
+        card.kind = Some("card".to_owned());
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![card])
+                .render_node(|node: &NodeRender| text(format!("fallback {}", node.id))),
+        )
+    }
+
+    /// A node kind and an edge kind with their own renderers, plus a node
+    /// kind nobody registered.
+    #[component]
+    fn TypeRegistryHost() -> impl IntoElement {
+        let mut card = NodeRender::new("a", 40.0, 60.0, "A");
+        card.kind = Some("card".to_owned());
+        let plain = NodeRender::new("b", 300.0, 60.0, "B");
+        let mut hidden = NodeRender::new("c", 500.0, 60.0, "C");
+        hidden.hidden = true;
+        let edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            edge_type: Some("fancy".to_owned()),
+            ..EdgeRender::default()
+        };
+        let hidden_edge = EdgeRender {
+            id: "e2".to_owned(),
+            source: "a".to_owned(),
+            target: "c".to_owned(),
+            edge_type: Some("fancy".to_owned()),
+            ..EdgeRender::default()
+        };
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![card, plain, hidden])
+                .edges(vec![edge, hidden_edge])
+                .render_node(|node: &NodeRender| text(format!("fallback {}", node.id)))
+                .child(
+                    nsh_flow_node_type()
+                        .kind("card".to_owned())
+                        .render(|node: &NodeRender| text(format!("card {}", node.id))),
+                )
+                .child(
+                    nsh_flow_edge_type()
+                        .kind("fancy".to_owned())
+                        .render(|edge: &EdgeRender| text(format!("fancy {}", edge.id))),
+                ),
+        )
+    }
+
+    #[test]
+    fn a_registered_kind_renders_before_the_single_renderer() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<TypeRegistryHost>())?;
+
+        app.wait_for("card a")?;
+        app.wait_for("fallback b")?;
+        app.wait_for("fancy e1")?;
+
+        // An edge with a hidden endpoint keeps no content.
+        if app.screen().texts().contains(&"fancy e2") {
+            return Err("a hidden edge kept its registered content".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_unregistered_kind_falls_through_to_the_renderer() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<FallbackHost>())?;
+
+        app.wait_for("fallback a")?;
+
+        Ok(())
     }
 
     #[test]
