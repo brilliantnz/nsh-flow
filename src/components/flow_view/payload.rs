@@ -13,7 +13,7 @@ use crate::bridge::{
     ControllerEdge, ControllerNode, DefaultEdgeOptions, EdgeRender, NodeRender, data_label,
 };
 
-use super::resolved_edge_options;
+use super::placement::resolved_edge_options;
 
 /// Maps a controller node to the render payload, deriving its label from the
 /// node's data `label` string when it is non-empty, else its id.

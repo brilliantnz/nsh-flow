@@ -1,0 +1,540 @@
+//! Canvas painting for the flow canvas.
+//!
+//! Edge sets, markers, the in-progress connection line and the selection
+//! marquee paint in flow coordinates under the shared pan and zoom.
+
+use super::payload::edge_hidden;
+use super::placement::{
+    PaintZ, edge_in_layer, edge_overlaps, rect_has_area, resolved_edge_options, route_edge,
+};
+use super::{
+    ANIMATED_DASH, ANIMATED_DASH_GAP, AccessibilityRole, Accessible, ActiveConnection,
+    AnimatedNode, AnimatedValue, AnyElement, BoxGesture, CONNECTION_CURVATURE_FRACTION,
+    CONNECTION_DASH, CONNECTION_GAP, CanvasArg, ConnectionContext, ConnectionLineKind,
+    ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
+    Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, NodeRender, Painter, PanEvent, Point,
+    Rect, RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP,
+    Signal, Styled, color, handle_anchor, marker_triangle, px, theme, tokens, view,
+};
+
+/// Paints the edges `paint.layer` selects onto `painter`.
+pub(super) fn paint_edge_set(
+    mut painter: Painter,
+    edges: &[EdgeRender],
+    nodes: &[NodeRender],
+    visible: Option<Rect>,
+    paint: EdgePaint<'_>,
+) -> Painter {
+    // Edges paint by z-index, ties in graph order. A selected edge gains
+    // 1000 when elevation is on and the mode is not manual, and an edge
+    // touching a parented or elevated-selected endpoint rides that node's z,
+    // so a selection is never buried under another edge at a crossing.
+    let z = PaintZ::new(nodes, paint.mode, paint.elevate, paint.selected);
+    // The stroke width and the selected ink are the same for every edge in
+    // this pass; read them once, not per edge.
+    let width = points(tokens::number(tokens::EDGE_WIDTH, 1.0));
+    let selected_stroke = color(tokens::color(tokens::EDGE_STROKE_SELECTED, || {
+        theme().primary
+    }));
+    let mut ordered: Vec<&EdgeRender> = edges.iter().collect();
+
+    ordered.sort_by_key(|edge| z.edge_z(edge));
+
+    for edge in ordered {
+        if !edge_in_layer(paint.layer, edge, nodes, paint.mode) {
+            continue;
+        }
+
+        let Some(source_node) = nodes.iter().find(|node| node.id == edge.source) else {
+            continue;
+        };
+        let Some(target_node) = nodes.iter().find(|node| node.id == edge.target) else {
+            continue;
+        };
+
+        if edge_hidden(edge, source_node, target_node) {
+            continue;
+        }
+
+        if let Some(visible) = visible
+            && (!rect_has_area(visible) || !edge_overlaps(source_node, target_node, visible))
+        {
+            continue;
+        }
+
+        let Some(routed) = route_edge(edge, nodes, paint.hub, paint.defaults) else {
+            continue;
+        };
+        let resolved = resolved_edge_options(edge, paint.defaults);
+
+        let stroke = if edge.selected {
+            selected_stroke
+        } else {
+            paint.stroke
+        };
+
+        painter = painter.stroke_color(stroke).line_width(width);
+
+        if resolved.animated {
+            painter = painter
+                .line_dash(&[ANIMATED_DASH, ANIMATED_DASH_GAP])
+                .line_dash_offset(points(paint.dash_offset));
+        } else {
+            painter = painter.line_dash(&[]);
+        }
+
+        painter = painter.stroke_svg(&routed.path.path);
+
+        if paint.focused == Some(edge.id.as_str()) {
+            let ring = color(theme().ring);
+
+            painter = painter
+                .stroke_color(ring)
+                .line_width(width + 0.5)
+                .stroke_svg(&routed.path.path)
+                .stroke_color(stroke)
+                .line_width(width);
+        }
+
+        painter = paint_edge_markers(
+            painter,
+            resolved.marker_start.as_ref(),
+            resolved.marker_end.as_ref(),
+            &routed,
+            paint.marker_fallback,
+            paint.default_marker_color,
+        );
+    }
+
+    painter
+}
+
+/// The ink a marker paints with: its own color, else the view's default
+/// marker color, else `fallback` (the `border` role).
+fn marker_ink(marker: &EdgeMarker, default_marker_color: Option<&str>, fallback: Ink) -> Ink {
+    marker
+        .color
+        .as_deref()
+        .and_then(Ink::parse)
+        .or_else(|| default_marker_color.and_then(Ink::parse))
+        .unwrap_or(fallback)
+}
+
+/// Paints one edge's marker at `tip`, pointing along `direction`.
+///
+/// An open arrow strokes its two arms; a closed arrow fills the triangle.
+fn paint_marker(
+    painter: Painter,
+    marker: &EdgeMarker,
+    tip: Point,
+    direction: Point,
+    ink: Ink,
+) -> Painter {
+    let width = marker.width.unwrap_or(12.5);
+    let height = marker.height.unwrap_or(12.5);
+
+    let Some([tip, left, right]) = marker_triangle(tip, direction, width, height) else {
+        return painter;
+    };
+
+    match marker.kind {
+        MarkerType::Arrow => painter
+            .begin_path()
+            .move_to(points(left.x), points(left.y))
+            .line_to(points(tip.x), points(tip.y))
+            .line_to(points(right.x), points(right.y))
+            .stroke_style(ink)
+            .line_width(MARKER_ARM_WIDTH)
+            .stroke(),
+        MarkerType::ArrowClosed => painter
+            .begin_path()
+            .move_to(points(tip.x), points(tip.y))
+            .line_to(points(left.x), points(left.y))
+            .line_to(points(right.x), points(right.y))
+            .close_path()
+            .fill_style(ink)
+            .fill(),
+    }
+}
+
+/// Paints both markers of an edge after its path.
+fn paint_edge_markers(
+    painter: Painter,
+    marker_start: Option<&EdgeMarker>,
+    marker_end: Option<&EdgeMarker>,
+    routed: &RoutedPath,
+    fallback: Ink,
+    default_marker_color: Option<&str>,
+) -> Painter {
+    let mut painter = painter;
+
+    if let Some(marker) = marker_start {
+        painter = paint_marker(
+            painter,
+            marker,
+            routed.points.first().copied().unwrap_or_default(),
+            routed.source_tangent,
+            marker_ink(marker, default_marker_color, fallback),
+        );
+    }
+
+    if let Some(marker) = marker_end {
+        painter = paint_marker(
+            painter,
+            marker,
+            routed.points.last().copied().unwrap_or_default(),
+            routed.target_tangent,
+            marker_ink(marker, default_marker_color, fallback),
+        );
+    }
+
+    painter
+}
+
+/// One invisible reconnect hit view at a moved endpoint.
+///
+/// The view's pan claims the gesture so the node cannot drag; its drop
+/// resolves from the fixed endpoint, which is never a candidate itself.
+pub(super) fn reconnect_endpoint_view(
+    hub: &ConnectionContext,
+    edge: &EdgeRender,
+    fixed: &RegisteredHandle,
+    moved: &RegisteredHandle,
+    radius: f64,
+    conn_x: AnimatedValue,
+    conn_y: AnimatedValue,
+) -> AnyElement {
+    // Offset the hit view outward along the handle's side, past the dot it
+    // shares the point with, so a press on the handle still starts a
+    // connection and the ring just outside it grabs the edge end. The views
+    // render below the nodes, so the dot wins where they meet, as the
+    // reference's edge updaters do under its node layer.
+    let anchor = handle_anchor(moved);
+    let offset = radius + moved.rect.width * 0.5;
+    let center = match moved.position {
+        crate::core::edges::FlowPosition::Left => Point {
+            x: anchor.x - offset,
+            y: anchor.y,
+        },
+        crate::core::edges::FlowPosition::Right => Point {
+            x: anchor.x + offset,
+            y: anchor.y,
+        },
+        crate::core::edges::FlowPosition::Top => Point {
+            x: anchor.x,
+            y: anchor.y - offset,
+        },
+        crate::core::edges::FlowPosition::Bottom => Point {
+            x: anchor.x,
+            y: anchor.y + offset,
+        },
+    };
+    let diameter = radius * 2.0;
+
+    let start_hub = hub.clone();
+    let start_fixed = fixed.clone();
+    let start_edge = edge.clone();
+    let start_side = crate::components::connect::bridge_kind(moved.kind);
+    let end_hub = hub.clone();
+    let pan_hub = hub.clone();
+    let label = format!(
+        "reconnect {} {} {}",
+        edge.id,
+        crate::components::connect::kind_tag(moved.kind),
+        moved.id.as_deref().unwrap_or("default"),
+    );
+
+    view()
+        .absolute()
+        .left(px(points(center.x - radius)))
+        .top(px(points(center.y - radius)))
+        .size(px(points(diameter)))
+        .hit_slop(EdgeInsets::all(px(points(radius))))
+        .pan_values(Some(&conn_x), Some(&conn_y))
+        // A locked canvas must not have the dot swallow the gesture.
+        .pan_enabled(move || pan_hub.input_allowed())
+        .role(AccessibilityRole::Button)
+        .label(label)
+        .on_pan_start(move |event: &PanEvent| {
+            if !start_hub.input_allowed() {
+                return;
+            }
+
+            start_hub.emit_reconnect_start(&start_edge, start_side);
+            let origin = Point {
+                x: f64::from(event.origin.x.0),
+                y: f64::from(event.origin.y.0),
+            };
+            start_hub.begin_pan(start_fixed.clone(), anchor, origin, Some(&start_edge));
+        })
+        .on_pan_end(move |event: &PanEvent| {
+            if event.cancelled || !end_hub.input_allowed() {
+                end_hub.cancel_pan();
+            } else {
+                end_hub.finish_pan(event.value_x.unwrap_or(0.0), event.value_y.unwrap_or(0.0));
+            }
+        })
+        .into_element()
+}
+
+/// The in-progress line's resolved ink, width, and dash.
+pub(super) fn resolved_connection_line(
+    style: Option<&ConnectionLineStyle>,
+    primary: Ink,
+) -> (Ink, f64, bool) {
+    let ink = style
+        .and_then(|style| style.color.as_deref())
+        .and_then(Ink::parse)
+        .unwrap_or(primary);
+    let width = style
+        .and_then(|style| style.width)
+        .filter(|width| width.is_finite() && *width >= 0.0)
+        .unwrap_or(2.0);
+    let dashed = style.is_some_and(|style| style.dashed);
+
+    (ink, width, dashed)
+}
+
+/// Draws the in-progress connection from its fixed anchor to the animated
+/// pointer offset, in the chosen line kind.
+///
+/// The endpoint is a derived animated value, so the canvas redraws it
+/// natively while the pointer moves. The bezier control points are a fraction
+/// of the current offset rather than the reference's sqrt-distance curvature:
+/// animated arithmetic has no square root, and the line must follow without a
+/// per-frame callback.
+pub(super) fn paint_connection(
+    mut painter: Painter,
+    active: &ActiveConnection,
+    conn_x: AnimatedNode,
+    conn_y: AnimatedNode,
+    zoom: AnimatedValue,
+    kind: ConnectionLineKind,
+    style: Option<&ConnectionLineStyle>,
+) -> Painter {
+    let (ink, width, dashed) = resolved_connection_line(style, color(theme().primary).into());
+    let anchor = handle_anchor(&active.from);
+    let ax = points(anchor.x);
+    let ay = points(anchor.y);
+
+    let to_x = conn_x.div(&zoom).add(ax);
+    let to_y = conn_y.div(&zoom).add(ay);
+
+    painter = painter
+        .stroke_style(ink)
+        .line_width(points(width))
+        .begin_path();
+
+    if dashed {
+        painter = painter.line_dash(&[CONNECTION_DASH, CONNECTION_GAP]);
+    }
+
+    match kind {
+        ConnectionLineKind::Straight => {
+            painter = painter.move_to(ax, ay).line_to(&to_x, &to_y);
+        }
+        ConnectionLineKind::Step | ConnectionLineKind::SmoothStep => {
+            // Radius 0 renders a plain step, as the reference's smoothstep
+            // with no corner rounding. The bend sits at the midpoint of the
+            // offset, in animated arithmetic, so the corner tracks the
+            // pointer without a per-frame callback.
+            match active.from.position {
+                FlowPosition::Right | FlowPosition::Left => {
+                    let mid = to_x.sub(ax).mul(0.5).add(ax);
+
+                    painter = painter
+                        .move_to(ax, ay)
+                        .line_to(&mid, ay)
+                        .line_to(&mid, &to_y)
+                        .line_to(&to_x, &to_y);
+                }
+                FlowPosition::Bottom | FlowPosition::Top => {
+                    let mid = to_y.sub(ay).mul(0.5).add(ay);
+
+                    painter = painter
+                        .move_to(ax, ay)
+                        .line_to(ax, &mid)
+                        .line_to(&to_x, &mid)
+                        .line_to(&to_x, &to_y);
+                }
+            }
+        }
+        ConnectionLineKind::Bezier | ConnectionLineKind::SimpleBezier => {
+            let dx = to_x.sub(ax).mul(CONNECTION_CURVATURE_FRACTION);
+            let dy = to_y.sub(ay).mul(CONNECTION_CURVATURE_FRACTION);
+            let to = |x: CanvasArg, y: CanvasArg| nsh_core::Point { x, y };
+
+            painter = match active.from.position {
+                FlowPosition::Right => {
+                    let c1 = to(CanvasArg::from(&dx.add(ax)), CanvasArg::from(ay));
+                    let c2 = to(CanvasArg::from(&to_x.sub(&dx)), CanvasArg::from(&to_y));
+                    let end = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y));
+
+                    painter.move_to(ax, ay).bezier_curve_to(c1, c2, end)
+                }
+                FlowPosition::Left => {
+                    let c1 = to(CanvasArg::from(&dx.mul(-1.0).add(ax)), CanvasArg::from(ay));
+                    let c2 = to(CanvasArg::from(&to_x.add(&dx)), CanvasArg::from(&to_y));
+                    let end = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y));
+
+                    painter.move_to(ax, ay).bezier_curve_to(c1, c2, end)
+                }
+                FlowPosition::Bottom => {
+                    let c1 = to(CanvasArg::from(ax), CanvasArg::from(&dy.add(ay)));
+                    let c2 = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y.sub(&dy)));
+                    let end = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y));
+
+                    painter.move_to(ax, ay).bezier_curve_to(c1, c2, end)
+                }
+                FlowPosition::Top => {
+                    let c1 = to(CanvasArg::from(ax), CanvasArg::from(&dy.mul(-1.0).add(ay)));
+                    let c2 = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y.add(&dy)));
+                    let end = to(CanvasArg::from(&to_x), CanvasArg::from(&to_y));
+
+                    painter.move_to(ax, ay).bezier_curve_to(c1, c2, end)
+                }
+            };
+        }
+    }
+
+    painter.stroke()
+}
+
+/// The renderer's transforms are `f32`; viewport values in their range draw
+/// at the precision the canvas can represent.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "the renderer transforms are f32; viewport values in that range draw with f32 precision"
+)]
+pub(super) fn points(value: f64) -> f32 {
+    value as f32
+}
+
+/// Paints the selection marquee in flow coordinates.
+///
+/// The corners are the gesture's start plus its live offset divided by the
+/// zoom, so the platform moves them natively without a per-frame callback. The
+/// border is dashed in the theme's ring color and the fill is the primary color
+/// at low opacity.
+pub(super) fn paint_marquee(
+    painter: Painter,
+    box_gesture: Signal<Option<BoxGesture>>,
+    start_x: AnimatedValue,
+    start_y: AnimatedValue,
+    offset_x: AnimatedNode,
+    offset_y: AnimatedNode,
+    zoom: AnimatedValue,
+) -> Painter {
+    if box_gesture.get().is_none() {
+        return painter;
+    }
+
+    let right = start_x.add(&offset_x.div(&zoom));
+    let bottom = start_y.add(&offset_y.div(&zoom));
+    // Canvas paints take packed colors, not the adaptive pair.
+    let base = color(tokens::color(tokens::SELECTION_FILL, || theme().primary));
+    let ring = color(tokens::color(tokens::SELECTION_STROKE, || theme().ring));
+
+    painter
+        .begin_path()
+        .move_to(&start_x, &start_y)
+        .line_to(&right, &start_y)
+        .line_to(&right, &bottom)
+        .line_to(&start_x, &bottom)
+        .close_path()
+        .fill_style(base.opacity(SELECTION_FILL_OPACITY))
+        .fill()
+        .stroke_color(ring)
+        .line_width(1.0)
+        .line_dash(&[SELECTION_DASH, SELECTION_GAP])
+        .stroke()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::edges::EdgeEndpoint;
+
+    #[test]
+    fn animated_line_fraction_differs_from_the_exact_static_controls() {
+        use crate::core::edges::{DEFAULT_CURVATURE, bezier_control_points};
+
+        // A backward horizontal edge: the exact reference offset points
+        // forward (curvature * 25 * sqrt(-d)), while the animated line uses a
+        // linear fraction of the pointer offset.
+        let source = EdgeEndpoint {
+            point: Point { x: 300.0, y: 0.0 },
+            side: FlowPosition::Right,
+        };
+        let target = EdgeEndpoint {
+            point: Point { x: 100.0, y: 0.0 },
+            side: FlowPosition::Left,
+        };
+
+        let (control, _) = bezier_control_points(source, target, DEFAULT_CURVATURE);
+        let fraction = source.point.x
+            + (target.point.x - source.point.x) * f64::from(CONNECTION_CURVATURE_FRACTION);
+
+        assert!(
+            control.x > source.point.x,
+            "the exact control moves forward regardless of the target's side",
+        );
+        assert!(
+            (fraction - control.x).abs() > 1.0,
+            "the animated fraction must not silently equal the exact offset",
+        );
+    }
+
+    #[test]
+    fn marker_ink_prefers_the_marker_then_the_view_then_the_border() {
+        let border = Ink::parse("green").expect("a named color parses");
+        let default = Ink::parse("red").expect("a named color parses");
+        let own = Ink::parse("blue").expect("a named color parses");
+
+        let plain = EdgeMarker {
+            kind: MarkerType::Arrow,
+            ..EdgeMarker::default()
+        };
+        assert_eq!(
+            marker_ink(&plain, None, border),
+            border,
+            "an uncolored marker uses the border role",
+        );
+        assert_eq!(
+            marker_ink(&plain, Some("red"), border),
+            default,
+            "the view default sits between the marker and the border",
+        );
+
+        let colored = EdgeMarker {
+            color: Some("blue".to_owned()),
+            ..plain
+        };
+        assert_eq!(
+            marker_ink(&colored, Some("red"), border),
+            own,
+            "the marker's own color wins",
+        );
+    }
+
+    #[test]
+    fn connection_line_style_keeps_the_defaults_and_applies_overrides() {
+        let primary = Ink::parse("green").expect("a named color parses");
+        assert_eq!(
+            resolved_connection_line(None, primary),
+            (primary, 2.0, false),
+            "absent style keeps the primary ink, 2 points, solid",
+        );
+
+        let style = ConnectionLineStyle {
+            color: Some("red".to_owned()),
+            width: Some(4.0),
+            dashed: true,
+        };
+        assert_eq!(
+            resolved_connection_line(Some(&style), primary),
+            (Ink::parse("red").expect("a named color parses"), 4.0, true),
+        );
+    }
+}
