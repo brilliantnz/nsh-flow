@@ -15,6 +15,7 @@ use crate::components::connect::{
     ConnectionContext, HANDLE_DOT, RegisteredEntry, core_kind, core_side, handle_key, handle_rect,
     kind_tag, same_handle,
 };
+use crate::components::tokens;
 use crate::core::hit::{HandleKind, RegisteredHandle};
 use crate::core::viewport::Point;
 
@@ -132,10 +133,10 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let tint_id = id;
     let tint = move || {
         let Some(state) = state else {
-            return theme().primary;
+            return tokens::color(tokens::HANDLE_FILL, || theme().primary);
         };
         let Some(active) = state.get() else {
-            return theme().primary;
+            return tokens::color(tokens::HANDLE_FILL, || theme().primary);
         };
 
         let same = active.from.node_id == tint_node
@@ -143,7 +144,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
             && active.from.id == tint_id;
 
         if same {
-            return theme().primary;
+            return tokens::color(tokens::HANDLE_FILL, || theme().primary);
         }
 
         match (active.from.kind, tint_kind) {
@@ -157,19 +158,19 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let border_state = hub.as_ref().map(ConnectionContext::state);
     let border = move || {
         let Some(state) = border_state else {
-            return theme().background;
+            return tokens::color(tokens::HANDLE_BORDER, || theme().background);
         };
         let Some(active) = state.get() else {
-            return theme().background;
+            return tokens::color(tokens::HANDLE_BORDER, || theme().background);
         };
 
         if this
             .as_ref()
             .is_some_and(|handle| same_handle(&active.from, handle))
         {
-            theme().ring
+            tokens::color(tokens::HANDLE_FILL, || theme().ring)
         } else {
-            theme().background
+            tokens::color(tokens::HANDLE_BORDER, || theme().background)
         }
     };
 

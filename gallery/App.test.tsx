@@ -499,6 +499,10 @@ test('the theme switch restyles the surfaces and restores the default', async ()
 
   expect(app.viewStyle('id:theme-swatch')?.backgroundColor).not.toBe(before?.backgroundColor);
   expect(app.viewStyle('label:node a')?.backgroundColor).not.toBe(nodeBefore);
+  // The sample theme overrides the node fill through the `nshf-*` layer, not
+  // only through `card`: the library reads that token first.
+  // The light or dark token, whichever appearance the platform runs in.
+  expect(['#fde68aff', '#78350fff']).toContain(app.viewStyle('label:node a')?.backgroundColor);
   expect(app.texts().some((text) => text.includes('theme: sample · radius 4'))).toBe(true);
 
   await app.press('id:theme');

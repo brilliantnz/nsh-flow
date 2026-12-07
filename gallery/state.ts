@@ -174,7 +174,7 @@ export const IDENTITY: Viewport = { x: 0, y: 0, zoom: 1 };
 // neutral theme (no `nsh.json` `"theme"`); `setTheme(null)` restores it.
 const SAMPLE_THEME: Theme = {
   cssVars: {
-    theme: { radius: '0.25rem' },
+    theme: { radius: '0.25rem', 'nshf-edge-width': '3px', 'nshf-chrome-padding': '14px' },
     light: {
       background: '#f8fafc',
       foreground: '#0f172a',
@@ -194,6 +194,8 @@ const SAMPLE_THEME: Theme = {
       border: '#93c5fd',
       input: '#bfdbfe',
       ring: '#2563eb',
+      'nshf-node-background': '#fde68a',
+      'nshf-node-border': '#b45309',
     },
     dark: {
       background: '#0b1120',
@@ -204,6 +206,7 @@ const SAMPLE_THEME: Theme = {
       'popover-foreground': '#e2e8f0',
       primary: '#60a5fa',
       'primary-foreground': '#0f172a',
+      'nshf-node-background': '#78350f',
       secondary: '#1e3a8a',
       'secondary-foreground': '#e2e8f0',
       muted: '#1e3a8a',

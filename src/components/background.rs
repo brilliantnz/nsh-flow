@@ -6,6 +6,7 @@ use nsh_core::prelude::*;
 use nsh_core::{Bounds, Size as CoreSize};
 
 use crate::components::flow_view::NshFlowViewScope;
+use crate::components::tokens;
 use crate::core::viewport::{Point, Rect};
 
 /// The pattern a [`NshFlowBackground`] paints.
@@ -47,6 +48,16 @@ pub struct NshFlowBackgroundProps {
     pub bg_color: Prop<Option<String>>,
 }
 
+/// The grid defaults a theme's tokens set, used when a prop is absent.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct GridTokens {
+    /// The pattern gap, in flow points.
+    pub(crate) gap: Option<f64>,
+
+    /// The pattern mark size, in flow points.
+    pub(crate) size: Option<f64>,
+}
+
 /// What the canvas paints behind the graph, registered by a mounted
 /// [`NshFlowBackground`].
 ///
@@ -84,16 +95,24 @@ impl BackgroundSpec {
         offset: Option<Point>,
         color: Option<&str>,
         bg: Option<&str>,
+        tokens: GridTokens,
     ) -> Self {
+        let default_gap = tokens
+            .gap
+            .filter(|gap| gap.is_finite() && *gap > 0.0)
+            .unwrap_or(DEFAULT_GAP);
         let gap = match gap {
             Some(gap) if gap.is_finite() && gap > 0.0 => gap.max(MIN_GAP),
-            _ => DEFAULT_GAP,
+            _ => default_gap,
         };
-        let default_size = if variant == BackgroundVariant::Cross {
-            DEFAULT_CROSS_SIZE
-        } else {
-            DEFAULT_SIZE
-        };
+        let default_size = tokens
+            .size
+            .filter(|size| size.is_finite() && *size > 0.0)
+            .unwrap_or(if variant == BackgroundVariant::Cross {
+                DEFAULT_CROSS_SIZE
+            } else {
+                DEFAULT_SIZE
+            });
         let size = size
             .filter(|size| size.is_finite() && *size > 0.0)
             .map_or(default_size, |size| size.min(MAX_SIZE));
@@ -212,6 +231,10 @@ pub fn NshFlowBackground(props: NshFlowBackgroundProps) -> impl IntoElement {
             offset.get(),
             color.get().as_deref(),
             bg.get().as_deref(),
+            GridTokens {
+                gap: tokens::number_opt(tokens::GRID_GAP),
+                size: tokens::number_opt(tokens::GRID_SIZE),
+            },
         );
         target.update(|registered| register(registered, spec));
 
@@ -271,9 +294,10 @@ pub(crate) fn paint_background(
         return painter;
     }
 
-    let ink = spec
-        .color()
-        .map_or_else(|| color(theme().border), Hsla::from);
+    let ink = spec.color().map_or_else(
+        || color(tokens::color(tokens::BACKGROUND_PATTERN, || theme().border)),
+        Hsla::from,
+    );
     let overscan_x = visible.width * PATTERN_OVERSCAN;
     let overscan_y = visible.height * PATTERN_OVERSCAN;
     let left = visible.x - overscan_x;
@@ -503,7 +527,15 @@ mod tests {
         size: Option<f64>,
         offset: Option<Point>,
     ) -> BackgroundSpec {
-        BackgroundSpec::resolve(variant, gap, size, offset, None, None)
+        BackgroundSpec::resolve(
+            variant,
+            gap,
+            size,
+            offset,
+            None,
+            None,
+            GridTokens::default(),
+        )
     }
 
     #[test]
@@ -529,6 +561,7 @@ mod tests {
             None,
             Some("red"),
             Some("black"),
+            GridTokens::default(),
         );
         assert!(named.color().is_some(), "a named color is read");
         assert!(named.bg().is_some(), "a CSS color is read");
@@ -540,6 +573,7 @@ mod tests {
             None,
             Some("not a color"),
             Some(""),
+            GridTokens::default(),
         );
         assert_eq!(bad.color(), None, "an unreadable ink keeps the role");
         assert_eq!(bad.bg(), None, "an unreadable fill keeps the background");

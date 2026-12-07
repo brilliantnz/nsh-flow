@@ -70,3 +70,46 @@ An app can switch themes at runtime with `setTheme(theme)` and restore the
 built one with `setTheme(null)` from `nsh`; the gallery's theme button is the
 example. The library only reads `theme()` reactively, so every surface follows
 the new tokens.
+
+## Override only the flow surfaces
+
+Every surface reads an optional `nshf-*` token first and its role second, so a
+theme can restyle just this library. No key is required; anything left out
+keeps the role look.
+
+| Token                            | Fallback           |
+| -------------------------------- | ------------------ |
+| `nshf-node-background`           | `card`             |
+| `nshf-node-foreground`           | `card-foreground`  |
+| `nshf-node-border`               | `border`           |
+| `nshf-node-border-selected`      | `primary`          |
+| `nshf-node-halo`                 | `ring`             |
+| `nshf-edge-stroke`               | `primary`          |
+| `nshf-edge-stroke-selected`      | `primary`          |
+| `nshf-edge-width` (number)       | 1                  |
+| `nshf-handle-fill`               | `primary`          |
+| `nshf-handle-border`             | `background`       |
+| `nshf-selection-fill`            | `primary`          |
+| `nshf-selection-stroke`          | `ring`             |
+| `nshf-background-pattern`        | `border`           |
+| `nshf-grid-gap` (number)         | 20                 |
+| `nshf-grid-size` (number)        | 1 (6 for crosses)  |
+| `nshf-marker`                    | `border`           |
+| `nshf-minimap-node`              | `muted-foreground` |
+| `nshf-minimap-mask`              | `background`       |
+| `nshf-chrome-padding` (number)   | 10                 |
+| `nshf-chrome-radius` (number)    | `radius`           |
+| `nshf-chrome-text-size` (number) | 12                 |
+
+Colors go under `light`/`dark`; numbers under `theme` as lengths (for example
+`"nshf-edge-width": "1px"`). For instance:
+
+```json
+{
+  "cssVars": {
+    "light": { "nshf-node-background": "#fff7ed", "nshf-node-border": "#fdba74" },
+    "dark": { "nshf-node-background": "#431407", "nshf-node-border": "#9a3412" },
+    "theme": { "nshf-edge-width": "2px", "nshf-grid-gap": "24px" }
+  }
+}
+```
