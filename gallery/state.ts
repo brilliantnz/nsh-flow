@@ -1060,7 +1060,11 @@ export const onlyRenderVisible = signal(false);
 export const animateViewport = signal(true);
 export const viewMinZoom = signal(0.5);
 export const viewMaxZoom = signal(2);
-export const VIEW_TRANSLATE_EXTENT: Rect = { x: 0, y: 0, width: 600, height: 300 };
+// The corner form of the reference's `CoordinateExtent`.
+export const VIEW_TRANSLATE_EXTENT: [[number, number], [number, number]] = [
+  [0, 0],
+  [600, 300],
+];
 
 export function togglePanOnScroll(): void {
   panOnScroll.update((current) => !current);

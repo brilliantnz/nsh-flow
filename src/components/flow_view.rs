@@ -30,10 +30,10 @@ use crate::bridge::{
     AriaLabelConfig, BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind,
     ConnectionLineRender, ConnectionLineStyle, ConnectionRule, ControllerEdge, ControllerNode,
     DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, ErrorHandler,
-    ErrorHandlerInner, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide,
-    HandleType, KeySpec, MarkerType, MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent,
-    PanOnScrollMode, PaneEvent, PanelPosition, SelectionEvent, SelectionMode, ZIndexMode,
-    data_label, flow_side, node_bounds,
+    ErrorHandlerInner, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode,
+    HandleSide, HandleType, KeySpec, MarkerType, MoveEvent, NodeDragEvent, NodeRender,
+    NodeResizeEvent, PanOnScrollMode, PaneEvent, PanelPosition, SelectionEvent, SelectionMode,
+    ZIndexMode, data_label, flow_side, node_bounds,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::connect::{
@@ -212,12 +212,12 @@ pub struct NshFlowViewProps {
     #[prop(default = true)]
     pub pan_on_drag: Prop<bool>,
 
-    /// The flow-space rectangle the visible view stays inside; absent means
-    /// no limit.
+    /// The flow-space extent the visible view stays inside, as a rectangle or
+    /// two corners; absent means no limit.
     ///
     /// The controller's own configured extent, when it has one, constrains
     /// the same writes first, so both apply and the tighter result wins.
-    pub translate_extent: Prop<Option<Rect>>,
+    pub translate_extent: Prop<Option<Extent>>,
 
     /// Whether nodes and edges outside the visible flow rectangle are left
     /// out of the view (default: false).
@@ -258,9 +258,10 @@ pub struct NshFlowViewProps {
     /// The flow-space rectangle every dragged node box stays inside.
     ///
     /// The whole node box is clamped: a node stops when its right or bottom
-    /// edge reaches the rectangle's right or bottom edge. A node with a
-    /// parent is also clamped inside the parent's box.
-    pub node_extent: Prop<Option<Rect>>,
+    /// edge reaches the extent's right or bottom edge. The extent is a
+    /// rectangle or two corners. A node with a parent is also clamped inside
+    /// the parent's box.
+    pub node_extent: Prop<Option<Extent>>,
 
     /// The fraction of a node's own size its `x` and `y` refer to; `{ x: 0,
     /// y: 0 }` (the top-left corner) when unset. A node's own `origin`
@@ -1124,7 +1125,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                         let clamped = constrain_viewport(
                             candidate,
                             crate::core::elements::Size { width, height },
-                            loop_extent.get_untracked(),
+                            loop_extent.get_untracked().and_then(Extent::rect),
                         );
                         let next = Point {
                             x: clamped.x - base.x,
@@ -1573,7 +1574,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
             constrain_viewport(
                 clamped,
                 crate::core::elements::Size { width, height },
-                translate_extent.get_untracked(),
+                translate_extent.get_untracked().and_then(Extent::rect),
             )
         };
 
@@ -2174,7 +2175,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                         draggable: move_draggable.get_untracked(),
                         snap: move_snap.get_untracked(),
                         grid: move_grid.get_untracked(),
-                        extent: move_extent.get_untracked(),
+                        extent: move_extent.get_untracked().and_then(Extent::rect),
                     };
 
                     let Some(commit) = target.move_selected(dx, dy, factor) else {
@@ -3855,7 +3856,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
                                             zoom,
                                             end_snap_to_grid.get_untracked(),
                                             end_snap_grid.get_untracked(),
-                                            end_extent.get_untracked(),
+                                            end_extent.get_untracked().and_then(Extent::rect),
                                         );
 
                                         commit_boxes(

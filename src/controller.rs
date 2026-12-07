@@ -21,7 +21,7 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     Connection, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
-    ControllerNodePatch, DefaultEdgeOptions, Deletion, FitViewOptions, NodeConnection,
+    ControllerNodePatch, DefaultEdgeOptions, Deletion, Extent, FitViewOptions, NodeConnection,
     ReconnectOptions, Snapshot,
 };
 use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_node_changes};
@@ -417,7 +417,7 @@ impl Controller {
             limits: zoom_limits(config.min_zoom, config.max_zoom),
             view_size: None,
             pending_viewport: None,
-            translate_extent: config.translate_extent,
+            translate_extent: config.translate_extent.and_then(Extent::rect),
             node_origin: config.node_origin.unwrap_or_default(),
             edge_id_separator: config.edge_id_separator,
             nodes_listeners: new_listeners(),
@@ -1849,7 +1849,7 @@ mod tests {
     fn extent_clamps_out_of_range_writes() {
         let mut flow = Controller::new(ControllerConfig {
             node_origin: None,
-            translate_extent: Some(demo_extent()),
+            translate_extent: Some(Extent::Rect(demo_extent())),
             ..ControllerConfig::default()
         });
         flow.set_view_size(900.0, 600.0);
@@ -1887,7 +1887,7 @@ mod tests {
     fn fit_honors_the_extent() {
         let mut flow = Controller::new(ControllerConfig {
             node_origin: None,
-            translate_extent: Some(demo_extent()),
+            translate_extent: Some(Extent::Rect(demo_extent())),
             ..ControllerConfig::default()
         });
         flow.set_view_size(900.0, 600.0);
@@ -1907,7 +1907,7 @@ mod tests {
         let mut nodes = Controller::new(ControllerConfig {
             node_origin: None,
             initial_nodes: vec![sized_node("far", 5000.0, 5000.0, 150.0, 56.0)],
-            translate_extent: Some(demo_extent()),
+            translate_extent: Some(Extent::Rect(demo_extent())),
             ..ControllerConfig::default()
         });
         nodes.set_view_size(900.0, 600.0);
