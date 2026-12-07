@@ -618,7 +618,8 @@ pub struct NodeRender {
     pub draggable: Option<bool>,
 
     /// The node's kind, matching the reference's node `type`: a free-form
-    /// string connection rules may restrict.
+    /// string connection rules may restrict. `input`, `output` and `group`
+    /// also pick the built-in box's shape when no renderer draws the node.
     pub kind: Option<String>,
 
     /// Arbitrary JSON payload shown to custom renderers; absent is `null`.
@@ -649,7 +650,8 @@ pub struct NodeRender {
     #[prop(default)]
     pub resizing: bool,
 
-    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    /// Explicit paint order. `manual` mode uses it as given; `basic` and
+    /// `auto` add 1000 when the item is selected and elevation is on.
     pub z_index: Option<i32>,
 
     /// Fallback source handle side for edges that name no handle.
@@ -798,7 +800,8 @@ pub struct EdgeRender {
     /// Hit width override in flow points; absent uses the view prop.
     pub interaction_width: Option<f64>,
 
-    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    /// Explicit paint order. `manual` mode uses it as given; `basic` and
+    /// `auto` add 1000 when the item is selected and elevation is on.
     pub z_index: Option<i32>,
 
     /// Whether the stroke marches with dashes. Defaults OR in: a
@@ -832,6 +835,26 @@ pub struct NodeDragEvent {
 
     /// Every node the gesture moved, in graph order, including `node`.
     pub nodes: Vec<NodeRender>,
+}
+
+/// How the canvas orders nodes and edges for painting.
+///
+/// `manual` uses each item's `zIndex` as given. `basic` and `auto` add 1000 to
+/// a selected node (and to a selected edge when `elevateEdgesOnSelect` is on),
+/// stack a sub-flow's children above their parent, and lift an edge touching a
+/// parented node above the nodes.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum ZIndexMode {
+    /// Selections and sub-flows are ordered automatically.
+    Auto,
+
+    /// Selections are ordered automatically, like `auto`.
+    #[default]
+    Basic,
+
+    /// The item's own `zIndex` is used unchanged.
+    Manual,
 }
 
 /// How a resize control is drawn.
@@ -1571,7 +1594,8 @@ pub struct ControllerNode {
     pub draggable: Option<bool>,
 
     /// The node's kind, matching the reference's node `type`: a free-form
-    /// string connection rules may restrict.
+    /// string connection rules may restrict. `input`, `output` and `group`
+    /// also pick the built-in box's shape when no renderer draws the node.
     pub kind: Option<String>,
 
     /// Arbitrary JSON carried with the node; absent is `null`.
@@ -1602,7 +1626,8 @@ pub struct ControllerNode {
     #[prop(default)]
     pub resizing: bool,
 
-    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    /// Explicit paint order. `manual` mode uses it as given; `basic` and
+    /// `auto` add 1000 when the item is selected and elevation is on.
     pub z_index: Option<i32>,
 
     /// Fallback source handle side for edges that name no handle.
@@ -1856,7 +1881,8 @@ pub struct ControllerEdge {
     /// Hit width override in flow points; absent uses the view prop.
     pub interaction_width: Option<f64>,
 
-    /// Explicit paint order, reserved for the manual z-index mode; stored and round-tripped, but paint order ignores it today.
+    /// Explicit paint order. `manual` mode uses it as given; `basic` and
+    /// `auto` add 1000 when the item is selected and elevation is on.
     pub z_index: Option<i32>,
 
     /// Whether the stroke marches with dashes. Defaults OR in: a
