@@ -4533,6 +4533,10 @@ mod tests {
     /// One resizable node, with a `NshFlowNodeResizer` mounted in its content and
     /// readouts for its size, its callbacks and the controller's updates.
     #[derive(Clone, Copy)]
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "one switch per resize behavior a test asks for"
+    )]
     struct ResizeHostConfig {
         /// Whether the canvas accepts input.
         interactive: bool,
@@ -4542,6 +4546,9 @@ mod tests {
 
         /// Whether the app's guard refuses every resize.
         guarded: bool,
+
+        /// Whether live gestures preview the box every frame.
+        live: bool,
     }
 
     impl Default for ResizeHostConfig {
@@ -4550,6 +4557,7 @@ mod tests {
                 interactive: true,
                 keep_aspect: false,
                 guarded: false,
+                live: false,
             }
         }
     }
@@ -4619,6 +4627,7 @@ mod tests {
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
                     .interactive(config.interactive)
+                    .live_gestures(config.live)
                     .render_node(move |node: &NodeRender| {
                         let mut resize_control = nsh_flow_node_resizer()
                             .node_id(Some("a".to_owned()))
@@ -4679,6 +4688,14 @@ mod tests {
     fn GuardedResizeHost() -> impl IntoElement {
         build_resize_host(ResizeHostConfig {
             guarded: true,
+            ..ResizeHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn LiveResizeHost() -> impl IntoElement {
+        build_resize_host(ResizeHostConfig {
+            live: true,
             ..ResizeHostConfig::default()
         })
     }
@@ -4807,6 +4824,179 @@ mod tests {
         app.wait_for("s1 r0 e1")?;
         app.wait_for("a 150x56")?;
         app.wait_for("updates 0")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn live_resize_previews_the_box_each_frame() -> Result<(), String> {
+        let mut app = start_resize(Root::of::<LiveResizeHost>())?;
+        app.wait_for("a 150x56")?;
+
+        app.drag_and_hold(
+            "id:resize-a-handle-bottom-right",
+            point(px(120.0), px(80.0)),
+            DragOptions::default(),
+        )?;
+
+        // The box grew before the gesture ended, once per pan frame.
+        app.wait_until("per-frame updates", Duration::from_secs(2), |screen| {
+            screen.texts().iter().any(|text| {
+                text.starts_with("updates ")
+                    && text
+                        .split(' ')
+                        .nth(1)
+                        .and_then(|count| count.parse::<u32>().ok())
+                        .is_some_and(|count| count >= 3)
+            })
+        })?;
+
+        if !app.screen().texts().contains(&"a 270x136") {
+            return Err(format!(
+                "the preview must reach the drag's box, got {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        app.drop_held()?;
+        app.wait_for("a 270x136")?;
+        app.wait_for("s1 r1 e1")?;
+        app.wait_for("resize 270x136")?;
+
+        Ok(())
+    }
+
+    /// A group with a child, and an expanding parent with a wide child, each
+    /// node carrying its own resizer.
+    #[component]
+    fn LiveSubflowResizeHost() -> impl IntoElement {
+        let mut group = subflow_node("g", 100.0, 60.0, None);
+        group.width = Some(300.0);
+        group.height = Some(200.0);
+        let child = subflow_node("c1", 20.0, 20.0, Some("g"));
+
+        let mut growing = subflow_node("x", 40.0, 400.0, None);
+        growing.width = Some(100.0);
+        growing.height = Some(50.0);
+        growing.expand_parent = true;
+        let wide = subflow_node("y", 150.0, 10.0, Some("x"));
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![group, child, growing, wide])
+                .live_gestures(true)
+                .render_node(|node: &NodeRender| {
+                    view()
+                        .child(
+                            nsh_flow_node_resizer()
+                                .node_id(Some(node.id.clone()))
+                                .min_width(Some(10.0))
+                                .min_height(Some(10.0)),
+                        )
+                        .child(text(node.label.clone()))
+                        .into_element()
+                }),
+        )
+    }
+
+    #[test]
+    fn a_live_group_resize_keeps_its_children_while_it_grows() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveSubflowResizeHost>())?;
+        app.wait_for("G")?;
+
+        let group_before = layout_size(&app, "label:node g")?;
+        let child_before = corner(&app, "label:node c1")?;
+
+        app.drag_and_hold(
+            "id:resize-g-handle-top-left",
+            point(px(-40.0), px(-20.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_until("the live group box", Duration::from_secs(2), |screen| {
+            screen
+                .layout("label:node g")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| f64::from(layout.bounds.size.width.0) > group_before.0 + 39.0)
+        })?;
+
+        let group_during = layout_size(&app, "label:node g")?;
+        assert_offset(
+            group_before,
+            group_during,
+            (40.0, 20.0),
+            "the live group box",
+        )?;
+
+        // The child's relative position absorbs the group's origin move, so
+        // it draws where it did.
+        let child_during = corner(&app, "label:node c1")?;
+        assert_offset(
+            child_before,
+            child_during,
+            (0.0, 0.0),
+            "the child while resizing",
+        )?;
+
+        app.drop_held()?;
+        app.wait_until(
+            "the committed group box",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .layout("label:node g")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|layout| {
+                        f64::from(layout.bounds.size.width.0) > group_before.0 + 39.0
+                    })
+            },
+        )?;
+
+        let child_after = corner(&app, "label:node c1")?;
+        assert_offset(
+            child_before,
+            child_after,
+            (0.0, 0.0),
+            "the child after the resize",
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_child_resize_grows_its_expanding_parent() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveSubflowResizeHost>())?;
+        app.wait_for("Y")?;
+
+        let parent_before = layout_size(&app, "label:node x")?;
+
+        app.drag_and_hold(
+            "id:resize-y-handle-bottom-right",
+            point(px(40.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_until("the live parent growth", Duration::from_secs(2), |screen| {
+            screen
+                .layout("label:node x")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| {
+                    f64::from(layout.bounds.size.width.0) > parent_before.0 + 39.0
+                })
+        })?;
+
+        let parent_during = layout_size(&app, "label:node x")?;
+        assert_offset(
+            parent_before,
+            parent_during,
+            (40.0, 0.0),
+            "the live parent box",
+        )?;
+
+        app.drop_held()?;
 
         Ok(())
     }
