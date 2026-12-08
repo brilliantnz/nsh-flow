@@ -52,6 +52,11 @@ pub(super) fn edge_at_flow_point(
 ) -> Option<String> {
     let mut nearest: Option<(&str, f64)> = None;
 
+    // One id index instead of a linear node scan per edge: the pair lookup was
+    // O(edges × nodes) on every pointer move.
+    let by_id: std::collections::HashMap<&str, &NodeRender> =
+        nodes.iter().map(|node| (node.id.as_str(), node)).collect();
+
     for edge in edges {
         let resolved = resolved_edge_options(edge, defaults);
         let selectable = match gate {
@@ -66,8 +71,8 @@ pub(super) fn edge_at_flow_point(
         }
 
         let (Some(source_node), Some(target_node)) = (
-            nodes.iter().find(|node| node.id == edge.source),
-            nodes.iter().find(|node| node.id == edge.target),
+            by_id.get(edge.source.as_str()).copied(),
+            by_id.get(edge.target.as_str()).copied(),
         ) else {
             continue;
         };
