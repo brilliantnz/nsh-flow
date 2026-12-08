@@ -489,6 +489,89 @@ mod tests {
         Ok(())
     }
 
+    /// A host whose canvas uses a 20-point threshold for pane and node drags.
+    #[component]
+    fn ThresholdHost() -> impl IntoElement {
+        let panned = signal(false);
+        let dragged = signal(false);
+        let connected = signal(false);
+
+        view()
+            .size_full()
+            .bg(move || theme().background)
+            .child(
+                text(move || {
+                    format!(
+                        "pane {} node {} connect {}",
+                        panned.get(),
+                        dragged.get(),
+                        connected.get()
+                    )
+                })
+                .test_id("threshold-readout"),
+            )
+            .child(
+                nsh_flow_view()
+                    .nodes(vec![NodeRender::new("a", 200.0, 150.0, "Node A")])
+                    .pane_drag_threshold(20.0)
+                    .node_drag_threshold(20.0)
+                    .connection_drag_threshold(20.0)
+                    .on_viewport_change(move |next: &Viewport| {
+                        if next.x != 0.0 || next.y != 0.0 {
+                            panned.set(true);
+                        }
+                    })
+                    .on_node_drag_stop(move |_event: &NodeDragEvent| {
+                        dragged.set(true);
+                    })
+                    .on_connect_start(move |_event: &ConnectStartEvent| {
+                        connected.set(true);
+                    }),
+            )
+    }
+
+    #[test]
+    fn thresholds_gate_pane_and_node_drags() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ThresholdHost>())?;
+        app.wait_for("Node A")?;
+        app.wait_for("pane false node false connect false")?;
+
+        // Below the threshold: nothing moves.
+        app.drag("flow", point(px(10.0), px(0.0)), DragOptions::default())?;
+        app.wait(Duration::from_millis(100))?;
+        app.wait_for("pane false node false connect false")?;
+
+        // Above it: the pane pans.
+        app.drag("flow", point(px(30.0), px(0.0)), DragOptions::default())?;
+        app.wait_for("pane true node false connect false")?;
+
+        // The same threshold gates a node drag.
+        app.drag("Node A", point(px(10.0), px(0.0)), DragOptions::default())?;
+        app.wait(Duration::from_millis(100))?;
+        app.wait_for("pane true node false connect false")?;
+
+        app.drag("Node A", point(px(30.0), px(0.0)), DragOptions::default())?;
+        app.wait_for("pane true node true connect false")?;
+
+        // And a connection drag from a handle.
+        app.drag(
+            "handle a source default",
+            point(px(10.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+        app.wait(Duration::from_millis(100))?;
+        app.wait_for("pane true node true connect false")?;
+
+        app.drag(
+            "handle a source default",
+            point(px(30.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("pane true node true connect true")?;
+
+        Ok(())
+    }
+
     /// The node payloads as `id x,y`, joined by `; `.
     fn positions(nodes: &[ControllerNode]) -> String {
         nodes

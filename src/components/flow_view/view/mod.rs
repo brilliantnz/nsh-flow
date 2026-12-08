@@ -26,6 +26,7 @@ use crate::bridge::{
     ZIndexMode,
 };
 use crate::components::background::BackgroundSpec;
+use crate::components::connect::pan_activation;
 use crate::components::resizer::ResizeSpec;
 use crate::components::types::{EdgeTypeSpec, NodeTypeSpec};
 use crate::controller::{Controller, ControllerHandle};
@@ -135,6 +136,9 @@ pub(super) struct CoreState {
     pub(super) zoom_on_double_click: Prop<bool>,
     /// The app's background drag prop and own input switch.
     pub(super) pan_on_drag: Prop<bool>,
+    pub(super) node_drag_threshold: Prop<f64>,
+    pub(super) pane_drag_threshold: Prop<f64>,
+    pub(super) connection_drag_threshold: Prop<f64>,
     pub(super) interactive_prop: Prop<bool>,
     /// The app's auto-pan props.
     pub(super) auto_pan_on_node_drag: Prop<bool>,
@@ -395,6 +399,9 @@ impl CoreState {
             zoom_on_pinch: props.zoom_on_pinch,
             zoom_on_double_click: props.zoom_on_double_click,
             pan_on_drag: props.pan_on_drag,
+            node_drag_threshold: props.node_drag_threshold,
+            pane_drag_threshold: props.pane_drag_threshold,
+            connection_drag_threshold: props.connection_drag_threshold,
             interactive_prop: props.interactive,
             auto_pan_on_node_drag: props.auto_pan_on_node_drag,
             auto_pan_on_connect: props.auto_pan_on_connect,
@@ -645,6 +652,9 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         // depending on the selection props; the platform only starts one when
         // the gesture can do something.
         .pan_enabled(input::pan_enabled(&state))
+        .pan_activation(pan_activation(
+            state.core.pane_drag_threshold.get_untracked(),
+        ))
         .on_layout(input::measure_page_origin(&state))
         // Pan events carry no modifiers on this platform: the start press is
         // the stand-in a box selection reads for its multi and selection keys.

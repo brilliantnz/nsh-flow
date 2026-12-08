@@ -13,7 +13,7 @@ use nsh_core::prelude::*;
 use crate::bridge::{ConnectionRule, HandleSide, HandleType};
 use crate::components::connect::{
     ConnectionContext, HANDLE_DOT, RegisteredEntry, core_kind, core_side, handle_key, handle_rect,
-    kind_tag, same_handle,
+    kind_tag, pan_activation, same_handle,
 };
 use crate::components::tokens;
 use crate::core::hit::{HandleKind, RegisteredHandle};
@@ -226,7 +226,8 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                 .pan_values(Some(&conn_x), Some(&conn_y))
                 // A locked canvas must not have the handle swallow the
                 // gesture: no pan values, no claimed press.
-                .pan_enabled(move || pan_hub.input_allowed());
+                .pan_enabled(move || pan_hub.input_allowed())
+                .pan_activation(pan_activation(hub.drag_threshold()));
 
             if connectable_start {
                 let start_hub = hub.clone();

@@ -14,6 +14,7 @@ use nsh_core::element::Color as Ink;
 use nsh_core::prelude::*;
 
 use crate::bridge::{NodePointerEvent, NodeRender};
+use crate::components::connect::pan_activation;
 use crate::core::viewport::{Point, Viewport};
 
 use super::super::changes::{edge_changes_between, node_changes_between};
@@ -509,6 +510,9 @@ pub(super) fn node_island(state: &State) -> AnyElement {
                 frame = frame
                     .pan_values(Some(&drag_x), Some(&drag_y))
                     .pan_enabled(move || input_allowed(interactive, interactive_prop))
+                    .pan_activation(pan_activation(
+                        owned.core.node_drag_threshold.get_untracked(),
+                    ))
                     .on_pan_start(node_drag_start(
                         &owned,
                         pressed.clone(),

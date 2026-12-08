@@ -178,6 +178,7 @@ struct ConnectionInner {
     viewport: Signal<Viewport>,
     rule: CoreConnectionRule,
     radius: f64,
+    drag_threshold: f64,
     connect_on_click: bool,
     node_connectable: Rc<dyn Fn(&str) -> bool>,
     input_allowed: Rc<dyn Fn() -> bool>,
@@ -221,6 +222,7 @@ pub(crate) struct ConnectionParts<'a> {
     pub viewport: Signal<Viewport>,
     pub rule: &'a ConnectionRule,
     pub radius: Option<f64>,
+    pub drag_threshold: f64,
     pub connect_on_click: bool,
     pub node_connectable: Rc<dyn Fn(&str) -> bool>,
     pub input_allowed: Rc<dyn Fn() -> bool>,
@@ -249,6 +251,7 @@ impl ConnectionContext {
             viewport: parts.viewport,
             rule: parts.rule.to_core(),
             radius: parts.radius.unwrap_or(DEFAULT_CONNECTION_RADIUS),
+            drag_threshold: parts.drag_threshold,
             connect_on_click: parts.connect_on_click,
             node_connectable: parts.node_connectable,
             input_allowed: parts.input_allowed,
@@ -261,6 +264,11 @@ impl ConnectionContext {
     /// The shared handle registry.
     pub(crate) fn registry(&self) -> &HandleRegistry {
         &self.0.registry
+    }
+
+    /// How far a press moves before a connection drag starts, in points.
+    pub(crate) fn drag_threshold(&self) -> f64 {
+        self.0.drag_threshold
     }
 
     /// Whether the node's payload allows connections (global switch when the
@@ -785,6 +793,33 @@ fn connection_end_point(start: Point, screen: (f32, f32), pan: Point, zoom: f64)
     }
 }
 
+/// The native pan activation for a press threshold in points.
+///
+/// A non-finite or negative threshold falls back to the default one point.
+/// The platform activates on either axis, while the reference compares the
+/// Euclidean distance: a diagonal drag needs the full threshold on one axis
+/// here instead of the shorter diagonal distance.
+pub(crate) fn pan_activation(threshold: f64) -> PanActivation {
+    let threshold = if threshold.is_finite() && threshold >= 0.0 {
+        threshold
+    } else {
+        1.0
+    };
+
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        reason = "the threshold is saturated to f32's range first"
+    )]
+    let threshold = threshold.min(f64::from(f32::MAX)) as f32;
+
+    PanActivation {
+        active_offset_x: Some(px(threshold)),
+        active_offset_y: Some(px(threshold)),
+        ..PanActivation::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,5 +851,23 @@ mod tests {
             start,
             "a zero zoom leaves the start point alone",
         );
+    }
+
+    #[test]
+    fn pan_activation_applies_the_threshold() {
+        let activation = pan_activation(20.0);
+        assert_eq!(activation.active_offset_x, Some(px(20.0)));
+        assert_eq!(activation.active_offset_y, Some(px(20.0)));
+
+        let fallback = pan_activation(-1.0);
+        assert_eq!(fallback.active_offset_x, Some(px(1.0)));
+        assert_eq!(fallback.active_offset_y, Some(px(1.0)));
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5] {
+            assert_eq!(pan_activation(bad).active_offset_x, Some(px(1.0)));
+        }
+
+        assert_eq!(pan_activation(0.0).active_offset_x, Some(px(0.0)));
+        assert_eq!(pan_activation(1e300).active_offset_x, Some(px(f32::MAX)));
     }
 }

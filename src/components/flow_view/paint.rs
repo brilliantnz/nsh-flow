@@ -16,6 +16,7 @@ use super::{
     RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal,
     Styled, color, handle_anchor, marker_triangle, px, theme, tokens, view,
 };
+use crate::components::connect::pan_activation;
 use crate::core::viewport::Point;
 
 /// Paints the edges `paint.layer` selects onto `painter`.
@@ -254,6 +255,7 @@ pub(super) fn reconnect_endpoint_view(
         .pan_values(Some(&conn_x), Some(&conn_y))
         // A locked canvas must not have the dot swallow the gesture.
         .pan_enabled(move || pan_hub.input_allowed())
+        .pan_activation(pan_activation(hub.drag_threshold()))
         .role(AccessibilityRole::Button)
         .label(label)
         .on_pan_start(move |event: &PanEvent| {
