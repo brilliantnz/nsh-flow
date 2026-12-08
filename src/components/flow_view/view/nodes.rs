@@ -77,6 +77,9 @@ pub(super) fn node_island(state: &State) -> AnyElement {
     let nodes_connectable = state.core.props.nodes_connectable;
     let interactive = state.core.interactive;
     let interactive_prop = state.core.interactive_prop;
+    // Read once, like the canvas root and `nodeOrigin`: a later island
+    // rebuild must not pick up a toggled prop without a remount.
+    let live_gestures = state.core.live_gestures.get_untracked();
     let owned = state.clone();
 
     // Changeset callbacks diff every committed node/edge list against the
@@ -522,7 +525,7 @@ pub(super) fn node_island(state: &State) -> AnyElement {
                     .on_pan_end(super::gestures::node_drag_end(&owned, pressed));
             }
 
-            if owned.core.live_gestures.get_untracked() {
+            if live_gestures {
                 frame = frame.on_touch(super::gestures::live_touch_handler(
                     &owned,
                     super::gestures::LiveSource::Node,

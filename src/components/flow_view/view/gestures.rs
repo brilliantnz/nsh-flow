@@ -729,7 +729,7 @@ pub(super) fn live_touch_handler(
     let state = state.clone();
     // The finger the gesture is about, and the flow point, page point and
     // zoom where it went down.
-    let start: std::cell::Cell<Option<(u32, Point, Point, f64)>> = std::cell::Cell::new(None);
+    let start: Cell<Option<(u32, Point, Point, f64)>> = Cell::new(None);
 
     move |event: &TouchEvent| {
         if !super::super::input_allowed(state.core.interactive, state.core.interactive_prop) {
@@ -737,7 +737,18 @@ pub(super) fn live_touch_handler(
         }
 
         if matches!(event.phase, TouchPhase::End | TouchPhase::Cancel) {
-            start.set(None);
+            // Only the tracked finger's lift ends the mapping: another
+            // finger leaving mid-gesture must not stop the samples.
+            let tracked = start.get().map(|(id, ..)| id);
+            let ended = event
+                .points
+                .iter()
+                .any(|point| point.changed && Some(point.id) == tracked);
+
+            if tracked.is_none() || ended {
+                start.set(None);
+            }
+
             return;
         }
 
@@ -764,6 +775,12 @@ pub(super) fn live_touch_handler(
             y: f64::from(pointer.page.y.0),
         };
 
+        // A malformed sample must not poison the mapping every later move
+        // derives from.
+        if !page.x.is_finite() || !page.y.is_finite() {
+            return;
+        }
+
         if event.phase == TouchPhase::Start {
             let page_origin = state.gestures.page_origin.with(|origin| *origin);
             let flow = viewport.screen_to_flow(Point {
@@ -786,8 +803,8 @@ pub(super) fn live_touch_handler(
         // The gesture is only classifiable once the platform recognized it:
         // a node drag when drag_state is set, a pane pan or box otherwise.
         let dragging = state.gestures.drag_state.get_untracked().is_some();
-        let panning = state.gestures.pan_open.with(|open| *open)
-            || state.gestures.box_gesture.get_untracked().is_some();
+        let in_box = state.gestures.box_gesture.get_untracked().is_some();
+        let panning = state.gestures.pan_open.with(|open| *open) || in_box;
         match source {
             LiveSource::Node if !dragging => return,
             LiveSource::Pane if dragging || !panning => return,
@@ -798,7 +815,7 @@ pub(super) fn live_touch_handler(
             x: start_flow.x + (page.x - start_page.x) / start_zoom,
             y: start_flow.y + (page.y - start_page.y) / start_zoom,
         };
-        let point = if dragging || state.gestures.box_gesture.get_untracked().is_some() {
+        let point = if dragging || in_box {
             moved
         } else {
             start_flow

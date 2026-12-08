@@ -573,10 +573,10 @@ mod tests {
         Ok(())
     }
 
-    /// A host that reports live gesture samples.
-    #[component]
-    fn LiveGestureHost() -> impl IntoElement {
+    /// The live sample readout, with the gesture source chosen by the host.
+    fn live_gesture_view(live_gestures: bool, box_select: bool) -> impl IntoElement {
         let samples = signal(0_u32);
+        let first = signal(String::from("-"));
         let last = signal(String::from("live -"));
         let committed = signal(false);
 
@@ -586,8 +586,9 @@ mod tests {
             .child(
                 text(move || {
                     format!(
-                        "samples {} last {} committed {}",
+                        "samples {} first {} last {} committed {}",
                         samples.get(),
+                        first.get(),
                         last.get(),
                         committed.get()
                     )
@@ -597,9 +598,15 @@ mod tests {
             .child(
                 nsh_flow_view()
                     .nodes(vec![NodeRender::new("a", 200.0, 150.0, "Node A")])
-                    .live_gestures(true)
+                    .live_gestures(live_gestures)
+                    .selection_on_drag(box_select)
                     .on_live_gesture(move |event: &LiveGestureEvent| {
                         samples.update(|count| *count += 1);
+
+                        if samples.get_untracked() == 1 {
+                            first.set(format!("{:.0},{:.0}", event.point.x, event.point.y));
+                        }
+
                         last.set(format!(
                             "{:.0},{:.0} delta {:.0},{:.0}",
                             event.point.x, event.point.y, event.delta.x, event.delta.y
@@ -611,11 +618,29 @@ mod tests {
             )
     }
 
+    /// A host that reports live gesture samples.
+    #[component]
+    fn LiveGestureHost() -> impl IntoElement {
+        live_gesture_view(true, false)
+    }
+
+    /// A host that leaves `live_gestures` at its default off.
+    #[component]
+    fn LiveGestureOffHost() -> impl IntoElement {
+        live_gesture_view(false, false)
+    }
+
+    /// A host whose background drag draws a selection box.
+    #[component]
+    fn LiveBoxHost() -> impl IntoElement {
+        live_gesture_view(true, true)
+    }
+
     #[test]
     fn live_gestures_report_per_move_samples_while_the_pan_runs() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<LiveGestureHost>())?;
         app.wait_for("Node A")?;
-        wait_log(&mut app, "samples 0 last live - committed false")?;
+        wait_log(&mut app, "samples 0 first - last live - committed false")?;
 
         app.drag("Node A", point(px(80.0), px(60.0)), DragOptions::default())?;
         wait_log(&mut app, "committed true")?;
@@ -653,6 +678,127 @@ mod tests {
         // 80,60; within one drag step the last absolute sample is there.
         if !(345.0..=355.0).contains(&x) || !(228.0..=238.0).contains(&y) {
             return Err(format!("the live point was {last}, not the drag's 355,238"));
+        }
+
+        Ok(())
+    }
+
+    /// The live readout's text.
+    fn live_text(app: &Headless) -> String {
+        app.screen()
+            .texts()
+            .iter()
+            .find(|text| text.starts_with("samples "))
+            .map_or_else(String::new, |text| (*text).to_owned())
+    }
+
+    /// The samples count of a live readout.
+    fn live_samples(readout: &str) -> u32 {
+        readout
+            .split("samples ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The `x,y` pair after `label` in a live readout.
+    fn live_pair(readout: &str, label: &str) -> (f64, f64) {
+        let pair = readout
+            .split(label)
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .unwrap_or("-");
+
+        pair.split_once(',').map_or((-1.0, -1.0), |(x, y)| {
+            (
+                x.parse::<f64>().unwrap_or(-1.0),
+                y.parse::<f64>().unwrap_or(-1.0),
+            )
+        })
+    }
+
+    #[test]
+    fn a_pane_pan_keeps_the_grabbed_point_while_the_delta_grows() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveGestureHost>())?;
+        app.wait_for("Node A")?;
+
+        app.drag("flow", point(px(80.0), px(60.0)), DragOptions::default())?;
+        app.wait_until("a pane pan sample", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("samples ") && !text.starts_with("samples 0 "))
+        })?;
+
+        let readout = live_text(&app);
+        if live_samples(&readout) < 2 {
+            return Err(format!("expected per-move pane samples, got {readout}"));
+        }
+
+        // The content follows the pointer, so the grabbed flow point stays
+        // put while the delta grows.
+        let first = live_pair(&readout, "first ");
+        let last = live_pair(&readout, "last ");
+        if first != last {
+            return Err(format!(
+                "a pane pan keeps the grabbed point: first {first:?}, last {last:?}"
+            ));
+        }
+
+        let delta = live_pair(&readout, "delta ");
+        if delta.0 < 40.0 || delta.1 < 30.0 {
+            return Err(format!(
+                "the pane delta must reach the drag's 80,60; got {delta:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_selection_box_moves_the_live_point_with_the_pointer() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveBoxHost>())?;
+        app.wait_for("Node A")?;
+
+        app.drag("flow", point(px(80.0), px(60.0)), DragOptions::default())?;
+        app.wait_until("a box sample", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("samples ") && !text.starts_with("samples 0 "))
+        })?;
+
+        let readout = live_text(&app);
+        let first = live_pair(&readout, "first ");
+        let last = live_pair(&readout, "last ");
+        if first == last {
+            return Err(format!(
+                "a selection box moves the point with the pointer, got {readout}"
+            ));
+        }
+
+        let delta = live_pair(&readout, "delta ");
+        if delta.0 < 40.0 || delta.1 < 30.0 {
+            return Err(format!(
+                "the box delta must reach the drag's 80,60; got {delta:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn live_gestures_off_emits_no_samples() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveGestureOffHost>())?;
+        app.wait_for("Node A")?;
+
+        app.drag("Node A", point(px(80.0), px(60.0)), DragOptions::default())?;
+        wait_log(&mut app, "committed true")?;
+
+        let readout = live_text(&app);
+        if !readout.starts_with("samples 0 ") {
+            return Err(format!("expected no live samples when off, got {readout}"));
         }
 
         Ok(())

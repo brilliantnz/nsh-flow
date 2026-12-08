@@ -844,6 +844,14 @@ mod tests {
             .name(),
             "init",
         );
+        assert_eq!(
+            NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent {
+                point: Point::default(),
+                delta: Point::default(),
+            })
+            .name(),
+            "liveGesture",
+        );
     }
 
     #[test]
