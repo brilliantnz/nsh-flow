@@ -1,0 +1,28 @@
+{
+  "name": "Flow Studio TSX",
+  "id": "com.example.flowstudiotsx",
+  "version": "1.0.0",
+  "build": 1,
+  "dependencies": {
+    "nsh-flow": {
+      "path": "../.."
+    },
+    "nsh-icon": "^0.2.4",
+    "nsh-icon-lucide": "^0.2.4"
+  },
+  "window": {
+    "title": "Flow Studio TSX",
+    "defaultSize": {
+      "width": 1360,
+      "height": 860
+    },
+    "minSize": {
+      "width": 960,
+      "height": 600
+    },
+    "titleBar": {
+      "style": "hidden",
+      "height": 36
+    }
+  }
+}

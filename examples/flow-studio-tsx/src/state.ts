@@ -1,0 +1,944 @@
+// The studio's store: one Controller owns the graph, plain signals mirror it
+// for the UI, and every mutation goes through a function here.
+import { computed, signal, windowSize } from 'nsh';
+import {
+  Controller,
+  Geometry,
+  type BackgroundVariant,
+  type ConnectEndEvent,
+  type ConnectStartEvent,
+  type Connection,
+  type ConnectionLineKind,
+  type ConnectionMode,
+  type ControllerEdge,
+  type ControllerNode,
+  type DeleteDecision,
+  type DeleteSet,
+  type EdgeKind,
+  type EdgeRender,
+  type MarkerType,
+  type NodeRender,
+  type Point,
+  type ReconnectEvent,
+  type Rect,
+  type SelectionMode,
+  type Snapshot,
+  type Viewport,
+  type ZIndexMode,
+} from 'nsh-flow';
+import {
+  kindSpec,
+  nodeKind,
+  NODE_KINDS,
+  type EdgeRoute,
+  type NodeKind,
+  type StudioNodeData,
+} from './catalog';
+import { recordEvent, wireCollapsed } from './events';
+import { SEED_EDGES, SEED_NODES } from './seed';
+import { applyTheme, type ThemeName } from './theme';
+
+export const flow = new Controller({
+  minZoom: 0.2,
+  maxZoom: 2.5,
+});
+
+// The document loads after the canvas mounts, so the kind registries exist
+// before the first node of that kind is painted.
+export function loadSeed(): void {
+  const seedNodes = (JSON.parse(JSON.stringify(SEED_NODES)) as ControllerNode[]).map((node) => {
+    if (nodeKind(node) === 'group') return node;
+
+    const data = (node.data ?? {}) as StudioNodeData;
+
+    return { ...node, width: fittedNodeWidth(node.label ?? '', data.note ?? '') };
+  });
+
+  flow.setNodes(seedNodes);
+  flow.setEdges(JSON.parse(JSON.stringify(SEED_EDGES)) as ControllerEdge[]);
+  recordEvent('app', 'load document', `${SEED_NODES.length} nodes · ${SEED_EDGES.length} edges`);
+}
+
+// Mirrors of the controller. Listeners fire after a batch, never per frame.
+export const nodes = signal<ControllerNode[]>(flow.getNodes());
+export const edges = signal<ControllerEdge[]>(flow.getEdges());
+export const viewport = signal<Viewport>(flow.getViewport());
+export const canvasSize = signal({ width: 0, height: 0 });
+
+flow.onNodesChange((next) => nodes.set(next));
+flow.onEdgesChange((next) => edges.set(next));
+flow.onViewportChange((next) => viewport.set(next));
+
+// Selection, read from the mirror so every source agrees.
+export const selectedNodes = computed(() => nodes().filter((node) => node.selected));
+export const selectedEdges = computed(() => edges().filter((edge) => edge.selected));
+export const selectedNode = computed(() => selectedNodes()[0] ?? null);
+export const selectedEdge = computed(() => selectedEdges()[0] ?? null);
+export const selectedGroupId = computed(() => {
+  const node = selectedNode();
+
+  return node && nodeKind(node) === 'group' ? node.id : null;
+});
+
+export const selectionText = computed(() => {
+  const nodeCount = selectedNodes().length;
+  const edgeCount = selectedEdges().length;
+
+  if (nodeCount === 0 && edgeCount === 0) return 'nothing selected';
+  return `${nodeCount} node${nodeCount === 1 ? '' : 's'} · ${edgeCount} edge${edgeCount === 1 ? '' : 's'}`;
+});
+
+export const stats = computed(() => {
+  const nodeList = nodes();
+  const edgeList = edges();
+  const current = viewport();
+
+  return {
+    nodes: nodeList.length,
+    edges: edgeList.length,
+    groups: nodeList.filter((node) => nodeKind(node) === 'group').length,
+    selected: selectedNodes().length + selectedEdges().length,
+    zoom: current.zoom,
+    viewport: current,
+  };
+});
+
+/** One node from the mirror, or null. */
+export function nodeById(id: string | null | undefined): ControllerNode | null {
+  if (!id) return null;
+
+  return nodes().find((node) => node.id === id) ?? null;
+}
+
+/** One edge from the mirror, or null. */
+export function edgeById(id: string | null | undefined): ControllerEdge | null {
+  if (!id) return null;
+
+  return edges().find((edge) => edge.id === id) ?? null;
+}
+
+/** The edges touching one node. */
+export function connectionsOf(id: string): ControllerEdge[] {
+  return edges().filter((edge) => edge.source === id || edge.target === id);
+}
+
+export function formatViewport(value: Viewport): string {
+  const offset = (raw: number) => {
+    const rounded = Math.round(raw);
+
+    return rounded === 0 ? 0 : rounded;
+  };
+
+  return `x ${offset(value.x)} · y ${offset(value.y)} · ${value.zoom.toFixed(2)}×`;
+}
+
+export function setCanvasSize(width: number, height: number): void {
+  canvasSize.set({ width, height });
+}
+
+// A node's box follows its content: the library has no DOM measurement pass,
+// so the app estimates the text line and writes an explicit width.
+const NODE_MIN_WIDTH = 120;
+const NODE_MAX_WIDTH = 420;
+const NODE_CHAR_WIDTH = 7.2;
+const NODE_CHROME_WIDTH = 90;
+
+/** The width one line of a node's label or note needs, within the bounds. */
+export function fittedNodeWidth(label: string, note: string): number {
+  const characters = Math.max(label.length, note.length);
+
+  return Math.min(
+    NODE_MAX_WIDTH,
+    Math.max(NODE_MIN_WIDTH, Math.round(characters * NODE_CHAR_WIDTH + NODE_CHROME_WIDTH)),
+  );
+}
+
+/** Rewrites one node's width from its current label and note. */
+export function fitNodeWidth(id: string): void {
+  const node = flow.getNode(id);
+
+  if (!node || nodeKind(node) === 'group') return;
+
+  const data = (node.data ?? {}) as StudioNodeData;
+  const width = fittedNodeWidth(node.label ?? '', data.note ?? '');
+
+  if (node.width !== width) flow.updateNode(id, { width });
+}
+
+// The flow point at the middle of the canvas, where palette presses place a
+// node when no pointer position is known. The wrapper's layout size wins; the
+// window arithmetic is the fallback before the first layout report.
+const PALETTE_WIDTH = 184;
+const INSPECTOR_WIDTH = 252;
+const TOPBAR_HEIGHT = 36;
+const WIRETAP_HEIGHT = 116;
+
+function effectiveCanvasSize(): { width: number; height: number } {
+  const measured = canvasSize();
+
+  if (measured.width > 0 && measured.height > 0) return measured;
+
+  const window = windowSize();
+
+  return {
+    width: Math.max(0, window.width - PALETTE_WIDTH - INSPECTOR_WIDTH),
+    height: Math.max(0, window.height - TOPBAR_HEIGHT - WIRETAP_HEIGHT),
+  };
+}
+
+function canvasCenter(): Point {
+  const size = effectiveCanvasSize();
+
+  if (size.width <= 0 || size.height <= 0) return { x: 520, y: 320 };
+
+  return Geometry.screenToFlow(viewport(), size.width / 2, size.height / 2);
+}
+
+let nextNodeId = 20;
+
+function newNodeId(kind: NodeKind): string {
+  return `${kind}-${nextNodeId++}`;
+}
+
+/** Clears every selected node and edge. */
+export function deselectAll(): void {
+  const currentNodes = flow.getNodes();
+
+  if (currentNodes.some((node) => node.selected)) {
+    flow.setNodes(
+      currentNodes.map((node) => (node.selected ? { ...node, selected: false } : node)),
+    );
+  }
+
+  const currentEdges = flow.getEdges();
+
+  if (currentEdges.some((edge) => edge.selected)) {
+    flow.setEdges(
+      currentEdges.map((edge) => (edge.selected ? { ...edge, selected: false } : edge)),
+    );
+  }
+}
+
+/** Selects one node, clearing everything else. */
+export function selectNodeById(id: string): void {
+  deselectAll();
+  flow.updateNode(id, { selected: true });
+}
+
+/** Selects one edge, clearing everything else. */
+export function selectEdgeById(id: string): void {
+  deselectAll();
+  flow.updateEdge(id, { selected: true });
+}
+
+/** Adds a node of `kind`, centered on `at` or the canvas center. */
+export function addNode(kind: NodeKind, at?: Point): string {
+  const spec = kindSpec(kind);
+  const center = at ?? canvasCenter();
+  const id = newNodeId(kind);
+  const width = kind === 'group' ? spec.width : fittedNodeWidth(spec.label, spec.hint);
+  const node: ControllerNode = {
+    id,
+    x: Math.round(center.x - width / 2),
+    y: Math.round(center.y - spec.height / 2),
+    width,
+    height: spec.height,
+    selected: true,
+    label: spec.label,
+    kind: kind === 'badge' ? 'badge' : null,
+    data: { studioKind: kind, note: spec.hint },
+  };
+
+  deselectAll();
+  flow.addNodes([node]);
+  recordEvent('app', 'add node', `${kind} ${id}`);
+
+  return id;
+}
+
+/** Adds a node centered on a flow point and selects it. */
+export function addNodeAt(kind: NodeKind, point: Point): string {
+  return addNode(kind, point);
+}
+
+export interface PaletteDrag {
+  kind: NodeKind;
+  start: Point;
+  point: Point;
+  moved: boolean;
+}
+
+/** The palette item being dragged onto the canvas, if any. */
+export const paletteDrag = signal<PaletteDrag | null>(null);
+
+/** The canvas's frame in root (window) points, from the fixed studio layout. */
+export function canvasPageRect(): Rect {
+  const window = windowSize();
+  const width = window.width > 0 ? window.width : 1360;
+  const height = window.height > 0 ? window.height : 860;
+  const wiretap = wireCollapsed() ? 28 : WIRETAP_HEIGHT;
+
+  return {
+    x: PALETTE_WIDTH,
+    y: TOPBAR_HEIGHT,
+    width: Math.max(0, width - PALETTE_WIDTH - INSPECTOR_WIDTH),
+    height: Math.max(0, height - TOPBAR_HEIGHT - wiretap),
+  };
+}
+
+/** Starts a palette drag; the first pointer move supplies its real point. */
+export function startPaletteDrag(kind: NodeKind, start: Point): void {
+  paletteDrag.set({ kind, start, point: start, moved: false });
+  recordEvent('app', 'palette drag', kind);
+}
+
+/** Follows the pointer, marking the drag as moved past the press slop. */
+export function movePaletteDrag(point: Point): void {
+  paletteDrag.update((drag) => {
+    if (!drag) return drag;
+
+    const moved =
+      drag.moved || Math.abs(point.x - drag.start.x) > 4 || Math.abs(point.y - drag.start.y) > 4;
+
+    return { ...drag, point, moved };
+  });
+}
+
+let suppressPalettePress = false;
+
+/** Ends a palette drag: a drop on the canvas places there, a plain press
+ * places at the canvas center, and a drag outside cancels. */
+export function dropPaletteDrag(point: Point): void {
+  const drag = paletteDrag();
+
+  paletteDrag.set(null);
+
+  if (!drag) return;
+
+  // The row's own press may still arrive after this release.
+  suppressPalettePress = true;
+  setTimeout(() => {
+    suppressPalettePress = false;
+  }, 300);
+
+  const rect = canvasPageRect();
+  const inside =
+    point.x >= rect.x &&
+    point.x <= rect.x + rect.width &&
+    point.y >= rect.y &&
+    point.y <= rect.y + rect.height;
+
+  if (inside) {
+    const flowPoint = Geometry.screenToFlow(viewport(), point.x - rect.x, point.y - rect.y);
+
+    addNode(drag.kind, flowPoint);
+    recordEvent(
+      'app',
+      'drop node',
+      `${drag.kind} @ ${Math.round(flowPoint.x)},${Math.round(flowPoint.y)}`,
+    );
+    return;
+  }
+
+  if (!drag.moved) addNode(drag.kind);
+}
+
+/** Whether the row's press is the tail of a palette drag. */
+export function palettePressSuppressed(): boolean {
+  return suppressPalettePress;
+}
+
+/** Ends the drag at its last tracked point, when the row got the release. */
+export function finishPaletteDragHere(): void {
+  const drag = paletteDrag();
+
+  if (drag) dropPaletteDrag(drag.point);
+}
+
+/** Drops the drag without placing anything. */
+export function cancelPaletteDrag(): void {
+  paletteDrag.set(null);
+}
+
+/** Removes the selected nodes and edges through the controller. */
+export function deleteSelected(): void {
+  const nodeIds = selectedNodes().map((node) => node.id);
+  const edgeIds = selectedEdges().map((edge) => edge.id);
+
+  if (nodeIds.length === 0 && edgeIds.length === 0) return;
+
+  flow.deleteElements(nodeIds, edgeIds);
+  recordEvent('app', 'delete selection', `${nodeIds.length} nodes · ${edgeIds.length} edges`);
+}
+
+/** Copies the selected nodes (and edges between them) a little to the side. */
+export function duplicateSelected(): void {
+  const selected = selectedNodes();
+
+  if (selected.length === 0) return;
+
+  const idMap = new Map<string, string>();
+
+  selected.forEach((node) => idMap.set(node.id, newNodeId(nodeKind(node))));
+
+  const copies: ControllerNode[] = selected.map((node) => ({
+    ...node,
+    id: idMap.get(node.id) as string,
+    x: node.x + 28,
+    y: node.y + 28,
+    selected: true,
+    parentId: node.parentId && idMap.has(node.parentId) ? idMap.get(node.parentId) : node.parentId,
+  }));
+  const edgeCopies: ControllerEdge[] = edges()
+    .filter((edge) => idMap.has(edge.source) && idMap.has(edge.target))
+    .map((edge, index) => ({
+      ...edge,
+      id: `${edge.id}-copy-${nextNodeId++}-${index}`,
+      source: idMap.get(edge.source) as string,
+      target: idMap.get(edge.target) as string,
+      selected: false,
+    }));
+
+  deselectAll();
+  flow.addNodes(copies);
+
+  if (edgeCopies.length > 0) flow.addEdges(edgeCopies);
+
+  recordEvent('app', 'duplicate', `${copies.length} nodes · ${edgeCopies.length} edges`);
+}
+
+/** Wraps the selected top-level nodes in a resizable group. */
+export function groupSelected(): void {
+  const candidates = selectedNodes().filter((node) => nodeKind(node) !== 'group' && !node.parentId);
+  const ids = candidates.map((node) => node.id);
+
+  if (ids.length === 0) return;
+
+  const boxes = flow.measure(ids);
+
+  if (boxes.length === 0) return;
+
+  const padding = 24;
+  const left = Math.min(...boxes.map((box) => box.x)) - padding;
+  const top = Math.min(...boxes.map((box) => box.y)) - padding - 8;
+  const right = Math.max(...boxes.map((box) => box.x + box.width)) + padding;
+  const bottom = Math.max(...boxes.map((box) => box.y + box.height)) + padding;
+  const groupId = newNodeId('group');
+  const group: ControllerNode = {
+    id: groupId,
+    x: left,
+    y: top,
+    width: Math.max(160, right - left),
+    height: Math.max(96, bottom - top),
+    selected: true,
+    label: 'Group',
+    data: { studioKind: 'group', note: `${ids.length} nodes` },
+  };
+
+  deselectAll();
+  flow.addNodes([group]);
+
+  ids.forEach((id) => {
+    const node = flow.getNode(id);
+
+    if (!node) return;
+
+    flow.updateNode(id, {
+      parentId: groupId,
+      extent: 'parent',
+      expandParent: true,
+      x: node.x - left,
+      y: node.y - top,
+    });
+  });
+
+  recordEvent('app', 'group selection', `${ids.length} nodes in ${groupId}`);
+}
+
+/** Releases the selected group's children back to the flow. */
+export function ungroupSelected(): void {
+  const group = selectedNode();
+
+  if (!group || nodeKind(group) !== 'group') return;
+
+  const children = flow.getNodes().filter((node) => node.parentId === group.id);
+  const next = flow
+    .getNodes()
+    .filter((node) => node.id !== group.id)
+    .map((node) => {
+      const child = children.some((candidate) => candidate.id === node.id);
+
+      return child
+        ? { ...node, parentId: null, extent: null, x: node.x + group.x, y: node.y + group.y }
+        : node;
+    });
+
+  flow.setNodes(next);
+  recordEvent('app', 'ungroup', `${group.id} · ${children.length} children`);
+}
+
+/** Adds the connection as an edge with the studio's defaults. */
+export function connectEdge(connection: Connection): void {
+  flow.setEdges(
+    Geometry.addEdgeWithDefaults(connection, flow.getEdges(), {
+      kind: 'bezier',
+      markerEnd: { kind: 'arrowClosed' },
+    }),
+  );
+  recordEvent('connect', 'connect', `${connection.source} → ${connection.target}`);
+}
+
+let connectStart: ConnectStartEvent | null = null;
+
+/** Remembers where a connection drag began, for a drop on empty canvas. */
+export function noteConnectStart(event: ConnectStartEvent): void {
+  connectStart = event;
+  recordEvent('connect', 'connect start', `${event.node}:${event.handle ?? '-'} ${event.kind}`);
+}
+
+function pointInNode(point: Point, node: ControllerNode): boolean {
+  const width = node.width ?? 150;
+  const height = node.height ?? 56;
+
+  return (
+    point.x >= node.x &&
+    point.x <= node.x + width &&
+    point.y >= node.y &&
+    point.y <= node.y + height
+  );
+}
+
+/** Ends a connection drag: a drop on empty canvas creates and connects a node. */
+export function finishConnect(event: ConnectEndEvent): void {
+  const origin = connectStart;
+
+  connectStart = null;
+  recordEvent(
+    'connect',
+    'connect end',
+    event.connection
+      ? `${event.connection.source} → ${event.connection.target}`
+      : `none @ ${Math.round(event.position.x)},${Math.round(event.position.y)}`,
+  );
+
+  if (event.connection || !origin) return;
+
+  const landedOnNode = nodes().some(
+    (node) =>
+      node.id !== origin.node && nodeKind(node) !== 'group' && pointInNode(event.position, node),
+  );
+
+  if (landedOnNode) return;
+
+  const kind: NodeKind = origin.kind === 'source' ? 'action' : 'trigger';
+  const id = addNodeAt(kind, event.position);
+  const connection: Connection =
+    origin.kind === 'source'
+      ? {
+          source: origin.node,
+          sourceHandle: origin.handle ?? null,
+          target: id,
+          targetHandle: 'in',
+        }
+      : {
+          source: id,
+          sourceHandle: 'out',
+          target: origin.node,
+          targetHandle: origin.handle ?? null,
+        };
+
+  flow.setEdges(
+    Geometry.addEdgeWithDefaults(connection, flow.getEdges(), {
+      kind: 'bezier',
+      markerEnd: { kind: 'arrowClosed' },
+    }),
+  );
+  recordEvent('connect', 'auto node', `${kind} ${id}`);
+}
+
+/** Rewrites a reconnected edge through the controller's id format. */
+export function reconnectEdge(event: ReconnectEvent): void {
+  const changed = flow.reconnectEdge(event.oldEdge.id, event.connection, {
+    shouldReplaceId: true,
+  });
+
+  recordEvent('connect', 'reconnect', changed ? event.connection.target : 'unchanged');
+}
+
+/** Writes a full node replacement for fields a patch cannot clear. */
+export function replaceNode(id: string, changes: Partial<ControllerNode>): void {
+  flow.setNodes(flow.getNodes().map((node) => (node.id === id ? { ...node, ...changes } : node)));
+}
+
+/** Writes a full edge replacement for fields a patch cannot clear. */
+export function replaceEdge(id: string, changes: Partial<ControllerEdge>): void {
+  flow.setEdges(flow.getEdges().map((edge) => (edge.id === id ? { ...edge, ...changes } : edge)));
+}
+
+/** Reverses an edge's endpoints and handles. */
+export function reverseEdge(id: string): void {
+  const edge = flow.getEdge(id);
+
+  if (!edge) return;
+
+  flow.updateEdge(id, {
+    source: edge.target,
+    target: edge.source,
+    sourceHandle: edge.targetHandle ?? null,
+    targetHandle: edge.sourceHandle ?? null,
+  });
+  recordEvent('app', 'reverse edge', id);
+}
+
+const MARKER_ORDER: MarkerType[] = ['arrow', 'arrowClosed'];
+
+/** Moves a marker between arrow and closed arrow, or adds one. */
+export function cycleMarker(id: string, end: 'start' | 'end'): void {
+  const edge = flow.getEdge(id);
+
+  if (!edge) return;
+
+  const current = end === 'start' ? edge.markerStart?.kind : edge.markerEnd?.kind;
+  const next = current
+    ? MARKER_ORDER[(MARKER_ORDER.indexOf(current) + 1) % MARKER_ORDER.length]
+    : 'arrowClosed';
+  const marker = { kind: next };
+
+  flow.updateEdge(id, end === 'start' ? { markerStart: marker } : { markerEnd: marker });
+}
+
+/** Removes both markers, which a patch cannot clear. */
+export function clearMarkers(id: string): void {
+  replaceEdge(id, { markerStart: null, markerEnd: null });
+}
+
+// Canvas options the Canvas tab controls. Values that can only be read at
+// mount are shown as fixed readouts instead of fake toggles.
+export const interactive = signal(true);
+export const nodesDraggable = signal(true);
+export const nodesConnectable = signal(true);
+export const elementsSelectable = signal(true);
+export const snapEnabled = signal(true);
+export const extentEnabled = signal(true);
+export const culling = signal(false);
+export const panOnDrag = signal(true);
+export const panOnScroll = signal(false);
+export const zoomOnScroll = signal(true);
+export const zoomOnDoubleClick = signal(true);
+export const selectionOnDrag = signal(false);
+export const selectionMode = signal<SelectionMode>('partial');
+export const zIndexMode = signal<ZIndexMode>('auto');
+export const connectionMode = signal<ConnectionMode>('strict');
+export const connectOnClick = signal(true);
+export const edgesReconnectable = signal(true);
+export const liveTracking = signal(true);
+export const autoPanOnNodeDrag = signal(true);
+export const autoPanOnConnect = signal(true);
+export const autoPanOnSelection = signal(true);
+export const elevateNodes = signal(true);
+export const elevateEdges = signal(true);
+export const gridVariant = signal<BackgroundVariant>('dots');
+export const connectionLineKind = signal<ConnectionLineKind>('bezier');
+export const showMinimapEdges = signal(true);
+export const protectStart = signal(true);
+export const verboseEvents = signal(false);
+export const logLiveGestures = signal(false);
+
+/** The flow-space rectangle dragged nodes stay inside. */
+export const NODE_EXTENT: Rect = { x: -200, y: -200, width: 1800, height: 1400 };
+
+/** The canvas's delete guard: allows everything unless the start node is protected. */
+export function decideDelete(set: DeleteSet): DeleteDecision {
+  return !protectStart() || !set.nodes.some((node) => node.id === 'start');
+}
+
+/** Records a high-frequency event only when the Canvas tab asks for it. */
+export function recordVerbose(
+  category: Parameters<typeof recordEvent>[0],
+  name: string,
+  detail = '',
+): void {
+  if (verboseEvents()) recordEvent(category, name, detail);
+}
+
+/** Records a live gesture only when the Canvas tab asks for it. */
+export function recordLiveGesture(detail: string): void {
+  if (logLiveGestures()) recordEvent('gesture', 'live gesture', detail);
+}
+
+// Save and restore through the controller's snapshot, kept in memory.
+let savedSnapshot: Snapshot | null = null;
+export const snapshotText = signal('none saved');
+
+/** Captures the graph and viewport, and summarizes them. */
+export function captureSnapshot(): void {
+  savedSnapshot = flow.toSnapshot();
+  snapshotText.set(
+    `${savedSnapshot.nodes.length} nodes · ${savedSnapshot.edges.length} edges · ${savedSnapshot.viewport.zoom.toFixed(2)}×`,
+  );
+  recordEvent('app', 'snapshot', snapshotText());
+}
+
+/** Restores the last captured snapshot. */
+export function restoreSnapshot(): void {
+  if (!savedSnapshot) return;
+
+  flow.setNodes(savedSnapshot.nodes);
+  flow.setEdges(savedSnapshot.edges);
+  flow.setViewport(savedSnapshot.viewport);
+  recordEvent('app', 'restore snapshot', snapshotText());
+}
+
+/** Fits the graph into the view. */
+export function fitGraph(): void {
+  flow.fitView({ padding: 0.08, maxZoom: 1.2 });
+}
+
+/** Reloads the seed graph and fits it. */
+export function resetGraph(): void {
+  loadSeed();
+  fitGraph();
+  recordEvent('app', 'reset graph', 'seed restored');
+}
+
+/** Updates one node field through the controller's patch. */
+export function updateNodeField(id: string, field: Parameters<typeof flow.updateNode>[1]): void {
+  flow.updateNode(id, field);
+}
+
+/** Updates one edge field through the controller's patch. */
+export function updateEdgeField(id: string, field: Parameters<typeof flow.updateEdge>[1]): void {
+  flow.updateEdge(id, field);
+}
+
+/** Merges one key into a node's data payload. */
+export function updateNodeData(id: string, key: string, value: unknown): void {
+  flow.updateNodeData(id, { [key]: value });
+}
+
+// Theme Lab values, applied over a preset.
+export const themeName = signal<ThemeName>('studio');
+export const themeRadius = signal('0.375rem');
+export const themeEdgeWidth = signal('1.5px');
+export const themeGridGap = signal('16px');
+
+export function chooseTheme(name: ThemeName): void {
+  themeName.set(name);
+  applyTheme(name, {
+    radius: themeRadius(),
+    edgeWidth: themeEdgeWidth(),
+    gridGap: themeGridGap(),
+  });
+  recordEvent('app', 'theme', name);
+}
+
+export function tuneTheme(part: 'radius' | 'edge' | 'gap', value: string): void {
+  if (part === 'radius') themeRadius.set(value);
+  if (part === 'edge') themeEdgeWidth.set(value);
+  if (part === 'gap') themeGridGap.set(value);
+  applyTheme(themeName(), {
+    radius: themeRadius(),
+    edgeWidth: themeEdgeWidth(),
+    gridGap: themeGridGap(),
+  });
+}
+
+applyTheme(themeName(), {
+  radius: themeRadius(),
+  edgeWidth: themeEdgeWidth(),
+  gridGap: themeGridGap(),
+});
+
+// The Inspector's tab. The Demos tab is the capability map.
+export type InspectorTab = 'inspect' | 'canvas' | 'theme' | 'demos';
+export const inspectorTab = signal<InspectorTab>('inspect');
+
+/** Formats a node's box for a readout. */
+export function formatNodeBox(node: NodeRender): string {
+  const width = Math.round(node.width ?? 150);
+  const height = Math.round(node.height ?? 56);
+
+  return `${Math.round(node.x)},${Math.round(node.y)} · ${width}×${height}`;
+}
+
+/** Formats an edge's endpoints. */
+export function formatEdge(edge: EdgeRender): string {
+  const source = `${edge.source}:${edge.sourceHandle ?? '-'}`;
+  const target = `${edge.target}:${edge.targetHandle ?? '-'}`;
+
+  return `${source} → ${target}`;
+}
+
+/** How many edges leave one handle. */
+export function outgoingCount(nodeId: string, handle: string | null): number {
+  return edges().filter((edge) => edge.source === nodeId && (edge.sourceHandle ?? null) === handle)
+    .length;
+}
+
+/** Adds a demo edge with the registered `wire` edge type. */
+export function addWireEdge(): void {
+  const before = flow.getEdges();
+  const after = Geometry.addEdgeWithDefaults(
+    { source: 'branch', sourceHandle: 'yes', target: 'done', targetHandle: 'in' },
+    before,
+    { kind: 'bezier' },
+  );
+
+  if (after.length === before.length) {
+    recordEvent('app', 'wire edge', 'already exists');
+    return;
+  }
+
+  const added = after[after.length - 1];
+
+  flow.setEdges(
+    after.map((edge) =>
+      edge.id === added.id ? { ...edge, edgeType: 'wire', label: 'wire tag' } : edge,
+    ),
+  );
+  recordEvent('app', 'wire edge', added.id);
+}
+
+/** The route kinds, for the inspector's select. */
+export type RouteChoice = EdgeRoute;
+export type EdgeKindChoice = EdgeKind;
+
+/** The flow point at the canvas center, as text. */
+export const canvasCenterText = computed(() => {
+  const size = effectiveCanvasSize();
+
+  if (size.width <= 0 || size.height <= 0) return 'not laid out';
+
+  const point = Geometry.screenToFlow(viewport(), size.width / 2, size.height / 2);
+
+  return `${Math.round(point.x)}, ${Math.round(point.y)}`;
+});
+
+// Readouts for the Controller and Geometry probes in the inspector.
+export const probeText = signal('ready');
+
+/** Runs one read-only Controller or Geometry probe and shows its result. */
+export function probeController(
+  kind: 'bounds' | 'measure' | 'connections' | 'viewport' | 'geometry',
+): void {
+  if (kind === 'bounds') {
+    const box = flow.getNodesBounds();
+
+    probeText.set(
+      `nodes bounds ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}×${Math.round(box.height)}`,
+    );
+    return;
+  }
+
+  if (kind === 'measure') {
+    const id = selectedNode()?.id;
+
+    if (!id) {
+      probeText.set('measure: select a node first');
+      return;
+    }
+
+    const box = flow.measure([id])[0];
+
+    probeText.set(
+      box
+        ? `measure ${id} ${Math.round(box.x)},${Math.round(box.y)} ${Math.round(box.width)}×${Math.round(box.height)}`
+        : `measure ${id}: none`,
+    );
+    return;
+  }
+
+  if (kind === 'connections') {
+    const id = selectedNode()?.id ?? 'branch';
+    const links = flow.getNodeConnections(id).map((connection) => connection.edgeId);
+
+    probeText.set(`connections ${id}: ${links.join(',') || 'none'}`);
+    return;
+  }
+
+  if (kind === 'viewport') {
+    probeText.set(
+      `viewport initialized ${flow.viewportInitialized()} · ${formatViewport(flow.getViewport())}`,
+    );
+    return;
+  }
+
+  const size = effectiveCanvasSize();
+  const point = Geometry.screenToFlow(viewport(), size.width / 2, size.height / 2);
+
+  probeText.set(`screenToFlow center → ${Math.round(point.x)},${Math.round(point.y)}`);
+}
+
+/** Spreads the five edge routes across the graph. */
+export function spreadEdgeRoutes(): void {
+  const order: EdgeRoute[] = ['bezier', 'straight', 'step', 'smoothStep', 'simpleBezier'];
+
+  flow.setEdges(
+    flow.getEdges().map((edge, index) => ({ ...edge, kind: order[index % order.length] })),
+  );
+  recordEvent('app', 'spread routes', 'all five');
+}
+
+/** Adds a group with one child inside its extent, centered on the canvas. */
+export function seedSubflow(): void {
+  const at = canvasCenter();
+  const groupId = newNodeId('group');
+  const childId = newNodeId('action');
+
+  deselectAll();
+  flow.addNodes([
+    {
+      id: groupId,
+      x: Math.round(at.x - 130),
+      y: Math.round(at.y - 70),
+      width: 260,
+      height: 140,
+      selected: true,
+      label: 'New group',
+      data: { studioKind: 'group', note: 'subflow container' },
+    },
+  ]);
+  flow.addNodes([
+    {
+      id: childId,
+      x: 24,
+      y: 40,
+      width: fittedNodeWidth('Inside', 'child node'),
+      height: 44,
+      selected: false,
+      label: 'Inside',
+      parentId: groupId,
+      extent: 'parent',
+      expandParent: true,
+      data: { studioKind: 'action', note: 'child node' },
+    },
+  ]);
+  recordEvent('app', 'add subflow', `${groupId} + ${childId}`);
+}
+
+/** Places one node of every palette kind around the canvas center. */
+export function addAllKinds(): void {
+  const at = canvasCenter();
+  const kinds = NODE_KINDS.filter((spec) => spec.kind !== 'group');
+
+  kinds.forEach((spec, index) => {
+    addNode(spec.kind, {
+      x: at.x + ((index % 3) - 1) * 190,
+      y: at.y + (Math.floor(index / 3) - 0.5) * 120,
+    });
+  });
+  recordEvent('app', 'add kinds', `${kinds.length} kinds`);
+}
+
+/** Writes one path option, keeping the edge's other options. */
+export function setEdgePathOption(
+  id: string,
+  key: 'curvature' | 'offset' | 'borderRadius' | 'stepPosition',
+  value: number,
+): void {
+  const edge = flow.getEdge(id);
+
+  if (!edge) return;
+
+  flow.updateEdge(id, { pathOptions: { ...(edge.pathOptions ?? {}), [key]: value } });
+}
