@@ -17,6 +17,20 @@ pub struct PaneEvent {
     pub position: Point,
 }
 
+/// A live pointer sample during a gesture, in flow coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct LiveGestureEvent {
+    /// The pointer in flow coordinates.
+    pub point: Point,
+
+    /// How far it moved since the gesture was granted, in flow points.
+    ///
+    /// The responder's origin is the grant, not the press, so this misses
+    /// the movement that activated the gesture.
+    pub delta: Point,
+}
+
 /// The committed selection after a change: every selected node and edge.
 ///
 /// The payloads are in graph order, with `selected` set, at the moment the

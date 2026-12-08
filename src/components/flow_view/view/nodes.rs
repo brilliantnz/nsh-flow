@@ -522,6 +522,12 @@ pub(super) fn node_island(state: &State) -> AnyElement {
                     .on_pan_end(super::gestures::node_drag_end(&owned, pressed));
             }
 
+            if owned.core.live_gestures.get_untracked() {
+                frame = frame
+                    .claim_touches(nsh_core::element::TouchClaim::on_move().block_native(false))
+                    .on_responder_move(super::gestures::live_move_handler(&owned));
+            }
+
             frame = frame
                 .on_mouse_enter(node_hover(
                     Rc::clone(&hover_emit),

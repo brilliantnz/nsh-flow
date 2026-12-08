@@ -135,6 +135,7 @@ struct FlowError
 struct Geometry
 struct InitEvent
 struct KeySpec
+struct LiveGestureEvent
 struct MarkerSpec
 struct MoveEvent
 struct Node

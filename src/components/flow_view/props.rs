@@ -215,6 +215,15 @@ pub struct NshFlowViewProps {
     #[prop(default = true)]
     pub live_tracking: Prop<bool>,
 
+    /// Whether gestures use the platform's touch responder for per-move
+    /// samples (default: false).
+    ///
+    /// When on, a claimed drag reports every move through `onLiveGesture`
+    /// while the native pan keeps running. When off, the canvas polls the
+    /// platform's animated translation as before.
+    #[prop(default)]
+    pub live_gestures: Prop<bool>,
+
     /// The rule every connection on the canvas must pass (default: strict
     /// pairing, no cap, no cycle).
     pub connection_rule: Prop<Option<ConnectionRule>>,

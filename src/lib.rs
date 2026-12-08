@@ -26,12 +26,13 @@ pub use bridge::{
     DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker,
     EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent,
     FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide, HandleType,
-    InitEvent, KeySpec, MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent,
-    NodePointerEvent, NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
-    PaneScrollEvent, PanelPosition, ReconnectEndEvent, ReconnectEvent, ReconnectOptions,
-    ReconnectStartEvent, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams,
-    ResizeParamsWithDirection, ResizePosition, SelectionContextMenuEvent, SelectionDragEvent,
-    SelectionEvent, SelectionMode, ShouldResize, Snapshot, ToggleHandler, ZIndexMode, node_bounds,
+    InitEvent, KeySpec, LiveGestureEvent, MarkerType, MoveEvent, NodeConnection,
+    NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodeResizeEvent,
+    NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
+    ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
+    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
+    SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
+    Snapshot, ToggleHandler, ZIndexMode, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -129,8 +130,8 @@ mod tests {
         ControllerConfig, ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent,
         DeleteSet, EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent,
         ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode,
-        HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent, NodeDragEvent,
-        NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
+        HandleType, InitEvent, KeySpec, LiveGestureEvent, MoveEvent, NodeContextMenuEvent,
+        NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
         PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect, ResizeHandler,
         SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
         ToggleHandler, Viewport, ZIndexMode,
@@ -568,6 +569,91 @@ mod tests {
             DragOptions::default(),
         )?;
         app.wait_for("pane true node true connect true")?;
+
+        Ok(())
+    }
+
+    /// A host that reports live gesture samples.
+    #[component]
+    fn LiveGestureHost() -> impl IntoElement {
+        let samples = signal(0_u32);
+        let last = signal(String::from("live -"));
+        let committed = signal(false);
+
+        view()
+            .size_full()
+            .bg(move || theme().background)
+            .child(
+                text(move || {
+                    format!(
+                        "samples {} last {} committed {}",
+                        samples.get(),
+                        last.get(),
+                        committed.get()
+                    )
+                })
+                .test_id("live-readout"),
+            )
+            .child(
+                nsh_flow_view()
+                    .nodes(vec![NodeRender::new("a", 200.0, 150.0, "Node A")])
+                    .live_gestures(true)
+                    .on_live_gesture(move |event: &LiveGestureEvent| {
+                        samples.update(|count| *count += 1);
+                        last.set(format!(
+                            "{:.0},{:.0} delta {:.0},{:.0}",
+                            event.point.x, event.point.y, event.delta.x, event.delta.y
+                        ));
+                    })
+                    .on_node_drag_stop(move |_event: &NodeDragEvent| {
+                        committed.set(true);
+                    }),
+            )
+    }
+
+    #[test]
+    fn live_gestures_report_per_move_samples_while_the_pan_runs() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveGestureHost>())?;
+        app.wait_for("Node A")?;
+        wait_log(&mut app, "samples 0 last live - committed false")?;
+
+        app.drag("Node A", point(px(80.0), px(60.0)), DragOptions::default())?;
+        wait_log(&mut app, "committed true")?;
+
+        let readout = app
+            .screen()
+            .texts()
+            .iter()
+            .find(|text| text.starts_with("samples "))
+            .map_or_else(String::new, |text| (*text).to_owned());
+
+        let samples: u32 = readout
+            .split("samples ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0);
+        if samples < 2 {
+            return Err(format!("expected per-move samples, got {readout}"));
+        }
+
+        let last = readout
+            .split("last ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .unwrap_or("-");
+        let (x, y) = last.split_once(',').map_or((-1.0, -1.0), |(x, y)| {
+            (
+                x.parse::<f64>().unwrap_or(-1.0),
+                y.parse::<f64>().unwrap_or(-1.0),
+            )
+        });
+
+        // The pointer started at the node's center (275,178) and moved
+        // 80,60; within one drag step the last absolute sample is there.
+        if !(345.0..=355.0).contains(&x) || !(228.0..=238.0).contains(&y) {
+            return Err(format!("the live point was {last}, not the drag's 355,238"));
+        }
 
         Ok(())
     }
