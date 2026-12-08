@@ -228,6 +228,77 @@ mod tests {
             .map_err(|error| error.to_string())
     }
 
+    /// A host that unmounts the canvas: its cleanup must not touch a
+    /// signal the owner already disposed.
+    #[component]
+    fn UnmountHost() -> impl IntoElement {
+        let shown = signal(true);
+
+        view()
+            .size_full()
+            .child(
+                button()
+                    .test_id("unmount-toggle")
+                    .on_press(move || shown.set(!shown.get()))
+                    .child(text("toggle")),
+            )
+            .child(when(
+                move || shown.get(),
+                || {
+                    nsh_flow_view()
+                        .nodes(sample_nodes())
+                        .edges(sample_edges())
+                        .render_node(|node: &NodeRender| text(node.label.clone()))
+                },
+            ))
+    }
+
+    #[test]
+    fn unmounting_the_flow_view_does_not_panic() -> Result<(), String> {
+        use std::sync::Once;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        static DISPOSED: AtomicUsize = AtomicUsize::new(0);
+        static HOOK: Once = Once::new();
+
+        // A component's panic is caught by the engine and printed, so the
+        // test only sees it through the hook.
+        HOOK.call_once(|| {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                let payload = info.payload();
+                let message = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or_default();
+
+                if message.contains("after its owner was disposed") {
+                    DISPOSED.fetch_add(1, Ordering::SeqCst);
+                }
+
+                previous(info);
+            }));
+        });
+
+        let before = DISPOSED.load(Ordering::SeqCst);
+        let mut app = Headless::start(EngineConfig::new(Root::of::<UnmountHost>()))
+            .map_err(|error| error.to_string())?;
+
+        app.wait_for("Node A")?;
+        app.press("unmount-toggle")?;
+        app.wait_for_gone("Node A", Duration::from_secs(5))?;
+        app.wait(Duration::from_millis(100))?;
+
+        if DISPOSED.load(Ordering::SeqCst) != before {
+            return Err(
+                "unmounting read or wrote a signal after its owner was disposed".to_owned(),
+            );
+        }
+
+        Ok(())
+    }
+
     /// The node payloads as `id x,y`, joined by `; `.
     fn positions(nodes: &[ControllerNode]) -> String {
         nodes
