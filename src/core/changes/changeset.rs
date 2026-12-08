@@ -284,6 +284,7 @@ mod tests {
     use super::super::DimensionAttribute;
     use super::super::node::tests::{Payload, apply_nodes_both, node};
     use super::super::node::{NodeChange, NodeChangeset};
+    use super::ElementChange;
     use crate::core::elements::{Node, Size};
     use crate::core::viewport::Point;
 
@@ -497,6 +498,48 @@ mod tests {
 
         let defaulted = NodeChangeset::<Payload>::default();
         assert!(defaulted.is_empty(), "default changeset was not empty");
+    }
+
+    #[test]
+    fn a_drained_element_rejoins_the_order_at_the_end() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        let first = changeset.position_change("a", Point { x: 1.0, y: 1.0 });
+        changeset.position_change("b", Point { x: 2.0, y: 2.0 });
+        assert!(changeset.remove(first), "the queued change is removable");
+
+        // `a` left the order with its queue; the next change appends it once.
+        changeset.selection_change("a", true);
+
+        let order = changeset
+            .iter()
+            .map(|change| change.element_id().to_owned())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            order,
+            ["b", "a"],
+            "a drained element rejoins the order at the end, without a duplicate",
+        );
+    }
+
+    #[test]
+    fn a_partially_removed_element_keeps_its_order_position() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        changeset.selection_change("a", true);
+        let stale = changeset.selection_change("a", false);
+        changeset.selection_change("b", true);
+        assert!(changeset.remove(stale), "the queued change is removable");
+
+        let order = changeset
+            .iter()
+            .map(|change| change.element_id().to_owned())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            order,
+            ["a", "b"],
+            "an element with changes left keeps its order position",
+        );
     }
 
     #[test]
