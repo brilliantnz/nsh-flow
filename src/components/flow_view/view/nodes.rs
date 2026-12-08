@@ -1,0 +1,543 @@
+//! The node layer of the flow view.
+//!
+//! This module draws the mounted nodes: the changeset callbacks, the
+//! culled and depth-sorted node views with their press, focus and drag
+//! wiring. A drag starts on the node frame here; the gesture resolves in
+//! [`super::gestures`]. Dots, halos and resize controls live in
+//! [`super::overlays`].
+
+use std::collections::BTreeSet;
+use std::rc::Rc;
+
+use nsh_base::theme;
+use nsh_core::element::Color as Ink;
+use nsh_core::prelude::*;
+
+use crate::bridge::{NodePointerEvent, NodeRender};
+use crate::core::viewport::{Point, Viewport};
+
+use super::super::changes::{edge_changes_between, node_changes_between};
+use super::super::emit::{deferred, deferred_seq};
+use super::super::focus::pointer_focused;
+use super::super::input::multi_modifier;
+use super::super::paint::points;
+use super::super::payload::{
+    accessible_label, accessible_role, node_draggable, node_focusable, node_selectable,
+};
+use super::super::placement::{BuiltInKind, node_visible, rect_has_area, sort_nodes_for_paint};
+use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
+use super::super::{NshFlowViewEvent, input_allowed};
+use super::State;
+use super::node_drag::node_drag_start;
+
+/// The node island: the mounted node views in flow coordinates.
+///
+/// Only a mounted node has a focus stop, so only it keeps a focus handle:
+/// a culled or deleted node must not leave a stale one behind, and arrow
+/// navigation must not target a stop that is not there.
+#[expect(clippy::too_many_lines, reason = "one builder per node layer")]
+pub(super) fn node_island(state: &State) -> AnyElement {
+    let render_node = state.core.props.render_node;
+    let changes_emit = Rc::clone(&state.core.emit);
+    let nodes_draggable = state.core.props.nodes_draggable;
+    let selection = state.core.selected_ids;
+    let selectable = state.core.elements_selectable;
+    let elevate_nodes = state.core.elevate_nodes_on_select;
+    let press_nodes = state.core.nodes;
+    let press_edges = state.core.edges;
+    let press_selection = state.core.selected_ids;
+    let press_controller = state.core.controller.clone();
+    let keyboard_node_refs = Rc::clone(&state.gestures.node_refs);
+    let nodes = state.core.nodes;
+    let edges = state.core.edges;
+    let placed = state.core.placed;
+    let gates = state.gestures.gates;
+    let drag_flow_x = state
+        .gestures
+        .drag_x
+        .sub(&state.gestures.auto_x)
+        .div(&state.core.zoom);
+    let drag_flow_y = state
+        .gestures
+        .drag_y
+        .sub(&state.gestures.auto_y)
+        .div(&state.core.zoom);
+    let viewport = state.core.viewport;
+    let size = state.core.size;
+    let limits = state.core.limits;
+    let aria = state.core.aria;
+    let nodes_focusable = state.core.nodes_focusable;
+    let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
+    let auto_pan_on_node_focus = state.core.auto_pan_on_node_focus;
+    let multi_selection_key_code = state.core.multi_selection_key_code;
+    let pointer_focus = state.gestures.pointer_focus;
+    let focused_node = state.gestures.focused_node;
+    let focused_edge = state.gestures.focused_edge;
+    let nodes_connectable = state.core.props.nodes_connectable;
+    let interactive = state.core.interactive;
+    let interactive_prop = state.core.interactive_prop;
+    let owned = state.clone();
+
+    // Changeset callbacks diff every committed node/edge list against the
+    // previous one inside the node layer, which re-runs on each commit.
+    let previous_nodes = stored(Vec::<NodeRender>::new());
+    let previous_edges = stored(Vec::<crate::bridge::EdgeRender>::new());
+    let changes_ready = stored(false);
+
+    dynamic(move || {
+        let renderer = render_node.get();
+        let type_registry = owned.core.node_types.get();
+        let _connectable_global = nodes_connectable.get();
+        let global_draggable = nodes_draggable.get();
+        let current = nodes.get();
+        let current_edges_for_changes = edges.get();
+        let had_previous = changes_ready.replace(true);
+        let old_nodes = previous_nodes.replace(current.clone());
+        let old_edges = previous_edges.replace(current_edges_for_changes.clone());
+
+        if had_previous {
+            let node_changes = node_changes_between(&old_nodes, &current);
+            if !node_changes.is_empty() {
+                deferred(&changes_emit, NshFlowViewEvent::NodesChange(node_changes));
+            }
+
+            let edge_changes = edge_changes_between(&old_edges, &current_edges_for_changes);
+            if !edge_changes.is_empty() {
+                deferred(&changes_emit, NshFlowViewEvent::EdgesChange(edge_changes));
+            }
+        }
+        let visible = owned.visible_rect();
+
+        let mut items: Vec<AnyElement> = Vec::new();
+
+        // Selected edges show one invisible hit view at each end; dragging
+        // one reconnects that end while the other stays fixed. The dots
+        // themselves live in the overlay layer.
+        items.extend(super::overlays::reconnect_dots(&owned));
+
+        let current_ids: BTreeSet<String> = current.iter().map(|node| node.id.clone()).collect();
+        gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
+
+        let current_placed = placed.get();
+
+        // A visible child forces its ancestors into the set for depth
+        // ordering; a hidden node draws nothing either way.
+        let mut visible_ids: BTreeSet<String> = current_placed
+            .iter()
+            .filter(|node| {
+                !node.hidden
+                    && visible.is_none_or(|rect| rect_has_area(rect) && node_visible(node, rect))
+            })
+            .map(|node| node.id.clone())
+            .collect();
+        let mut frontier: Vec<String> = visible_ids.iter().cloned().collect();
+
+        while let Some(id) = frontier.pop() {
+            let parent = current_placed
+                .iter()
+                .find(|node| node.id == id)
+                .and_then(|node| node.parent_id.clone());
+
+            if let Some(parent) = parent
+                && visible_ids.insert(parent.clone())
+            {
+                frontier.push(parent);
+            }
+        }
+
+        // Parents build before children, and selected nodes build last
+        // within their depth, so a parent is never buried under its own
+        // child. The selection signal is read untracked for the same reason
+        // the border binding is: a tracked read would re-run this island at
+        // a drag start and orphan the claimed pan.
+        // An ancestor may be in the set only to keep the depth order; a
+        // hidden one still draws nothing, as the reference's hidden node
+        // renders nothing.
+        let mut visible_nodes: Vec<&NodeRender> = current_placed
+            .iter()
+            .filter(|node| visible_ids.contains(&node.id) && !node.hidden)
+            .collect();
+        let elevated = elevate_nodes.get();
+        let selected = selection.get_untracked();
+        sort_nodes_for_paint(
+            &mut visible_nodes,
+            owned.core.z_index_mode.get(),
+            elevated,
+            &selected,
+            &current_placed,
+        );
+
+        // Only a mounted node has a focus stop, so only it keeps a focus
+        // handle: a culled or deleted node must not leave a stale one
+        // behind, and arrow navigation must not target a stop that is not
+        // there.
+        let mounted_ids: BTreeSet<&str> =
+            visible_nodes.iter().map(|node| node.id.as_str()).collect();
+        keyboard_node_refs
+            .borrow_mut()
+            .retain(|id, _| mounted_ids.contains(id.as_str()));
+
+        for node in visible_nodes {
+            let bounds = crate::bridge::node_bounds(node);
+            let node_id = node.id.clone();
+            let handle_node = node.id.clone();
+            let ref_node_id = node.id.clone();
+            let press_ref_id = node.id.clone();
+            let node_ref = element_ref();
+            let key_refs = Rc::clone(&keyboard_node_refs);
+            key_refs.borrow_mut().insert(ref_node_id.clone(), node_ref);
+            // Untracked reads only: a tracked `selection.get()` here would
+            // re-run this island when a drag start selects the node,
+            // recreating the views the native pan claimed and orphaning the
+            // gesture. The border and the a11y state track `selection`
+            // themselves.
+            let label =
+                accessible_label(node.aria_label.as_deref(), aria.get().node_label(&node_id));
+            let draggable = node_draggable(node, global_draggable);
+            let ref_label = label.clone();
+            let node_gates = node.clone();
+            let focus_gates = node_gates.clone();
+
+            // This run's gate; a committed drag makes the region run again
+            // with every gate at zero.
+            let gate = animated_value(0.0);
+            gates.with(|map| {
+                map.insert(node_id.clone(), gate);
+            });
+            let offset_x = drag_flow_x.mul(&gate);
+            let offset_y = drag_flow_y.mul(&gate);
+            let event_node = node.clone();
+            let press_emit = Rc::clone(&owned.core.emit);
+            let node_armed_hub = owned.gestures.hub.clone();
+            let node_armed_viewport = viewport;
+
+            // A registered node kind wins over the single renderer; an
+            // unknown kind falls through to it, then to the built-in box.
+            let node_renderer = node
+                .kind
+                .as_deref()
+                .and_then(|kind| type_registry.iter().rev().find(|entry| entry.kind == kind))
+                .map(|entry| entry.renderer.clone())
+                .or_else(|| renderer.clone());
+
+            // The built-in kinds only matter when no renderer draws the node.
+            let built_in = if node_renderer.is_none() {
+                BuiltInKind::of(node.kind.as_deref())
+            } else {
+                BuiltInKind::Default
+            };
+
+            let content = match node_renderer.as_ref() {
+                Some(renderer) => renderer
+                    .render(node.id.clone(), node.clone())
+                    .into_element(),
+                None => text(node.label.clone())
+                    .text_size(move || {
+                        px(points(crate::components::tokens::number(
+                            crate::components::tokens::CHROME_TEXT_SIZE,
+                            12.0,
+                        )))
+                    })
+                    .text_color(move || {
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_FOREGROUND,
+                            || theme().card_foreground,
+                        )
+                    })
+                    .into_element(),
+            };
+
+            // The box, not its content, is what a drag presses: a native
+            // text child would win hit testing on the desktop and keep the
+            // pan from starting on the node.
+            let mut inner =
+                view()
+                    .absolute()
+                    .inset_0()
+                    .p(px(points(crate::components::tokens::number(
+                        crate::components::tokens::CHROME_PADDING,
+                        10.0,
+                    ))));
+
+            if node_renderer.is_none() && built_in != BuiltInKind::Group {
+                inner = inner.items_center().justify_center();
+            }
+
+            let border_selected = node_id.clone();
+            let press = node_id.clone();
+            let press_entry_selection = press_selection;
+            let press_entry_controller = press_controller.clone();
+            let halo_selected = node_id.clone();
+            let halo_group = built_in == BuiltInKind::Group;
+            let accessibility_selected = node_id;
+            let node_role = node.aria_role.clone();
+            let focus_apply = Rc::clone(&owned.wiring.apply_animated);
+            let box_view = view()
+                .absolute()
+                .inset_0()
+                .rounded(move || {
+                    px(points(crate::components::tokens::number(
+                        crate::components::tokens::CHROME_RADIUS,
+                        f64::from(theme().radius.0),
+                    )))
+                })
+                .border_1()
+                .border_color(move || {
+                    if built_in == BuiltInKind::Group {
+                        AdaptiveColor::from(Ink::TRANSPARENT)
+                    } else if selection.get().contains(&border_selected) {
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_BORDER_SELECTED,
+                            || theme().primary,
+                        )
+                    } else {
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_BORDER,
+                            || theme().border,
+                        )
+                    }
+                })
+                .bg(move || {
+                    if built_in == BuiltInKind::Group {
+                        AdaptiveColor::from(Ink::TRANSPARENT)
+                    } else {
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_BACKGROUND,
+                            || theme().card,
+                        )
+                    }
+                })
+                .shadow_sm()
+                .role(accessible_role(
+                    node_role.as_deref(),
+                    AccessibilityRole::Group,
+                ))
+                .label(label)
+                .accessibility_state(move || AccessibilityState {
+                    selected: selection.get().contains(&accessibility_selected),
+                    ..AccessibilityState::default()
+                })
+                // A focus stop with a visible ring: a press and the keyboard
+                // reach the same node. Arrow keys move the focus, Space
+                // toggles the node.
+                .focusable(move || {
+                    !disable_keyboard_a11y.get_untracked()
+                        && node_focusable(&focus_gates, nodes_focusable.get_untracked())
+                })
+                .element_ref(&node_ref)
+                .focus_visible(|style| {
+                    style
+                        .outline(px(2.0))
+                        .outline_color(move || theme().ring)
+                        .outline_offset(px(1.0))
+                })
+                .on_focus(move |_focused: &()| {
+                    let from_pointer = pointer_focused(pointer_focus, &ref_node_id);
+                    if disable_keyboard_a11y.get_untracked() {
+                        return;
+                    }
+
+                    focused_node.set(Some(ref_node_id.clone()));
+                    focused_edge.set(None);
+
+                    // A pointer press focuses so the keyboard and the
+                    // pointer agree; it reports through the selection
+                    // change, so it neither announces the focus nor moves
+                    // the viewport.
+                    if from_pointer {
+                        return;
+                    }
+
+                    let spoken = ref_label.clone();
+                    announce_for_accessibility(spoken);
+
+                    if !auto_pan_on_node_focus.get_untracked() {
+                        return;
+                    }
+
+                    let current = viewport.get_untracked();
+                    let (width, height) = size.get_untracked();
+                    let visible = super::super::visible_flow_rect(current, (width, height));
+                    let inside = bounds.x >= visible.x
+                        && bounds.y >= visible.y
+                        && bounds.x + bounds.width <= visible.x + visible.width
+                        && bounds.y + bounds.height <= visible.y + visible.height;
+
+                    if inside {
+                        return;
+                    }
+
+                    let target = Viewport::centered_on(
+                        Point {
+                            x: bounds.x + bounds.width / 2.0,
+                            y: bounds.y + bounds.height / 2.0,
+                        },
+                        current.zoom,
+                        width,
+                        height,
+                        &limits,
+                    );
+                    focus_apply(target);
+                })
+                .bind_translate_x(&offset_x)
+                .bind_translate_y(&offset_y)
+                // A press that never pans is a selection press: replace, or
+                // toggle with a multi modifier.
+                .on_press(move |event: &PressEvent| {
+                    if !input_allowed(interactive, interactive_prop) {
+                        return;
+                    }
+
+                    let mut events = vec![NshFlowViewEvent::NodeClick(NodePointerEvent {
+                        node: event_node.clone(),
+                    })];
+
+                    if event.clicks == 2 {
+                        events.push(NshFlowViewEvent::NodeDoubleClick(NodePointerEvent {
+                            node: event_node.clone(),
+                        }));
+                    }
+
+                    deferred_seq(&press_emit, events);
+
+                    // An armed click connection resolves on the next press,
+                    // even when it lands on a node.
+                    let press_flow = node_armed_viewport.get_untracked().screen_to_flow(Point {
+                        x: f64::from(event.position.x.0),
+                        y: f64::from(event.position.y.0),
+                    });
+
+                    if node_armed_hub
+                        .state()
+                        .get_untracked()
+                        .is_some_and(|active| active.click)
+                    {
+                        node_armed_hub.press_outside(press_flow);
+                        return;
+                    }
+
+                    pointer_focus.replace(Some(press_ref_id.clone()));
+                    node_ref.focus();
+
+                    if !node_selectable(&node_gates, selectable.get_untracked()) {
+                        return;
+                    }
+
+                    // Activation (a keyboard, a screen reader) toggles the
+                    // node like a multi press. A pointer press always reports
+                    // at least one click; zero means no pointer.
+                    if event.clicks == 0 {
+                        if disable_keyboard_a11y.get_untracked() {
+                            return;
+                        }
+                        let selected = press_entry_selection.get_untracked();
+                        let next = toggle_id(selected, press.clone());
+                        let edges = selected_edge_ids(&press_edges.get_untracked());
+
+                        apply_selection(
+                            press_entry_controller.as_ref(),
+                            press_nodes,
+                            press_edges,
+                            press_entry_selection,
+                            next,
+                            &edges,
+                        );
+                        return;
+                    }
+
+                    let multi = multi_modifier(
+                        event.modifiers,
+                        multi_selection_key_code.get_untracked().as_ref(),
+                    );
+                    let selected = press_entry_selection.get_untracked();
+                    let is_selected = selected.contains(&press);
+
+                    let next_nodes = if is_selected {
+                        if !multi {
+                            return;
+                        }
+
+                        let mut set = selected;
+                        set.remove(&press);
+                        set
+                    } else if multi {
+                        let mut set = selected;
+                        set.insert(press.clone());
+                        set
+                    } else {
+                        BTreeSet::from([press.clone()])
+                    };
+
+                    let next_edges = if multi {
+                        selected_edge_ids(&press_edges.get_untracked())
+                    } else {
+                        BTreeSet::new()
+                    };
+
+                    apply_selection(
+                        press_entry_controller.as_ref(),
+                        press_nodes,
+                        press_edges,
+                        press_entry_selection,
+                        next_nodes,
+                        &next_edges,
+                    );
+                });
+
+            // Position by layout (`left`/`top`), not a transform: selectors,
+            // accessibility bounds and pointer hit testing all read layout,
+            // and a transform-only box would report itself at the layer's
+            // origin on the desktop.
+            let mut frame = view()
+                .absolute()
+                .left(px(points(bounds.x)))
+                .top(px(points(bounds.y)))
+                .w(px(points(bounds.width)))
+                .h(px(points(bounds.height)))
+                .key(node.id.clone());
+
+            let drag_select_override = node.selectable;
+            let drag_hidden = node.hidden;
+
+            if draggable {
+                let pressed = node.id.clone();
+                let drag_x = owned.gestures.drag_x;
+                let drag_y = owned.gestures.drag_y;
+
+                frame = frame
+                    .pan_values(Some(&drag_x), Some(&drag_y))
+                    .pan_enabled(move || input_allowed(interactive, interactive_prop))
+                    .on_pan_start(node_drag_start(
+                        &owned,
+                        pressed.clone(),
+                        drag_select_override,
+                        drag_hidden,
+                    ))
+                    .on_pan_end(super::gestures::node_drag_end(&owned, pressed));
+            }
+
+            // A selected node carries a halo outside its border, the
+            // reference's 4-point spread.
+            let mut node_box = box_view
+                .child(super::overlays::node_halo(
+                    &owned,
+                    halo_group,
+                    halo_selected,
+                ))
+                .child(inner.child(content));
+
+            // The fallback box's decorative dots are real handles: a source
+            // on its right edge and a target on its left, at their midpoints.
+            // The built-in kinds use one of them, or none.
+            if node_renderer.is_none() {
+                for dot in super::overlays::fallback_handles(bounds, handle_node, built_in) {
+                    node_box = node_box.child(dot);
+                }
+            }
+
+            items.push(frame.child(node_box).into_element());
+        }
+
+        view().absolute().inset_0().children(items)
+    })
+}

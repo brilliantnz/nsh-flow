@@ -1,0 +1,664 @@
+//! Drag, move and viewport-apply helpers for the flow canvas.
+//!
+//! A drag gesture moves its set by a shared flow-space offset, snapped and
+//! clamped; a keyboard move builds the same commits through its target.
+//! Applying visuals moves the animated layers and records the viewport.
+
+use super::paint::points;
+use super::payload::node_draggable;
+use super::placement::place_nodes;
+use super::{
+    AnimatedValue, BTreeMap, BTreeSet, ControllerHandle, DEFAULT_SNAP_GRID, DragItem, DragState,
+    NodeBoxCommit, NodeRender, Rect, Signal, Size, Stored, VIEWPORT_ANIMATION_MS, VIEWPORT_EASING,
+    Viewport, batch, commit_boxes, extent_box, node_bounds,
+};
+use crate::core::viewport::Point;
+
+/// Selects the pressed node and clears every other selection, through the
+/// controller when there is one and through the local selection signal
+/// otherwise.
+///
+/// The node list is not rewritten: the selection border is a binding of the
+/// selection signal, so the native pan keeps its view.
+pub(super) fn select_pressed_node(
+    controller: Option<&ControllerHandle>,
+    selection: Signal<BTreeSet<String>>,
+    current: &[NodeRender],
+    pressed: &str,
+    select: bool,
+) {
+    let mut next = BTreeSet::new();
+    if select {
+        next.insert(pressed.to_owned());
+    }
+
+    if let Some(handle) = controller {
+        handle.with_mut(|flow| {
+            let selected = selection.get_untracked();
+
+            for node in current {
+                if node.id != pressed && selected.contains(&node.id) {
+                    flow.update_node(
+                        node.id.clone(),
+                        crate::bridge::ControllerNodePatch {
+                            selected: Some(false),
+                            ..crate::bridge::ControllerNodePatch::default()
+                        },
+                    );
+                }
+            }
+
+            if select && !selected.contains(pressed) {
+                flow.update_node(
+                    pressed.to_owned(),
+                    crate::bridge::ControllerNodePatch {
+                        selected: Some(true),
+                        ..crate::bridge::ControllerNodePatch::default()
+                    },
+                );
+            }
+        });
+    }
+
+    // Edges clear with the node selection, as the press paths do.
+    if let Some(handle) = controller {
+        handle.with_mut(|flow| {
+            for edge in flow.get_edges() {
+                if edge.selected {
+                    flow.update_edge(
+                        edge.id,
+                        crate::bridge::ControllerEdgePatch {
+                            selected: Some(false),
+                            ..crate::bridge::ControllerEdgePatch::default()
+                        },
+                    );
+                }
+            }
+        });
+    }
+
+    // The controller's own listener defers to the task, so the gesture's
+    // selection is recorded here at once.
+    selection.set(next);
+}
+
+/// The flow boxes a committed drag writes: the base position plus the
+/// gesture's flow-space offset, snapped and clamped.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a drag carries its set, both node lists, and the commit switches"
+)]
+pub(super) fn drag_commits(
+    items: &[DragItem],
+    nodes: &[NodeRender],
+    payload: &[NodeRender],
+    screen: Point,
+    zoom: f64,
+    snap: bool,
+    grid: Option<Point>,
+    extent: Option<Rect>,
+) -> Vec<NodeBoxCommit> {
+    let grid = grid.unwrap_or(DEFAULT_SNAP_GRID);
+    let mut offset = (screen.x / zoom, screen.y / zoom);
+
+    if snap {
+        if items.len() == 1 {
+            if let Some(item) = items.first() {
+                offset = (
+                    snap_value(item.x + offset.0, grid.x) - item.x,
+                    snap_value(item.y + offset.1, grid.y) - item.y,
+                );
+            }
+        } else if let Some(first) = items.first() {
+            // Reference semantics: a multi-drag shares one snap offset,
+            // computed from the first node, so relative offsets are kept.
+            offset = (
+                snap_value(first.x + offset.0, grid.x) - first.x,
+                snap_value(first.y + offset.1, grid.y) - first.y,
+            );
+        }
+    }
+
+    items
+        .iter()
+        .filter_map(|item| {
+            let node = nodes.iter().find(|node| node.id == item.id)?;
+            let bounds = node_bounds(node);
+            let mut x = item.x + offset.0;
+            let mut y = item.y + offset.1;
+
+            // A node that names its own extent is clamped by it alone; only a
+            // node without one follows the view's rectangle, as the reference
+            // resolves a per-node extent first.
+            let clamp = match node.extent {
+                Some(_) => extent_box(node, nodes, payload),
+                None => extent,
+            };
+
+            if let Some(clamp) = clamp {
+                x = clamp_axis(x, clamp.x, clamp.x + clamp.width - bounds.width);
+                y = clamp_axis(y, clamp.y, clamp.y + clamp.height - bounds.height);
+            }
+
+            Some(NodeBoxCommit {
+                id: item.id.clone(),
+                x,
+                y,
+                width: None,
+                height: None,
+            })
+        })
+        .collect()
+}
+
+/// The nodes a keyboard move targets, and the switches it commits with.
+///
+/// The keyboard branch builds one of these and calls
+/// [`MoveTarget::move_selected`] with a flow-space delta; drawing the commit
+/// through the controller keeps the same path a drag uses.
+pub(super) struct MoveTarget {
+    pub(super) controller: Option<ControllerHandle>,
+    pub(super) nodes: Signal<Vec<NodeRender>>,
+    pub(super) node_origin: Point,
+    pub(super) selection: Signal<BTreeSet<String>>,
+    pub(super) draggable: bool,
+    pub(super) snap: bool,
+    pub(super) grid: Option<Point>,
+    pub(super) extent: Option<Rect>,
+}
+
+impl MoveTarget {
+    /// Moves the selected nodes by (`dx`, `dy`) flow points times `factor`.
+    ///
+    /// With snapping on, one press moves by whole grid cells; the committed
+    /// position also snaps, so a node already off the grid lands on it. The
+    /// whole node box stays inside `extent`.
+    pub(super) fn move_selected(&self, dx: f64, dy: f64, factor: f64) -> Option<NodeBoxCommit> {
+        let payload = self.nodes.get_untracked();
+        let placed = place_nodes(&payload, self.node_origin);
+        let commits = move_commits(
+            &placed,
+            &payload,
+            &self.selection.get_untracked(),
+            dx,
+            dy,
+            factor,
+            self.snap,
+            self.grid,
+            self.extent,
+            self.draggable,
+        );
+
+        let first = commits.first().cloned();
+
+        if !commits.is_empty() {
+            commit_boxes(
+                self.controller.as_ref(),
+                self.nodes,
+                &commits,
+                &placed,
+                self.node_origin,
+            );
+        }
+
+        first
+    }
+}
+
+/// The commits a keyboard move writes: the selected nodes shifted by the
+/// delta, snapped and clamped like a drag commit.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a move carries its base step, factor, and commit switches"
+)]
+pub(super) fn move_commits(
+    nodes: &[NodeRender],
+    payload: &[NodeRender],
+    selection: &BTreeSet<String>,
+    dx: f64,
+    dy: f64,
+    factor: f64,
+    snap: bool,
+    grid: Option<Point>,
+    extent: Option<Rect>,
+    global_draggable: bool,
+) -> Vec<NodeBoxCommit> {
+    let items: Vec<DragItem> = nodes
+        .iter()
+        .filter(|node| selection.contains(&node.id))
+        .filter(|node| node_draggable(node, global_draggable))
+        .map(|node| DragItem {
+            id: node.id.clone(),
+            x: node.x,
+            y: node.y,
+        })
+        .collect();
+
+    let grid = grid.unwrap_or(DEFAULT_SNAP_GRID);
+    let (dx, dy) = if snap {
+        let step_x = if grid.x > 0.0 {
+            grid.x
+        } else {
+            DEFAULT_SNAP_GRID.x
+        };
+        let step_y = if grid.y > 0.0 {
+            grid.y
+        } else {
+            DEFAULT_SNAP_GRID.y
+        };
+
+        // One press is a whole cell, and Shift multiplies the cells.
+        (
+            snap_move(dx, step_x) * step_x * factor,
+            snap_move(dy, step_y) * step_y * factor,
+        )
+    } else {
+        (dx * factor, dy * factor)
+    };
+
+    drag_commits(
+        &items,
+        nodes,
+        payload,
+        Point { x: dx, y: dy },
+        1.0,
+        snap,
+        Some(grid),
+        extent,
+    )
+}
+
+/// The number of grid cells a move takes: the nearest whole step, at least
+/// one cell for any non-zero request.
+fn snap_move(delta: f64, step: f64) -> f64 {
+    if delta == 0.0 {
+        return 0.0;
+    }
+
+    let steps = (delta / step).round();
+
+    if steps == 0.0 { delta.signum() } else { steps }
+}
+
+/// Converts one committed absolute box back to the payload's position.
+///
+/// The payload position is the box corner minus the parent's placed corner
+/// plus the node's origin fraction of its own size. A parent that is also
+/// committed contributes its committed corner, so a parent and its dragged
+/// child keep their relative offset.
+pub(super) fn payload_position(
+    commit: &NodeBoxCommit,
+    commits: &[NodeBoxCommit],
+    placed: &[NodeRender],
+    node_origin: Point,
+) -> Point {
+    let Some(node) = placed.iter().find(|node| node.id == commit.id) else {
+        return Point {
+            x: commit.x,
+            y: commit.y,
+        };
+    };
+
+    let parent_corner = node.parent_id.as_deref().and_then(|parent| {
+        commits
+            .iter()
+            .find(|candidate| candidate.id == parent)
+            .map(|candidate| Point {
+                x: candidate.x,
+                y: candidate.y,
+            })
+            .or_else(|| {
+                placed
+                    .iter()
+                    .find(|candidate| candidate.id == parent)
+                    .map(|candidate| Point {
+                        x: candidate.x,
+                        y: candidate.y,
+                    })
+            })
+    });
+
+    let corner = parent_corner.unwrap_or_default();
+    let origin = node.origin.unwrap_or(node_origin);
+    let size = Size {
+        width: commit.width.or(node.width).unwrap_or(0.0),
+        height: commit.height.or(node.height).unwrap_or(0.0),
+    };
+
+    Point {
+        x: commit.x - corner.x + size.width * origin.x,
+        y: commit.y - corner.y + size.height * origin.y,
+    }
+}
+
+/// Snaps one coordinate to `step` flow points.
+fn snap_value(value: f64, step: f64) -> f64 {
+    if step > 0.0 {
+        step * (value / step).round()
+    } else {
+        value
+    }
+}
+
+/// Clamps `value` the reference's way: a reversed range settles at the max.
+fn clamp_axis(value: f64, min: f64, max: f64) -> f64 {
+    value.max(min).min(max)
+}
+
+/// Clears the drag set, closes every node's gate, and puts the shared
+/// offset back at zero.
+pub(super) fn reset_drag(
+    drag_x: AnimatedValue,
+    drag_y: AnimatedValue,
+    drag_state: Signal<Option<DragState>>,
+    gates: Stored<BTreeMap<String, AnimatedValue>>,
+    dragging: Stored<bool>,
+) {
+    batch(|| {
+        drag_x.set(0.0);
+        drag_y.set(0.0);
+        drag_state.set(None);
+        gates.with(|gates| {
+            for gate in gates.values() {
+                gate.set(0.0);
+            }
+        });
+        dragging.replace(false);
+    });
+}
+
+/// Moves the layers to `next` and records it, without reporting it.
+///
+/// `animate` eases the three transform values into place for a discrete
+/// change; a gesture applies its values directly so the layers never trail
+/// the pointer. The viewport signal always takes the final value at once, so
+/// readouts and culling see the committed state.
+pub(super) fn apply_visuals(
+    pan_x: AnimatedValue,
+    pan_y: AnimatedValue,
+    zoom: AnimatedValue,
+    viewport: Signal<Viewport>,
+    next: Viewport,
+    animate: bool,
+) {
+    if animate {
+        pan_x.timing(points(next.x), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
+        pan_y.timing(points(next.y), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
+        zoom.timing(points(next.zoom), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
+    } else {
+        pan_x.set(points(next.x));
+        pan_y.set(points(next.y));
+        zoom.set(points(next.zoom));
+    }
+
+    viewport.set(next);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drag_commits_add_the_flow_offset() {
+        let items = vec![
+            DragItem {
+                id: "a".into(),
+                x: 10.0,
+                y: 20.0,
+            },
+            DragItem {
+                id: "b".into(),
+                x: 100.0,
+                y: 200.0,
+            },
+        ];
+        let nodes = vec![
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 100.0, 200.0, "B"),
+        ];
+
+        let commits = drag_commits(
+            &items,
+            &nodes,
+            &nodes,
+            Point { x: 40.0, y: 20.0 },
+            1.0,
+            false,
+            None,
+            None,
+        );
+        let written: Vec<(String, f64, f64)> = commits
+            .iter()
+            .map(|commit| (commit.id.clone(), commit.x, commit.y))
+            .collect();
+        assert_eq!(
+            written,
+            vec![
+                ("a".to_string(), 50.0, 40.0),
+                ("b".to_string(), 140.0, 220.0),
+            ],
+            "every node must move by the same flow-space offset",
+        );
+    }
+
+    #[test]
+    fn drag_commits_snap_and_keep_relative_offsets() {
+        let items = vec![
+            DragItem {
+                id: "a".into(),
+                x: 10.0,
+                y: 20.0,
+            },
+            DragItem {
+                id: "b".into(),
+                x: 100.0,
+                y: 200.0,
+            },
+        ];
+        let nodes = vec![
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 100.0, 200.0, "B"),
+        ];
+        let grid = Point { x: 20.0, y: 20.0 };
+
+        let commits = drag_commits(
+            &items,
+            &nodes,
+            &nodes,
+            Point { x: 37.0, y: 23.0 },
+            1.0,
+            true,
+            Some(grid),
+            None,
+        );
+        let written: Vec<(String, f64, f64)> = commits
+            .iter()
+            .map(|commit| (commit.id.clone(), commit.x, commit.y))
+            .collect();
+        assert_eq!(
+            written,
+            vec![
+                ("a".to_string(), 40.0, 40.0),
+                ("b".to_string(), 130.0, 220.0),
+            ],
+            "the first node snaps and the second keeps the same offset",
+        );
+    }
+
+    #[test]
+    fn drag_commits_clamp_the_whole_box_inside_the_extent() {
+        let items = vec![DragItem {
+            id: "a".into(),
+            x: 10.0,
+            y: 20.0,
+        }];
+        let nodes = vec![NodeRender::new("a", 10.0, 20.0, "A")];
+        let extent = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+
+        let commits = drag_commits(
+            &items,
+            &nodes,
+            &nodes,
+            Point { x: 500.0, y: 500.0 },
+            1.0,
+            false,
+            None,
+            Some(extent),
+        );
+        let written: Vec<(String, f64, f64)> = commits
+            .iter()
+            .map(|commit| (commit.id.clone(), commit.x, commit.y))
+            .collect();
+        assert_eq!(
+            written,
+            vec![("a".to_string(), 50.0, 44.0)],
+            "the node's right and bottom edges must stop at the extent",
+        );
+    }
+
+    #[test]
+    fn move_commits_shift_only_the_selected_nodes() {
+        let nodes = vec![
+            NodeRender::new("a", 40.0, 60.0, "A"),
+            NodeRender::new("b", 300.0, 60.0, "B"),
+        ];
+        let selection = BTreeSet::from(["a".to_owned()]);
+
+        let commits = move_commits(
+            &nodes, &nodes, &selection, 5.0, 5.0, 1.0, false, None, None, true,
+        );
+
+        assert_eq!(commits.len(), 1, "only the selected node moves");
+        assert_eq!(commits[0].id, "a");
+        assert_eq!((commits[0].x, commits[0].y), (45.0, 65.0));
+    }
+
+    #[test]
+    fn a_shifted_snap_move_takes_four_cells() {
+        let nodes = vec![NodeRender::new("a", 40.0, 60.0, "A")];
+        let selection = BTreeSet::from(["a".to_owned()]);
+        let grid = Point { x: 20.0, y: 20.0 };
+
+        let commits = move_commits(
+            &nodes,
+            &nodes,
+            &selection,
+            5.0,
+            0.0,
+            4.0,
+            true,
+            Some(grid),
+            None,
+            true,
+        );
+
+        assert_eq!(
+            (commits[0].x, commits[0].y),
+            (120.0, 60.0),
+            "a shifted press takes four cells, not one",
+        );
+    }
+
+    #[test]
+    fn a_keyboard_move_respects_the_drag_gates() {
+        let mut locked = NodeRender::new("a", 40.0, 60.0, "A");
+        locked.draggable = Some(false);
+        let open = NodeRender::new("b", 300.0, 60.0, "B");
+        let nodes = vec![locked, open];
+        let selection = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+
+        let commits = move_commits(
+            &nodes, &nodes, &selection, 5.0, 0.0, 1.0, false, None, None, true,
+        );
+        assert_eq!(commits.len(), 1, "a node that forbids dragging stays");
+        assert_eq!(commits[0].id, "b");
+
+        let locked_globally = move_commits(
+            &nodes, &nodes, &selection, 5.0, 0.0, 1.0, false, None, None, false,
+        );
+        assert!(
+            locked_globally.is_empty(),
+            "a view that forbids dragging moves nothing",
+        );
+    }
+
+    #[test]
+    fn move_commits_snap_to_whole_cells() {
+        let nodes = vec![NodeRender::new("a", 40.0, 60.0, "A")];
+        let selection = BTreeSet::from(["a".to_owned()]);
+        let grid = Point { x: 20.0, y: 20.0 };
+
+        let commits = move_commits(
+            &nodes,
+            &nodes,
+            &selection,
+            5.0,
+            5.0,
+            1.0,
+            true,
+            Some(grid),
+            None,
+            true,
+        );
+
+        assert_eq!(
+            (commits[0].x, commits[0].y),
+            (60.0, 80.0),
+            "a press snaps the position to the next grid cell",
+        );
+
+        let commits = move_commits(
+            &nodes,
+            &nodes,
+            &selection,
+            0.0,
+            0.0,
+            1.0,
+            true,
+            Some(grid),
+            None,
+            true,
+        );
+        assert_eq!(
+            (commits[0].x, commits[0].y),
+            (40.0, 60.0),
+            "a zero move does not jump to the grid",
+        );
+    }
+
+    #[test]
+    fn move_commits_clamp_the_whole_box_to_the_extent() {
+        let nodes = vec![NodeRender::new("a", 40.0, 60.0, "A")];
+        let selection = BTreeSet::from(["a".to_owned()]);
+        let extent = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 250.0,
+            height: 200.0,
+        };
+
+        let commits = move_commits(
+            &nodes,
+            &nodes,
+            &selection,
+            200.0,
+            200.0,
+            1.0,
+            false,
+            None,
+            Some(extent),
+            true,
+        );
+
+        assert_eq!(
+            (commits[0].x, commits[0].y),
+            (100.0, 144.0),
+            "the node's right and bottom edges stop at the extent",
+        );
+    }
+}

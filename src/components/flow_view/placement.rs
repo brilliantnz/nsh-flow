@@ -1,0 +1,279 @@
+//! Node placement, paint order and edge routing for the flow canvas.
+//!
+//! Placement resolves parent-relative positions into absolute flow boxes,
+//! paint order stacks nodes and edges under the active z-index mode, and
+//! routing resolves each edge's endpoints through the handle registry over
+//! the view defaults.
+
+use super::{
+    BTreeSet, EdgeEndpoint, FALLBACK_NODE_SIZE, FlowPosition, HandleKind, HandleRegistry,
+    IntersectionMode, Node, NodeRender, Placement, Rect, Size, absolute_boxes, flow_side,
+    get_bounds_of_rects, get_overlapping_area, handle_anchor, is_node_intersecting, node_bounds,
+};
+use crate::core::viewport::Point;
+
+mod layers;
+mod routing;
+
+pub(crate) use layers::*;
+pub(crate) use routing::*;
+
+/// The nodes placed in flow coordinates: every parent-relative position
+/// resolved, origins applied, and expanding parents grown to hold their
+/// children.
+///
+/// The result carries the same fields as the payload with absolute boxes, so
+/// painting, routing, hit testing and culling all read one geometry. A commit
+/// converts back to the payload's relative position.
+pub(super) fn place_nodes(nodes: &[NodeRender], node_origin: Point) -> Vec<NodeRender> {
+    let placements: Vec<Placement<'_>> = nodes.iter().map(placeable).collect();
+    let boxes = absolute_boxes(&placements, node_origin);
+
+    nodes
+        .iter()
+        .map(|node| match boxes.get(&node.id) {
+            Some(rect) => NodeRender {
+                x: rect.x,
+                y: rect.y,
+                width: Some(rect.width),
+                height: Some(rect.height),
+                ..node.clone()
+            },
+            None => node.clone(),
+        })
+        .collect()
+}
+
+/// One render node as the sub-flow resolver reads it.
+fn placeable(node: &NodeRender) -> Placement<'_> {
+    Placement {
+        id: &node.id,
+        position: Point {
+            x: node.x,
+            y: node.y,
+        },
+        size: placed_size(node),
+        origin: node.origin,
+        parent_id: node.parent_id.as_deref(),
+        extent: node.extent,
+        expand_parent: node.expand_parent,
+    }
+}
+
+/// A render node's box size: its declared size, else its initial size, else
+/// the fallback box.
+pub(super) fn placed_size(node: &NodeRender) -> Size {
+    Size {
+        width: node
+            .width
+            .or(node.initial_width)
+            .unwrap_or(FALLBACK_NODE_SIZE.width),
+        height: node
+            .height
+            .or(node.initial_height)
+            .unwrap_or(FALLBACK_NODE_SIZE.height),
+    }
+}
+
+/// The box a fit frames: every node, or only the ones that are not hidden.
+pub(super) fn fit_bounds(nodes: &[NodeRender], include_hidden: bool) -> Option<Rect> {
+    nodes
+        .iter()
+        .filter(|node| include_hidden || !node.hidden)
+        .map(node_bounds)
+        .reduce(get_bounds_of_rects)
+}
+
+/// Whether a visible rectangle has an area worth testing. A zero-area
+/// rectangle matches every node under the partial-intersection quirk, so an
+/// unsized canvas hides everything instead.
+pub(super) fn rect_has_area(rect: Rect) -> bool {
+    rect.width > 0.0 && rect.height > 0.0
+}
+
+/// Whether a render node's drawn box intersects `visible` in partial mode.
+pub(super) fn node_visible(node: &NodeRender, visible: Rect) -> bool {
+    let bounds = node_bounds(node);
+    let core = Node::<()> {
+        id: node.id.clone(),
+        position: Point {
+            x: bounds.x,
+            y: bounds.y,
+        },
+        width: Some(bounds.width),
+        height: Some(bounds.height),
+        ..Node::default()
+    };
+
+    is_node_intersecting(&core, visible, Point::default(), IntersectionMode::Partial)
+}
+
+/// Whether the union of two endpoint boxes overlaps `visible`.
+pub(super) fn edge_overlaps(source: &NodeRender, target: &NodeRender, visible: Rect) -> bool {
+    let union = get_bounds_of_rects(node_bounds(source), node_bounds(target));
+
+    get_overlapping_area(union, visible) > 0.0
+}
+
+/// The endpoint an edge uses at one node: its registered handle when the view
+/// has one for the edge's handle id, else the node's side midpoint.
+///
+/// The registered handle carries its side and offset, so a node-declared
+/// handle with an offset paints and hit-tests at the same point.
+fn edge_endpoint(
+    edge_node: &str,
+    kind: HandleKind,
+    handle_id: Option<&str>,
+    nodes: &[NodeRender],
+    registry: &HandleRegistry,
+) -> Option<EdgeEndpoint> {
+    if let Some(handle) = registry.handle(edge_node, kind, handle_id) {
+        return Some(EdgeEndpoint {
+            point: handle_anchor(&handle),
+            side: handle.position,
+        });
+    }
+
+    let node = nodes.iter().find(|node| node.id == edge_node)?;
+    let bounds = node_bounds(node);
+
+    // A node's declared fallback side wins over the reference default:
+    // source-right / target-left.
+    let side = match kind {
+        HandleKind::Source => node.source_position.map_or(FlowPosition::Right, flow_side),
+        HandleKind::Target => node.target_position.map_or(FlowPosition::Left, flow_side),
+    };
+
+    Some(EdgeEndpoint {
+        point: side_midpoint(bounds, side),
+        side,
+    })
+}
+
+/// The ids below `id`: every node whose parent chain reaches it.
+pub(super) fn descendant_ids(id: &str, nodes: &[NodeRender]) -> BTreeSet<String> {
+    let mut descendants = BTreeSet::new();
+    let mut frontier = vec![id.to_owned()];
+
+    while let Some(current) = frontier.pop() {
+        for node in nodes {
+            if node.parent_id.as_deref() == Some(current.as_str())
+                && descendants.insert(node.id.clone())
+            {
+                frontier.push(node.id.clone());
+            }
+        }
+    }
+
+    descendants
+}
+
+/// The midpoint of one node side, in flow coordinates.
+fn side_midpoint(bounds: Rect, side: FlowPosition) -> Point {
+    match side {
+        FlowPosition::Left => Point {
+            x: bounds.x,
+            y: bounds.y + bounds.height * 0.5,
+        },
+        FlowPosition::Right => Point {
+            x: bounds.x + bounds.width,
+            y: bounds.y + bounds.height * 0.5,
+        },
+        FlowPosition::Top => Point {
+            x: bounds.x + bounds.width * 0.5,
+            y: bounds.y,
+        },
+        FlowPosition::Bottom => Point {
+            x: bounds.x + bounds.width * 0.5,
+            y: bounds.y + bounds.height,
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_bounds_unions_the_visible_nodes() {
+        let mut hidden = NodeRender::new("c", 600.0, 400.0, "C");
+        hidden.hidden = true;
+        let nodes = [
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 300.0, 200.0, "B"),
+            hidden,
+        ];
+
+        assert_eq!(
+            fit_bounds(&nodes, false),
+            Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 450.0,
+                height: 256.0,
+            }),
+            "the union must cover the visible fallback boxes only",
+        );
+        assert_eq!(
+            fit_bounds(&nodes[..2], true),
+            fit_bounds(&nodes, false),
+            "with no hidden node the two calls agree",
+        );
+        assert_eq!(
+            fit_bounds(&nodes, true).map(|bounds| (bounds.width, bounds.height)),
+            Some((750.0, 456.0)),
+            "a hidden node joins the box when included",
+        );
+        assert_eq!(fit_bounds(&[], true), None, "an empty list has no bounds");
+    }
+
+    #[test]
+    fn handles_sit_on_the_side_midpoints() {
+        let bounds = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        assert_eq!(
+            side_midpoint(bounds, FlowPosition::Right),
+            Point { x: 160.0, y: 48.0 },
+            "the source handle must be the right edge midpoint",
+        );
+        assert_eq!(
+            side_midpoint(bounds, FlowPosition::Left),
+            Point { x: 10.0, y: 48.0 },
+            "the target handle must be the left edge midpoint",
+        );
+    }
+
+    #[test]
+    fn culling_keeps_intersecting_nodes_and_edges() {
+        let visible = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let inside = NodeRender::new("a", 100.0, 100.0, "A");
+        let far = NodeRender::new("b", 2000.0, 2000.0, "B");
+
+        assert!(
+            node_visible(&inside, visible),
+            "a node inside the rectangle must render",
+        );
+        assert!(
+            !node_visible(&far, visible),
+            "a node outside the rectangle must be culled",
+        );
+        assert!(
+            edge_overlaps(&inside, &inside, visible),
+            "an edge inside the rectangle must render",
+        );
+        assert!(
+            !edge_overlaps(&far, &far, visible),
+            "an edge whose endpoints are outside the rectangle must be culled",
+        );
+    }
+}

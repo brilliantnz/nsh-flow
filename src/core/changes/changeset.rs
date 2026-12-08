@@ -1,0 +1,635 @@
+//! Generic change queue backing the node and edge changesets.
+
+use std::collections::{HashMap, HashSet};
+
+use super::ElementChange;
+
+pub(super) enum Structural<E> {
+    Remove,
+    Replace(E),
+    Merge,
+}
+
+/// The queue slot of a pending add: adds are kept once per element id, so
+/// their change id has no per-id position to shift.
+const ADD_CHANGE_INDEX: usize = usize::MAX;
+
+/// Tracks a batch of changes to apply to a list of elements.
+///
+/// Changes are grouped by element id and keep their insertion order. Every
+/// queued change receives a unique id at `add` time, so a later `remove`
+/// names exactly one queued change instead of matching by value.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Changeset<C> {
+    /// Element ids in the order their first non-add change arrived.
+    order: Vec<String>,
+
+    /// Non-add changes per element id, in insertion order.
+    by_id: HashMap<String, Vec<C>>,
+
+    /// The pending add per element id; a later add replaces an earlier one.
+    adds: HashMap<String, C>,
+
+    /// Element ids in the order their first add arrived.
+    add_order: Vec<String>,
+
+    /// The id the next queued change receives.
+    next_change_id: u64,
+
+    /// Every queued change id, with the element it belongs to and its
+    /// position in that element's queue.
+    change_ids: HashMap<u64, (String, usize)>,
+}
+
+impl<C: ElementChange> Changeset<C> {
+    pub(super) fn new() -> Self {
+        Self {
+            order: Vec::new(),
+            by_id: HashMap::new(),
+            adds: HashMap::new(),
+            add_order: Vec::new(),
+            next_change_id: 0,
+            change_ids: HashMap::new(),
+        }
+    }
+
+    /// Queues `change` and returns the id that names it.
+    pub(super) fn add(&mut self, change: C) -> u64 {
+        let change_id = self.next_change_id;
+        self.next_change_id += 1;
+
+        let element_id = change.element_id().to_owned();
+
+        if change.added_item().is_some() {
+            // One add per element: replacing it drops the earlier add's id.
+            // A first add also records the element's add-insertion position.
+            self.change_ids.retain(|_, (queued_element, index)| {
+                *index != ADD_CHANGE_INDEX || *queued_element != element_id
+            });
+
+            if self.adds.insert(element_id.clone(), change).is_none() {
+                self.add_order.push(element_id.clone());
+            }
+
+            self.change_ids
+                .insert(change_id, (element_id, ADD_CHANGE_INDEX));
+        } else {
+            if !self.order.contains(&element_id) {
+                self.order.push(element_id.clone());
+            }
+
+            let queue = self.by_id.entry(element_id.clone()).or_default();
+            let index = queue.len();
+            queue.push(change);
+            self.change_ids.insert(change_id, (element_id, index));
+        }
+
+        change_id
+    }
+
+    pub(super) fn add_all(&mut self, changes: impl IntoIterator<Item = C>) {
+        for change in changes {
+            self.add(change);
+        }
+    }
+
+    /// Removes the change queued under `change_id`.
+    ///
+    /// Returns whether a change was removed. A stale id (one already removed,
+    /// or an add later replaced by another add) removes nothing.
+    pub(super) fn remove(&mut self, change_id: u64) -> bool {
+        let Some((element_id, index)) = self.change_ids.remove(&change_id) else {
+            return false;
+        };
+
+        if index == ADD_CHANGE_INDEX {
+            self.adds.remove(&element_id);
+            self.add_order.retain(|queued| queued != &element_id);
+        } else {
+            let Some(queue) = self.by_id.get_mut(&element_id) else {
+                return false;
+            };
+
+            if index >= queue.len() {
+                return false;
+            }
+
+            queue.remove(index);
+
+            for (queued_element, queued_index) in self.change_ids.values_mut() {
+                if *queued_index != ADD_CHANGE_INDEX
+                    && *queued_element == element_id
+                    && *queued_index > index
+                {
+                    *queued_index -= 1;
+                }
+            }
+
+            if queue.is_empty() {
+                self.by_id.remove(&element_id);
+            }
+        }
+
+        self.prune_order(&element_id);
+        true
+    }
+
+    pub(super) fn remove_for(&mut self, element_id: &str) {
+        self.by_id.remove(element_id);
+        self.adds.remove(element_id);
+        self.change_ids
+            .retain(|_, (queued_element, _)| queued_element != element_id);
+        self.order.retain(|queued| queued != element_id);
+        self.add_order.retain(|queued| queued != element_id);
+    }
+
+    pub(super) fn get_for(&self, element_id: &str) -> &[C] {
+        self.by_id.get(element_id).map_or(&[], Vec::as_slice)
+    }
+
+    pub(super) fn new_elements(&self) -> Vec<&C::Element> {
+        self.add_order
+            .iter()
+            .filter_map(|element_id| self.adds.get(element_id))
+            .filter_map(ElementChange::added_item)
+            .collect()
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.order.clear();
+        self.by_id.clear();
+        self.adds.clear();
+        self.add_order.clear();
+        self.change_ids.clear();
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.by_id.is_empty() && self.adds.is_empty()
+    }
+
+    /// The id the next queued change receives.
+    pub(super) fn change_id(&self) -> u64 {
+        self.next_change_id
+    }
+
+    pub(super) fn iter(&self) -> impl Iterator<Item = &C> {
+        let adds = self
+            .add_order
+            .iter()
+            .filter_map(|element_id| self.adds.get(element_id));
+        let changes = self
+            .order
+            .iter()
+            .flat_map(|element_id| self.by_id.get(element_id).into_iter().flatten());
+
+        adds.chain(changes)
+    }
+
+    pub(super) fn to_changes(&self) -> Vec<C> {
+        self.iter().cloned().collect()
+    }
+
+    /// Applies the batch to `elements`, returning a new list.
+    ///
+    /// Add changes insert at their requested index, clamped to the list's
+    /// length; an add whose id already exists is skipped. A remove wins over
+    /// every other change for its element.
+    pub(super) fn apply_to(&self, elements: &[C::Element]) -> Vec<C::Element> {
+        let existing: HashSet<String> = elements
+            .iter()
+            .map(|element| C::element_of_id(element).to_owned())
+            .collect();
+
+        let mut result = Vec::with_capacity(elements.len() + self.adds.len());
+
+        for element in elements {
+            let element_id = C::element_of_id(element);
+            let mut updated = element.clone();
+
+            if let Some(changes) = self.by_id.get(element_id)
+                && !apply_change_list(&mut updated, changes)
+            {
+                continue;
+            }
+
+            result.push(updated);
+        }
+
+        for element_id in &self.add_order {
+            if existing.contains(element_id) {
+                continue;
+            }
+
+            let Some(change) = self.adds.get(element_id) else {
+                continue;
+            };
+            let Some(item) = change.added_item() else {
+                continue;
+            };
+
+            let mut updated = item.clone();
+            if let Some(changes) = self.by_id.get(element_id)
+                && !apply_change_list(&mut updated, changes)
+            {
+                continue;
+            }
+
+            // `added_item` only returns for an add, whose requested index is
+            // read from the change itself.
+            let index = change.add_index().unwrap_or(result.len()).min(result.len());
+
+            result.insert(index, updated);
+        }
+
+        result
+    }
+
+    fn prune_order(&mut self, element_id: &str) {
+        // The two orders are independent, like the reference's `changeMap`
+        // and `addChanges` maps. A re-added element moves to the end.
+        if !self.by_id.contains_key(element_id) {
+            self.order.retain(|queued| queued != element_id);
+        }
+
+        if !self.adds.contains_key(element_id) {
+            self.add_order.retain(|queued| queued != element_id);
+        }
+    }
+}
+
+/// Applies `changes` onto `element` in queue order.
+///
+/// Returns `false` when a remove change dropped the element.
+fn apply_change_list<C: ElementChange>(element: &mut C::Element, changes: &[C]) -> bool {
+    for change in changes {
+        match change.structural() {
+            Structural::Remove => return false,
+            Structural::Replace(item) => *element = item,
+            Structural::Merge => change.merge_into(element),
+        }
+    }
+
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::DimensionAttribute;
+    use super::super::node::tests::{Payload, apply_nodes_both, node};
+    use super::super::node::{NodeChange, NodeChangeset};
+    use crate::core::elements::{Node, Size};
+    use crate::core::viewport::Point;
+
+    #[test]
+    fn changes_apply_in_queue_order() {
+        let nodes = vec![
+            node("a", 0.0, 0.0),
+            node("b", 0.0, 0.0),
+            node("c", 0.0, 0.0),
+        ];
+        let changes = vec![
+            NodeChange::Position {
+                id: "a".into(),
+                position: Some(Point { x: 1.0, y: 2.0 }),
+                dragging: None,
+            },
+            NodeChange::Select {
+                id: "a".into(),
+                selected: true,
+            },
+            NodeChange::Dimensions {
+                id: "b".into(),
+                dimensions: Some(Size {
+                    width: 30.0,
+                    height: 40.0,
+                }),
+                resizing: None,
+                set_attributes: Some(DimensionAttribute::Width),
+            },
+            NodeChange::Dimensions {
+                id: "c".into(),
+                dimensions: Some(Size {
+                    width: 7.0,
+                    height: 8.0,
+                }),
+                resizing: Some(true),
+                set_attributes: None,
+            },
+        ];
+        let expected = vec![
+            Node {
+                position: Point { x: 1.0, y: 2.0 },
+                selected: true,
+                ..node("a", 0.0, 0.0)
+            },
+            Node {
+                measured: Some(Size {
+                    width: 30.0,
+                    height: 40.0,
+                }),
+                width: Some(30.0),
+                ..node("b", 0.0, 0.0)
+            },
+            Node {
+                measured: Some(Size {
+                    width: 7.0,
+                    height: 8.0,
+                }),
+                resizing: true,
+                ..node("c", 0.0, 0.0)
+            },
+        ];
+
+        let (via_changeset, via_legacy) = apply_nodes_both(&nodes, &changes);
+
+        assert_eq!(
+            via_changeset, expected,
+            "changeset result: {via_changeset:?}"
+        );
+        assert_eq!(via_legacy, expected, "legacy result: {via_legacy:?}");
+    }
+
+    #[test]
+    fn later_add_replaces_earlier_add() {
+        let changes = vec![
+            NodeChange::Add {
+                id: "x".into(),
+                item: node("x", 1.0, 1.0),
+                index: None,
+            },
+            NodeChange::Add {
+                id: "x".into(),
+                item: node("x", 2.0, 2.0),
+                index: None,
+            },
+        ];
+        let expected = vec![node("x", 2.0, 2.0)];
+
+        let (via_changeset, via_legacy) = apply_nodes_both(&[], &changes);
+
+        assert_eq!(
+            via_changeset, expected,
+            "changeset result: {via_changeset:?}"
+        );
+        assert_eq!(via_legacy, expected, "legacy result: {via_legacy:?}");
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one test walks the whole queue API in order"
+    )]
+    fn changeset_queue_operations() {
+        let add = NodeChange::Add {
+            id: "x".into(),
+            item: node("x", 1.0, 1.0),
+            index: None,
+        };
+        let select = NodeChange::Select {
+            id: "x".into(),
+            selected: true,
+        };
+        let remove = NodeChange::Remove { id: "y".into() };
+        let mut changeset = NodeChangeset::<Payload>::new();
+
+        assert!(changeset.is_empty(), "new changeset was {changeset:?}");
+
+        let add_id = changeset.add(add.clone());
+        let select_id = changeset.add(select.clone());
+        let remove_id = changeset.add(remove.clone());
+        assert_eq!(
+            (add_id, select_id, remove_id),
+            (0, 1, 2),
+            "each queued change gets the next id",
+        );
+        assert_eq!(changeset.change_id(), 3, "the next id is read-only state");
+
+        assert!(!changeset.is_empty(), "populated changeset was empty");
+        assert_eq!(
+            changeset.get_for_node("x"),
+            std::slice::from_ref(&select),
+            "changes for x were {:?}",
+            changeset.get_for_node("x")
+        );
+        assert!(
+            changeset.get_for_node("y").len() == 1,
+            "remove for y was {:?}",
+            changeset.get_for_node("y")
+        );
+        assert_eq!(
+            changeset.new_nodes(),
+            vec![&node("x", 1.0, 1.0)],
+            "new nodes were {:?}",
+            changeset.new_nodes()
+        );
+        assert_eq!(
+            changeset.iter().cloned().collect::<Vec<_>>(),
+            vec![add.clone(), select.clone(), remove.clone()],
+            "iter order was {:?}",
+            changeset.iter().cloned().collect::<Vec<_>>()
+        );
+        assert_eq!(
+            changeset.to_changes(),
+            vec![add.clone(), select.clone(), remove.clone()],
+            "to_changes was {:?}",
+            changeset.to_changes()
+        );
+
+        assert!(
+            !changeset.remove(99),
+            "an id that was never queued removes nothing",
+        );
+        assert_eq!(
+            changeset.new_nodes(),
+            vec![&node("x", 1.0, 1.0)],
+            "removing an unknown id changed the queue: {:?}",
+            changeset.new_nodes()
+        );
+
+        assert!(changeset.remove(select_id), "the select is removed by id");
+        assert!(
+            changeset.get_for_node("x").is_empty(),
+            "select was not removed: {:?}",
+            changeset.get_for_node("x")
+        );
+        assert!(
+            !changeset.remove(select_id),
+            "a stale change id removes nothing",
+        );
+        assert!(changeset.remove(add_id), "the add is removed by id");
+        assert!(
+            changeset.new_nodes().is_empty(),
+            "add was not removed: {:?}",
+            changeset.new_nodes()
+        );
+        assert!(changeset.remove(remove_id), "the remove is removed by id");
+
+        changeset.add(select);
+        changeset.add(add);
+        changeset.remove_for_node("x");
+        assert!(
+            changeset.get_for_node("x").is_empty(),
+            "remove_for_node left changes: {:?}",
+            changeset.get_for_node("x")
+        );
+        assert!(
+            changeset.new_nodes().is_empty(),
+            "remove_for_node left an add: {:?}",
+            changeset.new_nodes()
+        );
+        changeset.add(remove.clone());
+        assert_eq!(
+            changeset.get_for_node("y"),
+            std::slice::from_ref(&remove),
+            "remove for y was {:?}",
+            changeset.get_for_node("y")
+        );
+
+        changeset.clear();
+        assert!(changeset.is_empty(), "clear left {changeset:?}");
+
+        let defaulted = NodeChangeset::<Payload>::default();
+        assert!(defaulted.is_empty(), "default changeset was not empty");
+    }
+
+    #[test]
+    fn changeset_iteration_follows_insertion_order() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        changeset.position_change("b", Point { x: 1.0, y: 1.0 });
+        changeset.position_change("a", Point { x: 2.0, y: 2.0 });
+        changeset.add_change(node("z", 0.0, 0.0));
+        changeset.add_change(node("y", 0.0, 0.0));
+
+        assert_eq!(
+            changeset
+                .new_nodes()
+                .into_iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["z", "y"],
+            "new nodes keep their add order",
+        );
+
+        let iterated = changeset
+            .iter()
+            .map(|change| match change {
+                NodeChange::Add { id, .. } => format!("add {id}"),
+                NodeChange::Position { id, .. } => format!("position {id}"),
+                _ => "other".to_owned(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            iterated,
+            ["add z", "add y", "position b", "position a"],
+            "adds come first, then each element's changes, both in insertion order",
+        );
+
+        let nodes = changeset.apply_to(&[]);
+        assert_eq!(
+            nodes
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["z", "y"],
+            "the applied list keeps the add order",
+        );
+    }
+
+    #[test]
+    fn add_order_is_separate_from_the_change_order() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        changeset.selection_change("b", true);
+        changeset.add_change(node("a", 0.0, 0.0));
+        changeset.add_change(node("b", 0.0, 0.0));
+
+        assert_eq!(
+            changeset
+                .new_nodes()
+                .into_iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b"],
+            "adds keep their own insertion order, not the change order",
+        );
+
+        let iterated = changeset
+            .iter()
+            .map(|change| match change {
+                NodeChange::Add { id, .. } => format!("add {id}"),
+                NodeChange::Select { id, .. } => format!("select {id}"),
+                _ => "other".to_owned(),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            iterated,
+            ["add a", "add b", "select b"],
+            "adds come first in add order, then the per-id changes",
+        );
+    }
+
+    #[test]
+    fn remove_by_change_id_keeps_an_equal_change() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        let first = changeset.selection_change("a", true);
+        let second = changeset.selection_change("a", true);
+
+        assert_eq!(
+            changeset.get_for_node("a").len(),
+            2,
+            "both equal changes are queued",
+        );
+        assert!(changeset.remove(second), "the second change id is removed");
+        assert_eq!(
+            changeset.get_for_node("a").len(),
+            1,
+            "removing one id keeps the structurally equal change",
+        );
+        assert!(changeset.remove(first), "the first change id is removed");
+        assert!(changeset.is_empty(), "both ids removed every change");
+    }
+
+    #[test]
+    fn add_change_index_inserts_at_min_index() {
+        let nodes = vec![node("a", 0.0, 0.0), node("b", 0.0, 0.0)];
+        let changes = vec![
+            NodeChange::Add {
+                id: "c".into(),
+                item: node("c", 0.0, 0.0),
+                index: Some(1),
+            },
+            NodeChange::Add {
+                id: "d".into(),
+                item: node("d", 0.0, 0.0),
+                index: Some(99),
+            },
+        ];
+        let mut changeset = NodeChangeset::<Payload>::new();
+        changeset.add_all(changes);
+
+        assert_eq!(
+            changeset
+                .apply_to(&nodes)
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c", "b", "d"],
+            "an add inserts at its index, clamped to the list's length",
+        );
+
+        let mut first = NodeChangeset::<Payload>::new();
+        first.add(NodeChange::Add {
+            id: "c".into(),
+            item: node("c", 0.0, 0.0),
+            index: Some(0),
+        });
+        assert_eq!(
+            first
+                .apply_to(&nodes)
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["c", "a", "b"],
+            "index zero inserts at the front",
+        );
+    }
+}

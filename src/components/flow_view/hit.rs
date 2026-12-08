@@ -1,0 +1,84 @@
+//! Hit testing for the flow canvas.
+//!
+//! The topmost visible node containing a flow point, and the nearest painted
+//! edge within its interaction width.
+
+use super::payload::edge_hit_width;
+use super::placement::{edge_endpoints, resolved_edge_options};
+use super::{
+    DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, NodeRender, distance_to_edge,
+    node_bounds,
+};
+use crate::core::viewport::Point;
+
+/// The topmost visible node containing `flow`, if any.
+pub(super) fn node_at_flow_point(nodes: &[NodeRender], flow: Point) -> Option<&NodeRender> {
+    nodes.iter().rev().find(|node| {
+        if node.hidden {
+            return false;
+        }
+
+        let rect = node_bounds(node);
+        flow.x >= rect.x
+            && flow.x <= rect.x + rect.width
+            && flow.y >= rect.y
+            && flow.y <= rect.y + rect.height
+    })
+}
+
+/// The id of the painted edge nearest `point`, within `width`.
+pub(super) fn edge_at_flow_point(
+    nodes: &[NodeRender],
+    edges: &[EdgeRender],
+    registry: &HandleRegistry,
+    defaults: Option<&DefaultEdgeOptions>,
+    point: Point,
+    width: f64,
+    global_selectable: bool,
+) -> Option<String> {
+    let mut nearest: Option<(&str, f64)> = None;
+
+    for edge in edges {
+        let resolved = resolved_edge_options(edge, defaults);
+
+        if edge.hidden || !resolved.selectable.unwrap_or(global_selectable) {
+            continue;
+        }
+
+        let (Some(source_node), Some(target_node)) = (
+            nodes.iter().find(|node| node.id == edge.source),
+            nodes.iter().find(|node| node.id == edge.target),
+        ) else {
+            continue;
+        };
+
+        if source_node.hidden || target_node.hidden {
+            continue;
+        }
+
+        let Some((source, target)) = edge_endpoints(edge, nodes, registry) else {
+            continue;
+        };
+        let distance = distance_to_edge(
+            point,
+            EdgeHit {
+                id: edge.id.as_str(),
+                source,
+                target,
+                kind: resolved.kind,
+                options: resolved.path_options,
+            },
+        );
+        let allowed = edge_hit_width(edge, width);
+
+        if distance > allowed {
+            continue;
+        }
+
+        if nearest.is_none_or(|(_, best)| distance < best) {
+            nearest = Some((edge.id.as_str(), distance));
+        }
+    }
+
+    nearest.map(|(id, _)| id.to_owned())
+}
