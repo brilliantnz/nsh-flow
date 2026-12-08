@@ -6,7 +6,6 @@
 //! The node layer pulls the reconnect dots in; the composition root places
 //! the rest.
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -492,11 +491,12 @@ pub(super) fn resize_controls(state: &State) -> impl IntoElement {
         emit: Rc::clone(&state.core.emit),
         interactive: state.core.interactive,
         interactive_prop: state.core.interactive_prop,
-        live_gestures: state.core.live_gestures,
+        // Snapshotted when the layer is built, so every path that reads it
+        // agrees on one value for this mount.
+        live_gestures: state.core.live_gestures.get_untracked(),
         version: signal(0_u64),
         active: stored(0_u32),
         owner: Owner::current(),
-        epoch: Rc::new(Cell::new(0_u64)),
     })
 }
 

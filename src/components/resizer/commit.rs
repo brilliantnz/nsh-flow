@@ -130,14 +130,21 @@ fn restore_start(parts: &ResizeLayerParts, state: &ResizeGesture) {
 }
 
 /// Releases one running gesture; the last one settles the controls.
-fn release(parts: &ResizeLayerParts) {
-    let running = parts.active.with(|active| {
+///
+/// The count is given back once: a gesture that died with its view was
+/// already released by that view's cleanup.
+fn release(parts: &ResizeLayerParts, running: &Cell<bool>) {
+    if !running.replace(false) {
+        return;
+    }
+
+    let remaining = parts.active.with(|active| {
         debug_assert!(*active > 0, "a resize end must own one running gesture");
         *active = active.saturating_sub(1);
         *active
     });
 
-    if running == 0 {
+    if remaining == 0 {
         parts
             .version
             .update(|version| *version = version.wrapping_add(1));
@@ -149,7 +156,12 @@ fn release(parts: &ResizeLayerParts) {
 /// A node that left the graph mid-gesture still ends it: the event carries
 /// the render the gesture started from, at the box it started from, so a
 /// start never goes unanswered.
-fn report_end(parts: &ResizeLayerParts, spec: &ResizeSpec, state: &ResizeGesture) {
+fn report_end(
+    parts: &ResizeLayerParts,
+    spec: &ResizeSpec,
+    state: &ResizeGesture,
+    running: &Cell<bool>,
+) {
     let node_list = parts.nodes.get_untracked();
 
     let (node, params) = if let Some(node) = node_list.iter().find(|node| node.id == state.node) {
@@ -172,7 +184,7 @@ fn report_end(parts: &ResizeLayerParts, spec: &ResizeSpec, state: &ResizeGesture
     fire_handler(spec.on_end.as_ref(), &event);
     (parts.emit)(NshFlowViewEvent::NodeResizeEnd(event));
 
-    release(parts);
+    release(parts, running);
 }
 
 /// Reports a gesture that changed nothing: its end is still a resize end.
@@ -180,6 +192,7 @@ pub(crate) fn finish_without_commit(
     parts: &ResizeLayerParts,
     spec: &ResizeSpec,
     state: &ResizeGesture,
+    running: &Cell<bool>,
 ) {
     // A live preview goes back to the box the gesture started from, so the
     // end reports the committed box.
@@ -187,7 +200,7 @@ pub(crate) fn finish_without_commit(
         restore_start(parts, state);
     }
 
-    report_end(parts, spec, state);
+    report_end(parts, spec, state, running);
 }
 
 /// Reports the end of a gesture a newer gesture superseded.
@@ -198,15 +211,17 @@ pub(crate) fn finish_superseded(
     parts: &ResizeLayerParts,
     spec: &ResizeSpec,
     state: &ResizeGesture,
+    running: &Cell<bool>,
 ) {
-    report_end(parts, spec, state);
+    report_end(parts, spec, state, running);
 }
 
 /// Asks the guard, then commits and reports the resize when it allows it.
 pub(crate) fn commit_guarded(
     parts: &ResizeLayerParts,
     spec: &Rc<ResizeSpec>,
-    epoch: Rc<Cell<u64>>,
+    gesture_id: Rc<Cell<u64>>,
+    running: Rc<Cell<bool>>,
     state: &ResizeGesture,
     next: Rect,
     direction: Point,
@@ -214,12 +229,12 @@ pub(crate) fn commit_guarded(
     let params = ResizeParamsWithDirection::new(next, direction);
 
     match spec.should_resize.as_ref().map(ShouldResize::inner) {
-        None => commit_resize(parts, spec, state, next),
+        None => commit_resize(parts, spec, state, next, &running),
         Some(ShouldResizeInner::Native(guard)) => {
             if guard(&params) {
-                commit_resize(parts, spec, state, next);
+                commit_resize(parts, spec, state, next, &running);
             } else {
-                finish_without_commit(parts, spec, state);
+                finish_without_commit(parts, spec, state, &running);
             }
         }
         Some(ShouldResizeInner::Js(callback)) => {
@@ -236,15 +251,15 @@ pub(crate) fn commit_guarded(
                 // A gesture that started while the guard ran owns the boxes
                 // now, even if it already finished; this end must not commit
                 // or restore over it.
-                if epoch.get() != state.id {
-                    finish_superseded(&parts, &spec, &state);
+                if gesture_id.get() != state.id {
+                    finish_superseded(&parts, &spec, &state, &running);
                     return;
                 }
 
                 if allowed {
-                    commit_resize(&parts, &spec, &state, next);
+                    commit_resize(&parts, &spec, &state, next, &running);
                 } else {
-                    finish_without_commit(&parts, &spec, &state);
+                    finish_without_commit(&parts, &spec, &state, &running);
                 }
             });
         }
@@ -252,7 +267,13 @@ pub(crate) fn commit_guarded(
 }
 
 /// Writes the resized box, then reports the resize and its end.
-fn commit_resize(parts: &ResizeLayerParts, spec: &ResizeSpec, state: &ResizeGesture, next: Rect) {
+fn commit_resize(
+    parts: &ResizeLayerParts,
+    spec: &ResizeSpec,
+    state: &ResizeGesture,
+    next: Rect,
+    running: &Cell<bool>,
+) {
     let placed = parts.placed.get_untracked();
     let commits = resize_commits(&placed, &state.node, next);
 
@@ -275,7 +296,7 @@ fn commit_resize(parts: &ResizeLayerParts, spec: &ResizeSpec, state: &ResizeGest
 
     // The end reports the committed box; a node that left while an async
     // guard was pending still answers its start.
-    report_end(parts, spec, state);
+    report_end(parts, spec, state, running);
 }
 
 /// Registers a spec with the canvas for as long as the effect lives.

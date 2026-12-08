@@ -290,8 +290,9 @@ pub(crate) struct ResizeLayerParts {
     pub(crate) interactive_prop: Prop<bool>,
 
     /// Whether live gestures are on: a pressed control previews the box every
-    /// frame instead of only at the commit.
-    pub(crate) live_gestures: Prop<bool>,
+    /// frame instead of only at the commit. Snapshotted when the layer is
+    /// built, like the prop's mount-time contract.
+    pub(crate) live_gestures: bool,
 
     /// Bumped when the controls must settle after the node list moved
     /// without them tracking it.
@@ -303,11 +304,6 @@ pub(crate) struct ResizeLayerParts {
 
     /// The owner the preview loop runs under.
     pub(crate) owner: Owner,
-
-    /// The supersede epoch: every resize start takes the next value, and an
-    /// end compares its own against it. Shared by the whole layer, so it
-    /// outlives a rebuild of the views that read it.
-    pub(crate) epoch: Rc<Cell<u64>>,
 }
 
 /// A resize gesture's start: the node, its committed box, and the render the
@@ -421,18 +417,24 @@ fn control_view(
     let follow_x = pan_x.div(&parts.zoom);
     let follow_y = pan_y.div(&parts.zoom);
     let gesture = stored(None::<ResizeGesture>);
-    let gesture_id = Rc::clone(&parts.epoch);
+    let gesture_id = Rc::new(Cell::new(0_u64));
+    // Whether a gesture still holds its count. A plain cell, so the cleanup
+    // can read it while the owner is being disposed, unlike the gesture slot
+    // itself.
+    let running = Rc::new(Cell::new(false));
     // Ends this control's preview loop whenever the view goes, including a
-    // rebuild of the layer it lives in, and gives back the gesture count a
-    // view that dies mid-gesture would otherwise leak.
+    // rebuild of the layer it lives in.
     let live_generation = Rc::new(Cell::new(0_u64));
     let active_count = parts.active;
     {
         let stop = Rc::clone(&live_generation);
+        let running_at_cleanup = Rc::clone(&running);
         cleanup(move || {
             stop.set(stop.get().wrapping_add(1));
 
-            if gesture.replace(None).is_some() {
+            // The end task never runs for a gesture that dies with its view:
+            // give the count back here, exactly once.
+            if running_at_cleanup.replace(false) {
                 active_count.with(|active| {
                     debug_assert!(*active > 0, "a live view must own one running gesture");
                     *active = active.saturating_sub(1);
@@ -501,12 +503,13 @@ fn control_view(
             control,
             gesture,
             Rc::clone(&gesture_id),
+            Rc::clone(&running),
             live_generation,
             pan_x,
             pan_y,
         ))
         .on_pan_end(resize_end_handler(
-            parts, spec, control, gesture, gesture_id, pan_x, pan_y,
+            parts, spec, control, gesture, gesture_id, running, pan_x, pan_y,
         ))
         .into_element()
 }
@@ -523,6 +526,7 @@ fn resize_start_handler(
     control: ResizeControlSpec,
     gesture: Stored<Option<ResizeGesture>>,
     gesture_id: Rc<Cell<u64>>,
+    running: Rc<Cell<bool>>,
     live_generation: Rc<Cell<u64>>,
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
@@ -568,7 +572,7 @@ fn resize_start_handler(
         let node_id = node.id.clone();
         let id = gesture_id.get().wrapping_add(1);
         gesture_id.set(id);
-        let live = parts.live_gestures.get_untracked();
+        let live = parts.live_gestures;
         gesture.replace(Some(ResizeGesture {
             id,
             live,
@@ -582,6 +586,7 @@ fn resize_start_handler(
         parts
             .active
             .with(|active| *active = active.saturating_add(1));
+        running.set(true);
 
         if live && let Some(started) = gesture.with(|state| state.clone()) {
             start_live_resize(
@@ -605,12 +610,17 @@ fn resize_start_handler(
 }
 
 /// The pan-end handler of one control: computes the final box and commits it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one handler carries its control, its gesture slots and its pan values"
+)]
 fn resize_end_handler(
     parts: &ResizeLayerParts,
     spec: &Rc<ResizeSpec>,
     control: ResizeControlSpec,
     gesture: Stored<Option<ResizeGesture>>,
-    epoch: Rc<Cell<u64>>,
+    gesture_id: Rc<Cell<u64>>,
+    running: Rc<Cell<bool>>,
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
 ) -> impl Fn(&PanEvent) + 'static {
@@ -628,9 +638,14 @@ fn resize_end_handler(
         pan_x.set(0.0);
         pan_y.set(0.0);
 
+        // This end takes its gesture's hold now: a newer gesture on this
+        // control takes a new one, so a superseded end can never spend it.
+        let held = running.replace(false);
+        debug_assert!(held, "a resize end must own one running gesture");
+        let end_running = Rc::new(Cell::new(held));
         let end_parts = parts.clone();
         let end_spec = Rc::clone(&spec);
-        let end_epoch = Rc::clone(&epoch);
+        let end_id = Rc::clone(&gesture_id);
         let cancelled = event.cancelled;
         let value_x = event.value_x.unwrap_or(0.0);
         let value_y = event.value_y.unwrap_or(0.0);
@@ -639,17 +654,17 @@ fn resize_end_handler(
         // UI-thread value: read it in a task, the way the guard runs.
         spawn(async move {
             // A newer start on this control supersedes this end even when it
-            // already finished and emptied the slot: the epoch keeps growing,
+            // already finished and emptied the slot: the id keeps growing,
             // the slot does not.
-            if end_epoch.get() != state.id {
-                finish_superseded(&end_parts, &end_spec, &state);
+            if end_id.get() != state.id {
+                finish_superseded(&end_parts, &end_spec, &state, &end_running);
                 return;
             }
 
             // A cancelled pan and a lock both end the gesture where it
             // stands; they still report the end, so the start stays paired.
             if cancelled || !input_allowed(end_parts.interactive, end_parts.interactive_prop) {
-                finish_without_commit(&end_parts, &end_spec, &state);
+                finish_without_commit(&end_parts, &end_spec, &state, &end_running);
                 return;
             }
 
@@ -657,8 +672,8 @@ fn resize_end_handler(
 
             // A new gesture that started while the zoom was read owns the
             // node now; this end must not commit or restore over it.
-            if end_epoch.get() != state.id {
-                finish_superseded(&end_parts, &end_spec, &state);
+            if end_id.get() != state.id {
+                finish_superseded(&end_parts, &end_spec, &state, &end_running);
                 return;
             }
 
@@ -674,7 +689,7 @@ fn resize_end_handler(
             );
 
             if next == state.start {
-                finish_without_commit(&end_parts, &end_spec, &state);
+                finish_without_commit(&end_parts, &end_spec, &state, &end_running);
                 return;
             }
 
@@ -686,11 +701,19 @@ fn resize_end_handler(
                 .iter()
                 .any(|node| node.id == state.node)
             {
-                finish_without_commit(&end_parts, &end_spec, &state);
+                finish_without_commit(&end_parts, &end_spec, &state, &end_running);
                 return;
             }
 
-            commit_guarded(&end_parts, &end_spec, end_epoch, &state, next, direction);
+            commit_guarded(
+                &end_parts,
+                &end_spec,
+                end_id,
+                end_running,
+                &state,
+                next,
+                direction,
+            );
         });
     }
 }
