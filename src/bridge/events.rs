@@ -17,6 +17,23 @@ pub struct PaneEvent {
     pub position: Point,
 }
 
+/// A live pointer sample during a gesture, in flow coordinates.
+///
+/// Emitted only while `live_gestures` is on, once per recognized move of a
+/// canvas or node gesture. Taps, pinches, and connection, handle or resize
+/// gestures are not sampled.
+#[derive(Debug, Clone, Copy, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct LiveGestureEvent {
+    /// The pointer in flow coordinates. A pane pan keeps the point the
+    /// press grabbed; a node drag or a selection box moves it with the
+    /// pointer. Auto-pan during a pane pan is not included until it commits.
+    pub point: Point,
+
+    /// How far it moved since the pointer went down, in flow points.
+    pub delta: Point,
+}
+
 /// The committed selection after a change: every selected node and edge.
 ///
 /// The payloads are in graph order, with `selected` set, at the moment the

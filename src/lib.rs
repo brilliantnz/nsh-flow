@@ -26,12 +26,13 @@ pub use bridge::{
     DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker,
     EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent,
     FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide, HandleType,
-    InitEvent, KeySpec, MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent,
-    NodePointerEvent, NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
-    PaneScrollEvent, PanelPosition, ReconnectEndEvent, ReconnectEvent, ReconnectOptions,
-    ReconnectStartEvent, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams,
-    ResizeParamsWithDirection, ResizePosition, SelectionContextMenuEvent, SelectionDragEvent,
-    SelectionEvent, SelectionMode, ShouldResize, Snapshot, ToggleHandler, ZIndexMode, node_bounds,
+    InitEvent, KeySpec, LiveGestureEvent, MarkerType, MoveEvent, NodeConnection,
+    NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodeResizeEvent,
+    NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
+    ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
+    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
+    SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
+    Snapshot, ToggleHandler, ZIndexMode, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -129,8 +130,8 @@ mod tests {
         ControllerConfig, ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent,
         DeleteSet, EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent,
         ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode,
-        HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent, NodeDragEvent,
-        NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
+        HandleType, InitEvent, KeySpec, LiveGestureEvent, MoveEvent, NodeContextMenuEvent,
+        NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
         PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect, ResizeHandler,
         SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
         ToggleHandler, Viewport, ZIndexMode,
@@ -568,6 +569,344 @@ mod tests {
             DragOptions::default(),
         )?;
         app.wait_for("pane true node true connect true")?;
+
+        Ok(())
+    }
+
+    /// The live sample readout, with the gesture source chosen by the host.
+    fn live_gesture_view(live_gestures: bool, box_select: bool) -> impl IntoElement {
+        let samples = signal(0_u32);
+        let first = signal(String::from("-"));
+        let last = signal(String::from("live -"));
+        let committed = signal(false);
+
+        view()
+            .size_full()
+            .bg(move || theme().background)
+            .child(
+                text(move || {
+                    format!(
+                        "samples {} first {} last {} committed {}",
+                        samples.get(),
+                        first.get(),
+                        last.get(),
+                        committed.get()
+                    )
+                })
+                .test_id("live-readout"),
+            )
+            .child(
+                nsh_flow_view()
+                    .nodes(vec![NodeRender::new("a", 200.0, 150.0, "Node A")])
+                    .live_gestures(live_gestures)
+                    .selection_on_drag(box_select)
+                    .on_live_gesture(move |event: &LiveGestureEvent| {
+                        samples.update(|count| *count += 1);
+
+                        if samples.get_untracked() == 1 {
+                            first.set(format!("{:.0},{:.0}", event.point.x, event.point.y));
+                        }
+
+                        last.set(format!(
+                            "{:.0},{:.0} delta {:.0},{:.0}",
+                            event.point.x, event.point.y, event.delta.x, event.delta.y
+                        ));
+                    })
+                    .on_node_drag_stop(move |_event: &NodeDragEvent| {
+                        committed.set(true);
+                    }),
+            )
+    }
+
+    /// A host that reports live gesture samples.
+    #[component]
+    fn LiveGestureHost() -> impl IntoElement {
+        live_gesture_view(true, false)
+    }
+
+    /// A host that leaves `live_gestures` at its default off.
+    #[component]
+    fn LiveGestureOffHost() -> impl IntoElement {
+        live_gesture_view(false, false)
+    }
+
+    /// A host whose background drag draws a selection box.
+    #[component]
+    fn LiveBoxHost() -> impl IntoElement {
+        live_gesture_view(true, true)
+    }
+
+    #[test]
+    fn live_gestures_report_per_move_samples_while_the_pan_runs() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveGestureHost>())?;
+        app.wait_for("Node A")?;
+        wait_log(&mut app, "samples 0 first - last live - committed false")?;
+
+        app.drag("Node A", point(px(80.0), px(60.0)), DragOptions::default())?;
+        wait_log(&mut app, "committed true")?;
+
+        let readout = app
+            .screen()
+            .texts()
+            .iter()
+            .find(|text| text.starts_with("samples "))
+            .map_or_else(String::new, |text| (*text).to_owned());
+
+        let samples: u32 = readout
+            .split("samples ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0);
+        if samples < 2 {
+            return Err(format!("expected per-move samples, got {readout}"));
+        }
+
+        let last = readout
+            .split("last ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .unwrap_or("-");
+        let (x, y) = last.split_once(',').map_or((-1.0, -1.0), |(x, y)| {
+            (
+                x.parse::<f64>().unwrap_or(-1.0),
+                y.parse::<f64>().unwrap_or(-1.0),
+            )
+        });
+
+        // The pointer started at the node's center (275,178) and moved
+        // 80,60; within one drag step the last absolute sample is there.
+        if !(345.0..=355.0).contains(&x) || !(228.0..=238.0).contains(&y) {
+            return Err(format!("the live point was {last}, not the drag's 355,238"));
+        }
+
+        Ok(())
+    }
+
+    /// The live readout's text.
+    fn live_text(app: &Headless) -> String {
+        app.screen()
+            .texts()
+            .iter()
+            .find(|text| text.starts_with("samples "))
+            .map_or_else(String::new, |text| (*text).to_owned())
+    }
+
+    /// The samples count of a live readout.
+    fn live_samples(readout: &str) -> u32 {
+        readout
+            .split("samples ")
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The `x,y` pair after `label` in a live readout.
+    fn live_pair(readout: &str, label: &str) -> (f64, f64) {
+        let pair = readout
+            .split(label)
+            .nth(1)
+            .and_then(|rest| rest.split(' ').next())
+            .unwrap_or("-");
+
+        pair.split_once(',').map_or((-1.0, -1.0), |(x, y)| {
+            (
+                x.parse::<f64>().unwrap_or(-1.0),
+                y.parse::<f64>().unwrap_or(-1.0),
+            )
+        })
+    }
+
+    #[test]
+    fn a_pane_pan_keeps_the_grabbed_point_while_the_delta_grows() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveGestureHost>())?;
+        app.wait_for("Node A")?;
+
+        app.drag("flow", point(px(80.0), px(60.0)), DragOptions::default())?;
+        app.wait_until("a pane pan sample", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("samples ") && !text.starts_with("samples 0 "))
+        })?;
+
+        let readout = live_text(&app);
+        if live_samples(&readout) < 2 {
+            return Err(format!("expected per-move pane samples, got {readout}"));
+        }
+
+        // The content follows the pointer, so the grabbed flow point stays
+        // put while the delta grows.
+        let first = live_pair(&readout, "first ");
+        let last = live_pair(&readout, "last ");
+        if first != last {
+            return Err(format!(
+                "a pane pan keeps the grabbed point: first {first:?}, last {last:?}"
+            ));
+        }
+
+        let delta = live_pair(&readout, "delta ");
+        if delta.0 < 40.0 || delta.1 < 30.0 {
+            return Err(format!(
+                "the pane delta must reach the drag's 80,60; got {delta:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_selection_box_moves_the_live_point_with_the_pointer() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveBoxHost>())?;
+        app.wait_for("Node A")?;
+
+        app.drag("flow", point(px(80.0), px(60.0)), DragOptions::default())?;
+        app.wait_until("a box sample", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("samples ") && !text.starts_with("samples 0 "))
+        })?;
+
+        let readout = live_text(&app);
+        let first = live_pair(&readout, "first ");
+        let last = live_pair(&readout, "last ");
+        if first == last {
+            return Err(format!(
+                "a selection box moves the point with the pointer, got {readout}"
+            ));
+        }
+
+        let delta = live_pair(&readout, "delta ");
+        if delta.0 < 40.0 || delta.1 < 30.0 {
+            return Err(format!(
+                "the box delta must reach the drag's 80,60; got {delta:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn live_gestures_off_emits_no_samples() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveGestureOffHost>())?;
+        app.wait_for("Node A")?;
+
+        app.drag("Node A", point(px(80.0), px(60.0)), DragOptions::default())?;
+        wait_log(&mut app, "committed true")?;
+
+        let readout = live_text(&app);
+        if !readout.starts_with("samples 0 ") {
+            return Err(format!("expected no live samples when off, got {readout}"));
+        }
+
+        Ok(())
+    }
+
+    /// Two nodes joined by a straight edge whose content is a registered
+    /// edge kind, so the label's layout position is the edge's midpoint.
+    fn live_edge_view(live_gestures: bool) -> impl IntoElement {
+        let mut a = NodeRender::new("a", 100.0, 100.0, "Node A");
+        a.width = Some(150.0);
+        a.height = Some(56.0);
+        let mut b = NodeRender::new("b", 400.0, 100.0, "Node B");
+        b.width = Some(150.0);
+        b.height = Some(56.0);
+        let edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            edge_type: Some("probe".to_owned()),
+            kind: Some(crate::bridge::EdgeKind::Straight),
+            ..EdgeRender::default()
+        };
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![a, b])
+                .edges(vec![edge])
+                .live_gestures(live_gestures)
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    nsh_flow_edge_type()
+                        .kind("probe".to_owned())
+                        .render(|_edge: &EdgeRender| text("probe").test_id("probe-edge")),
+                ),
+        )
+    }
+
+    /// A host whose edge content follows a live node drag.
+    #[component]
+    fn LiveEdgeHost() -> impl IntoElement {
+        live_edge_view(true)
+    }
+
+    /// The same host with `live_gestures` at its default off.
+    #[component]
+    fn LiveEdgeOffHost() -> impl IntoElement {
+        live_edge_view(false)
+    }
+
+    /// The laid-out corner of the probe edge's content.
+    fn probe_corner(app: &Headless) -> Result<(f64, f64), String> {
+        corner(app, "id:probe-edge")
+    }
+
+    #[test]
+    fn a_live_drag_carries_the_edge_label_before_the_commit() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveEdgeHost>())?;
+        app.wait_for("Node A")?;
+        let before = probe_corner(&app)?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(60.0), px(40.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until("the live label offset", Duration::from_secs(2), |screen| {
+            screen
+                .layout("id:probe-edge")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| f64::from(layout.bounds.origin.x.0) > before.0 + 1.0)
+        })?;
+
+        // A straight edge's label is its midpoint: the node moved 60,40, so
+        // the midpoint moved half of it while the gesture is still held.
+        let during = probe_corner(&app)?;
+        assert_offset(before, during, (30.0, 20.0), "the live label")?;
+
+        app.drop_held()?;
+        let after = probe_corner(&app)?;
+        assert_offset(
+            during,
+            after,
+            (0.0, 0.0),
+            "the committed label settles where the live one was",
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn without_live_gestures_a_dragged_node_leaves_its_edge_label() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveEdgeOffHost>())?;
+        app.wait_for("Node A")?;
+        let before = probe_corner(&app)?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(60.0), px(40.0)),
+            DragOptions::default(),
+        )?;
+
+        let during = probe_corner(&app)?;
+        assert_offset(before, during, (0.0, 0.0), "the label before the commit")?;
+
+        app.drop_held()?;
+        let after = probe_corner(&app)?;
+        assert_offset(before, after, (30.0, 20.0), "the committed label")?;
 
         Ok(())
     }
@@ -4194,6 +4533,10 @@ mod tests {
     /// One resizable node, with a `NshFlowNodeResizer` mounted in its content and
     /// readouts for its size, its callbacks and the controller's updates.
     #[derive(Clone, Copy)]
+    #[expect(
+        clippy::struct_excessive_bools,
+        reason = "one switch per resize behavior a test asks for"
+    )]
     struct ResizeHostConfig {
         /// Whether the canvas accepts input.
         interactive: bool,
@@ -4203,6 +4546,9 @@ mod tests {
 
         /// Whether the app's guard refuses every resize.
         guarded: bool,
+
+        /// Whether live gestures preview the box every frame.
+        live: bool,
     }
 
     impl Default for ResizeHostConfig {
@@ -4211,6 +4557,7 @@ mod tests {
                 interactive: true,
                 keep_aspect: false,
                 guarded: false,
+                live: false,
             }
         }
     }
@@ -4280,6 +4627,7 @@ mod tests {
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
                     .interactive(config.interactive)
+                    .live_gestures(config.live)
                     .render_node(move |node: &NodeRender| {
                         let mut resize_control = nsh_flow_node_resizer()
                             .node_id(Some("a".to_owned()))
@@ -4340,6 +4688,14 @@ mod tests {
     fn GuardedResizeHost() -> impl IntoElement {
         build_resize_host(ResizeHostConfig {
             guarded: true,
+            ..ResizeHostConfig::default()
+        })
+    }
+
+    #[component]
+    fn LiveResizeHost() -> impl IntoElement {
+        build_resize_host(ResizeHostConfig {
+            live: true,
             ..ResizeHostConfig::default()
         })
     }
@@ -4468,6 +4824,179 @@ mod tests {
         app.wait_for("s1 r0 e1")?;
         app.wait_for("a 150x56")?;
         app.wait_for("updates 0")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn live_resize_previews_the_box_each_frame() -> Result<(), String> {
+        let mut app = start_resize(Root::of::<LiveResizeHost>())?;
+        app.wait_for("a 150x56")?;
+
+        app.drag_and_hold(
+            "id:resize-a-handle-bottom-right",
+            point(px(120.0), px(80.0)),
+            DragOptions::default(),
+        )?;
+
+        // The box grew before the gesture ended, once per pan frame.
+        app.wait_until("per-frame updates", Duration::from_secs(2), |screen| {
+            screen.texts().iter().any(|text| {
+                text.starts_with("updates ")
+                    && text
+                        .split(' ')
+                        .nth(1)
+                        .and_then(|count| count.parse::<u32>().ok())
+                        .is_some_and(|count| count >= 3)
+            })
+        })?;
+
+        if !app.screen().texts().contains(&"a 270x136") {
+            return Err(format!(
+                "the preview must reach the drag's box, got {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        app.drop_held()?;
+        app.wait_for("a 270x136")?;
+        app.wait_for("s1 r1 e1")?;
+        app.wait_for("resize 270x136")?;
+
+        Ok(())
+    }
+
+    /// A group with a child, and an expanding parent with a wide child, each
+    /// node carrying its own resizer.
+    #[component]
+    fn LiveSubflowResizeHost() -> impl IntoElement {
+        let mut group = subflow_node("g", 100.0, 60.0, None);
+        group.width = Some(300.0);
+        group.height = Some(200.0);
+        let child = subflow_node("c1", 20.0, 20.0, Some("g"));
+
+        let mut growing = subflow_node("x", 40.0, 400.0, None);
+        growing.width = Some(100.0);
+        growing.height = Some(50.0);
+        growing.expand_parent = true;
+        let wide = subflow_node("y", 150.0, 10.0, Some("x"));
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![group, child, growing, wide])
+                .live_gestures(true)
+                .render_node(|node: &NodeRender| {
+                    view()
+                        .child(
+                            nsh_flow_node_resizer()
+                                .node_id(Some(node.id.clone()))
+                                .min_width(Some(10.0))
+                                .min_height(Some(10.0)),
+                        )
+                        .child(text(node.label.clone()))
+                        .into_element()
+                }),
+        )
+    }
+
+    #[test]
+    fn a_live_group_resize_keeps_its_children_while_it_grows() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveSubflowResizeHost>())?;
+        app.wait_for("G")?;
+
+        let group_before = layout_size(&app, "label:node g")?;
+        let child_before = corner(&app, "label:node c1")?;
+
+        app.drag_and_hold(
+            "id:resize-g-handle-top-left",
+            point(px(-40.0), px(-20.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_until("the live group box", Duration::from_secs(2), |screen| {
+            screen
+                .layout("label:node g")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| f64::from(layout.bounds.size.width.0) > group_before.0 + 39.0)
+        })?;
+
+        let group_during = layout_size(&app, "label:node g")?;
+        assert_offset(
+            group_before,
+            group_during,
+            (40.0, 20.0),
+            "the live group box",
+        )?;
+
+        // The child's relative position absorbs the group's origin move, so
+        // it draws where it did.
+        let child_during = corner(&app, "label:node c1")?;
+        assert_offset(
+            child_before,
+            child_during,
+            (0.0, 0.0),
+            "the child while resizing",
+        )?;
+
+        app.drop_held()?;
+        app.wait_until(
+            "the committed group box",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .layout("label:node g")
+                    .ok()
+                    .flatten()
+                    .is_some_and(|layout| {
+                        f64::from(layout.bounds.size.width.0) > group_before.0 + 39.0
+                    })
+            },
+        )?;
+
+        let child_after = corner(&app, "label:node c1")?;
+        assert_offset(
+            child_before,
+            child_after,
+            (0.0, 0.0),
+            "the child after the resize",
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_child_resize_grows_its_expanding_parent() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveSubflowResizeHost>())?;
+        app.wait_for("Y")?;
+
+        let parent_before = layout_size(&app, "label:node x")?;
+
+        app.drag_and_hold(
+            "id:resize-y-handle-bottom-right",
+            point(px(40.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_until("the live parent growth", Duration::from_secs(2), |screen| {
+            screen
+                .layout("label:node x")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| {
+                    f64::from(layout.bounds.size.width.0) > parent_before.0 + 39.0
+                })
+        })?;
+
+        let parent_during = layout_size(&app, "label:node x")?;
+        assert_offset(
+            parent_before,
+            parent_during,
+            (40.0, 0.0),
+            "the live parent box",
+        )?;
+
+        app.drop_held()?;
 
         Ok(())
     }

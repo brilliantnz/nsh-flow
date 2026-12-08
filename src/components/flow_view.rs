@@ -260,6 +260,10 @@ pub enum NshFlowViewEvent {
     #[args(event)]
     PaneMouseMove(PaneEvent),
 
+    /// A live pointer sample during a gesture, when `live_gestures` is on.
+    #[args(event)]
+    LiveGesture(crate::bridge::LiveGestureEvent),
+
     /// A press landed on a node.
     #[args(event)]
     NodeClick(crate::bridge::NodePointerEvent),
@@ -839,6 +843,14 @@ mod tests {
             })
             .name(),
             "init",
+        );
+        assert_eq!(
+            NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent {
+                point: Point::default(),
+                delta: Point::default(),
+            })
+            .name(),
+            "liveGesture",
         );
     }
 

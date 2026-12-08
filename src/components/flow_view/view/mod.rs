@@ -147,6 +147,7 @@ pub(super) struct CoreState {
     pub(super) auto_pan_speed: Prop<Option<f64>>,
     /// The app's gesture tracking, culling and viewport animation props.
     pub(super) live_tracking: Prop<bool>,
+    pub(super) live_gestures: Prop<bool>,
     pub(super) only_render_visible: Prop<bool>,
     pub(super) animate_viewport: Prop<bool>,
     /// The app's selection props.
@@ -408,6 +409,7 @@ impl CoreState {
             auto_pan_on_selection: props.auto_pan_on_selection,
             auto_pan_speed: props.auto_pan_speed,
             live_tracking: props.live_tracking,
+            live_gestures: props.live_gestures,
             only_render_visible: props.only_render_visible_elements,
             animate_viewport: props.animate_viewport,
             selection_on_drag: props.selection_on_drag,
@@ -681,6 +683,13 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         .on_pinch_end(edges::pinch_end(&state))
         .on_press(input::pane_press(&state))
         .on_context_menu(overlays::context_menu(&state));
+
+    if state.core.live_gestures.get_untracked() {
+        root = root.on_touch(gestures::live_touch_handler(
+            &state,
+            gestures::LiveSource::Pane,
+        ));
+    }
 
     root = root.child(overlays::background_grid(
         &state,

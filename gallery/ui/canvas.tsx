@@ -326,6 +326,14 @@ export function CanvasStage() {
       zoomOnDoubleClick={route() === 'viewport-options' ? zoomOnDoubleClick() : undefined}
       interactive={route() === 'viewport-options' ? viewInteractive() : undefined}
       panOnDrag={route() === 'viewport-options' ? panOnDrag() : undefined}
+      liveGestures
+      onLiveGesture={(event) => {
+        // The view mounts once, so the prop stays on; only the log is
+        // page-bound, or every drag on every page would flood it.
+        if (route() === 'events') {
+          recordEvent(`live ${Math.round(event.point.x)},${Math.round(event.point.y)}`);
+        }
+      }}
       translateExtent={
         route() === 'viewport-options' && translateExtentEnabled()
           ? VIEW_TRANSLATE_EXTENT

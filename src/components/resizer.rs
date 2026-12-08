@@ -4,10 +4,12 @@
 //! Both are children of [`NshFlowView`](crate::NshFlowView). They register their
 //! controls with the canvas instead of drawing them, so the canvas can place
 //! them in the same pan-and-zoom layer as the nodes. Each control claims its
-//! own native pan and follows the pointer; the node's box is committed once,
-//! when the gesture ends, because the platform reports a pan's start and end
-//! and no frames in between.
+//! own native pan and follows the pointer; with `live_gestures` off the node's
+//! box is committed once, when the gesture ends, and with it on the box is
+//! previewed every frame from the control's live pan values, then committed
+//! from the same math at the end.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -286,12 +288,34 @@ pub(crate) struct ResizeLayerParts {
 
     /// The app's own input switch.
     pub(crate) interactive_prop: Prop<bool>,
+
+    /// Whether live gestures are on: a pressed control previews the box every
+    /// frame instead of only at the commit. Snapshotted when the layer is
+    /// built, like the prop's mount-time contract.
+    pub(crate) live_gestures: bool,
+
+    /// Bumped when the controls must settle after the node list moved
+    /// without them tracking it.
+    pub(crate) version: Signal<u64>,
+
+    /// How many resize gestures run: the node list may move under the
+    /// controls while any does, and only the last end settles them.
+    pub(crate) active: Stored<u32>,
+
+    /// The owner the preview loop runs under.
+    pub(crate) owner: Owner,
 }
 
 /// A resize gesture's start: the node, its committed box, and the render the
 /// node had, so an end after the node left the graph still carries it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ResizeGesture {
+    /// Distinguishes this gesture from a later one on the same control.
+    id: u64,
+
+    /// Whether this gesture previews every frame, snapshotted at its start.
+    live: bool,
+
     /// The node the gesture resizes.
     node: String,
 
@@ -306,12 +330,32 @@ pub(crate) struct ResizeGesture {
 ///
 /// The layer reads committed state only: the controls settle when a gesture
 /// commits, and each pressed control follows the pointer through its own
-/// animated pan values.
+/// animated pan values. A live preview rewrites the node list every frame
+/// while the control owns its pan, so the layer must not rebuild around it:
+/// it reads the placed nodes untracked and settles on [`ResizeLayerParts::version`].
 pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
+    // The node list may move under the controls without them tracking it:
+    // while no gesture runs, every move settles them through the version.
+    // A gesture also re-registers its resizer on each preview frame, so the
+    // registrations settle the same way instead of rebuilding the layer.
+    let settle_placed = parts.placed;
+    let settle_registrations = parts.registrations;
+    let settle_active = parts.active;
+    let settle_version = parts.version;
+    effect(move || {
+        let _ = settle_placed.get();
+        let _ = settle_registrations.get();
+
+        if settle_active.with(|active| *active == 0) {
+            settle_version.update(|version| *version = version.wrapping_add(1));
+        }
+    });
+
     dynamic(move || {
-        let registrations = parts.registrations.get();
-        let node_list = parts.placed.get();
+        let _ = parts.version.get();
         let selected = parts.selection.get();
+        let registrations = parts.registrations.get_untracked();
+        let node_list = parts.placed.get_untracked();
         let mut items: Vec<AnyElement> = Vec::new();
 
         for spec in &registrations {
@@ -373,6 +417,31 @@ fn control_view(
     let follow_x = pan_x.div(&parts.zoom);
     let follow_y = pan_y.div(&parts.zoom);
     let gesture = stored(None::<ResizeGesture>);
+    let gesture_id = Rc::new(Cell::new(0_u64));
+    // Whether a gesture still holds its count. A plain cell, so the cleanup
+    // can read it while the owner is being disposed, unlike the gesture slot
+    // itself.
+    let running = Rc::new(Cell::new(false));
+    // Ends this control's preview loop whenever the view goes, including a
+    // rebuild of the layer it lives in.
+    let live_generation = Rc::new(Cell::new(0_u64));
+    let active_count = parts.active;
+    {
+        let stop = Rc::clone(&live_generation);
+        let running_at_cleanup = Rc::clone(&running);
+        cleanup(move || {
+            stop.set(stop.get().wrapping_add(1));
+
+            // The end task never runs for a gesture that dies with its view:
+            // give the count back here, exactly once.
+            if running_at_cleanup.replace(false) {
+                active_count.with(|active| {
+                    debug_assert!(*active > 0, "a live view must own one running gesture");
+                    *active = active.saturating_sub(1);
+                });
+            }
+        });
+    }
     let test_id = control_test_id(&node.id, control);
     let pan_parts = parts.clone();
 
@@ -428,19 +497,37 @@ fn control_view(
     };
 
     control_view
-        .on_pan_start(resize_start_handler(parts, spec, gesture, pan_x, pan_y))
+        .on_pan_start(resize_start_handler(
+            parts,
+            spec,
+            control,
+            gesture,
+            Rc::clone(&gesture_id),
+            Rc::clone(&running),
+            live_generation,
+            pan_x,
+            pan_y,
+        ))
         .on_pan_end(resize_end_handler(
-            parts, spec, control, gesture, pan_x, pan_y,
+            parts, spec, control, gesture, gesture_id, running, pan_x, pan_y,
         ))
         .into_element()
 }
 
 /// The pan-start handler of one control: records the box the gesture started
 /// from and reports the resize start.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one handler carries its control, its gesture slots and its pan values"
+)]
 fn resize_start_handler(
     parts: &ResizeLayerParts,
     spec: &Rc<ResizeSpec>,
+    control: ResizeControlSpec,
     gesture: Stored<Option<ResizeGesture>>,
+    gesture_id: Rc<Cell<u64>>,
+    running: Rc<Cell<bool>>,
+    live_generation: Rc<Cell<u64>>,
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
 ) -> impl Fn(&PanEvent) + 'static {
@@ -483,11 +570,36 @@ fn resize_start_handler(
         pan_x.set(0.0);
         pan_y.set(0.0);
         let node_id = node.id.clone();
+        let id = gesture_id.get().wrapping_add(1);
+        gesture_id.set(id);
+        let live = parts.live_gestures;
         gesture.replace(Some(ResizeGesture {
+            id,
+            live,
             node: node_id.clone(),
             start,
             render: node,
         }));
+
+        // The node list may move under the controls now; the layer settles
+        // through the version when the last gesture ends.
+        parts
+            .active
+            .with(|active| *active = active.saturating_add(1));
+        running.set(true);
+
+        if live && let Some(started) = gesture.with(|state| state.clone()) {
+            start_live_resize(
+                &parts,
+                &spec,
+                control,
+                gesture,
+                pan_x,
+                pan_y,
+                &started,
+                Rc::clone(&live_generation),
+            );
+        }
 
         let params = ResizeParams::from_rect(start);
         if let Some(event) = resize_event(&node_list, &node_id, params) {
@@ -498,11 +610,17 @@ fn resize_start_handler(
 }
 
 /// The pan-end handler of one control: computes the final box and commits it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one handler carries its control, its gesture slots and its pan values"
+)]
 fn resize_end_handler(
     parts: &ResizeLayerParts,
     spec: &Rc<ResizeSpec>,
     control: ResizeControlSpec,
     gesture: Stored<Option<ResizeGesture>>,
+    gesture_id: Rc<Cell<u64>>,
+    running: Rc<Cell<bool>>,
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
 ) -> impl Fn(&PanEvent) + 'static {
@@ -520,8 +638,14 @@ fn resize_end_handler(
         pan_x.set(0.0);
         pan_y.set(0.0);
 
+        // This end takes its gesture's hold now: a newer gesture on this
+        // control takes a new one, so a superseded end can never spend it.
+        let held = running.replace(false);
+        debug_assert!(held, "a resize end must own one running gesture");
+        let end_running = Rc::new(Cell::new(held));
         let end_parts = parts.clone();
         let end_spec = Rc::clone(&spec);
+        let end_id = Rc::clone(&gesture_id);
         let cancelled = event.cancelled;
         let value_x = event.value_x.unwrap_or(0.0);
         let value_y = event.value_y.unwrap_or(0.0);
@@ -529,60 +653,43 @@ fn resize_end_handler(
         // The delta divides by the zoom the canvas shows now, which is a
         // UI-thread value: read it in a task, the way the guard runs.
         spawn(async move {
+            // A newer start on this control supersedes this end even when it
+            // already finished and emptied the slot: the id keeps growing,
+            // the slot does not.
+            if end_id.get() != state.id {
+                finish_superseded(&end_parts, &end_spec, &state, &end_running);
+                return;
+            }
+
             // A cancelled pan and a lock both end the gesture where it
             // stands; they still report the end, so the start stays paired.
             if cancelled || !input_allowed(end_parts.interactive, end_parts.interactive_prop) {
-                finish_without_commit(&end_parts, &end_spec, &state);
+                finish_without_commit(&end_parts, &end_spec, &state, &end_running);
                 return;
             }
 
             let zoom = f64::from(end_parts.zoom.value().await);
 
             // A new gesture that started while the zoom was read owns the
-            // node now; this end must not commit over it.
-            if gesture.get().is_some() {
-                // The new gesture owns the node, but this one still answers
-                // its start.
-                finish_without_commit(&end_parts, &end_spec, &state);
+            // node now; this end must not commit or restore over it.
+            if end_id.get() != state.id {
+                finish_superseded(&end_parts, &end_spec, &state, &end_running);
                 return;
             }
 
-            let scale = if zoom.is_finite() && zoom > 0.0 {
-                zoom
-            } else {
-                1.0
-            };
-            let delta = Point {
-                x: f64::from(value_x) / scale,
-                y: f64::from(value_y) / scale,
-            };
-            let delta = snapped_resize_delta(
+            let (next, direction) = resize_box(
+                &end_parts,
+                &end_spec,
                 state.start,
-                control.position,
-                delta,
-                end_parts
-                    .snap
-                    .get_untracked()
-                    .then(|| end_parts.grid.get_untracked().unwrap_or(DEFAULT_SNAP_GRID)),
-            );
-
-            let (next, direction) = resized_box(
-                state.start,
-                control.position,
-                delta,
-                end_spec.limits,
-                end_spec.keep_aspect,
-                control.direction,
-            );
-            let next = clamp_resized(
-                next,
-                state.start,
-                control.position,
-                resize_extent(&end_parts, &state.node),
+                &state.node,
+                control,
+                f64::from(value_x),
+                f64::from(value_y),
+                zoom,
             );
 
             if next == state.start {
-                finish_without_commit(&end_parts, &end_spec, &state);
+                finish_without_commit(&end_parts, &end_spec, &state, &end_running);
                 return;
             }
 
@@ -594,13 +701,149 @@ fn resize_end_handler(
                 .iter()
                 .any(|node| node.id == state.node)
             {
-                finish_without_commit(&end_parts, &end_spec, &state);
+                finish_without_commit(&end_parts, &end_spec, &state, &end_running);
                 return;
             }
 
-            commit_guarded(&end_parts, &end_spec, &state, next, direction);
+            commit_guarded(
+                &end_parts,
+                &end_spec,
+                end_id,
+                end_running,
+                &state,
+                next,
+                direction,
+            );
         });
     }
+}
+
+/// The box a control produces from the pan values, in flow points.
+///
+/// Shared by the final commit and the live preview, so the preview never
+/// shows a box the commit would not produce.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a preview carries its gesture, control and live values"
+)]
+fn resize_box(
+    parts: &ResizeLayerParts,
+    spec: &ResizeSpec,
+    start: Rect,
+    node: &str,
+    control: ResizeControlSpec,
+    value_x: f64,
+    value_y: f64,
+    zoom: f64,
+) -> (Rect, Point) {
+    let scale = if zoom.is_finite() && zoom > 0.0 {
+        zoom
+    } else {
+        1.0
+    };
+    let delta = Point {
+        x: value_x / scale,
+        y: value_y / scale,
+    };
+    let delta = snapped_resize_delta(
+        start,
+        control.position,
+        delta,
+        parts
+            .snap
+            .get_untracked()
+            .then(|| parts.grid.get_untracked().unwrap_or(DEFAULT_SNAP_GRID)),
+    );
+
+    let (next, direction) = resized_box(
+        start,
+        control.position,
+        delta,
+        spec.limits,
+        spec.keep_aspect,
+        control.direction,
+    );
+    let next = clamp_resized(next, start, control.position, resize_extent(parts, node));
+
+    (next, direction)
+}
+
+/// Previews a resize while it runs: one commit per frame from the control's
+/// live pan values.
+///
+/// The pressed control owns the pan, so the node layer may be rewritten
+/// underneath it; the controls read the placed nodes untracked and settle on
+/// the version at the gesture's end. The loop ends with the gesture: its
+/// slot empties on the end, and a later gesture carries a new id. The
+/// control's generation ends it on disposal, because an awaiting task
+/// survives its owner.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one loop carries its control, its gesture slots and its pan values"
+)]
+fn start_live_resize(
+    parts: &ResizeLayerParts,
+    spec: &Rc<ResizeSpec>,
+    control: ResizeControlSpec,
+    gesture: Stored<Option<ResizeGesture>>,
+    pan_x: AnimatedValue,
+    pan_y: AnimatedValue,
+    started: &ResizeGesture,
+    generation: Rc<Cell<u64>>,
+) {
+    let parts = parts.clone();
+    let spec = Rc::clone(spec);
+    let zoom = parts.zoom;
+    let owner = parts.owner;
+    let this_generation = generation.get().wrapping_add(1);
+    generation.set(this_generation);
+    // The box and node never change while the gesture runs; the slot's id
+    // tells a later gesture from this one.
+    let start = started.start;
+    let node = started.node.clone();
+    let id = started.id;
+
+    owner.run(move || {
+        let loop_node = node.clone();
+        spawn(async move {
+            loop {
+                next_frame().await;
+
+                if generation.get() != this_generation
+                    || gesture.with(|state| state.as_ref().is_none_or(|state| state.id != id))
+                    || !input_allowed(parts.interactive, parts.interactive_prop)
+                {
+                    break;
+                }
+
+                let x = f64::from(pan_x.value().await);
+                let y = f64::from(pan_y.value().await);
+                let zoom_now = f64::from(zoom.value().await);
+
+                // The gesture may have ended while the values were read.
+                if generation.get() != this_generation
+                    || gesture.with(|state| state.as_ref().is_none_or(|state| state.id != id))
+                {
+                    break;
+                }
+
+                let (next, _) =
+                    resize_box(&parts, &spec, start, &loop_node, control, x, y, zoom_now);
+                let drawn = parts
+                    .placed
+                    .get_untracked()
+                    .iter()
+                    .find(|node| node.id == loop_node)
+                    .map(node_bounds);
+
+                if drawn == Some(next) {
+                    continue;
+                }
+
+                commit_live_resize(&parts, &loop_node, next);
+            }
+        });
+    });
 }
 
 /// The grid a resize snaps to when the view names none.
@@ -730,8 +973,9 @@ fn clamp_resized(next: Rect, start: Rect, position: ResizePosition, extent: Opti
 ///
 /// It is a child of [`NshFlowView`](crate::NshFlowView): it registers four corner
 /// handles and four side lines with the canvas and draws nothing itself. The
-/// controls claim their own pan; the node's box is committed when the gesture
-/// ends.
+/// controls claim their own pan; with `live_gestures` off the node's box is
+/// committed when the gesture ends, and with it on the box previews every
+/// frame and the end commits the same box.
 #[component]
 pub fn NshFlowNodeResizer(props: NshFlowNodeResizerProps) -> impl IntoElement {
     let Some(scope) = use_context::<NshFlowViewScope>() else {
@@ -790,7 +1034,10 @@ pub fn NshFlowNodeResizer(props: NshFlowNodeResizerProps) -> impl IntoElement {
 ///
 /// It is a child of [`NshFlowView`](crate::NshFlowView): it registers a single
 /// control with the canvas and draws nothing itself, so an app can build its
-/// own subset of the [`NshFlowNodeResizer`]'s eight controls.
+/// own subset of the [`NshFlowNodeResizer`]'s eight controls. Like the
+/// resizer, the control claims its own pan: with `live_gestures` off the
+/// node's box is committed when the gesture ends, and with it on the box
+/// previews every frame and the end commits the same box.
 #[component]
 pub fn NshFlowNodeResizeControl(props: NshFlowNodeResizeControlProps) -> impl IntoElement {
     let Some(scope) = use_context::<NshFlowViewScope>() else {

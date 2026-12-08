@@ -9,13 +9,14 @@ use super::super::{
     RoutedPath, Stored, routed_path,
 };
 
-use super::edge_endpoint;
+use super::{NodeOffsets, edge_endpoint};
 
 /// Both endpoints of an edge, resolved through the handle registry.
 pub(crate) fn edge_endpoints(
     edge: &EdgeRender,
     nodes: &[NodeRender],
     registry: &HandleRegistry,
+    offsets: Option<NodeOffsets<'_>>,
 ) -> Option<(EdgeEndpoint, EdgeEndpoint)> {
     let source = edge_endpoint(
         &edge.source,
@@ -23,6 +24,7 @@ pub(crate) fn edge_endpoints(
         edge.source_handle.as_deref(),
         nodes,
         registry,
+        offsets,
     )?;
     let target = edge_endpoint(
         &edge.target,
@@ -30,6 +32,7 @@ pub(crate) fn edge_endpoints(
         edge.target_handle.as_deref(),
         nodes,
         registry,
+        offsets,
     )?;
 
     Some((source, target))
@@ -93,8 +96,9 @@ pub(crate) fn route_edge(
     nodes: &[NodeRender],
     registry: &HandleRegistry,
     defaults: Option<&DefaultEdgeOptions>,
+    offsets: Option<NodeOffsets<'_>>,
 ) -> Option<RoutedPath> {
-    let (source, target) = edge_endpoints(edge, nodes, registry)?;
+    let (source, target) = edge_endpoints(edge, nodes, registry, offsets)?;
     let resolved = resolved_edge_options(edge, defaults);
 
     Some(routed_path(
@@ -241,7 +245,8 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) = edge_endpoints(&edge, &nodes, &registry).expect("both nodes exist");
+        let (source, target) =
+            edge_endpoints(&edge, &nodes, &registry, None).expect("both nodes exist");
 
         assert_eq!(
             source,
@@ -277,7 +282,7 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, _) = edge_endpoints(&edge, &nodes, &registry).expect("both nodes exist");
+        let (source, _) = edge_endpoints(&edge, &nodes, &registry, None).expect("both nodes exist");
 
         assert_eq!(
             source.point,
@@ -304,7 +309,8 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) = edge_endpoints(&edge, &nodes, &registry).expect("both nodes exist");
+        let (source, target) =
+            edge_endpoints(&edge, &nodes, &registry, None).expect("both nodes exist");
 
         assert_eq!(
             source.side,
