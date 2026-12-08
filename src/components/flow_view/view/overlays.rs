@@ -316,67 +316,72 @@ pub(super) fn edge_labels(state: &State) -> AnyElement {
     let owned = state.clone();
 
     dynamic(move || {
-        let node_list = label_nodes.get();
-        let edge_list = label_edges.get();
-        let registered = label_types.get();
-        let live = label_live.get();
-        let visible = owned.visible_rect();
-        let mut labels: Vec<AnyElement> = Vec::new();
-        let index = NodeIndex::new(&node_list);
+        // Borrow the payloads instead of deep-cloning every node and edge on
+        // each label rebuild.
+        label_nodes.with(|node_list| {
+            label_edges.with(|edge_list| {
+                label_types.with(|registered| {
+                    label_live.with(|live| {
+                        let visible = owned.visible_rect();
+                        let mut labels: Vec<AnyElement> = Vec::new();
+                        let index = NodeIndex::new(node_list);
 
-        for edge in &edge_list {
-            // A registered edge type draws the edge's content, label
-            // included; the built-in label would sit under it.
-            let custom = edge
-                .edge_type
-                .as_deref()
-                .is_some_and(|name| registered.iter().any(|entry| entry.kind == name));
+                        for edge in edge_list {
+                            // A registered edge type draws the edge's content, label
+                            // included; the built-in label would sit under it.
+                            let custom = edge.edge_type.as_deref().is_some_and(|name| {
+                                registered.iter().any(|entry| entry.kind == name)
+                            });
 
-            if custom {
-                continue;
-            }
+                            if custom {
+                                continue;
+                            }
 
-            let Some(label) = edge_label(edge) else {
-                continue;
-            };
+                            let Some(label) = edge_label(edge) else {
+                                continue;
+                            };
 
-            let Some((source, target)) = index.pair(edge) else {
-                continue;
-            };
+                            let Some((source, target)) = index.pair(edge) else {
+                                continue;
+                            };
 
-            if edge_hidden(edge, source, target) {
-                continue;
-            }
+                            if edge_hidden(edge, source, target) {
+                                continue;
+                            }
 
-            if let Some(rect) = visible
-                && (!rect_has_area(rect) || !edge_overlaps(source, target, rect))
-            {
-                continue;
-            }
+                            if let Some(rect) = visible
+                                && (!rect_has_area(rect) || !edge_overlaps(source, target, rect))
+                            {
+                                continue;
+                            }
 
-            let Some(routed) = route_edge(
-                edge,
-                &index,
-                label_hub.registry(),
-                label_defaults.as_ref(),
-                live.as_ref().map(super::gestures::LiveDrag::offsets),
-            ) else {
-                continue;
-            };
+                            let Some(routed) = route_edge(
+                                edge,
+                                &index,
+                                label_hub.registry(),
+                                label_defaults.as_ref(),
+                                live.as_ref().map(super::gestures::LiveDrag::offsets),
+                            ) else {
+                                continue;
+                            };
 
-            labels.push(
-                nsh_flow_edge_text()
-                    .x(routed.path.label_x)
-                    .y(routed.path.label_y)
-                    .label(label)
-                    .show_bg(edge.label_show_bg.unwrap_or(true))
-                    .bg_padding(edge.label_bg_padding.unwrap_or(4.0))
-                    .bg_radius(edge.label_bg_radius.unwrap_or(2.0))
-                    .into_element(),
-            );
-        }
+                            labels.push(
+                                nsh_flow_edge_text()
+                                    .x(routed.path.label_x)
+                                    .y(routed.path.label_y)
+                                    .label(label)
+                                    .show_bg(edge.label_show_bg.unwrap_or(true))
+                                    .bg_padding(edge.label_bg_padding.unwrap_or(4.0))
+                                    .bg_radius(edge.label_bg_radius.unwrap_or(2.0))
+                                    .into_element(),
+                            );
+                        }
 
-        view().children(labels).into_element()
+                        view().children(labels).into_element()
+                    })
+                })
+            })
+        })
     })
 }
 
@@ -598,17 +603,19 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             .get_untracked()
             .filter(|width| width.is_finite() && *width >= 0.0)
             .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
-        let hit_edge = edge_at_flow_point(
-            &placed_nodes,
-            &state.core.edges.get_untracked(),
-            state.gestures.hub.registry(),
-            state.gestures.default_edge_options.as_ref(),
-            flow,
-            width,
-            EdgeHitGate::Press {
-                global_selectable: state.core.elements_selectable.get_untracked(),
-            },
-        );
+        let hit_edge = state.core.edges.with(|edges| {
+            edge_at_flow_point(
+                &placed_nodes,
+                edges,
+                state.gestures.hub.registry(),
+                state.gestures.default_edge_options.as_ref(),
+                flow,
+                width,
+                EdgeHitGate::Press {
+                    global_selectable: state.core.elements_selectable.get_untracked(),
+                },
+            )
+        });
 
         if let Some(edge) = hit_edge.and_then(|id| {
             state

@@ -159,58 +159,69 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
             let _ = version.get();
         }
 
-        let nodes = placed.get();
-        let live = live_drag.get();
         let visible = owned.visible_rect();
         let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
-        let edge_selection = paint_selection.get();
 
-        let mut painter = Painter::new()
-            .line_width(points(tokens::number(tokens::EDGE_WIDTH, 1.0)))
-            .stroke_color(stroke)
-            .translate(&pan_x, &pan_y)
-            .scale(&zoom, &zoom);
+        // Borrow the payloads and the selection instead of cloning them: a
+        // deep clone of every node and edge per paint was the tick's largest
+        // allocation.
+        placed.with(|nodes| {
+            edges.with(|edge_list| {
+                paint_selection.with(|edge_selection| {
+                    live_drag.with(|live| {
+                        let mut painter = Painter::new()
+                            .line_width(points(tokens::number(tokens::EDGE_WIDTH, 1.0)))
+                            .stroke_color(stroke)
+                            .translate(&pan_x, &pan_y)
+                            .scale(&zoom, &zoom);
 
-        painter = paint_edge_set(
-            painter,
-            &edges.get(),
-            &nodes,
-            visible,
-            EdgePaint {
-                hub: paint_hub.registry(),
-                defaults: paint_defaults.as_ref(),
-                stroke,
-                marker_fallback: color(tokens::color(tokens::MARKER, || theme().border)).into(),
-                default_marker_color: default_marker_color.as_deref(),
-                focused: focused_edge.get().as_deref(),
-                dash_offset: if reduce_motion() {
-                    0.0
-                } else {
-                    dash_phase.get()
-                },
-                elevate: elevate_edges_on_select.get(),
-                mode: z_index_mode.get(),
-                selected: &edge_selection,
-                layer: EdgeLayer::BelowNodes,
-                offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
-            },
-        );
+                        painter = paint_edge_set(
+                            painter,
+                            edge_list,
+                            nodes,
+                            visible,
+                            EdgePaint {
+                                hub: paint_hub.registry(),
+                                defaults: paint_defaults.as_ref(),
+                                stroke,
+                                marker_fallback: color(tokens::color(tokens::MARKER, || {
+                                    theme().border
+                                }))
+                                .into(),
+                                default_marker_color: default_marker_color.as_deref(),
+                                focused: focused_edge.get().as_deref(),
+                                dash_offset: if reduce_motion() {
+                                    0.0
+                                } else {
+                                    dash_phase.get()
+                                },
+                                elevate: elevate_edges_on_select.get(),
+                                mode: z_index_mode.get(),
+                                selected: edge_selection,
+                                layer: EdgeLayer::BelowNodes,
+                                offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
+                            },
+                        );
 
-        if paint_line_component.is_none()
-            && let Some(active) = connection_state.get()
-        {
-            painter = paint_connection(
-                painter,
-                &active,
-                conn_x.sub(&auto_x),
-                conn_y.sub(&auto_y),
-                zoom,
-                connection_line_kind,
-                paint_line_style.as_ref(),
-            );
-        }
+                        if paint_line_component.is_none()
+                            && let Some(active) = connection_state.get()
+                        {
+                            painter = paint_connection(
+                                painter,
+                                &active,
+                                conn_x.sub(&auto_x),
+                                conn_y.sub(&auto_y),
+                                zoom,
+                                connection_line_kind,
+                                paint_line_style.as_ref(),
+                            );
+                        }
 
-        painter
+                        painter
+                    })
+                })
+            })
+        })
     }
 }
 
@@ -237,14 +248,9 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
     let owned = state.clone();
 
     move || {
-        let nodes = placed.get();
-        let live = live_drag.get();
-
         // A sub-flow edge only lifts itself above the nodes outside `manual`,
         // where the edge's own z-index decides and the layer stays put.
-        if z_index_mode.get() == ZIndexMode::Manual
-            || !nodes.iter().any(|node| node.parent_id.is_some())
-        {
+        if z_index_mode.get() == ZIndexMode::Manual {
             return Painter::new();
         }
 
@@ -252,38 +258,54 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
             let _ = version.get();
         }
 
-        let above_selection = paint_above_selection.get();
         let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
-        let painter = Painter::new()
-            .line_width(2.0)
-            .stroke_color(stroke)
-            .translate(&pan_x, &pan_y)
-            .scale(&zoom, &zoom);
 
-        paint_edge_set(
-            painter,
-            &edges.get(),
-            &nodes,
-            owned.visible_rect(),
-            EdgePaint {
-                hub: paint_above_hub.registry(),
-                defaults: paint_above_defaults.as_ref(),
-                stroke,
-                marker_fallback: color(tokens::color(tokens::MARKER, || theme().border)).into(),
-                default_marker_color: paint_above_marker_color.as_deref(),
-                focused: focused_edge.get().as_deref(),
-                dash_offset: if reduce_motion() {
-                    0.0
-                } else {
-                    dash_phase.get()
-                },
-                elevate: elevate_edges_on_select.get(),
-                mode: z_index_mode.get(),
-                selected: &above_selection,
-                layer: EdgeLayer::AboveNodes,
-                offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
-            },
-        )
+        // Borrow the payloads and the selection; see `paint_below`.
+        placed.with(|nodes| {
+            if !nodes.iter().any(|node| node.parent_id.is_some()) {
+                return Painter::new();
+            }
+
+            edges.with(|edge_list| {
+                paint_above_selection.with(|above_selection| {
+                    live_drag.with(|live| {
+                        let painter = Painter::new()
+                            .line_width(2.0)
+                            .stroke_color(stroke)
+                            .translate(&pan_x, &pan_y)
+                            .scale(&zoom, &zoom);
+
+                        paint_edge_set(
+                            painter,
+                            edge_list,
+                            nodes,
+                            owned.visible_rect(),
+                            EdgePaint {
+                                hub: paint_above_hub.registry(),
+                                defaults: paint_above_defaults.as_ref(),
+                                stroke,
+                                marker_fallback: color(tokens::color(tokens::MARKER, || {
+                                    theme().border
+                                }))
+                                .into(),
+                                default_marker_color: paint_above_marker_color.as_deref(),
+                                focused: focused_edge.get().as_deref(),
+                                dash_offset: if reduce_motion() {
+                                    0.0
+                                } else {
+                                    dash_phase.get()
+                                },
+                                elevate: elevate_edges_on_select.get(),
+                                mode: z_index_mode.get(),
+                                selected: above_selection,
+                                layer: EdgeLayer::AboveNodes,
+                                offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
+                            },
+                        )
+                    })
+                })
+            })
+        })
     }
 }
 

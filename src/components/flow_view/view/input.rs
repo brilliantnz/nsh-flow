@@ -592,25 +592,29 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
         // Per-item selectability wins over the view switch, so the
         // resolver runs even when the global gate is off.
         let width = edge_width(&state);
-        let hit_edge = edge_at_flow_point(
-            &state.core.placed.get_untracked(),
-            &state.core.edges.get_untracked(),
-            state.gestures.hub.registry(),
-            state.gestures.default_edge_options.as_ref(),
-            flow,
-            width,
-            EdgeHitGate::Press {
-                global_selectable: state.core.elements_selectable.get_untracked(),
-            },
-        );
+        // Borrow the payloads: a deep clone of every node and edge belongs to
+        // no pointer move, let alone each of four hit-test call sites.
+        let hit_edge = state.core.placed.with(|placed| {
+            state.core.edges.with(|edges| {
+                edge_at_flow_point(
+                    placed,
+                    edges,
+                    state.gestures.hub.registry(),
+                    state.gestures.default_edge_options.as_ref(),
+                    flow,
+                    width,
+                    EdgeHitGate::Press {
+                        global_selectable: state.core.elements_selectable.get_untracked(),
+                    },
+                )
+            })
+        });
 
         if let Some(edge_id) = hit_edge {
             if let Some(payload) = state
                 .core
                 .edges
-                .get_untracked()
-                .into_iter()
-                .find(|edge| edge.id == edge_id)
+                .with(|edges| edges.iter().find(|edge| edge.id == edge_id).cloned())
             {
                 let mut events = vec![NshFlowViewEvent::EdgeClick(EdgePointerEvent {
                     edge: payload.clone(),
@@ -785,18 +789,22 @@ fn right_button_move(state: &State, event: &MouseEvent) {
     } else {
         // The platform has no press event for the secondary button, so a
         // move over a node, a handle or an edge must not start the pan.
-        let on_edge = edge_at_flow_point(
-            &state.core.placed.get_untracked(),
-            &state.core.edges.get_untracked(),
-            state.gestures.hub.registry(),
-            state.gestures.default_edge_options.as_ref(),
-            flow,
-            edge_width(state),
-            EdgeHitGate::Press {
-                global_selectable: state.core.elements_selectable.get_untracked(),
-            },
-        )
-        .is_some();
+        let on_edge = state.core.placed.with(|placed| {
+            state.core.edges.with(|edges| {
+                edge_at_flow_point(
+                    placed,
+                    edges,
+                    state.gestures.hub.registry(),
+                    state.gestures.default_edge_options.as_ref(),
+                    flow,
+                    edge_width(state),
+                    EdgeHitGate::Press {
+                        global_selectable: state.core.elements_selectable.get_untracked(),
+                    },
+                )
+                .is_some()
+            })
+        });
 
         if state.gestures.hub.point_on_node(flow)
             || state.gestures.hub.point_on_handle(flow)
