@@ -15,6 +15,7 @@ use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::bridge::{EdgePointerEvent, Extent, MoveEvent, PaneEvent, PaneScrollEvent};
+use crate::core::select::{nodes_in_box, rect_from_points};
 use crate::core::viewport::{Point, Viewport};
 
 use super::super::delete::{DeleteGuard, delete_set, request_delete};
@@ -23,7 +24,10 @@ use super::super::emit::{deferred, deferred_scope, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::input::{multi_modifier, selection_modifier, spec_matches};
 use super::super::paint::points;
-use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
+use super::super::selection::{
+    apply_selection, box_selection, render_core_nodes, resolve_box_multi, selected_edge_ids,
+    toggle_id,
+};
 use super::super::viewport_ops::wheel_pan_delta;
 use super::super::{
     AutoPanStart, BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, WHEEL_END_DEBOUNCE,
@@ -269,6 +273,66 @@ pub(super) fn register_arrows(state: &State) {
     }
 }
 
+/// Updates the running box's live modifier and previews its selection.
+///
+/// The platform reports a mouse move at most once per frame and carries the
+/// modifiers held now, so the preview follows a key pressed or released
+/// mid-box. The end path stays the authority; this only paints the set the
+/// box currently covers.
+fn preview_box_selection(state: &State, event: &MouseEvent) {
+    if !input_allowed(state.core.interactive, state.core.interactive_prop) {
+        return;
+    }
+
+    let Some(boxed) = state.gestures.box_gesture.get_untracked() else {
+        return;
+    };
+
+    let multi = resolve_box_multi(
+        state.gestures.press_multi.with(|multi| *multi),
+        Some(event.modifiers),
+        state.core.multi_selection_key_code.get_untracked().as_ref(),
+    );
+    if state.gestures.box_multi.with(|current| *current) != multi {
+        state.gestures.box_multi.replace(multi);
+    }
+
+    let flow = state.core.viewport.get_untracked().screen_to_flow(Point {
+        x: f64::from(event.position.x.0),
+        y: f64::from(event.position.y.0),
+    });
+    let rect = rect_from_points(boxed.start, flow);
+    let core = render_core_nodes(
+        &state.core.placed.get_untracked(),
+        state.core.elements_selectable.get_untracked(),
+    );
+    let mode = state.core.selection_mode.get_untracked().into();
+    let covered: BTreeSet<String> = nodes_in_box(&core, rect, Point::default(), mode)
+        .into_iter()
+        .map(|node| node.id.clone())
+        .collect();
+    let base = state.gestures.box_base.with(|base| base.clone());
+    let next = box_selection(&base, covered, multi);
+
+    if state.gestures.box_preview.with(|preview| *preview == next) {
+        return;
+    }
+
+    state.gestures.box_preview.replace(next.clone());
+    if state.core.selected_ids.get_untracked() == next {
+        return;
+    }
+
+    apply_selection(
+        state.core.controller.as_ref(),
+        state.core.nodes,
+        state.core.edges,
+        state.core.selected_ids,
+        next,
+        &BTreeSet::new(),
+    );
+}
+
 /// The root pan start: a viewport pan or a selection box.
 ///
 /// A locked canvas never opens a pan: no live translation, no `MoveStart`.
@@ -312,12 +376,23 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
             && !state.gestures.hub.point_on_handle(flow);
 
         if boxed {
+            let press_multi = state.gestures.press_multi.with(|multi| *multi);
             state.gestures.box_start_x.set(points(flow.x));
             state.gestures.box_start_y.set(points(flow.y));
-            state.gestures.box_gesture.set(Some(BoxGesture {
-                start: flow,
-                multi: state.gestures.press_multi.with(|multi| *multi),
-            }));
+            state
+                .gestures
+                .box_base
+                .replace(state.core.selected_ids.get_untracked());
+            state
+                .gestures
+                .box_base_edges
+                .replace(selected_edge_ids(&state.core.edges.get_untracked()));
+            state.gestures.box_multi.replace(press_multi);
+            state.gestures.box_preview.replace(BTreeSet::new());
+            state
+                .gestures
+                .box_gesture
+                .set(Some(BoxGesture { start: flow }));
             deferred_scope(
                 state.core.cx,
                 NshFlowViewEvent::SelectionStart(PaneEvent { position: flow }),
@@ -704,6 +779,8 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
     let state = state.clone();
 
     move |event: &MouseEvent| {
+        preview_box_selection(&state, event);
+
         let flow = mouse_flow(&state, event);
         let nodes = state.core.placed.get_untracked();
         let edges = state.core.edges.get_untracked();

@@ -472,9 +472,6 @@ pub(crate) struct NodeBoxCommit {
 struct BoxGesture {
     /// The gesture's start in flow coordinates.
     start: Point,
-
-    /// Whether the gesture's start press held a multi modifier.
-    multi: bool,
 }
 
 /// What a tracking loop follows: the platform's live translation of a

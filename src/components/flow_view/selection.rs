@@ -3,8 +3,12 @@
 //! Selected ids, box-selection targets, committed selection writes, set
 //! toggles and the subtree expansion a delete seeds from.
 
+use nsh_core::keymap::Modifiers;
+
+use super::input::multi_modifier;
 use super::payload::{node_deletable, node_selectable};
 use super::{BTreeSet, ControllerHandle, EdgeRender, Node, NodeRender, Signal, batch, node_bounds};
+use crate::bridge::KeySpec;
 use crate::core::viewport::Point;
 
 /// The ids of the selected render edges.
@@ -47,7 +51,8 @@ pub(super) fn render_core_nodes(nodes: &[NodeRender], global_selectable: bool) -
 ///
 /// The local write makes the border, the elevation order and the payloads
 /// current at once; the controller's own notification confirms the same
-/// flags a turn later. It is only called outside a native gesture.
+/// flags a turn later. The box preview calls this mid-gesture; the end,
+/// cancel and lock paths then commit or restore the press-time set.
 pub(super) fn apply_selection(
     controller: Option<&ControllerHandle>,
     nodes: Signal<Vec<NodeRender>>,
@@ -99,6 +104,35 @@ pub(super) fn apply_selection(
     });
 }
 
+/// The selection a box writes: the covered nodes, or the press-time
+/// selection plus them while the multi modifier is held.
+///
+/// A box selects nodes only; the end path passes an empty edge set, so an
+/// edge selection always clears when the box commits.
+pub(super) fn box_selection(
+    base: &BTreeSet<String>,
+    covered: BTreeSet<String>,
+    multi: bool,
+) -> BTreeSet<String> {
+    if multi {
+        base.union(&covered).cloned().collect()
+    } else {
+        covered
+    }
+}
+
+/// The live multi mode of a running box.
+///
+/// A mouse move reports the modifiers held now; a platform that reports none
+/// (a touch) keeps the value the press started with.
+pub(super) fn resolve_box_multi(
+    press: bool,
+    live: Option<Modifiers>,
+    spec: Option<&KeySpec>,
+) -> bool {
+    live.map_or(press, |modifiers| multi_modifier(modifiers, spec))
+}
+
 /// Toggles `id` in `set`.
 pub(super) fn toggle_id(mut set: BTreeSet<String>, id: String) -> BTreeSet<String> {
     if !set.remove(&id) {
@@ -144,6 +178,52 @@ pub(super) fn with_descendants<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_replaces_the_selection_without_the_modifier() {
+        let base = BTreeSet::from(["a".to_owned()]);
+        let covered = BTreeSet::from(["b".to_owned(), "c".to_owned()]);
+
+        assert_eq!(
+            box_selection(&base, covered, false),
+            BTreeSet::from(["b".to_owned(), "c".to_owned()]),
+        );
+    }
+
+    #[test]
+    fn a_box_adds_to_the_press_selection_with_the_modifier() {
+        let base = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+        let covered = BTreeSet::from(["b".to_owned(), "c".to_owned()]);
+
+        assert_eq!(
+            box_selection(&base, covered, true),
+            BTreeSet::from(["a".to_owned(), "b".to_owned(), "c".to_owned()]),
+        );
+    }
+
+    #[test]
+    fn a_live_modifier_overrides_the_press_state() {
+        let shift = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let plain = Modifiers::default();
+        let spec = KeySpec::single("Shift");
+
+        assert!(
+            !resolve_box_multi(true, Some(plain), Some(&spec)),
+            "releasing the key mid-box turns the union off",
+        );
+        assert!(
+            resolve_box_multi(false, Some(shift), Some(&spec)),
+            "pressing the key mid-box turns the union on",
+        );
+        assert!(
+            resolve_box_multi(true, None, Some(&spec)),
+            "a platform without live modifiers keeps the press value",
+        );
+        assert!(!resolve_box_multi(false, None, Some(&spec)));
+    }
 
     #[test]
     fn box_targets_skip_hidden_and_unselectable_nodes() {

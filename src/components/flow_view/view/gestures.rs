@@ -26,7 +26,7 @@ use super::super::drag::{drag_commits, live_drag_offset, reset_drag};
 use super::super::emit::{deferred, deferred_scope};
 use super::super::paint::points;
 use super::super::placement::NodeOffsets;
-use super::super::selection::{apply_selection, render_core_nodes};
+use super::super::selection::{apply_selection, box_selection, render_core_nodes};
 use super::super::{
     AutoPanFold, AutoPanStart, BoxGesture, DEFAULT_RECONNECT_RADIUS, DragItem, DragState,
     NshFlowViewEvent, input_allowed,
@@ -52,6 +52,12 @@ pub(super) struct GestureState {
     pub(super) box_start_x: AnimatedValue,
     pub(super) box_start_y: AnimatedValue,
     pub(super) box_gesture: Signal<Option<BoxGesture>>,
+    /// The running box's press-time selection (nodes and edges), its live
+    /// multi mode, and the set the last preview wrote.
+    pub(super) box_base: Stored<BTreeSet<String>>,
+    pub(super) box_base_edges: Stored<BTreeSet<String>>,
+    pub(super) box_multi: Stored<bool>,
+    pub(super) box_preview: Stored<BTreeSet<String>>,
     /// Whether a pan or pinch announced its start.
     pub(super) pan_open: Stored<bool>,
     pub(super) pinch_open: Stored<bool>,
@@ -155,6 +161,12 @@ impl GestureState {
         let box_start_x = animated_value(0.0);
         let box_start_y = animated_value(0.0);
         let box_gesture = signal(None::<BoxGesture>);
+        // The box's press-time selection and live mode, so a modifier that
+        // changes mid-box previews and commits the same set.
+        let box_base = stored(BTreeSet::<String>::new());
+        let box_base_edges = stored(BTreeSet::<String>::new());
+        let box_multi = stored(false);
+        let box_preview = stored(BTreeSet::<String>::new());
         // The gestures that announce a start, so a lock that lands mid-gesture
         // still reports the matching end.
         let pan_open = stored(false);
@@ -398,6 +410,10 @@ impl GestureState {
             box_start_x,
             box_start_y,
             box_gesture,
+            box_base,
+            box_base_edges,
+            box_multi,
+            box_preview,
             pan_open,
             pinch_open,
             root_ref,
@@ -443,6 +459,18 @@ impl GestureState {
     }
 }
 
+/// Clears the running box and its preview state.
+fn clear_box(state: &State) {
+    state.gestures.box_gesture.set(None);
+    state.gestures.box_base.replace(BTreeSet::new());
+    state.gestures.box_base_edges.replace(BTreeSet::new());
+    state.gestures.box_multi.replace(false);
+    state.gestures.box_preview.replace(BTreeSet::new());
+    state.gestures.gesture_x.set(0.0);
+    state.gestures.gesture_y.set(0.0);
+    state.gestures.gesture_gate.set(1.0);
+}
+
 /// The root pan end: commits a background pan or a selection box.
 ///
 /// Only a gesture this view claimed owns the auto-pan offset: a handle's
@@ -454,6 +482,8 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
     move |event: &PanEvent| {
         let started = state.gestures.pan_open.replace(false);
         let had_box = state.gestures.box_gesture.get_untracked().is_some();
+        let base = state.gestures.box_base.with(|base| base.clone());
+        let base_edges = state.gestures.box_base_edges.with(|edges| edges.clone());
 
         // Only a gesture this view claimed owns the auto-pan offset: a
         // handle's connection gesture ends on its own view.
@@ -464,12 +494,7 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         };
 
         if !input_allowed(state.core.interactive, state.core.interactive_prop) {
-            batch(|| {
-                state.gestures.box_gesture.set(None);
-                state.gestures.gesture_x.set(0.0);
-                state.gestures.gesture_y.set(0.0);
-                state.gestures.gesture_gate.set(1.0);
-            });
+            batch(|| clear_box(&state));
 
             if had_box {
                 let point = Point {
@@ -482,6 +507,17 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                 deferred_scope(
                     state.core.cx,
                     NshFlowViewEvent::SelectionEnd(PaneEvent { position: flow }),
+                );
+
+                // The preview may have written a selection before the lock;
+                // a gesture that did not commit leaves the press-time one.
+                apply_selection(
+                    state.core.controller.as_ref(),
+                    state.core.nodes,
+                    state.core.edges,
+                    state.core.selected_ids,
+                    base,
+                    &base_edges,
                 );
             }
 
@@ -504,13 +540,9 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                 y: boxed.start.y
                     + (f64::from(event.value_y.unwrap_or(0.0)) - auto_offset.y) / scale,
             };
+            let multi = state.gestures.box_multi.with(|multi| *multi);
 
-            batch(|| {
-                state.gestures.box_gesture.set(None);
-                state.gestures.gesture_x.set(0.0);
-                state.gestures.gesture_y.set(0.0);
-                state.gestures.gesture_gate.set(1.0);
-            });
+            batch(|| clear_box(&state));
 
             deferred_scope(
                 state.core.cx,
@@ -518,6 +550,16 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
             );
 
             if event.cancelled {
+                // The box did not commit: restore the selection its preview
+                // replaced.
+                apply_selection(
+                    state.core.controller.as_ref(),
+                    state.core.nodes,
+                    state.core.edges,
+                    state.core.selected_ids,
+                    base,
+                    &base_edges,
+                );
                 return;
             }
 
@@ -531,17 +573,7 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                 .into_iter()
                 .map(|node| node.id.clone())
                 .collect();
-            let next_nodes = if boxed.multi {
-                state
-                    .core
-                    .selected_ids
-                    .get_untracked()
-                    .union(&covered)
-                    .cloned()
-                    .collect()
-            } else {
-                covered
-            };
+            let next_nodes = box_selection(&base, covered, multi);
 
             apply_selection(
                 state.core.controller.as_ref(),
