@@ -150,50 +150,41 @@ pub(super) fn register_delete_key(state: &State) {
         let key_emit = Rc::clone(&key_emit);
         let delete_defaults = delete_defaults.clone();
 
-        // Held keys repeat at the system rate. The headless harness does
-        // not fabricate repeats, so this is checked by hand on a desktop.
-        on_key_with(
-            &key,
-            KeyOptions {
-                repeat: true,
-                ..KeyOptions::default()
-            },
-            move |_keys: &str| {
-                // Upstream deletes whatever is selected; delete_set applies
-                // the per-item deletable gates.
-                let set = delete_set(
-                    &nodes.get_untracked(),
-                    &edges.get_untracked(),
-                    &selected_ids.get_untracked(),
-                    delete_defaults.as_ref(),
-                );
+        on_key(&key, move |_keys: &str| {
+            // Upstream deletes whatever is selected; delete_set applies
+            // the per-item deletable gates.
+            let set = delete_set(
+                &nodes.get_untracked(),
+                &edges.get_untracked(),
+                &selected_ids.get_untracked(),
+                delete_defaults.as_ref(),
+            );
 
-                if set.nodes.is_empty() && set.edges.is_empty() {
-                    return;
-                }
+            if set.nodes.is_empty() && set.edges.is_empty() {
+                return;
+            }
 
-                let announce = if disable_keyboard_a11y.get_untracked() {
-                    None
-                } else {
-                    Some(aria.get_untracked())
-                };
+            let announce = if disable_keyboard_a11y.get_untracked() {
+                None
+            } else {
+                Some(aria.get_untracked())
+            };
 
-                request_delete(
-                    key_controller.clone(),
-                    nodes,
-                    edges,
-                    selected_ids,
-                    DeleteGuard {
-                        veto: before_delete.get_untracked(),
-                        announced: deletion_announced,
-                        announce,
-                        defaults: delete_defaults.clone(),
-                    },
-                    &key_emit,
-                    set,
-                );
-            },
-        );
+            request_delete(
+                key_controller.clone(),
+                nodes,
+                edges,
+                selected_ids,
+                DeleteGuard {
+                    veto: before_delete.get_untracked(),
+                    announced: deletion_announced,
+                    announce,
+                    defaults: delete_defaults.clone(),
+                },
+                &key_emit,
+                set,
+            );
+        });
     }
 }
 
@@ -235,6 +226,8 @@ pub(super) fn register_arrows(state: &State) {
             };
             let move_controller = move_controller.clone();
 
+            // Held arrows repeat at the system rate. The headless harness
+            // does not fabricate repeats, so this is checked by hand.
             on_key_with(
                 &stroke,
                 KeyOptions {
