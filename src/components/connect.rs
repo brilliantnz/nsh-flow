@@ -140,7 +140,7 @@ impl HandleRegistry {
 
         handles
             .values()
-            .find(|entry| &entry.handle == closest)
+            .find(|entry| same_handle(&entry.handle, closest))
             .cloned()
     }
 
@@ -904,6 +904,45 @@ mod tests {
         let found = registry.closest_entry(Point { x: 0.0, y: 0.0 }, 10.0, &near);
 
         assert!(found.is_none(), "a handle beyond the radius is ignored");
+    }
+
+    #[test]
+    fn a_registry_tie_prefers_the_opposite_kind() {
+        let registry = HandleRegistry::default();
+        let from = handle("a", HandleKind::Source, 0.0, 0.0);
+        let same_kind = handle("b", HandleKind::Source, 20.0, 0.0);
+        let opposite = handle("c", HandleKind::Target, -20.0, 0.0);
+
+        for candidate in [&from, &same_kind, &opposite] {
+            registry.insert(
+                handle_key(&candidate.node_id, candidate.kind, None),
+                entry(candidate),
+            );
+        }
+
+        let found = registry
+            .closest_entry(Point { x: 0.0, y: 0.0 }, 100.0, &from)
+            .expect("an equally near opposite-kind handle must be found");
+
+        assert_eq!(
+            found.handle.kind,
+            HandleKind::Target,
+            "a tie prefers the opposite kind, like the slice search",
+        );
+    }
+
+    #[test]
+    fn a_registry_search_skips_the_from_handle() {
+        let registry = HandleRegistry::default();
+        let from = handle("a", HandleKind::Source, 0.0, 0.0);
+        registry.insert(handle_key(&from.node_id, from.kind, None), entry(&from));
+
+        let found = registry.closest_entry(Point { x: 0.0, y: 0.0 }, 100.0, &from);
+
+        assert!(
+            found.is_none(),
+            "the handle a gesture started at is skipped"
+        );
     }
 
     /// A handle box whose center is `(x, y)`.
