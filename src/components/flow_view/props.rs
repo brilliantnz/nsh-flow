@@ -112,6 +112,21 @@ pub struct NshFlowViewProps {
     #[prop(default = true)]
     pub pan_on_drag: Prop<bool>,
 
+    /// How far a press moves before a node drag starts, in points (default:
+    /// 1). Read once at mount.
+    #[prop(default = 1.0)]
+    pub node_drag_threshold: Prop<f64>,
+
+    /// How far a press moves before a pane pan or selection box starts, in
+    /// points (default: 1). Read once at mount.
+    #[prop(default = 1.0)]
+    pub pane_drag_threshold: Prop<f64>,
+
+    /// How far a press moves before a connection drag starts, in points
+    /// (default: 1). Read once at mount.
+    #[prop(default = 1.0)]
+    pub connection_drag_threshold: Prop<f64>,
+
     /// The flow-space extent the visible view stays inside, as a rectangle or
     /// two corners; absent means no limit.
     ///

@@ -95,6 +95,7 @@ pub(super) fn build_hub(
         viewport: core.viewport,
         rule: &connection_rule,
         radius: connection_radius,
+        drag_threshold: core.connection_drag_threshold.get_untracked(),
         connect_on_click,
         node_connectable: {
             let connectable_nodes = core.nodes;
