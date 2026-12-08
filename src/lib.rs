@@ -911,6 +911,181 @@ mod tests {
         Ok(())
     }
 
+    /// Two nodes joined by a straight edge whose content is a registered
+    /// edge kind, so its laid-out position shows the live drag's offset.
+    fn live_snap_view(live_gestures: bool, extent: Option<Extent>) -> impl IntoElement {
+        let mut a = NodeRender::new("a", 100.0, 100.0, "Node A");
+        a.width = Some(150.0);
+        a.height = Some(56.0);
+        let mut b = NodeRender::new("b", 400.0, 100.0, "Node B");
+        b.width = Some(150.0);
+        b.height = Some(56.0);
+        let edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            edge_type: Some("probe".to_owned()),
+            kind: Some(crate::bridge::EdgeKind::Straight),
+            ..EdgeRender::default()
+        };
+
+        let mut builder = nsh_flow_view()
+            .nodes(vec![a, b])
+            .edges(vec![edge])
+            .snap_to_grid(true)
+            .snap_grid(Some(Point { x: 50.0, y: 50.0 }))
+            .live_gestures(live_gestures)
+            .render_node(|node: &NodeRender| text(node.label.clone()).test_id("live-node-content"));
+
+        if let Some(extent) = extent {
+            builder = builder.node_extent(Some(extent));
+        }
+
+        view().flex_1().child(
+            builder.child(
+                nsh_flow_edge_type()
+                    .kind("probe".to_owned())
+                    .render(|_edge: &EdgeRender| text("probe").test_id("probe-edge")),
+            ),
+        )
+    }
+
+    /// A host whose live drag snaps to the grid.
+    #[component]
+    fn LiveSnapHost() -> impl IntoElement {
+        live_snap_view(true, None)
+    }
+
+    /// The same host with `live_gestures` at its default off.
+    #[component]
+    fn LiveSnapOffHost() -> impl IntoElement {
+        live_snap_view(false, None)
+    }
+
+    /// A host whose live drag is clamped by a node extent.
+    #[component]
+    fn LiveExtentHost() -> impl IntoElement {
+        live_snap_view(
+            true,
+            Some(Extent::Rect(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 300.0,
+                height: 300.0,
+            })),
+        )
+    }
+
+    #[test]
+    fn a_live_node_drag_snaps_before_the_commit() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveSnapHost>())?;
+        app.wait_for("Node A")?;
+        let before = corner(&app, "id:probe-edge")?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(37.0), px(23.0)),
+            DragOptions::default(),
+        )?;
+
+        // 37,23 snaps to 50,0 on the 50-point grid while the gesture is held;
+        // a straight edge's midpoint takes half of that.
+        app.wait_until("the live snapped label", Duration::from_secs(2), |screen| {
+            screen
+                .layout("id:probe-edge")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| f64::from(layout.bounds.origin.x.0) >= before.0 + 24.0)
+        })?;
+
+        let during = corner(&app, "id:probe-edge")?;
+        assert_offset(before, during, (25.0, 0.0), "the live snapped label")?;
+
+        app.drop_held()?;
+        let after = corner(&app, "id:probe-edge")?;
+        assert_offset(
+            during,
+            after,
+            (0.0, 0.0),
+            "the commit lands on the live offset",
+        )?;
+
+        // A second drag starts from the committed box with no stale live
+        // offset: a small move that snaps back to the same box leaves the
+        // label where the commit put it.
+        app.drag_and_hold(
+            "label:node a",
+            point(px(20.0), px(20.0)),
+            DragOptions::default(),
+        )?;
+        app.wait(Duration::from_millis(50))?;
+        let second = corner(&app, "id:probe-edge")?;
+        assert_offset(
+            after,
+            second,
+            (0.0, 0.0),
+            "the next drag starts from the commit",
+        )?;
+        app.drop_held()?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn without_live_gestures_the_label_waits_for_the_commit() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveSnapOffHost>())?;
+        app.wait_for("Node A")?;
+        let before = corner(&app, "id:probe-edge")?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(37.0), px(23.0)),
+            DragOptions::default(),
+        )?;
+
+        // Without live gestures the painted layers wait for the commit; the
+        // node frame still takes the raw pointer motion.
+        let during = corner(&app, "id:probe-edge")?;
+        assert_offset(before, during, (0.0, 0.0), "the label before the commit")?;
+
+        app.drop_held()?;
+        let after = corner(&app, "id:probe-edge")?;
+        assert_offset(before, after, (25.0, 0.0), "the committed label")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_live_drag_clamps_at_the_extent() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveExtentHost>())?;
+        app.wait_for("Node A")?;
+        let before = corner(&app, "id:probe-edge")?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(200.0), px(200.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until("the live clamped label", Duration::from_secs(2), |screen| {
+            screen
+                .layout("id:probe-edge")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| f64::from(layout.bounds.origin.x.0) >= before.0 + 24.0)
+        })?;
+
+        // The 150 x 56 box cannot pass a 300 x 300 extent: its corner stops
+        // at 150,244 from a base of 100,100, so the midpoint takes 25,72.
+        let during = corner(&app, "id:probe-edge")?;
+        assert_offset(before, during, (25.0, 72.0), "the live clamped label")?;
+
+        app.drop_held()?;
+        let after = corner(&app, "id:probe-edge")?;
+        assert_offset(during, after, (0.0, 0.0), "the commit keeps the live box")?;
+
+        Ok(())
+    }
+
     /// The node payloads as `id x,y`, joined by `; `.
     fn positions(nodes: &[ControllerNode]) -> String {
         nodes

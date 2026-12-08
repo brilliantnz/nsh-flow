@@ -82,6 +82,91 @@ pub(super) fn select_pressed_node(
     selection.set(next);
 }
 
+/// The flow-space offset a drag applies to every item: the pointer's screen
+/// motion over the zoom, snapped from the first item.
+///
+/// The first item is the reference, as the reference implementation's
+/// multi-drag snap offset is. Extent clamping stays per item in
+/// [`drag_commits`], so the commit keeps exactly the per-node result it had
+/// before the live layer existed.
+pub(super) fn drag_offset(
+    items: &[DragItem],
+    screen: Point,
+    zoom: f64,
+    snap: bool,
+    grid: Option<Point>,
+) -> Point {
+    let grid = grid.unwrap_or(DEFAULT_SNAP_GRID);
+    let mut offset = Point {
+        x: screen.x / zoom,
+        y: screen.y / zoom,
+    };
+
+    let Some(reference) = items.first() else {
+        return offset;
+    };
+
+    if snap {
+        offset = Point {
+            x: snap_value(reference.x + offset.x, grid.x) - reference.x,
+            y: snap_value(reference.y + offset.y, grid.y) - reference.y,
+        };
+    }
+
+    offset
+}
+
+/// The live preview's offset: [`drag_offset`] with the reference box's own
+/// extent clamp, so the last live frame matches that node's commit.
+///
+/// Other carried boxes keep the shared offset; each is clamped again at the
+/// commit, which is the authority.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the offset depends on the drag set and the same switches the commit uses"
+)]
+pub(super) fn live_drag_offset(
+    items: &[DragItem],
+    nodes: &[NodeRender],
+    payload: &[NodeRender],
+    screen: Point,
+    zoom: f64,
+    snap: bool,
+    grid: Option<Point>,
+    extent: Option<Rect>,
+) -> Point {
+    let mut offset = drag_offset(items, screen, zoom, snap, grid);
+    let Some(reference) = items.first() else {
+        return offset;
+    };
+    let Some(node) = nodes.iter().find(|node| node.id == reference.id) else {
+        return offset;
+    };
+    let bounds = node_bounds(node);
+
+    let clamp = match node.extent {
+        Some(_) => extent_box(node, nodes, payload),
+        None => extent,
+    };
+
+    if let Some(clamp) = clamp {
+        offset = Point {
+            x: clamp_axis(
+                reference.x + offset.x,
+                clamp.x,
+                clamp.x + clamp.width - bounds.width,
+            ) - reference.x,
+            y: clamp_axis(
+                reference.y + offset.y,
+                clamp.y,
+                clamp.y + clamp.height - bounds.height,
+            ) - reference.y,
+        };
+    }
+
+    offset
+}
+
 /// The flow boxes a committed drag writes: the base position plus the
 /// gesture's flow-space offset, snapped and clamped.
 #[expect(
@@ -98,34 +183,15 @@ pub(super) fn drag_commits(
     grid: Option<Point>,
     extent: Option<Rect>,
 ) -> Vec<NodeBoxCommit> {
-    let grid = grid.unwrap_or(DEFAULT_SNAP_GRID);
-    let mut offset = (screen.x / zoom, screen.y / zoom);
-
-    if snap {
-        if items.len() == 1 {
-            if let Some(item) = items.first() {
-                offset = (
-                    snap_value(item.x + offset.0, grid.x) - item.x,
-                    snap_value(item.y + offset.1, grid.y) - item.y,
-                );
-            }
-        } else if let Some(first) = items.first() {
-            // Reference semantics: a multi-drag shares one snap offset,
-            // computed from the first node, so relative offsets are kept.
-            offset = (
-                snap_value(first.x + offset.0, grid.x) - first.x,
-                snap_value(first.y + offset.1, grid.y) - first.y,
-            );
-        }
-    }
+    let offset = drag_offset(items, screen, zoom, snap, grid);
 
     items
         .iter()
         .filter_map(|item| {
             let node = nodes.iter().find(|node| node.id == item.id)?;
             let bounds = node_bounds(node);
-            let mut x = item.x + offset.0;
-            let mut y = item.y + offset.1;
+            let mut x = item.x + offset.x;
+            let mut y = item.y + offset.y;
 
             // A node that names its own extent is clamped by it alone; only a
             // node without one follows the view's rectangle, as the reference
@@ -345,11 +411,14 @@ fn clamp_axis(value: f64, min: f64, max: f64) -> f64 {
     value.max(min).min(max)
 }
 
-/// Clears the drag set, closes every node's gate, and puts the shared
-/// offset back at zero.
+/// Clears the drag set, closes every node's gate, and puts both shared
+/// offsets — the platform-written one and the snapped live one — back at
+/// zero.
 pub(super) fn reset_drag(
     drag_x: AnimatedValue,
     drag_y: AnimatedValue,
+    drag_live_x: AnimatedValue,
+    drag_live_y: AnimatedValue,
     drag_state: Signal<Option<DragState>>,
     gates: Stored<BTreeMap<String, AnimatedValue>>,
     dragging: Stored<bool>,
@@ -357,6 +426,8 @@ pub(super) fn reset_drag(
     batch(|| {
         drag_x.set(0.0);
         drag_y.set(0.0);
+        drag_live_x.set(0.0);
+        drag_live_y.set(0.0);
         drag_state.set(None);
         gates.with(|gates| {
             for gate in gates.values() {
@@ -519,6 +590,275 @@ mod tests {
             vec![("a".to_string(), 50.0, 44.0)],
             "the node's right and bottom edges must stop at the extent",
         );
+    }
+
+    #[test]
+    fn drag_offset_is_the_raw_motion_without_snap_or_extent() {
+        let items = [DragItem {
+            id: "a".into(),
+            x: 10.0,
+            y: 20.0,
+        }];
+        let offset = drag_offset(&items, Point { x: 37.0, y: 23.0 }, 1.0, false, None);
+
+        assert_eq!(offset, Point { x: 37.0, y: 23.0 });
+    }
+
+    #[test]
+    fn drag_offset_snaps_the_reference_and_keeps_relative_offsets() {
+        let items = [
+            DragItem {
+                id: "a".into(),
+                x: 10.0,
+                y: 20.0,
+            },
+            DragItem {
+                id: "b".into(),
+                x: 100.0,
+                y: 200.0,
+            },
+        ];
+        let nodes = [
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 100.0, 200.0, "B"),
+        ];
+        let grid = Some(Point { x: 20.0, y: 20.0 });
+        let screen = Point { x: 37.0, y: 23.0 };
+
+        let offset = drag_offset(&items, screen, 1.0, true, grid);
+        assert_eq!(
+            offset,
+            Point { x: 30.0, y: 20.0 },
+            "10,20 + 37,23 snaps to 40,40",
+        );
+
+        let commits = drag_commits(&items, &nodes, &nodes, screen, 1.0, true, grid, None);
+        let written: Vec<(f64, f64)> = commits.iter().map(|commit| (commit.x, commit.y)).collect();
+        assert_eq!(
+            written,
+            vec![(40.0, 40.0), (130.0, 220.0)],
+            "the second node keeps the snapped offset",
+        );
+    }
+
+    #[test]
+    fn live_drag_offset_clamps_the_reference_box() {
+        let items = [DragItem {
+            id: "a".into(),
+            x: 10.0,
+            y: 20.0,
+        }];
+        let nodes = [NodeRender::new("a", 10.0, 20.0, "A")];
+        let extent = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        };
+
+        let offset = live_drag_offset(
+            &items,
+            &nodes,
+            &nodes,
+            Point { x: 100.0, y: 100.0 },
+            1.0,
+            false,
+            None,
+            Some(extent),
+        );
+
+        assert_eq!(
+            offset,
+            Point { x: 40.0, y: 24.0 },
+            "the box stops at 50,44 from a base of 10,20",
+        );
+    }
+
+    #[test]
+    fn drag_offset_matches_the_commit_offset() {
+        let items = [
+            DragItem {
+                id: "a".into(),
+                x: 10.0,
+                y: 20.0,
+            },
+            DragItem {
+                id: "b".into(),
+                x: 100.0,
+                y: 200.0,
+            },
+        ];
+        let nodes = [
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 100.0, 200.0, "B"),
+        ];
+        let screen = Point { x: 37.0, y: 23.0 };
+
+        for (snap, grid) in [(false, None), (true, Some(Point { x: 20.0, y: 20.0 }))] {
+            let offset = drag_offset(&items, screen, 1.0, snap, grid);
+            let commits = drag_commits(&items, &nodes, &nodes, screen, 1.0, snap, grid, None);
+
+            for (item, commit) in items.iter().zip(commits.iter()) {
+                assert_eq!(
+                    (commit.x, commit.y),
+                    (item.x + offset.x, item.y + offset.y),
+                    "the commit starts from the live offset",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_commit_clamps_each_item_on_its_own_box() {
+        let items = [
+            DragItem {
+                id: "a".into(),
+                x: 10.0,
+                y: 20.0,
+            },
+            DragItem {
+                id: "b".into(),
+                x: 100.0,
+                y: 20.0,
+            },
+        ];
+        let mut narrow = NodeRender::new("b", 100.0, 20.0, "B");
+        narrow.width = Some(20.0);
+        let nodes = [NodeRender::new("a", 10.0, 20.0, "A"), narrow];
+        let extent = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        let screen = Point { x: 500.0, y: 0.0 };
+
+        // The commit keeps the per-item clamp: the wide reference stops at
+        // 150 and the narrow node at 280, as before the live layer existed.
+        let commits = drag_commits(
+            &items,
+            &nodes,
+            &nodes,
+            screen,
+            1.0,
+            false,
+            None,
+            Some(extent),
+        );
+        assert_eq!((commits[0].x, commits[0].y), (150.0, 20.0));
+        assert_eq!((commits[1].x, commits[1].y), (280.0, 20.0));
+
+        // The live offset clamps the reference alone; it moves the preview
+        // to the same 150 the commit writes.
+        let live = live_drag_offset(
+            &items,
+            &nodes,
+            &nodes,
+            screen,
+            1.0,
+            false,
+            None,
+            Some(extent),
+        );
+        assert_eq!(live, Point { x: 140.0, y: 0.0 });
+    }
+
+    #[test]
+    fn the_live_offset_can_lead_a_carried_box_until_the_commit() {
+        let items = [
+            DragItem {
+                id: "a".into(),
+                x: 10.0,
+                y: 20.0,
+            },
+            DragItem {
+                id: "b".into(),
+                x: 100.0,
+                y: 20.0,
+            },
+        ];
+        let mut narrow = NodeRender::new("a", 10.0, 20.0, "A");
+        narrow.width = Some(20.0);
+        let wide = NodeRender::new("b", 100.0, 20.0, "B");
+        let nodes = [narrow, wide];
+        let extent = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        let screen = Point { x: 500.0, y: 0.0 };
+
+        // The narrow reference clamps to 280, so the live offset is 270; the
+        // wide carried node paints at 370 while its commit clamps to 150.
+        let live = live_drag_offset(
+            &items,
+            &nodes,
+            &nodes,
+            screen,
+            1.0,
+            false,
+            None,
+            Some(extent),
+        );
+        assert_eq!(live.x, 270.0);
+
+        let commits = drag_commits(
+            &items,
+            &nodes,
+            &nodes,
+            screen,
+            1.0,
+            false,
+            None,
+            Some(extent),
+        );
+        assert_eq!(commits[0].x, 280.0);
+        assert_eq!(commits[1].x, 150.0);
+        assert!(
+            items[1].x + live.x > commits[1].x,
+            "a carried box may lead its own clamp until the commit",
+        );
+    }
+
+    #[test]
+    fn the_live_offset_divides_the_screen_motion_by_the_zoom() {
+        let items = [DragItem {
+            id: "a".into(),
+            x: 10.0,
+            y: 20.0,
+        }];
+        let nodes = [NodeRender::new("a", 10.0, 20.0, "A")];
+
+        let offset = live_drag_offset(
+            &items,
+            &nodes,
+            &nodes,
+            Point { x: 100.0, y: 50.0 },
+            2.0,
+            false,
+            None,
+            None,
+        );
+
+        assert_eq!(offset, Point { x: 50.0, y: 25.0 });
+    }
+
+    #[test]
+    fn toggling_snap_changes_the_next_offset() {
+        let items = [DragItem {
+            id: "a".into(),
+            x: 10.0,
+            y: 20.0,
+        }];
+        let screen = Point { x: 37.0, y: 23.0 };
+        let grid = Some(Point { x: 20.0, y: 20.0 });
+
+        let raw = drag_offset(&items, screen, 1.0, false, grid);
+        let snapped = drag_offset(&items, screen, 1.0, true, grid);
+
+        assert_ne!(raw, snapped);
+        assert_eq!(snapped, Point { x: 30.0, y: 20.0 });
     }
 
     #[test]

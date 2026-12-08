@@ -22,7 +22,7 @@ use crate::components::connect::{ActiveConnection, ConnectionContext};
 use crate::core::select::{SelectionMode as CoreSelectionMode, nodes_in_box, rect_from_points};
 use crate::core::viewport::{Point, Viewport, auto_pan_movement, constrain_viewport};
 
-use super::super::drag::{drag_commits, reset_drag};
+use super::super::drag::{drag_commits, live_drag_offset, reset_drag};
 use super::super::emit::{deferred, deferred_scope};
 use super::super::paint::points;
 use super::super::placement::NodeOffsets;
@@ -90,6 +90,10 @@ pub(super) struct GestureState {
     /// The node drag's screen-point offset.
     pub(super) drag_x: AnimatedValue,
     pub(super) drag_y: AnimatedValue,
+    /// The snapped live drag offset in flow points the node frames follow
+    /// when `live_gestures` is on; zero otherwise.
+    pub(super) drag_live_x: AnimatedValue,
+    pub(super) drag_live_y: AnimatedValue,
     /// The running node drag, if any, and whether one is running.
     pub(super) drag_state: Signal<Option<DragState>>,
     pub(super) dragging: Stored<bool>,
@@ -337,6 +341,10 @@ impl GestureState {
 
         let drag_x = animated_value(0.0);
         let drag_y = animated_value(0.0);
+        // The snapped flow offset the node frames follow while a live drag
+        // runs; the raw values above stay what the platform writes.
+        let drag_live_x = animated_value(0.0);
+        let drag_live_y = animated_value(0.0);
         let drag_state = signal(None::<DragState>);
         let dragging = stored(false);
         let gates = stored(BTreeMap::<String, AnimatedValue>::new());
@@ -411,6 +419,8 @@ impl GestureState {
             stop_auto_pan,
             drag_x,
             drag_y,
+            drag_live_x,
+            drag_live_y,
             drag_state,
             dragging,
             gates,
@@ -604,6 +614,8 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
     let end_controller = state.core.controller.clone();
     let end_drag_x = state.gestures.drag_x;
     let end_drag_y = state.gestures.drag_y;
+    let end_drag_live_x = state.gestures.drag_live_x;
+    let end_drag_live_y = state.gestures.drag_live_y;
     let end_live = state.gestures.live_drag;
     let end_auto = Rc::clone(&state.wiring.end_auto_pan);
     let interactive = state.core.interactive;
@@ -664,8 +676,13 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
 
     move |event: &PanEvent| {
         let Some(dragged) = end_state.get_untracked() else {
-            end_drag_x.set(0.0);
-            end_drag_y.set(0.0);
+            batch(|| {
+                end_drag_x.set(0.0);
+                end_drag_y.set(0.0);
+                end_drag_live_x.set(0.0);
+                end_drag_live_y.set(0.0);
+                end_live.set(None);
+            });
             return;
         };
 
@@ -680,14 +697,30 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
         // A lock that lands mid-drag stops the gesture where it is, but the
         // started drag still reports its stop.
         if !input_allowed(interactive, interactive_prop) {
-            reset_drag(end_drag_x, end_drag_y, end_state, end_gates, end_dragging);
+            reset_drag(
+                end_drag_x,
+                end_drag_y,
+                end_drag_live_x,
+                end_drag_live_y,
+                end_state,
+                end_gates,
+                end_dragging,
+            );
             super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
             emit_stop(&dragged.items);
             return;
         }
 
         if event.cancelled {
-            reset_drag(end_drag_x, end_drag_y, end_state, end_gates, end_dragging);
+            reset_drag(
+                end_drag_x,
+                end_drag_y,
+                end_drag_live_x,
+                end_drag_live_y,
+                end_state,
+                end_gates,
+                end_dragging,
+            );
             super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
             // A cancelled drag still reports its stop: the gesture started.
             emit_stop(&dragged.items);
@@ -723,7 +756,15 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
             end_origin,
         );
 
-        reset_drag(end_drag_x, end_drag_y, end_state, end_gates, end_dragging);
+        reset_drag(
+            end_drag_x,
+            end_drag_y,
+            end_drag_live_x,
+            end_drag_live_y,
+            end_state,
+            end_gates,
+            end_dragging,
+        );
         super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
 
         emit_stop(&dragged.items);
@@ -882,9 +923,10 @@ impl LiveDrag {
 /// The node frames move through animated values the platform writes without
 /// calling back. Reads per frame mirror them into a signal the edge and
 /// label layers subscribe to, so edges stay attached to a dragged node
-/// without waiting for the commit. The offset matches the node's own
-/// transform: the shared pan translation, less the auto-pan correction, over
-/// the zoom.
+/// without waiting for the commit. The offset is the one the commit writes:
+/// the shared pan translation, less the auto-pan correction, over the zoom,
+/// then the reference node's snap and extent clamp. The node frames read the
+/// same offset, so the last live frame and the commit land on one box.
 pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
     let drag_x = state.gestures.drag_x;
     let drag_y = state.gestures.drag_y;
@@ -892,13 +934,25 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
     let auto_y = state.gestures.auto_y;
     let zoom = state.core.zoom;
     let drag_state = state.gestures.drag_state;
+    let placed = state.core.placed;
+    let nodes = state.core.nodes;
+    let snap = state.core.props.snap_to_grid;
+    let grid = state.core.props.snap_grid;
+    let extent = state.core.props.node_extent;
     let live = state.gestures.live_drag;
+    let drag_live_x = state.gestures.drag_live_x;
+    let drag_live_y = state.gestures.drag_live_y;
+    let items = drag_state
+        .get_untracked()
+        .map_or_else(Vec::new, |drag| drag.items);
     let generation = state.gestures.live_generation.get().wrapping_add(1);
     state.gestures.live_generation.set(generation);
     let current = Rc::clone(&state.gestures.live_generation);
 
     state.gestures.follow_owner.run(move || {
         spawn(async move {
+            let mut last: Option<Point> = None;
+
             loop {
                 next_frame().await;
 
@@ -934,22 +988,38 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
                 }
 
                 let offset = if zoom_now.is_finite() && zoom_now > 0.0 {
-                    Point {
-                        x: (x - auto.x) / zoom_now,
-                        y: (y - auto.y) / zoom_now,
-                    }
+                    live_drag_offset(
+                        &items,
+                        &placed.get_untracked(),
+                        &nodes.get_untracked(),
+                        Point {
+                            x: x - auto.x,
+                            y: y - auto.y,
+                        },
+                        zoom_now,
+                        snap.get_untracked(),
+                        grid.get_untracked(),
+                        extent.get_untracked().and_then(Extent::rect),
+                    )
                 } else {
                     Point::default()
                 };
 
+                if last == Some(offset) {
+                    continue;
+                }
+
+                last = Some(offset);
                 let next = LiveDrag {
                     ids: Rc::clone(&carried),
                     offset,
                 };
 
-                if live.get_untracked().as_ref() != Some(&next) {
+                batch(|| {
+                    drag_live_x.set(points(offset.x));
+                    drag_live_y.set(points(offset.y));
                     live.set(Some(next));
-                }
+                });
             }
         });
     });

@@ -53,6 +53,8 @@ pub(super) fn node_island(state: &State) -> AnyElement {
     let edges = state.core.edges;
     let placed = state.core.placed;
     let gates = state.gestures.gates;
+    let drag_live_x = state.gestures.drag_live_x;
+    let drag_live_y = state.gestures.drag_live_y;
     let drag_flow_x = state
         .gestures
         .drag_x
@@ -208,8 +210,16 @@ pub(super) fn node_island(state: &State) -> AnyElement {
             gates.with(|map| {
                 map.insert(node_id.clone(), gate);
             });
-            let offset_x = drag_flow_x.mul(&gate);
-            let offset_y = drag_flow_y.mul(&gate);
+            let offset_x = if live_gestures {
+                drag_live_x.mul(&gate)
+            } else {
+                drag_flow_x.mul(&gate)
+            };
+            let offset_y = if live_gestures {
+                drag_live_y.mul(&gate)
+            } else {
+                drag_flow_y.mul(&gate)
+            };
             let event_node = node.clone();
             let hover_emit = Rc::clone(&owned.core.emit);
             let hover_node = Rc::new(node.clone());
