@@ -38,6 +38,9 @@ pub(super) enum EdgeHitGate {
 }
 
 /// The id of the painted edge nearest `point`, within `width`.
+///
+/// Hit testing reads the committed boxes, not a live drag's offsets: a node
+/// drag owns the pointer, so an edge hit cannot arrive while it runs.
 pub(super) fn edge_at_flow_point(
     nodes: &[NodeRender],
     edges: &[EdgeRender],
@@ -73,7 +76,7 @@ pub(super) fn edge_at_flow_point(
             continue;
         }
 
-        let Some((source, target)) = edge_endpoints(edge, nodes, registry) else {
+        let Some((source, target)) = edge_endpoints(edge, nodes, registry, None) else {
             continue;
         };
         let distance = distance_to_edge(

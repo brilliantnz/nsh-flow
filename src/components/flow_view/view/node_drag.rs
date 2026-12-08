@@ -49,6 +49,8 @@ pub(super) fn node_drag_start(
     let drag_y = state.gestures.drag_y;
     let interactive = state.core.interactive;
     let interactive_prop = state.core.interactive_prop;
+    let live_gestures = state.core.live_gestures.get_untracked();
+    let follow = state.clone();
 
     move |event: &PanEvent| {
         // At most one drag runs: a second pointer must not take the state
@@ -160,6 +162,12 @@ pub(super) fn node_drag_start(
             pressed: pressed.clone(),
             items,
         }));
+
+        // The edges and labels around the dragged set follow the same offset
+        // the node frames move by, before the gesture commits.
+        if live_gestures {
+            super::gestures::follow_drag(&follow, Rc::new(carried));
+        }
 
         // The band is measured from the canvas edge, so the press point
         // loses the canvas's page origin.

@@ -83,6 +83,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
     let dash_phase = state.core.dash_phase;
     let elevate_edges_on_select = state.core.elevate_edges_on_select;
     let z_index_mode = state.core.z_index_mode;
+    let live_drag = state.gestures.live_drag;
     let owned = state.clone();
 
     move || {
@@ -93,6 +94,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
         }
 
         let nodes = placed.get();
+        let live = live_drag.get();
         let visible = owned.visible_rect();
         let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
         let edge_selection = paint_selection.get();
@@ -124,6 +126,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                 mode: z_index_mode.get(),
                 selected: &edge_selection,
                 layer: EdgeLayer::BelowNodes,
+                offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
             },
         );
 
@@ -164,10 +167,12 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
     let dash_phase = state.core.dash_phase;
     let elevate_edges_on_select = state.core.elevate_edges_on_select;
     let paint_above_marker_color = state.gestures.default_marker_color.clone();
+    let live_drag = state.gestures.live_drag;
     let owned = state.clone();
 
     move || {
         let nodes = placed.get();
+        let live = live_drag.get();
 
         // A sub-flow edge only lifts itself above the nodes outside `manual`,
         // where the edge's own z-index decides and the layer stays put.
@@ -210,6 +215,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                 mode: z_index_mode.get(),
                 selected: &above_selection,
                 layer: EdgeLayer::AboveNodes,
+                offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
             },
         )
     }
@@ -450,9 +456,16 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                     continue;
                 }
 
-                let Some(routed) =
-                    route_edge(edge, &node_list, hub.registry(), focus_defaults.as_ref())
-                else {
+                // The stops stay on the committed boxes: a drag owns the
+                // pointer, so nothing can focus them mid-gesture, and the
+                // commit rebuilds them with the painted edge.
+                let Some(routed) = route_edge(
+                    edge,
+                    &node_list,
+                    hub.registry(),
+                    focus_defaults.as_ref(),
+                    None,
+                ) else {
                     continue;
                 };
                 let middle = Point {
@@ -588,6 +601,7 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
     let node_list = state.core.placed;
     let hub = state.gestures.hub.clone();
     let type_defaults = state.gestures.default_edge_options.clone();
+    let live_drag = state.gestures.live_drag;
     let owned = state.clone();
 
     dynamic(move || {
@@ -597,6 +611,7 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
         if !registered.is_empty() {
             let edge_list = edge_list.get();
             let node_list = node_list.get();
+            let live = live_drag.get();
             let visible = owned.visible_rect();
 
             for edge in &edge_list {
@@ -624,9 +639,13 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
                     continue;
                 }
 
-                let Some(routed) =
-                    route_edge(edge, &node_list, hub.registry(), type_defaults.as_ref())
-                else {
+                let Some(routed) = route_edge(
+                    edge,
+                    &node_list,
+                    hub.registry(),
+                    type_defaults.as_ref(),
+                    live.as_ref().map(super::gestures::LiveDrag::offsets),
+                ) else {
                     continue;
                 };
 
@@ -635,6 +654,7 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
                         .absolute()
                         .left(px(points(routed.path.label_x)))
                         .top(px(points(routed.path.label_y)))
+                        .key(edge.id.clone())
                         .pointer_events(PointerEvents::None)
                         .child(entry.renderer.render(edge.id.clone(), edge.clone()))
                         .into_element(),

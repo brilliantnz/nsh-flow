@@ -115,39 +115,72 @@ pub(super) fn edge_overlaps(source: &NodeRender, target: &NodeRender, visible: R
     get_overlapping_area(union, visible) > 0.0
 }
 
+/// A live gesture's flow offset for the nodes it carries.
+///
+/// Edges route against committed boxes; while a node drag runs, the carried
+/// nodes move in flow space without a commit, so an endpoint on one of them
+/// follows through this offset instead of waiting for the gesture to end.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NodeOffsets<'a> {
+    /// The ids the gesture carries.
+    pub(crate) ids: &'a BTreeSet<String>,
+
+    /// The flow offset every carried node follows.
+    pub(crate) offset: Point,
+}
+
+impl NodeOffsets<'_> {
+    /// The offset `id` follows, if the gesture carries it.
+    pub(crate) fn of(&self, id: &str) -> Option<Point> {
+        self.ids.contains(id).then_some(self.offset)
+    }
+}
+
 /// The endpoint an edge uses at one node: its registered handle when the view
 /// has one for the edge's handle id, else the node's side midpoint.
 ///
 /// The registered handle carries its side and offset, so a node-declared
-/// handle with an offset paints and hit-tests at the same point.
+/// handle with an offset paints and hit-tests at the same point. A carried
+/// node's live offset applies to either source: the node list and the handle
+/// registry both hold committed boxes.
 fn edge_endpoint(
     edge_node: &str,
     kind: HandleKind,
     handle_id: Option<&str>,
     nodes: &[NodeRender],
     registry: &HandleRegistry,
+    offsets: Option<NodeOffsets<'_>>,
 ) -> Option<EdgeEndpoint> {
-    if let Some(handle) = registry.handle(edge_node, kind, handle_id) {
-        return Some(EdgeEndpoint {
+    let mut endpoint = if let Some(handle) = registry.handle(edge_node, kind, handle_id) {
+        EdgeEndpoint {
             point: handle_anchor(&handle),
             side: handle.position,
-        });
-    }
+        }
+    } else {
+        let node = nodes.iter().find(|node| node.id == edge_node)?;
+        let bounds = node_bounds(node);
 
-    let node = nodes.iter().find(|node| node.id == edge_node)?;
-    let bounds = node_bounds(node);
+        // A node's declared fallback side wins over the reference default:
+        // source-right / target-left.
+        let side = match kind {
+            HandleKind::Source => node.source_position.map_or(FlowPosition::Right, flow_side),
+            HandleKind::Target => node.target_position.map_or(FlowPosition::Left, flow_side),
+        };
 
-    // A node's declared fallback side wins over the reference default:
-    // source-right / target-left.
-    let side = match kind {
-        HandleKind::Source => node.source_position.map_or(FlowPosition::Right, flow_side),
-        HandleKind::Target => node.target_position.map_or(FlowPosition::Left, flow_side),
+        EdgeEndpoint {
+            point: side_midpoint(bounds, side),
+            side,
+        }
     };
 
-    Some(EdgeEndpoint {
-        point: side_midpoint(bounds, side),
-        side,
-    })
+    if let Some(offset) = offsets.and_then(|offsets| offsets.of(edge_node)) {
+        endpoint.point = Point {
+            x: endpoint.point.x + offset.x,
+            y: endpoint.point.y + offset.y,
+        };
+    }
+
+    Some(endpoint)
 }
 
 /// The ids below `id`: every node whose parent chain reaches it.
@@ -245,6 +278,85 @@ mod tests {
             side_midpoint(bounds, FlowPosition::Left),
             Point { x: 10.0, y: 48.0 },
             "the target handle must be the left edge midpoint",
+        );
+    }
+
+    #[test]
+    fn a_live_offset_moves_a_registered_handle_and_a_fallback_midpoint() {
+        use crate::components::connect::{RegisteredEntry, handle_rect};
+        use crate::core::hit::RegisteredHandle;
+
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        registry.insert(
+            "a\u{1f}source\u{1f}out".to_owned(),
+            RegisteredEntry {
+                handle: RegisteredHandle {
+                    node_id: "a".to_owned(),
+                    id: Some("out".to_owned()),
+                    kind: HandleKind::Source,
+                    position: FlowPosition::Right,
+                    rect: handle_rect(bounds, FlowPosition::Right, 20.0),
+                },
+                rule: None,
+                connectable: true,
+                connectable_start: true,
+                connectable_end: true,
+            },
+        );
+
+        let mut node = NodeRender::new("a", bounds.x, bounds.y, "A");
+        node.width = Some(bounds.width);
+        node.height = Some(bounds.height);
+        let nodes = vec![node];
+        let ids = BTreeSet::from(["a".to_owned()]);
+        let offset = Point { x: 10.0, y: -5.0 };
+        let offsets = NodeOffsets { ids: &ids, offset };
+
+        let shifted = |kind, handle_id, offsets| {
+            edge_endpoint("a", kind, handle_id, &nodes, &registry, offsets)
+                .expect("the node exists")
+                .point
+        };
+
+        // A registered handle's anchor is measured at the committed box, so
+        // the live offset applies on top of it.
+        let anchor = shifted(HandleKind::Source, Some("out"), None);
+        assert_eq!(
+            shifted(HandleKind::Source, Some("out"), Some(offsets)),
+            Point {
+                x: anchor.x + offset.x,
+                y: anchor.y + offset.y,
+            },
+            "the registered handle follows the drag",
+        );
+
+        // The side midpoint reads the committed node box; the same offset
+        // moves it.
+        let midpoint = shifted(HandleKind::Target, None, None);
+        assert_eq!(
+            shifted(HandleKind::Target, None, Some(offsets)),
+            Point {
+                x: midpoint.x + offset.x,
+                y: midpoint.y + offset.y,
+            },
+            "the fallback midpoint follows too",
+        );
+
+        // A node the gesture does not carry keeps its committed endpoint.
+        let other = NodeOffsets {
+            ids: &BTreeSet::new(),
+            offset,
+        };
+        assert_eq!(
+            shifted(HandleKind::Target, None, Some(other)),
+            midpoint,
+            "an uncarried node does not move",
         );
     }
 

@@ -64,7 +64,7 @@ pub(super) fn paint_edge_set(
             continue;
         }
 
-        let Some(routed) = route_edge(edge, nodes, paint.hub, paint.defaults) else {
+        let Some(routed) = route_edge(edge, nodes, paint.hub, paint.defaults, paint.offsets) else {
             continue;
         };
         let resolved = resolved_edge_options(edge, paint.defaults);

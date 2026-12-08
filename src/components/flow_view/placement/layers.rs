@@ -6,6 +6,7 @@
 use super::super::{
     BTreeSet, DefaultEdgeOptions, EdgeRender, HandleRegistry, HashMap, Ink, NodeRender, ZIndexMode,
 };
+use super::NodeOffsets;
 
 /// Orders nodes for painting: their z-index under `mode`, ties in graph
 /// order.
@@ -183,6 +184,10 @@ pub(crate) struct EdgePaint<'a> {
 
     /// Which edges this layer paints.
     pub(crate) layer: EdgeLayer,
+
+    /// The live offsets of a running node drag, so an endpoint follows it
+    /// before the commit.
+    pub(crate) offsets: Option<NodeOffsets<'a>>,
 }
 
 /// Whether `edge` belongs to `layer`: each edge paints once, so the layer

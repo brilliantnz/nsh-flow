@@ -310,12 +310,14 @@ pub(super) fn edge_labels(state: &State) -> AnyElement {
     let label_types = state.core.edge_types;
     let label_hub = state.gestures.hub.clone();
     let label_defaults = state.gestures.default_edge_options.clone();
+    let label_live = state.gestures.live_drag;
     let owned = state.clone();
 
     dynamic(move || {
         let node_list = label_nodes.get();
         let edge_list = label_edges.get();
         let registered = label_types.get();
+        let live = label_live.get();
         let visible = owned.visible_rect();
         let mut labels: Vec<AnyElement> = Vec::new();
 
@@ -357,6 +359,7 @@ pub(super) fn edge_labels(state: &State) -> AnyElement {
                 &node_list,
                 label_hub.registry(),
                 label_defaults.as_ref(),
+                live.as_ref().map(super::gestures::LiveDrag::offsets),
             ) else {
                 continue;
             };

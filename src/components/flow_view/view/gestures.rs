@@ -25,6 +25,7 @@ use crate::core::viewport::{Point, Viewport, auto_pan_movement, constrain_viewpo
 use super::super::drag::{drag_commits, reset_drag};
 use super::super::emit::{deferred, deferred_scope};
 use super::super::paint::points;
+use super::super::placement::NodeOffsets;
 use super::super::selection::{apply_selection, render_core_nodes};
 use super::super::{
     AutoPanFold, AutoPanStart, BoxGesture, DEFAULT_RECONNECT_RADIUS, DragItem, DragState,
@@ -94,6 +95,13 @@ pub(super) struct GestureState {
     pub(super) dragging: Stored<bool>,
     /// The per-node drag gates: 1 for carried nodes, 0 for the rest.
     pub(super) gates: Stored<BTreeMap<String, AnimatedValue>>,
+    /// The running drag's flow offset and carried ids, mirrored once per
+    /// frame for the layers that paint around the nodes.
+    pub(super) live_drag: Signal<Option<LiveDrag>>,
+    /// Ends a stale follow loop when a new drag starts.
+    pub(super) live_generation: Rc<Cell<u64>>,
+    /// The owner the follow loop runs under.
+    pub(super) follow_owner: Owner,
 
     /// The connection gesture's screen-space offset, and the running gesture, if any.
     pub(super) conn_x: AnimatedValue,
@@ -332,6 +340,15 @@ impl GestureState {
         let drag_state = signal(None::<DragState>);
         let dragging = stored(false);
         let gates = stored(BTreeMap::<String, AnimatedValue>::new());
+        let live_drag = signal(None::<LiveDrag>);
+        let live_generation = Rc::new(Cell::new(0_u64));
+        let follow_owner = Owner::current();
+        {
+            // Like the auto-pan loop above: a task already awaiting its frame
+            // survives disposal, so an unmount bumps the generation to end it.
+            let stop = Rc::clone(&live_generation);
+            cleanup(move || stop.set(stop.get().wrapping_add(1)));
+        }
 
         // The connection gesture's screen-space offset, shared by every handle
         // and reconnect endpoint. Dividing it by the zoom gives the flow-space
@@ -397,6 +414,9 @@ impl GestureState {
             drag_state,
             dragging,
             gates,
+            live_drag,
+            live_generation,
+            follow_owner,
             conn_x,
             conn_y,
             connection_state,
@@ -584,6 +604,7 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
     let end_controller = state.core.controller.clone();
     let end_drag_x = state.gestures.drag_x;
     let end_drag_y = state.gestures.drag_y;
+    let end_live = state.gestures.live_drag;
     let end_auto = Rc::clone(&state.wiring.end_auto_pan);
     let interactive = state.core.interactive;
     let interactive_prop = state.core.interactive_prop;
@@ -647,6 +668,10 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
             end_drag_y.set(0.0);
             return;
         };
+
+        // The follow offset ends with the gesture; the commit below takes
+        // over in the same turn, so the edges never paint at the old box.
+        end_live.set(None);
 
         // The end may reach a frame other than the pressed one; whichever
         // arrives first settles the gesture, and the next finds no state.
@@ -830,4 +855,102 @@ pub(super) fn live_touch_handler(
             NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent { point, delta }),
         );
     }
+}
+
+/// A running node drag as the layers around it follow it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct LiveDrag {
+    /// The ids the drag carries: its set and everything below it.
+    ids: Rc<BTreeSet<String>>,
+
+    /// The flow-space offset every carried node follows.
+    offset: Point,
+}
+
+impl LiveDrag {
+    /// The offsets edge routing reads.
+    pub(super) fn offsets(&self) -> NodeOffsets<'_> {
+        NodeOffsets {
+            ids: self.ids.as_ref(),
+            offset: self.offset,
+        }
+    }
+}
+
+/// Follows a running node drag for the layers that paint around it.
+///
+/// The node frames move through animated values the platform writes without
+/// calling back. Reads per frame mirror them into a signal the edge and
+/// label layers subscribe to, so edges stay attached to a dragged node
+/// without waiting for the commit. The offset matches the node's own
+/// transform: the shared pan translation, less the auto-pan correction, over
+/// the zoom.
+pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
+    let drag_x = state.gestures.drag_x;
+    let drag_y = state.gestures.drag_y;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
+    let zoom = state.core.zoom;
+    let drag_state = state.gestures.drag_state;
+    let live = state.gestures.live_drag;
+    let generation = state.gestures.live_generation.get().wrapping_add(1);
+    state.gestures.live_generation.set(generation);
+    let current = Rc::clone(&state.gestures.live_generation);
+
+    state.gestures.follow_owner.run(move || {
+        spawn(async move {
+            loop {
+                next_frame().await;
+
+                // A newer drag owns the signal now: this loop ends silently.
+                if current.get() != generation {
+                    break;
+                }
+
+                if drag_state.get_untracked().is_none() {
+                    live.set(None);
+                    break;
+                }
+
+                let x = f64::from(drag_x.value().await);
+                let y = f64::from(drag_y.value().await);
+                let auto = Point {
+                    x: f64::from(auto_x.value().await),
+                    y: f64::from(auto_y.value().await),
+                };
+                let zoom_now = f64::from(zoom.value().await);
+
+                // A newer drag owns the signal now: this loop ends silently.
+                if current.get() != generation {
+                    break;
+                }
+
+                // The drag may have ended during the reads above; the end path
+                // already cleared the signal and committed the boxes, so this
+                // loop must not resurrect it for a frame.
+                if drag_state.get_untracked().is_none() {
+                    live.set(None);
+                    break;
+                }
+
+                let offset = if zoom_now.is_finite() && zoom_now > 0.0 {
+                    Point {
+                        x: (x - auto.x) / zoom_now,
+                        y: (y - auto.y) / zoom_now,
+                    }
+                } else {
+                    Point::default()
+                };
+
+                let next = LiveDrag {
+                    ids: Rc::clone(&carried),
+                    offset,
+                };
+
+                if live.get_untracked().as_ref() != Some(&next) {
+                    live.set(Some(next));
+                }
+            }
+        });
+    });
 }

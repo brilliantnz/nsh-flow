@@ -220,7 +220,9 @@ pub struct NshFlowViewProps {
     ///
     /// When on, raw touches are observed without claiming the gesture, so
     /// the native pan stays the only owner, and every recognized move
-    /// reports through `onLiveGesture`. Pane pans keep the grabbed point
+    /// reports through `onLiveGesture`. A node drag also carries the edges
+    /// and edge labels around the dragged nodes until the commit; with it
+    /// off they wait for the gesture's end. Pane pans keep the grabbed point
     /// with a growing delta; node drags and selection boxes move the point
     /// with the pointer. Connection, handle and resize gestures are not
     /// sampled. Read once at mount, like `nodeOrigin`: toggling it later

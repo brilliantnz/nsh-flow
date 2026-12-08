@@ -804,6 +804,113 @@ mod tests {
         Ok(())
     }
 
+    /// Two nodes joined by a straight edge whose content is a registered
+    /// edge kind, so the label's layout position is the edge's midpoint.
+    fn live_edge_view(live_gestures: bool) -> impl IntoElement {
+        let mut a = NodeRender::new("a", 100.0, 100.0, "Node A");
+        a.width = Some(150.0);
+        a.height = Some(56.0);
+        let mut b = NodeRender::new("b", 400.0, 100.0, "Node B");
+        b.width = Some(150.0);
+        b.height = Some(56.0);
+        let edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            edge_type: Some("probe".to_owned()),
+            kind: Some(crate::bridge::EdgeKind::Straight),
+            ..EdgeRender::default()
+        };
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![a, b])
+                .edges(vec![edge])
+                .live_gestures(live_gestures)
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    nsh_flow_edge_type()
+                        .kind("probe".to_owned())
+                        .render(|_edge: &EdgeRender| text("probe").test_id("probe-edge")),
+                ),
+        )
+    }
+
+    /// A host whose edge content follows a live node drag.
+    #[component]
+    fn LiveEdgeHost() -> impl IntoElement {
+        live_edge_view(true)
+    }
+
+    /// The same host with `live_gestures` at its default off.
+    #[component]
+    fn LiveEdgeOffHost() -> impl IntoElement {
+        live_edge_view(false)
+    }
+
+    /// The laid-out corner of the probe edge's content.
+    fn probe_corner(app: &Headless) -> Result<(f64, f64), String> {
+        corner(app, "id:probe-edge")
+    }
+
+    #[test]
+    fn a_live_drag_carries_the_edge_label_before_the_commit() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveEdgeHost>())?;
+        app.wait_for("Node A")?;
+        let before = probe_corner(&app)?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(60.0), px(40.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until("the live label offset", Duration::from_secs(2), |screen| {
+            screen
+                .layout("id:probe-edge")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| f64::from(layout.bounds.origin.x.0) > before.0 + 1.0)
+        })?;
+
+        // A straight edge's label is its midpoint: the node moved 60,40, so
+        // the midpoint moved half of it while the gesture is still held.
+        let during = probe_corner(&app)?;
+        assert_offset(before, during, (30.0, 20.0), "the live label")?;
+
+        app.drop_held()?;
+        let after = probe_corner(&app)?;
+        assert_offset(
+            during,
+            after,
+            (0.0, 0.0),
+            "the committed label settles where the live one was",
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn without_live_gestures_a_dragged_node_leaves_its_edge_label() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveEdgeOffHost>())?;
+        app.wait_for("Node A")?;
+        let before = probe_corner(&app)?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(60.0), px(40.0)),
+            DragOptions::default(),
+        )?;
+
+        let during = probe_corner(&app)?;
+        assert_offset(before, during, (0.0, 0.0), "the label before the commit")?;
+
+        app.drop_held()?;
+        let after = probe_corner(&app)?;
+        assert_offset(before, after, (30.0, 20.0), "the committed label")?;
+
+        Ok(())
+    }
+
     /// The node payloads as `id x,y`, joined by `; `.
     fn positions(nodes: &[ControllerNode]) -> String {
         nodes
