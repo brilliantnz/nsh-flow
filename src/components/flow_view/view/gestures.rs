@@ -204,10 +204,11 @@ impl GestureState {
         // (a second pointer is refused at start), so starting a new gesture ends
         // the previous loop through the generation bump below.
         //
-        // Starts the gesture's tracking loop: one tick every 16 ms reads the
-        // platform's live translation, resolves the pointer and pans the view
-        // when it enters the edge band. A later gesture bumps the generation, so
-        // the old loop ends without touching the new gesture's offset.
+        // Starts the gesture's tracking loop: one tick per display frame
+        // reads the platform's live translation, resolves the pointer and
+        // pans the view when it enters the edge band. A later gesture bumps
+        // the generation, so the old loop ends without touching the new
+        // gesture's offset.
         let start_auto_pan: Rc<dyn Fn(AutoPanStart)> = {
             let loop_size = core.size;
             let loop_viewport = core.viewport;
@@ -231,8 +232,16 @@ impl GestureState {
 
                 loop_owner.run(move || {
                     spawn(async move {
+                        let mut previous = nsh_core::time::Instant::now();
+
                         loop {
-                            next_frame().await;
+                            let now = next_frame().await;
+                            // One tick per display frame, scaled back to the
+                            // 60 Hz the auto-pan speed is expressed in.
+                            let frame_scale =
+                                (now.saturating_duration_since(previous).as_secs_f64() * 60.0)
+                                    .clamp(0.0, 4.0);
+                            previous = now;
 
                             if generation_loop.get() != generation {
                                 break;
@@ -271,6 +280,10 @@ impl GestureState {
                             }
 
                             let movement = auto_pan_movement(pointer, width, height, speed);
+                            let movement = Point {
+                                x: movement.x * frame_scale,
+                                y: movement.y * frame_scale,
+                            };
                             if movement == Point::default() {
                                 continue;
                             }
