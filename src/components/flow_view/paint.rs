@@ -5,7 +5,8 @@
 
 use super::payload::edge_hidden;
 use super::placement::{
-    PaintZ, edge_in_layer, edge_overlaps, rect_has_area, resolved_edge_options, route_edge,
+    NodeIndex, PaintZ, edge_in_layer, edge_overlaps, rect_has_area, resolved_edge_options,
+    route_edge,
 };
 use super::{
     ANIMATED_DASH, ANIMATED_DASH_GAP, AccessibilityRole, Accessible, ActiveConnection,
@@ -32,6 +33,9 @@ pub(super) fn paint_edge_set(
     // touching a parented or elevated-selected endpoint rides that node's z,
     // so a selection is never buried under another edge at a crossing.
     let z = PaintZ::new(nodes, paint.mode, paint.elevate, paint.selected);
+    // One node index for the whole pass: endpoint lookups were a linear node
+    // scan per edge.
+    let index = NodeIndex::new(nodes);
     // The stroke width and the selected ink are the same for every edge in
     // this pass; read them once, not per edge.
     let width = points(tokens::number(tokens::EDGE_WIDTH, 1.0));
@@ -47,10 +51,7 @@ pub(super) fn paint_edge_set(
             continue;
         }
 
-        let Some(source_node) = nodes.iter().find(|node| node.id == edge.source) else {
-            continue;
-        };
-        let Some(target_node) = nodes.iter().find(|node| node.id == edge.target) else {
+        let Some((source_node, target_node)) = index.pair(edge) else {
             continue;
         };
 
@@ -64,7 +65,8 @@ pub(super) fn paint_edge_set(
             continue;
         }
 
-        let Some(routed) = route_edge(edge, nodes, paint.hub, paint.defaults, paint.offsets) else {
+        let Some(routed) = route_edge(edge, &index, paint.hub, paint.defaults, paint.offsets)
+        else {
             continue;
         };
         let resolved = resolved_edge_options(edge, paint.defaults);

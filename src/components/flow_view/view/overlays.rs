@@ -29,7 +29,7 @@ use super::super::paint::{
     paint_marquee, points, reconnect_endpoint_view, resolved_connection_line,
 };
 use super::super::payload::{edge_hidden, edge_label, edge_reconnectable};
-use super::super::placement::{BuiltInKind, edge_overlaps, rect_has_area, route_edge};
+use super::super::placement::{BuiltInKind, NodeIndex, edge_overlaps, rect_has_area, route_edge};
 use super::super::{
     DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
 };
@@ -322,6 +322,7 @@ pub(super) fn edge_labels(state: &State) -> AnyElement {
         let live = label_live.get();
         let visible = owned.visible_rect();
         let mut labels: Vec<AnyElement> = Vec::new();
+        let index = NodeIndex::new(&node_list);
 
         for edge in &edge_list {
             // A registered edge type draws the edge's content, label
@@ -339,10 +340,7 @@ pub(super) fn edge_labels(state: &State) -> AnyElement {
                 continue;
             };
 
-            let (Some(source), Some(target)) = (
-                node_list.iter().find(|node| node.id == edge.source),
-                node_list.iter().find(|node| node.id == edge.target),
-            ) else {
+            let Some((source, target)) = index.pair(edge) else {
                 continue;
             };
 
@@ -358,7 +356,7 @@ pub(super) fn edge_labels(state: &State) -> AnyElement {
 
             let Some(routed) = route_edge(
                 edge,
-                &node_list,
+                &index,
                 label_hub.registry(),
                 label_defaults.as_ref(),
                 live.as_ref().map(super::gestures::LiveDrag::offsets),

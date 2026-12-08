@@ -5,16 +5,16 @@
 
 use super::super::{
     BTreeSet, DefaultEdgeOptions, EdgeEndpoint, EdgeMarker, EdgeRender, ErrorHandler,
-    ErrorHandlerInner, FlowError, HandleKind, HandleRegistry, NodeRender, PathKind, PathOptions,
-    RoutedPath, Stored, routed_path,
+    ErrorHandlerInner, FlowError, HandleKind, HandleRegistry, PathKind, PathOptions, RoutedPath,
+    Stored, routed_path,
 };
 
-use super::{NodeOffsets, edge_endpoint};
+use super::{NodeIndex, NodeOffsets, edge_endpoint};
 
 /// Both endpoints of an edge, resolved through the handle registry.
 pub(crate) fn edge_endpoints(
     edge: &EdgeRender,
-    nodes: &[NodeRender],
+    index: &NodeIndex<'_>,
     registry: &HandleRegistry,
     offsets: Option<NodeOffsets<'_>>,
 ) -> Option<(EdgeEndpoint, EdgeEndpoint)> {
@@ -22,7 +22,7 @@ pub(crate) fn edge_endpoints(
         &edge.source,
         HandleKind::Source,
         edge.source_handle.as_deref(),
-        nodes,
+        index,
         registry,
         offsets,
     )?;
@@ -30,7 +30,7 @@ pub(crate) fn edge_endpoints(
         &edge.target,
         HandleKind::Target,
         edge.target_handle.as_deref(),
-        nodes,
+        index,
         registry,
         offsets,
     )?;
@@ -93,12 +93,12 @@ pub(crate) fn resolved_edge_options(
 /// The routed path of an edge, or `None` when an endpoint node is missing.
 pub(crate) fn route_edge(
     edge: &EdgeRender,
-    nodes: &[NodeRender],
+    index: &NodeIndex<'_>,
     registry: &HandleRegistry,
     defaults: Option<&DefaultEdgeOptions>,
     offsets: Option<NodeOffsets<'_>>,
 ) -> Option<RoutedPath> {
-    let (source, target) = edge_endpoints(edge, nodes, registry, offsets)?;
+    let (source, target) = edge_endpoints(edge, index, registry, offsets)?;
     let resolved = resolved_edge_options(edge, defaults);
 
     Some(routed_path(
@@ -196,6 +196,7 @@ impl BuiltInKind {
 
 #[cfg(test)]
 mod tests {
+    use super::super::NodeRender;
     use super::*;
     use crate::bridge::EdgeKind;
     use crate::bridge::MarkerType;
@@ -245,8 +246,8 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) =
-            edge_endpoints(&edge, &nodes, &registry, None).expect("both nodes exist");
+        let (source, target) = edge_endpoints(&edge, &NodeIndex::new(&nodes), &registry, None)
+            .expect("both nodes exist");
 
         assert_eq!(
             source,
@@ -282,7 +283,8 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, _) = edge_endpoints(&edge, &nodes, &registry, None).expect("both nodes exist");
+        let (source, _) = edge_endpoints(&edge, &NodeIndex::new(&nodes), &registry, None)
+            .expect("both nodes exist");
 
         assert_eq!(
             source.point,
@@ -309,8 +311,8 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) =
-            edge_endpoints(&edge, &nodes, &registry, None).expect("both nodes exist");
+        let (source, target) = edge_endpoints(&edge, &NodeIndex::new(&nodes), &registry, None)
+            .expect("both nodes exist");
 
         assert_eq!(
             source.side,
