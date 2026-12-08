@@ -260,7 +260,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
 
         let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
 
-        // Borrow the payloads and the selection; see `paint_below`.
+        // Borrow the payloads and the selection; see `paint_canvas`.
         placed.with(|nodes| {
             if !nodes.iter().any(|node| node.parent_id.is_some()) {
                 return Painter::new();

@@ -633,7 +633,10 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
                 event.modifiers,
                 state.core.multi_selection_key_code.get_untracked().as_ref(),
             );
-            let current: BTreeSet<String> = selected_edge_ids(&state.core.edges.get_untracked());
+            let current: BTreeSet<String> = state
+                .core
+                .edges
+                .with_untracked(|edges| selected_edge_ids(edges));
             let next = if multi {
                 toggle_id(current, edge_id)
             } else {

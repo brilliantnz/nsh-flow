@@ -621,9 +621,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             state
                 .core
                 .edges
-                .get_untracked()
-                .into_iter()
-                .find(|edge| edge.id == id)
+                .with_untracked(|edges| edges.iter().find(|edge| edge.id == id).cloned())
         }) {
             claim_secondary_press(&state);
             deferred(
