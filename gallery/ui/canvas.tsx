@@ -326,6 +326,10 @@ export function CanvasStage() {
       zoomOnDoubleClick={route() === 'viewport-options' ? zoomOnDoubleClick() : undefined}
       interactive={route() === 'viewport-options' ? viewInteractive() : undefined}
       panOnDrag={route() === 'viewport-options' ? panOnDrag() : undefined}
+      liveGestures={route() === 'events'}
+      onLiveGesture={(event) => {
+        recordEvent(`live ${Math.round(event.point.x)},${Math.round(event.point.y)}`);
+      }}
       translateExtent={
         route() === 'viewport-options' && translateExtentEnabled()
           ? VIEW_TRANSLATE_EXTENT
