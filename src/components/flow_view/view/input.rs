@@ -226,35 +226,45 @@ pub(super) fn register_arrows(state: &State) {
             };
             let move_controller = move_controller.clone();
 
-            on_key(&stroke, move |_keys: &str| {
-                // A gesture's own commit owns the positions while it runs.
-                if drag_state.get_untracked().is_some() || box_gesture.get_untracked().is_some() {
-                    return;
-                }
+            // Held arrows repeat at the system rate. The headless harness
+            // does not fabricate repeats, so this is checked by hand.
+            on_key_with(
+                &stroke,
+                KeyOptions {
+                    repeat: true,
+                    ..KeyOptions::default()
+                },
+                move |_keys: &str| {
+                    // A gesture's own commit owns the positions while it runs.
+                    if drag_state.get_untracked().is_some() || box_gesture.get_untracked().is_some()
+                    {
+                        return;
+                    }
 
-                let target = MoveTarget {
-                    controller: move_controller.clone(),
-                    nodes,
-                    node_origin: move_origin,
-                    selection: selected_ids,
-                    draggable: move_draggable.get_untracked(),
-                    snap: move_snap.get_untracked(),
-                    grid: move_grid.get_untracked(),
-                    extent: move_extent.get_untracked().and_then(Extent::rect),
-                };
+                    let target = MoveTarget {
+                        controller: move_controller.clone(),
+                        nodes,
+                        node_origin: move_origin,
+                        selection: selected_ids,
+                        draggable: move_draggable.get_untracked(),
+                        snap: move_snap.get_untracked(),
+                        grid: move_grid.get_untracked(),
+                        extent: move_extent.get_untracked().and_then(Extent::rect),
+                    };
 
-                let Some(commit) = target.move_selected(dx, dy, factor) else {
-                    return;
-                };
+                    let Some(commit) = target.move_selected(dx, dy, factor) else {
+                        return;
+                    };
 
-                if !disable_keyboard_a11y.get_untracked() {
-                    announce_for_accessibility(
-                        move_aria
-                            .get_untracked()
-                            .move_text(direction, commit.x, commit.y),
-                    );
-                }
-            });
+                    if !disable_keyboard_a11y.get_untracked() {
+                        announce_for_accessibility(
+                            move_aria
+                                .get_untracked()
+                                .move_text(direction, commit.x, commit.y),
+                        );
+                    }
+                },
+            );
         }
     }
 }

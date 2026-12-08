@@ -6,7 +6,7 @@
 use super::{AUTO_PAN_DISTANCE, Point, is_positive_finite};
 
 /// The screen-space pan movement a pointer at `point` asks for, in screen
-/// points per frame.
+/// points per 60 Hz frame.
 ///
 /// `point` is the pointer in canvas-local screen points and the canvas is
 /// `width` by `height`. Inside [`AUTO_PAN_DISTANCE`] of an edge the velocity
