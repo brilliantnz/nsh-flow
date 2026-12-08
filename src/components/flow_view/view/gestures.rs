@@ -6,7 +6,7 @@
 //! end and the node drag end both fold the auto-pan offset into the committed
 //! viewport here.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
@@ -191,7 +191,7 @@ impl GestureState {
         let auto_x = animated_value(0.0);
         let auto_y = animated_value(0.0);
         let auto_total = stored(Point::default());
-        let auto_generation = stored(0_u64);
+        let auto_generation = Rc::new(Cell::new(0_u64));
         let live_pointer = signal(None::<Point>);
         let loop_owner = Owner::current();
 
@@ -214,6 +214,7 @@ impl GestureState {
             let loop_extent = core.translate_extent;
             let loop_speed = core.auto_pan_speed;
             let loop_tracking = core.live_tracking;
+            let auto_generation_start = Rc::clone(&auto_generation);
 
             Rc::new(move |start| {
                 if !loop_tracking.get_untracked() || (!start.pan && start.connection.is_none()) {
@@ -224,15 +225,16 @@ impl GestureState {
                     .get_untracked()
                     .unwrap_or(super::super::DEFAULT_AUTO_PAN_SPEED)
                     .max(0.0);
-                let generation = auto_generation.get().wrapping_add(1);
-                auto_generation.replace(generation);
+                let generation = auto_generation_start.get().wrapping_add(1);
+                auto_generation_start.set(generation);
+                let generation_loop = Rc::clone(&auto_generation_start);
 
                 loop_owner.run(move || {
                     spawn(async move {
                         loop {
                             timer(super::super::AUTO_PAN_INTERVAL).await;
 
-                            if auto_generation.get() != generation {
+                            if generation_loop.get() != generation {
                                 break;
                             }
 
@@ -241,7 +243,7 @@ impl GestureState {
 
                             // A gesture that ended while the values were read
                             // must not write its offset.
-                            if auto_generation.get() != generation {
+                            if generation_loop.get() != generation {
                                 break;
                             }
 
@@ -302,7 +304,7 @@ impl GestureState {
 
         // Ends the gesture's loop; the next start bumps the generation.
         let stop_auto_pan: Rc<dyn Fn()> = Rc::new(move || {
-            auto_generation.replace(auto_generation.get().wrapping_add(1));
+            auto_generation.set(auto_generation.get().wrapping_add(1));
         });
         {
             // The loop runs under the component's owner, but a task that already
