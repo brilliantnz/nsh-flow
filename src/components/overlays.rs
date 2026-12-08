@@ -5,7 +5,7 @@ use nsh_base::theme;
 use nsh_core::element::Color;
 use nsh_core::prelude::*;
 
-use crate::bridge::{PanelPosition, node_bounds};
+use crate::bridge::{NodeRender, PanelPosition, node_bounds};
 use crate::components::flow_view::NshFlowViewScope;
 use crate::core::edges::{DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points};
 use crate::core::viewport::{Point, Rect};
@@ -331,6 +331,12 @@ pub struct NshFlowNodeToolbarProps {
     /// The node to anchor to; absent follows the selection.
     pub node: Prop<Option<String>>,
 
+    /// The nodes to anchor to; takes precedence over `node` and the
+    /// selection. Hidden and unplaced ids are skipped, so the toolbar shows
+    /// while at least one listed node is placed and visible; an empty list,
+    /// or one with nothing placed, anchors to nothing.
+    pub nodes: Prop<Option<Vec<String>>>,
+
     /// Whether it shows (default: true).
     #[prop(default = true)]
     pub is_visible: Prop<bool>,
@@ -375,6 +381,7 @@ pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
     let nodes = scope.placed;
     let selection = scope.selection;
     let node = props.node;
+    let group = props.nodes;
     let is_visible = props.is_visible;
     let position = props.position.get_untracked();
     let align = props.align.get_untracked();
@@ -390,9 +397,13 @@ pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
         let list = nodes.get();
         let selection = selection.get();
         let wanted = node.get();
-        anchor.set(
-            anchored_node(&list, &selection, wanted.as_deref()).map(|node| node_bounds(&node)),
-        );
+        let group = group.get();
+        anchor.set(toolbar_bounds(
+            &list,
+            &selection,
+            wanted.as_deref(),
+            group.as_deref(),
+        ));
     });
 
     let labels = scope.labels;
@@ -598,9 +609,55 @@ fn sanitize_offset(offset: f64) -> f64 {
 
 const DEFAULT_TOOLBAR_OFFSET: f64 = 8.0;
 
+/// The box a node toolbar anchors to: the union of the named nodes, the
+/// named node, or the first selected.
+fn toolbar_bounds(
+    nodes: &[NodeRender],
+    selection: &std::collections::BTreeSet<String>,
+    node: Option<&str>,
+    group: Option<&[String]>,
+) -> Option<Rect> {
+    if let Some(ids) = group {
+        return union_bounds(nodes, ids);
+    }
+
+    anchored_node(nodes, selection, node).map(|node| node_bounds(&node))
+}
+
+/// The union of the placed boxes of `ids`, skipping hidden nodes.
+fn union_bounds(nodes: &[NodeRender], ids: &[String]) -> Option<Rect> {
+    let mut union: Option<Rect> = None;
+
+    for id in ids {
+        let Some(node) = nodes.iter().find(|node| node.id == *id && !node.hidden) else {
+            continue;
+        };
+        let bounds = node_bounds(node);
+
+        union = Some(match union {
+            None => bounds,
+            Some(current) => {
+                let x = current.x.min(bounds.x);
+                let y = current.y.min(bounds.y);
+                let right = (current.x + current.width).max(bounds.x + bounds.width);
+                let bottom = (current.y + current.height).max(bounds.y + bounds.height);
+
+                Rect {
+                    x,
+                    y,
+                    width: right - x,
+                    height: bottom - y,
+                }
+            }
+        });
+    }
+
+    union
+}
+
 /// The node a toolbar anchors to: the named one, else the first selected.
 fn anchored_node(
-    nodes: &[crate::bridge::NodeRender],
+    nodes: &[NodeRender],
     selection: &std::collections::BTreeSet<String>,
     wanted: Option<&str>,
 ) -> Option<crate::bridge::NodeRender> {
@@ -778,6 +835,82 @@ mod tests {
         assert_eq!(sanitize_offset(12.0), 12.0);
         assert_eq!(sanitize_offset(f64::NAN), DEFAULT_TOOLBAR_OFFSET);
         assert_eq!(sanitize_offset(f64::INFINITY), DEFAULT_TOOLBAR_OFFSET);
+    }
+
+    #[test]
+    fn a_toolbar_unions_the_listed_nodes() {
+        let nodes = [
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 300.0, 100.0, "B"),
+            NodeRender::new("c", 200.0, 80.0, "C"),
+        ];
+        let ids = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+
+        assert_eq!(
+            toolbar_bounds(&nodes, &BTreeSet::new(), Some("a"), Some(&ids)),
+            Some(Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 440.0,
+                height: 136.0,
+            }),
+            "the group list wins over the single node and spans overlapping boxes",
+        );
+    }
+
+    #[test]
+    fn a_hidden_listed_node_does_not_extend_the_union() {
+        let mut hidden = NodeRender::new("b", 300.0, 100.0, "B");
+        hidden.hidden = true;
+        let nodes = [NodeRender::new("a", 10.0, 20.0, "A"), hidden];
+        let ids = vec!["a".to_owned(), "b".to_owned()];
+
+        let bounds = toolbar_bounds(&nodes, &BTreeSet::new(), None, Some(&ids))
+            .expect("one visible node has a box");
+        assert_eq!(
+            bounds,
+            Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 150.0,
+                height: 56.0,
+            },
+        );
+    }
+
+    #[test]
+    fn an_empty_or_unplaced_nodes_list_shows_nothing() {
+        let nodes = [NodeRender::new("a", 10.0, 20.0, "A")];
+
+        assert_eq!(
+            toolbar_bounds(&nodes, &BTreeSet::new(), Some("a"), Some(&[])),
+            None,
+            "an explicit empty list anchors to nothing, even over a named node",
+        );
+        assert_eq!(
+            toolbar_bounds(
+                &nodes,
+                &BTreeSet::new(),
+                None,
+                Some(&["missing".to_owned()])
+            ),
+            None,
+        );
+    }
+
+    #[test]
+    fn the_single_node_form_still_follows_the_named_node_or_selection() {
+        let nodes = [
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 300.0, 100.0, "B"),
+        ];
+        let selection = BTreeSet::from(["b".to_owned()]);
+
+        let named = toolbar_bounds(&nodes, &selection, Some("a"), None).expect("a is placed");
+        assert_eq!((named.x, named.y), (10.0, 20.0));
+
+        let selected = toolbar_bounds(&nodes, &selection, None, None).expect("b is selected");
+        assert_eq!((selected.x, selected.y), (300.0, 100.0));
     }
 
     #[test]

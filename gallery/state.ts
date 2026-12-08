@@ -259,6 +259,7 @@ export const themeName = signal<'default' | 'sample'>('default');
 
 // Panels page: the toolbar values cycle through every position and align.
 export const NODE_TOOLBAR_NODE = 'a';
+export const NODE_TOOLBAR_GROUP = ['a', 'b'];
 export const EDGE_TOOLBAR_EDGE = 'a-b';
 export const TOOLBAR_POSITIONS: ToolbarPosition[] = ['top', 'right', 'bottom', 'left'];
 export const TOOLBAR_ALIGNS: ToolbarAlign[] = ['start', 'center', 'end'];

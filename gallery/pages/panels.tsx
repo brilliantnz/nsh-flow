@@ -57,6 +57,7 @@ export function PanelsPage() {
             `${formatToolbar('node toolbar', nodeToolbarPosition(), nodeToolbarAlign())} · ${formatToolbar('edge toolbar', edgeToolbarPosition(), edgeToolbarAlign())}`,
         )}
         {readout('viewport-readout', () => formatViewport(viewport()))}
+        {readout('toolbar-group', () => 'node toolbar group: a,b')}
       </Section>
     </Page>
   );

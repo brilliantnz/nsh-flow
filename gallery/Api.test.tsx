@@ -4,6 +4,7 @@ import { openPage } from './tests/gallery';
 test('the panels page cycles both toolbars and the controls zoom', async () => {
   const app = await openPage('panels');
   await app.waitUntil(() => app.texts().some((text) => text.includes('node toolbar: top center')));
+  expect(app.texts()).toContain('Group toolbar a,b');
 
   await app.press('id:panel-node-position');
   await app.waitUntil(() =>

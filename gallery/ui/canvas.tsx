@@ -24,6 +24,7 @@ import {
   EDGE_TOOLBAR_EDGE,
   EXTENT,
   GRID,
+  NODE_TOOLBAR_GROUP,
   NODE_TOOLBAR_NODE,
   OPTION_CONNECTION_RADIUS,
   OPTION_LINE_CONTAINER_CLASS,
@@ -170,6 +171,9 @@ function panelOverlays() {
         <Text class="text-popover-foreground text-xs">
           {formatToolbar('node', nodeToolbarPosition(), nodeToolbarAlign())}
         </Text>
+      </NshFlowNodeToolbar>
+      <NshFlowNodeToolbar nodes={NODE_TOOLBAR_GROUP} position="bottom">
+        <Text class="text-popover-foreground text-xs">Group toolbar a,b</Text>
       </NshFlowNodeToolbar>
       <NshFlowEdgeToolbar
         edge={EDGE_TOOLBAR_EDGE}
