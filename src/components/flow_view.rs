@@ -458,9 +458,6 @@ struct AutoPanStart {
 /// `apply` exists.
 type AutoPanFold = Rc<std::cell::RefCell<Option<Rc<dyn Fn() -> Point>>>>;
 
-/// The tracking loop's period: about 60 ticks a second.
-const AUTO_PAN_INTERVAL: Duration = Duration::from_millis(16);
-
 /// A wake-up a controller listener can signal from outside the reactive
 /// runtime, and one task awaits.
 ///

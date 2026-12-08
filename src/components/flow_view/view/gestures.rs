@@ -232,7 +232,7 @@ impl GestureState {
                 loop_owner.run(move || {
                     spawn(async move {
                         loop {
-                            timer(super::super::AUTO_PAN_INTERVAL).await;
+                            next_frame().await;
 
                             if generation_loop.get() != generation {
                                 break;
