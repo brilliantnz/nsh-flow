@@ -20,7 +20,7 @@ use crate::core::viewport::{Point, Viewport};
 use super::super::delete::{DeleteGuard, delete_set, request_delete};
 use super::super::drag::MoveTarget;
 use super::super::emit::{deferred, deferred_scope, deferred_seq};
-use super::super::hit::edge_at_flow_point;
+use super::super::hit::{edge_at_flow_point, node_at_flow_point};
 use super::super::input::{multi_modifier, selection_modifier, spec_matches};
 use super::super::paint::points;
 use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
@@ -613,5 +613,131 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
             .core
             .cx
             .emit(NshFlowViewEvent::PanePress(PaneEvent { position: flow }));
+    }
+}
+
+/// The flow point a mouse event is at, in canvas coordinates.
+fn mouse_flow(state: &State, event: &MouseEvent) -> Point {
+    state.core.viewport.get_untracked().screen_to_flow(Point {
+        x: f64::from(event.position.x.0),
+        y: f64::from(event.position.y.0),
+    })
+}
+
+/// The id of the edge under `flow`, if any: a node over it wins, and the
+/// hover does not apply the press gates.
+fn edge_under(
+    state: &State,
+    nodes: &[crate::bridge::NodeRender],
+    edges: &[crate::bridge::EdgeRender],
+    flow: Point,
+) -> Option<String> {
+    if node_at_flow_point(nodes, flow).is_some() {
+        return None;
+    }
+
+    let width = state
+        .core
+        .edge_interaction_width
+        .get_untracked()
+        .filter(|width| width.is_finite() && *width >= 0.0)
+        .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
+
+    edge_at_flow_point(
+        nodes,
+        edges,
+        state.gestures.hub.registry(),
+        state.gestures.default_edge_options.as_ref(),
+        flow,
+        width,
+        true,
+    )
+}
+
+/// The edge with `id` in the payload list.
+fn edge_payload(
+    edges: &[crate::bridge::EdgeRender],
+    id: &str,
+) -> Option<crate::bridge::EdgeRender> {
+    edges.iter().find(|edge| edge.id == id).cloned()
+}
+
+/// The pointer entered the pane.
+pub(super) fn pane_mouse_enter(state: &State) -> impl Fn(&MouseEvent) + 'static {
+    let state = state.clone();
+
+    move |event: &MouseEvent| {
+        let flow = mouse_flow(&state, event);
+        deferred(
+            &state.core.emit,
+            NshFlowViewEvent::PaneMouseEnter(PaneEvent { position: flow }),
+        );
+    }
+}
+
+/// The pointer left the pane; an edge it was over reports its leave.
+pub(super) fn pane_mouse_leave(state: &State) -> impl Fn(&MouseEvent) + 'static {
+    let state = state.clone();
+
+    move |event: &MouseEvent| {
+        let flow = mouse_flow(&state, event);
+        deferred(
+            &state.core.emit,
+            NshFlowViewEvent::PaneMouseLeave(PaneEvent { position: flow }),
+        );
+
+        if let Some(id) = state.core.hovered_edge.replace(None) {
+            let edges = state.core.edges.get_untracked();
+            if let Some(edge) = edge_payload(&edges, &id) {
+                deferred(
+                    &state.core.emit,
+                    NshFlowViewEvent::EdgeMouseLeave(EdgePointerEvent { edge }),
+                );
+            }
+        }
+    }
+}
+
+/// The pointer moved over the pane; the edge under it reports enter, move
+/// and leave as it comes and goes.
+pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
+    let state = state.clone();
+
+    move |event: &MouseEvent| {
+        let flow = mouse_flow(&state, event);
+        deferred(
+            &state.core.emit,
+            NshFlowViewEvent::PaneMouseMove(PaneEvent { position: flow }),
+        );
+
+        let nodes = state.core.placed.get_untracked();
+        let edges = state.core.edges.get_untracked();
+        let next = edge_under(&state, &nodes, &edges, flow);
+        let previous = state.core.hovered_edge.get();
+
+        if previous != next {
+            if let Some(edge) = previous.as_deref().and_then(|id| edge_payload(&edges, id)) {
+                deferred(
+                    &state.core.emit,
+                    NshFlowViewEvent::EdgeMouseLeave(EdgePointerEvent { edge }),
+                );
+            }
+
+            if let Some(edge) = next.as_deref().and_then(|id| edge_payload(&edges, id)) {
+                deferred(
+                    &state.core.emit,
+                    NshFlowViewEvent::EdgeMouseEnter(EdgePointerEvent { edge }),
+                );
+            }
+
+            state.core.hovered_edge.replace(next.clone());
+        }
+
+        if let Some(edge) = next.as_deref().and_then(|id| edge_payload(&edges, id)) {
+            deferred(
+                &state.core.emit,
+                NshFlowViewEvent::EdgeMouseMove(EdgePointerEvent { edge }),
+            );
+        }
     }
 }

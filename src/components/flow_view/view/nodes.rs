@@ -207,6 +207,8 @@ pub(super) fn node_island(state: &State) -> AnyElement {
             let offset_x = drag_flow_x.mul(&gate);
             let offset_y = drag_flow_y.mul(&gate);
             let event_node = node.clone();
+            let hover_emit = Rc::clone(&owned.core.emit);
+            let hover_node = Rc::new(node.clone());
             let press_emit = Rc::clone(&owned.core.emit);
             let node_armed_hub = owned.gestures.hub.clone();
             let node_armed_viewport = viewport;
@@ -516,6 +518,23 @@ pub(super) fn node_island(state: &State) -> AnyElement {
                     .on_pan_end(super::gestures::node_drag_end(&owned, pressed));
             }
 
+            frame = frame
+                .on_mouse_enter(node_hover(
+                    Rc::clone(&hover_emit),
+                    Rc::clone(&hover_node),
+                    NshFlowViewEvent::NodeMouseEnter,
+                ))
+                .on_mouse_leave(node_hover(
+                    Rc::clone(&hover_emit),
+                    Rc::clone(&hover_node),
+                    NshFlowViewEvent::NodeMouseLeave,
+                ))
+                .on_mouse_move(node_hover(
+                    hover_emit,
+                    hover_node,
+                    NshFlowViewEvent::NodeMouseMove,
+                ));
+
             // A selected node carries a halo outside its border, the
             // reference's 4-point spread.
             let mut node_box = box_view
@@ -540,4 +559,20 @@ pub(super) fn node_island(state: &State) -> AnyElement {
 
         view().absolute().inset_0().children(items)
     })
+}
+
+/// A hover handler that reports `make` with `node`'s payload.
+fn node_hover(
+    emit: Rc<dyn Fn(NshFlowViewEvent)>,
+    node: Rc<NodeRender>,
+    make: fn(NodePointerEvent) -> NshFlowViewEvent,
+) -> impl Fn(&MouseEvent) + 'static {
+    move |_event: &MouseEvent| {
+        deferred(
+            &emit,
+            make(NodePointerEvent {
+                node: (*node).clone(),
+            }),
+        );
+    }
 }

@@ -96,6 +96,8 @@ pub(super) struct CoreState {
     /// A wheel burst's generation and whether one is open; a stale timer is a no-op.
     pub(super) wheel_burst: Stored<u64>,
     pub(super) wheel_active: Stored<bool>,
+    /// The edge the pointer is over, so a move reports enter and leave once.
+    pub(super) hovered_edge: Stored<Option<String>>,
 
     /// The render payloads both layers draw.
     pub(super) nodes: Signal<Vec<NodeRender>>,
@@ -336,6 +338,7 @@ impl CoreState {
         // stale timer a no-op; each timer task ends after its check.
         let wheel_burst = stored(0_u64);
         let wheel_active = stored(false);
+        let hovered_edge = stored(Option::<String>::None);
 
         // The render payloads both layers draw. A controller fills them through
         // its listeners; without one, the props are mirrored into them so a
@@ -370,6 +373,7 @@ impl CoreState {
             self_write,
             wheel_burst,
             wheel_active,
+            hovered_edge,
             nodes,
             edges,
             node_origin,
@@ -656,6 +660,9 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         .on_pan_start(input::pan_start(&state))
         .on_pan_end(gestures::pan_end(&state))
         .on_wheel(input::wheel(&state))
+        .on_mouse_enter(input::pane_mouse_enter(&state))
+        .on_mouse_leave(input::pane_mouse_leave(&state))
+        .on_mouse_move(input::pane_mouse_move(&state))
         // A pinch delta is the scale change since the last event and
         // `pinch_value` multiplies the value the gesture started from; the
         // final apply settles the viewport from the gesture's scale factor.
