@@ -215,15 +215,16 @@ pub struct NshFlowViewProps {
     #[prop(default = true)]
     pub live_tracking: Prop<bool>,
 
-    /// Whether gestures use the platform's touch responder for per-move
-    /// samples (default: false).
+    /// Whether canvas and node gestures report per-move samples (default:
+    /// false).
     ///
-    /// When on, a claimed drag reports every move through `onLiveGesture`
-    /// while the native pan keeps running. When off, the canvas polls the
-    /// platform's animated translation as before. Read once at mount, like
-    /// `nodeOrigin`: toggling it later needs a remount. Connection drags from
-    /// handles keep the tracking loop; only the canvas and node drags are
-    /// claimed.
+    /// When on, raw touches are observed without claiming the gesture, so
+    /// the native pan stays the only owner, and every recognized move
+    /// reports through `onLiveGesture`. Pane pans keep the grabbed point
+    /// with a growing delta; node drags and selection boxes move the point
+    /// with the pointer. Connection, handle and resize gestures are not
+    /// sampled. Read once at mount, like `nodeOrigin`: toggling it later
+    /// needs a remount.
     #[prop(default)]
     pub live_gestures: Prop<bool>,
 
