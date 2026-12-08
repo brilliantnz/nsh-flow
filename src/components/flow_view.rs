@@ -248,15 +248,15 @@ pub enum NshFlowViewEvent {
     #[args(event)]
     PaneScroll(crate::bridge::PaneScrollEvent),
 
-    /// The pointer entered the pane.
+    /// The mouse pointer entered the pane; phones never report it.
     #[args(event)]
     PaneMouseEnter(PaneEvent),
 
-    /// The pointer left the pane.
+    /// The mouse pointer left the pane.
     #[args(event)]
     PaneMouseLeave(PaneEvent),
 
-    /// The pointer moved over the pane.
+    /// The mouse pointer moved over the pane.
     #[args(event)]
     PaneMouseMove(PaneEvent),
 
@@ -292,15 +292,15 @@ pub enum NshFlowViewEvent {
     #[args(event)]
     EdgeDoubleClick(crate::bridge::EdgePointerEvent),
 
-    /// The pointer entered an edge.
+    /// The mouse pointer entered an edge; phones never report it.
     #[args(event)]
     EdgeMouseEnter(crate::bridge::EdgePointerEvent),
 
-    /// The pointer left an edge.
+    /// The mouse pointer left an edge.
     #[args(event)]
     EdgeMouseLeave(crate::bridge::EdgePointerEvent),
 
-    /// The pointer moved over an edge.
+    /// The mouse pointer moved over an edge.
     #[args(event)]
     EdgeMouseMove(crate::bridge::EdgePointerEvent),
 

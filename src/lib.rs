@@ -452,6 +452,18 @@ mod tests {
         wait_for_hover(&mut app, "edge move e1")?;
 
         let seen = hover_readout(&app);
+        let (Some(enter_at), Some(move_at), Some(pane_at)) = (
+            seen.find("edge enter e1"),
+            seen.find("edge move e1"),
+            seen.find("pane move"),
+        ) else {
+            return Err(format!("missing the hovered edge sequence: {seen}"));
+        };
+
+        if !(enter_at < move_at && move_at < pane_at) {
+            return Err(format!("edge events must precede the pane move: {seen}"));
+        }
+
         if seen.contains("edge enter e2") {
             return Err(format!("a hidden edge reported a hover: {seen}"));
         }

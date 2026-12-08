@@ -32,8 +32,8 @@ pub(super) enum EdgeHitGate {
     /// A press or context menu: the per-edge selectable flag over the
     /// global switch.
     Press { global_selectable: bool },
-    /// A hover: no selectable gate, only hidden edges and missing
-    /// endpoints are skipped.
+    /// A hover: no selectable gate; hidden edges, hidden endpoint nodes
+    /// and missing endpoints are skipped.
     Hover,
 }
 

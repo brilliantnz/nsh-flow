@@ -515,13 +515,7 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
         // only zooms over empty pane.
         // Per-item selectability wins over the view switch, so the
         // resolver runs even when the global gate is off.
-        let width = state
-            .core
-            .edge_interaction_width
-            .get_untracked()
-            .filter(|width| width.is_finite() && *width >= 0.0)
-            .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
-
+        let width = edge_width(&state);
         let hit_edge = edge_at_flow_point(
             &state.core.placed.get_untracked(),
             &state.core.edges.get_untracked(),
@@ -717,7 +711,9 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
         let previous = state.core.hovered_edge.get();
 
         // The common case is the pointer staying on the same edge: re-test
-        // that one route before scanning every edge.
+        // that one route before scanning every edge. Sticky by design: the
+        // hovered edge keeps the hover while the pointer stays within its
+        // width, so overlapping strokes do not flicker.
         let mut next = previous.as_deref().and_then(|id| {
             let index = edges.iter().position(|edge| edge.id == id)?;
             edge_hit(&state, &nodes, &edges[index..=index], flow, width)
@@ -729,19 +725,23 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
 
         let mut events = Vec::new();
 
+        let next_edge = next.as_deref().and_then(|id| edge_payload(&edges, id));
+
         if previous != next {
             if let Some(edge) = previous.as_deref().and_then(|id| edge_payload(&edges, id)) {
                 events.push(NshFlowViewEvent::EdgeMouseLeave(EdgePointerEvent { edge }));
             }
 
-            if let Some(edge) = next.as_deref().and_then(|id| edge_payload(&edges, id)) {
-                events.push(NshFlowViewEvent::EdgeMouseEnter(EdgePointerEvent { edge }));
+            if let Some(edge) = &next_edge {
+                events.push(NshFlowViewEvent::EdgeMouseEnter(EdgePointerEvent {
+                    edge: edge.clone(),
+                }));
             }
 
-            state.core.hovered_edge.replace(next.clone());
+            state.core.hovered_edge.replace(next);
         }
 
-        if let Some(edge) = next.as_deref().and_then(|id| edge_payload(&edges, id)) {
+        if let Some(edge) = next_edge {
             events.push(NshFlowViewEvent::EdgeMouseMove(EdgePointerEvent { edge }));
         }
 
