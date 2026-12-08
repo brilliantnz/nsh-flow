@@ -74,13 +74,18 @@ impl<C: ElementChange> Changeset<C> {
             self.change_ids
                 .insert(change_id, (element_id, ADD_CHANGE_INDEX));
         } else {
-            if !self.order.contains(&element_id) {
+            let queue = self.by_id.entry(element_id.clone()).or_default();
+            // An id is in `order` exactly while it has a non-empty queue, so
+            // this check is O(1) where the old `order.contains` was a scan per
+            // change (quadratic over a burst of changes).
+            let first = queue.is_empty();
+            let index = queue.len();
+            queue.push(change);
+
+            if first {
                 self.order.push(element_id.clone());
             }
 
-            let queue = self.by_id.entry(element_id.clone()).or_default();
-            let index = queue.len();
-            queue.push(change);
             self.change_ids.insert(change_id, (element_id, index));
         }
 
@@ -195,9 +200,11 @@ impl<C: ElementChange> Changeset<C> {
     /// length; an add whose id already exists is skipped. A remove wins over
     /// every other change for its element.
     pub(super) fn apply_to(&self, elements: &[C::Element]) -> Vec<C::Element> {
-        let existing: HashSet<String> = elements
+        // Borrowed ids: collecting owned strings here allocated once per
+        // element on every apply.
+        let existing: HashSet<&str> = elements
             .iter()
-            .map(|element| C::element_of_id(element).to_owned())
+            .map(|element| C::element_of_id(element))
             .collect();
 
         let mut result = Vec::with_capacity(elements.len() + self.adds.len());
@@ -216,7 +223,7 @@ impl<C: ElementChange> Changeset<C> {
         }
 
         for element_id in &self.add_order {
-            if existing.contains(element_id) {
+            if existing.contains(element_id.as_str()) {
                 continue;
             }
 
