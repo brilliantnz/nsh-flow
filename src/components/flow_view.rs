@@ -116,12 +116,17 @@ const MARKER_ARM_WIDTH: f32 = 2.0_f32;
 const ANIMATED_DASH: Points = Points(6.0);
 const ANIMATED_DASH_GAP: Points = Points(4.0);
 
-/// How far one dash tick moves the pattern, and its wrap length.
-const ANIMATED_DASH_SHIFT: f64 = 1.0;
+/// How fast the dash pattern moves along an animated edge, in flow points
+/// per second (one point per 50 ms).
+const ANIMATED_DASH_SPEED: f64 = 20.0;
+
+/// The phase at which the dash pattern repeats: dash plus gap, in flow
+/// points.
 const ANIMATED_DASH_PERIOD: f64 = 10.0;
 
-/// How often an animated edge advances its dash phase.
-const ANIMATED_DASH_STEP_MS: u64 = 50;
+/// The largest phase step one frame may take: a stalled frame must not jump
+/// the pattern a quarter second ahead.
+const ANIMATED_DASH_MAX_STEP: f64 = 5.0;
 
 /// Fraction of the live pointer offset used for the in-progress line's control
 /// points. Animation arithmetic has no square root; committed edges use the

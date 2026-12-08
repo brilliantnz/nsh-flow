@@ -6,14 +6,14 @@
 //! follow, and draws the keyboard focus stops and the registered edge kinds
 //! at their label points.
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::time::Duration;
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::bridge::{InitEvent, MoveEvent, ZIndexMode};
+use crate::bridge::{EdgeRender, InitEvent, MoveEvent, ZIndexMode};
 use crate::components::tokens;
 use crate::core::viewport::{Point, fit_padding, fit_zoom_range, get_viewport_for_bounds};
 
@@ -31,29 +31,95 @@ use super::super::placement::{
 use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
 use super::super::viewport_ops::{pinch_end_viewport, pinch_step_zoom};
 use super::super::{
-    ANIMATED_DASH_PERIOD, ANIMATED_DASH_SHIFT, ANIMATED_DASH_STEP_MS, NshFlowViewEvent,
+    ANIMATED_DASH_MAX_STEP, ANIMATED_DASH_PERIOD, ANIMATED_DASH_SPEED, NshFlowViewEvent,
     input_allowed,
 };
 use super::State;
 
 /// Ticks the dash phase while an animated edge exists.
 ///
-/// Animated edges march their dashes: a phase signal ticks only while an
-/// animated edge exists and the user accepts motion.
+/// Animated edges march their dashes: a phase signal advances once per
+/// display frame, only while an animated edge exists and the user accepts
+/// motion.
 pub(super) fn register_dash(state: &State) {
     let ticking_edges = state.core.edges;
     let dash_phase = state.core.dash_phase;
+    let generation = Rc::new(Cell::new(0_u64));
 
     effect(move || {
-        if ticking_edges.get().iter().any(|edge| edge.animated) && !reduce_motion() {
-            let task = set_interval(Duration::from_millis(ANIMATED_DASH_STEP_MS), move || {
-                dash_phase.update(|phase| {
-                    *phase = (*phase + ANIMATED_DASH_SHIFT) % ANIMATED_DASH_PERIOD;
-                });
-            });
-            cleanup(move || task.cancel());
+        let current = generation.get().wrapping_add(1);
+        generation.set(current);
+
+        if !dashes_should_run(&ticking_edges.get(), reduce_motion()) {
+            return;
         }
+
+        let loop_generation = Rc::clone(&generation);
+
+        // Spawned inside the effect: the effect's owner cancels the task on a
+        // rerun or an unmount, and the generation ends a task that already
+        // awaited its frame.
+        spawn(async move {
+            let mut previous = nsh_core::time::Instant::now();
+
+            loop {
+                let now = next_frame().await;
+
+                // A newer effect run or a lock owns the phase now.
+                if loop_generation.get() != current || reduce_motion() {
+                    break;
+                }
+
+                let step = dash_step(now.saturating_duration_since(previous));
+                previous = now;
+
+                if let Some(step) = step {
+                    dash_phase.update(|phase| {
+                        *phase = advance_dash(*phase, step);
+                    });
+                }
+            }
+        });
+
+        // A task the owner does not cancel may have awaited a frame; the bump
+        // ends it before it writes a stale phase. Only the run that is still
+        // current may bump, so a late cleanup cannot stop a newer run.
+        let stop = Rc::clone(&generation);
+        cleanup(move || {
+            if stop.get() == current {
+                stop.set(current.wrapping_add(1));
+            }
+        });
     });
+}
+
+/// Whether the dash loop should run: an animated edge exists and the user
+/// accepts motion.
+fn dashes_should_run(edges: &[EdgeRender], reduce_motion: bool) -> bool {
+    !reduce_motion && edges.iter().any(|edge| edge.animated)
+}
+
+/// The phase step for a frame `elapsed` long, or `None` when the clock did
+/// not move.
+fn dash_step(elapsed: std::time::Duration) -> Option<f64> {
+    let seconds = elapsed.as_secs_f64();
+
+    if seconds <= 0.0 {
+        return None;
+    }
+
+    Some((seconds * ANIMATED_DASH_SPEED).min(ANIMATED_DASH_MAX_STEP))
+}
+
+/// The phase advanced by `step`, wrapped at the pattern's period.
+fn advance_dash(phase: f64, step: f64) -> f64 {
+    let next = phase + step;
+
+    if next.is_finite() {
+        next.rem_euclid(ANIMATED_DASH_PERIOD)
+    } else {
+        0.0
+    }
 }
 
 /// The canvas paint: edges in flow coordinates.
@@ -664,4 +730,58 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
 
         view().children(items).into_element()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_advances_the_phase_by_the_normalized_speed() {
+        let frame = std::time::Duration::from_secs_f64(1.0 / 60.0);
+        let step = dash_step(frame).expect("a frame moves the clock");
+
+        assert!((step - ANIMATED_DASH_SPEED / 60.0).abs() < 1e-6);
+        assert_eq!(dash_step(std::time::Duration::ZERO), None);
+        assert_eq!(
+            dash_step(std::time::Duration::from_secs(1)),
+            Some(ANIMATED_DASH_MAX_STEP),
+            "a stalled frame does not jump the pattern",
+        );
+    }
+
+    #[test]
+    fn the_speed_does_not_depend_on_the_frame_rate() {
+        let slow = dash_step(std::time::Duration::from_secs_f64(1.0 / 30.0)).expect("30 Hz");
+        let fast = dash_step(std::time::Duration::from_secs_f64(1.0 / 60.0)).expect("60 Hz");
+
+        assert!(
+            (slow * 30.0 - fast * 60.0).abs() < 1e-6,
+            "one second advances the same phase at either rate",
+        );
+    }
+
+    #[test]
+    fn the_phase_wraps_at_the_period() {
+        assert!((advance_dash(9.5, 1.0) - 0.5).abs() < 1e-9);
+        assert_eq!(advance_dash(0.0, 0.0), 0.0);
+        assert_eq!(advance_dash(f64::NAN, 1.0), 0.0);
+    }
+
+    #[test]
+    fn the_loop_needs_an_animated_edge_and_motion() {
+        let plain = [EdgeRender::default()];
+        let animated = [EdgeRender {
+            animated: true,
+            ..EdgeRender::default()
+        }];
+
+        assert!(!dashes_should_run(&[], false));
+        assert!(!dashes_should_run(&plain, false));
+        assert!(dashes_should_run(&animated, false));
+        assert!(
+            !dashes_should_run(&animated, true),
+            "reduced motion stops the loop"
+        );
+    }
 }
