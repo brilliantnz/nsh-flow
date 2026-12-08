@@ -63,6 +63,8 @@ import {
   lastResize,
   lastStart,
   liveTracking,
+  minimapEdges,
+  minimapInverse,
   multiSelectionKey,
   nodeToolbarAlign,
   nodeToolbarPosition,
@@ -82,6 +84,7 @@ import {
   recordControlZoom,
   recordControlEnd,
   recordControlStart,
+  recordMinimapPress,
   recordEvent,
   selectNodesOnDrag,
   selectionKey,
@@ -577,7 +580,12 @@ export function CanvasStage() {
       {route() === 'overlays' ? (
         <>
           <NshFlowBackground variant={grid()} />
-          <NshFlowMiniMap />
+          <NshFlowMiniMap
+            showEdges={minimapEdges()}
+            inversePan={minimapInverse()}
+            offsetScale={6}
+            onNodePress={(node) => recordMinimapPress(node)}
+          />
           <NshFlowAttribution position="bottomLeft" />
           <NshFlowPanel>
             <Text class="text-popover-foreground text-sm">Canvas overlay</Text>

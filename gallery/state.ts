@@ -268,6 +268,23 @@ export const nodeToolbarAlign = signal<ToolbarAlign>('center');
 export const edgeToolbarPosition = signal<ToolbarPosition>('top');
 export const edgeToolbarAlign = signal<ToolbarAlign>('center');
 
+// Panels page: the minimap extras and the node its press reports.
+export const minimapEdges = signal(false);
+export const minimapInverse = signal(false);
+export const minimapPress = signal('minimap press none');
+
+export function toggleMinimapEdges(): void {
+  minimapEdges.update((current) => !current);
+}
+
+export function toggleMinimapInverse(): void {
+  minimapInverse.update((current) => !current);
+}
+
+export function recordMinimapPress(node: { id: string }): void {
+  minimapPress.set(`minimap press ${node.id}`);
+}
+
 // Resize-controls page: the guard, visibility and the lifecycle readouts.
 export const controlVisible = signal(true);
 export const controlReject = signal(false);

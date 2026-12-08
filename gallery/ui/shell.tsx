@@ -65,7 +65,11 @@ export function Shell() {
         </Scroll>
       </View>
       <View class="flex-1 min-w-0 min-h-0 flex-col gap-3 px-6 py-5">
-        {currentPage()}
+        {/* The page's controls scroll in their own band, so a page that grows
+            never squeezes the canvas below it. */}
+        <Scroll class="max-h-[46%] shrink-0" contentClass="gap-3 pb-1">
+          {currentPage()}
+        </Scroll>
         {/* One canvas for the whole app: pages change around it, never it. */}
         <Demo class="flex-1 min-h-0">
           <CanvasStage />

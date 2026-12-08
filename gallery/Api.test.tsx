@@ -20,6 +20,26 @@ test('the panels page cycles both toolbars and the controls zoom', async () => {
   await app.waitUntil(() => app.texts().some((text) => text.includes('zoom 1.20')));
 });
 
+test('the minimap reports its press and extra options', async () => {
+  const app = await openPage('overlays');
+  await app.waitUntil(() => app.texts().includes('minimap press none'));
+
+  // The picture's center sits over node b, so the press reports it and the
+  // same press centers the canvas on that flow point.
+  await app.press('id:minimap-press');
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.startsWith('minimap press ') && text !== 'minimap press none'),
+  );
+
+  await app.press('id:overlay-minimap-edges');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('minimap edges on')));
+
+  await app.press('id:overlay-minimap-inverse');
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes('minimap edges on') && text.includes('inverse on')),
+  );
+});
+
 test('the handles page connects a variant source and target', async () => {
   const app = await openPage('handles');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a source:')));

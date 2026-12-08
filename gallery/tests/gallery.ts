@@ -3,9 +3,10 @@
 
 import { open, type App } from 'nsh/test';
 
-/** The window the tests open: wide enough for the sidebar. */
-export const WIDTH = 1200;
-export const HEIGHT = 760;
+/** The window the tests open: wide enough for the sidebar and tall enough
+ * that the canvas keeps its share below the page's scrolling band. */
+export const WIDTH = 1440;
+export const HEIGHT = 900;
 
 export type Options = NonNullable<Parameters<typeof open>[1]>;
 

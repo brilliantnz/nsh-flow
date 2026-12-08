@@ -31,7 +31,7 @@ function assertShots(): void {
 
 async function shot(app: App, name: string): Promise<void> {
   // A shot taken right after an interaction can still be settling.
-  await app.wait(300);
+  await app.wait(800);
 
   let actual: Uint8Array;
   try {

@@ -10,8 +10,8 @@
   "window": {
     "title": "NSH Flow",
     "defaultSize": {
-      "width": 1200,
-      "height": 820
+      "width": 1440,
+      "height": 900
     },
     "minSize": {
       "width": 720,

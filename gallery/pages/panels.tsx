@@ -1,5 +1,6 @@
 import { View } from 'nsh';
 import {
+  NODE_TOOLBAR_GROUP,
   cycleEdgeToolbarAlign,
   cycleEdgeToolbarPosition,
   cycleNodeToolbarAlign,
@@ -57,7 +58,7 @@ export function PanelsPage() {
             `${formatToolbar('node toolbar', nodeToolbarPosition(), nodeToolbarAlign())} · ${formatToolbar('edge toolbar', edgeToolbarPosition(), edgeToolbarAlign())}`,
         )}
         {readout('viewport-readout', () => formatViewport(viewport()))}
-        {readout('toolbar-group', () => 'node toolbar group: a,b')}
+        {readout('toolbar-group', () => `node toolbar group: ${NODE_TOOLBAR_GROUP.join(',')}`)}
       </Section>
     </Page>
   );
