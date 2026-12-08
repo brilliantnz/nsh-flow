@@ -4,9 +4,8 @@
 //! its own event instead of coalescing it with the batch's last event.
 
 use std::rc::Rc;
-use std::time::Duration;
 
-use nsh_core::prelude::{Owner, Scope, set_timeout};
+use nsh_core::prelude::{Owner, Scope, after_answer};
 
 use super::NshFlowViewEvent;
 
@@ -15,7 +14,7 @@ use super::NshFlowViewEvent;
 pub(super) fn deferred(emit: &Rc<dyn Fn(NshFlowViewEvent)>, event: NshFlowViewEvent) {
     let emit = Rc::clone(emit);
     Owner::detached().run(move || {
-        set_timeout(Duration::ZERO, move || emit(event));
+        after_answer(move || emit(event));
     });
 }
 
@@ -28,7 +27,7 @@ pub(super) fn deferred_scope(scope: Scope<NshFlowViewEvent>, event: NshFlowViewE
 /// owner so disposal of the emitting view cannot drop them.
 pub(super) fn deferred_scope_seq(scope: Scope<NshFlowViewEvent>, events: Vec<NshFlowViewEvent>) {
     Owner::detached().run(move || {
-        set_timeout(Duration::ZERO, move || {
+        after_answer(move || {
             for event in events {
                 scope.emit(event);
             }
@@ -40,7 +39,7 @@ pub(super) fn deferred_scope_seq(scope: Scope<NshFlowViewEvent>, events: Vec<Nsh
 pub(super) fn deferred_seq(emit: &Rc<dyn Fn(NshFlowViewEvent)>, events: Vec<NshFlowViewEvent>) {
     let emit = Rc::clone(emit);
     Owner::detached().run(move || {
-        set_timeout(Duration::ZERO, move || {
+        after_answer(move || {
             for event in events {
                 emit(event);
             }
