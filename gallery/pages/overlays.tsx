@@ -7,7 +7,7 @@ export function OverlaysPage() {
   return (
     <Page
       title="Overlays"
-      description="The grid, minimap, panel, toolbars, edge labels, and viewport portal drawn over one canvas."
+      description="The grid, minimap, panel, toolbars, edge labels, and viewport portal drawn over one canvas. Drag a node to watch the minimap follow the live box before the commit."
     >
       <Section
         title="Grid"

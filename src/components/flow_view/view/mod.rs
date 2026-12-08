@@ -15,6 +15,8 @@ mod node_drag;
 mod nodes;
 mod overlays;
 
+pub(crate) use self::gestures::LiveDrag;
+
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -525,6 +527,7 @@ pub(super) fn provide_scope(state: &State) {
         placed: state.core.placed,
         edges: state.core.edges,
         selection: state.core.selected_ids,
+        live_drag: state.gestures.live_drag,
         background: state.core.background,
         resize: state.core.resize,
         node_types: state.core.node_types,

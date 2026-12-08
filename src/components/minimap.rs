@@ -7,7 +7,7 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{PanelPosition, node_bounds};
 use crate::components::flow_view::{
-    NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
+    LiveDrag, NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
 use crate::components::tokens;
 use crate::core::viewport::{Point, Rect, Viewport, ZoomRange};
@@ -165,12 +165,31 @@ fn usable_box(node: &crate::bridge::NodeRender) -> Option<Rect> {
     Some(node_box)
 }
 
-/// The union of every usable node box, with `padding` flow points of margin.
-fn graph_bounds_of(nodes: &[crate::bridge::NodeRender], padding: f64) -> Option<Rect> {
+/// The box a node paints at: its usable box, moved by a live drag when the
+/// gesture carries it.
+fn live_box(node: &crate::bridge::NodeRender, live: Option<&LiveDrag>) -> Option<Rect> {
+    let mut painted = usable_box(node)?;
+
+    if let Some(live) = live
+        && live.ids.contains(&node.id)
+    {
+        painted.x += live.offset.x;
+        painted.y += live.offset.y;
+    }
+
+    Some(painted)
+}
+
+/// The union of every painted node box, with `padding` flow points of margin.
+fn graph_bounds_of(
+    nodes: &[crate::bridge::NodeRender],
+    padding: f64,
+    live: Option<&LiveDrag>,
+) -> Option<Rect> {
     let mut bounds: Option<Rect> = None;
 
     for node in nodes {
-        let Some(node_box) = usable_box(node) else {
+        let Some(node_box) = live_box(node, live) else {
             continue;
         };
         bounds = Some(match bounds {
@@ -273,12 +292,14 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             .rect(bounds_of(0.0, 0.0, width, height))
             .fill();
 
-        // Tracked reads: the picture follows node and viewport commits.
+        // Tracked reads: the picture follows node and viewport commits, and
+        // a live drag moves the carried boxes before the commit.
         let nodes = paint_scope.placed.get();
+        let live = paint_scope.live_drag.get();
         let viewport = paint_scope.viewport.get();
         let (canvas_width, canvas_height) = paint_scope.size.get();
 
-        let Some(bounds) = graph_bounds_of(&nodes, padding) else {
+        let Some(bounds) = graph_bounds_of(&nodes, padding, live.as_ref()) else {
             return painter;
         };
         let Some(projection) = Projection::fit(bounds, width, height) else {
@@ -286,7 +307,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         };
 
         for node in &nodes {
-            let Some(node_box) = usable_box(node) else {
+            let Some(node_box) = live_box(node, live.as_ref()) else {
                 continue;
             };
             let top_left = projection.to_picture(Point {
@@ -571,14 +592,20 @@ enum Align {
 }
 
 /// The picture's current fit, when the graph has bounds.
+///
+/// Called from event handlers, so the reads stay untracked; passing the
+/// live offset keeps a mid-drag center consistent with the painted picture.
 fn fit_picture(
     scope: &NshFlowViewScope,
     width: f64,
     height: f64,
     padding: f64,
 ) -> Option<Projection> {
+    let nodes = scope.placed.get_untracked();
+    let live = scope.live_drag.get_untracked();
+
     Projection::fit(
-        graph_bounds_of(&scope.placed.get_untracked(), padding)?,
+        graph_bounds_of(&nodes, padding, live.as_ref())?,
         width,
         height,
     )
@@ -669,6 +696,34 @@ mod tests {
     }
 
     #[test]
+    fn a_live_drag_moves_only_the_carried_boxes() {
+        use std::collections::BTreeSet;
+        use std::rc::Rc;
+
+        let nodes = [
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let live = LiveDrag {
+            ids: Rc::new(BTreeSet::from(["a".to_owned()])),
+            offset: Point { x: 20.0, y: 10.0 },
+        };
+
+        let carried = live_box(&nodes[0], Some(&live)).expect("a has a box");
+        assert_eq!((carried.x, carried.y), (20.0, 10.0));
+        let untouched = live_box(&nodes[1], Some(&live)).expect("b has a box");
+        assert_eq!((untouched.x, untouched.y), (200.0, 0.0));
+
+        let bounds = graph_bounds_of(&nodes, 0.0, Some(&live)).expect("two nodes have bounds");
+        assert_eq!(bounds.x, 20.0);
+        assert_eq!(bounds.width, 330.0, "the carried box moves the union");
+
+        let committed = graph_bounds_of(&nodes, 0.0, None).expect("two nodes have bounds");
+        assert_eq!(committed.x, 0.0);
+        assert_eq!(committed.width, 350.0);
+    }
+
+    #[test]
     fn the_projection_preserves_aspect_and_centers_each_axis() {
         let bounds = Rect {
             x: 60.0,
@@ -741,7 +796,7 @@ mod tests {
             NodeRender::new("a", 60.0, 80.0, "A"),
             NodeRender::new("b", 300.0, 200.0, "B"),
         ];
-        let bounds = graph_bounds_of(&nodes, 24.0).expect("two nodes have bounds");
+        let bounds = graph_bounds_of(&nodes, 24.0, None).expect("two nodes have bounds");
 
         assert_eq!(bounds.x, 60.0 - 24.0);
         assert_eq!(bounds.y, 80.0 - 24.0);
@@ -751,7 +806,7 @@ mod tests {
 
     #[test]
     fn an_empty_graph_has_no_bounds() {
-        assert_eq!(graph_bounds_of(&[], 24.0), None);
+        assert_eq!(graph_bounds_of(&[], 24.0, None), None);
     }
 
     #[test]
@@ -786,8 +841,8 @@ mod tests {
         assert_eq!(usable_box(&infinite), None);
         assert_eq!(usable_box(&far), None);
 
-        let bounds =
-            graph_bounds_of(&[good, negative, nan], 24.0).expect("one usable node has bounds");
+        let bounds = graph_bounds_of(&[good, negative, nan], 24.0, None)
+            .expect("one usable node has bounds");
         assert_eq!(bounds.x, 60.0 - 24.0);
         assert_eq!(bounds.width, 150.0 + 48.0);
     }

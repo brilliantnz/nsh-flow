@@ -932,12 +932,12 @@ pub(super) fn live_touch_handler(
 
 /// A running node drag as the layers around it follow it.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct LiveDrag {
+pub(crate) struct LiveDrag {
     /// The ids the drag carries: its set and everything below it.
-    ids: Rc<BTreeSet<String>>,
+    pub(crate) ids: Rc<BTreeSet<String>>,
 
     /// The flow-space offset every carried node follows.
-    offset: Point,
+    pub(crate) offset: Point,
 }
 
 impl LiveDrag {

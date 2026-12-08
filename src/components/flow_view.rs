@@ -71,6 +71,8 @@ mod viewport_ops;
 
 mod view;
 
+pub(crate) use view::LiveDrag;
+
 pub use props::*;
 
 use a11y::AriaStrings;
@@ -173,6 +175,11 @@ pub(crate) struct NshFlowViewScope {
 
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
+
+    /// The running node drag's carried ids and flow offset; `None` when no
+    /// live drag runs. Overlays read this; only the gesture follow loop and
+    /// its end paths write it.
+    pub(crate) live_drag: Signal<Option<LiveDrag>>,
 
     /// The grids mounted [`NshFlowBackground`](crate::NshFlowBackground)s ask for,
     /// oldest first: the newest wins, so a background that unmounts leaves a
