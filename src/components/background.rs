@@ -191,8 +191,10 @@ const MAX_SIZE: f64 = 64.0;
 /// How much extra flow area the pattern covers beyond the visible rectangle,
 /// in multiples of the viewport size on each side: a gesture moves the painted
 /// pattern natively, and the padding keeps its edge out of view until the
-/// gesture commits and the canvas repaints.
-const PATTERN_OVERSCAN: f64 = 2.0;
+/// gesture commits and the canvas repaints. Half a viewport per side is enough
+/// for the commit boundary to land before an edge shows, and keeps the painted
+/// area at four viewports instead of twenty-five.
+const PATTERN_OVERSCAN: f64 = 0.5;
 
 /// A rectangle in flow points, for the painter.
 fn bounds_of(x: f64, y: f64, width: f64, height: f64) -> Bounds<Points> {
@@ -314,7 +316,15 @@ pub(crate) fn paint_background(
 
     // A dense request on a large surface is coarsened instead of dropped: the
     // grid stays visible at a spacing the canvas can paint in one frame.
-    let Some(spacing) = fitted_spacing(left, top, right, bottom, spec.gap(), spec.variant()) else {
+    let Some(spacing) = fitted_spacing(
+        left,
+        top,
+        right,
+        bottom,
+        spec.gap(),
+        zoom_value,
+        spec.variant(),
+    ) else {
         return painter;
     };
 
@@ -350,55 +360,72 @@ pub(crate) fn paint_background(
     match spec.variant() {
         BackgroundVariant::Dots => {
             let radius = points((spec.size() / 2.0).max(screen_min / 2.0));
+
+            // One path holds every dot and one fill paints them all: the
+            // per-dot begin/fill pair was the frame's dominant cost.
+            painter = painter.begin_path();
+
             for row in 0..=rows {
                 let y = start_y + f64::from(row) * spacing;
+
                 for column in 0..=columns {
                     let x = start_x + f64::from(column) * spacing;
-                    painter = painter.begin_path().arc(
+
+                    painter = painter.arc(
                         points(x),
                         points(y),
                         radius,
                         Radians(0.0),
                         Radians(std::f32::consts::TAU),
                     );
-                    painter = painter.fill();
                 }
             }
+
+            painter = painter.fill();
         }
         BackgroundVariant::Lines => {
+            // One path holds every line and one stroke paints them all.
+            painter = painter.begin_path();
+
             for column in 0..=columns {
                 let x = start_x + f64::from(column) * spacing;
+
                 painter = painter
-                    .begin_path()
                     .move_to(points(x), points(top))
-                    .line_to(points(x), points(bottom))
-                    .stroke();
+                    .line_to(points(x), points(bottom));
             }
 
             for row in 0..=rows {
                 let y = start_y + f64::from(row) * spacing;
+
                 painter = painter
-                    .begin_path()
                     .move_to(points(left), points(y))
-                    .line_to(points(right), points(y))
-                    .stroke();
+                    .line_to(points(right), points(y));
             }
+
+            painter = painter.stroke();
         }
         BackgroundVariant::Cross => {
             let arm = (spec.size().max(1.0) / 2.0).max(screen_min / 2.0);
+
+            // One path holds every cross's two arms and one stroke paints them.
+            painter = painter.begin_path();
+
             for row in 0..=rows {
                 let y = start_y + f64::from(row) * spacing;
+
                 for column in 0..=columns {
                     let x = start_x + f64::from(column) * spacing;
+
                     painter = painter
-                        .begin_path()
                         .move_to(points(x - arm), points(y))
                         .line_to(points(x + arm), points(y))
                         .move_to(points(x), points(y - arm))
-                        .line_to(points(x), points(y + arm))
-                        .stroke();
+                        .line_to(points(x), points(y + arm));
                 }
             }
+
+            painter = painter.stroke();
         }
     }
 
@@ -408,7 +435,14 @@ pub(crate) fn paint_background(
 /// The most pattern marks one frame may draw. The worst default frame
 /// (0.5 zoom, 900 × 600, gap 20, overscan) is well under this; a denser one
 /// is coarsened until it fits.
+/// The most pattern marks one frame may draw, the backstop for an unusually
+/// large surface: a spacing that still overflows it is coarsened further.
 const MAX_MARKS: f64 = 262_144.0;
+
+/// The smallest gap the pattern keeps on screen, in screen points: below it
+/// the marks read as a fill and one frame's paint cost grows without bound as
+/// the view zooms out.
+const MIN_SCREEN_GAP: f64 = 8.0;
 
 /// How much one coarsening step grows the spacing. Doubling keeps the coarser
 /// origins a subset of the finer grid, so a dense pattern thins in place.
@@ -417,28 +451,37 @@ const COARSEN_STEP: f64 = 2.0;
 /// How many coarsening steps one frame may take before it drops the pattern.
 const MAX_COARSEN: u32 = 32;
 
-/// The spacing the pattern is painted at: `gap`, doubled until one frame can
-/// draw its marks. `None` when `gap` is unusable or no spacing fits.
+/// The spacing the pattern is painted at: `gap`, doubled until one screen step
+/// is at least [`MIN_SCREEN_GAP`] and one frame stays within [`MAX_MARKS`].
+///
+/// Flooring the *screen* gap is what bounds a frame's cost at every zoom: the
+/// mark count becomes `(width / screen_gap) * (height / screen_gap)`, so
+/// zooming out coarsens the grid instead of growing the loops. `None` when
+/// `gap` or `zoom` is unusable or no spacing fits.
 fn fitted_spacing(
     left: f64,
     top: f64,
     right: f64,
     bottom: f64,
     gap: f64,
+    zoom: f64,
     variant: BackgroundVariant,
 ) -> Option<f64> {
-    if !gap.is_finite() || gap <= 0.0 {
+    if !gap.is_finite() || gap <= 0.0 || !zoom.is_finite() || zoom <= 0.0 {
         return None;
     }
 
     let mut spacing = gap;
+
     for _ in 0..MAX_COARSEN {
         if !spacing.is_finite() {
             return None;
         }
 
-        let marks = mark_count(left, top, right, bottom, spacing, variant);
-        if marks <= MAX_MARKS {
+        let screen_gap = spacing * zoom;
+        if screen_gap >= MIN_SCREEN_GAP
+            && mark_count(left, top, right, bottom, spacing, variant) <= MAX_MARKS
+        {
             return Some(spacing);
         }
 
@@ -632,27 +675,32 @@ mod tests {
 
     #[test]
     fn a_dense_frame_is_coarsened_until_it_fits() {
-        // The worst default frame: a 900 × 600 canvas at 0.5 zoom is 1800 ×
-        // 1200 flow points, and the overscan grows it to 5 × that area.
+        // A 900 × 600 canvas at 0.25 zoom spans 3600 × 2400 flow points, and
+        // the half-viewport overscan grows it to 2 × that area on each axis.
         let gap = 4.0;
+        let zoom = 0.25;
         let spacing = fitted_spacing(
             -1800.0,
             -1200.0,
+            5400.0,
             3600.0,
-            2400.0,
             gap,
+            zoom,
             BackgroundVariant::Dots,
         )
         .expect("a dense frame must still leave a spacing to paint");
 
         assert!(spacing > gap, "the frame must coarsen");
-        assert!(spacing.is_finite());
+        assert!(
+            spacing * zoom >= MIN_SCREEN_GAP,
+            "the coarsened grid must keep a screen gap of at least {MIN_SCREEN_GAP}",
+        );
         assert!(
             mark_count(
                 -1800.0,
                 -1200.0,
+                5400.0,
                 3600.0,
-                2400.0,
                 spacing,
                 BackgroundVariant::Dots
             ) <= MAX_MARKS,
@@ -661,10 +709,86 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_below_the_screen_floor_is_not_coarsened() {
+        // The default gap at 1× already sits above the screen floor.
+        let spacing = fitted_spacing(
+            -150.0,
+            -100.0,
+            1050.0,
+            700.0,
+            DEFAULT_GAP,
+            1.0,
+            BackgroundVariant::Dots,
+        )
+        .expect("the default frame leaves a spacing to paint");
+
+        assert_eq!(spacing, DEFAULT_GAP, "a roomy frame keeps the gap");
+    }
+
+    #[test]
+    fn a_marks_bound_holds_at_every_zoom() {
+        // The whole point of flooring the screen gap: the count is constant
+        // in the zoom, so zooming out cannot grow the loops.
+        let gap = 4.0;
+        let width = 900.0;
+        let height = 600.0;
+
+        for zoom in [0.1, 0.25, 0.5, 1.0, 2.0, 8.0] {
+            let visible_w = width / zoom;
+            let visible_h = height / zoom;
+            let left = -visible_w * PATTERN_OVERSCAN;
+            let top = -visible_h * PATTERN_OVERSCAN;
+            let right = visible_w * (1.0 + PATTERN_OVERSCAN);
+            let bottom = visible_h * (1.0 + PATTERN_OVERSCAN);
+            let spacing =
+                fitted_spacing(left, top, right, bottom, gap, zoom, BackgroundVariant::Dots)
+                    .expect("every zoom leaves a spacing to paint");
+            let columns = ((right - left) / spacing).ceil() + 1.0;
+            let rows = ((bottom - top) / spacing).ceil() + 1.0;
+
+            assert!(
+                columns * rows <= MAX_MARKS,
+                "zoom {zoom} must keep the marks under {MAX_MARKS}, got {}",
+                columns * rows,
+            );
+            // The screen-space bound: a screen step of at least the floor.
+            assert!(
+                spacing * zoom >= MIN_SCREEN_GAP,
+                "zoom {zoom} must keep a screen gap of at least {MIN_SCREEN_GAP}",
+            );
+        }
+    }
+
+    #[test]
     fn an_unusable_gap_drops_the_pattern() {
-        let spacing = fitted_spacing(-100.0, -100.0, 100.0, 100.0, 0.0, BackgroundVariant::Dots);
+        let spacing = fitted_spacing(
+            -100.0,
+            -100.0,
+            100.0,
+            100.0,
+            0.0,
+            1.0,
+            BackgroundVariant::Dots,
+        );
 
         assert_eq!(spacing, None);
+    }
+
+    #[test]
+    fn an_unusable_zoom_drops_the_pattern() {
+        for zoom in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let spacing = fitted_spacing(
+                -100.0,
+                -100.0,
+                100.0,
+                100.0,
+                20.0,
+                zoom,
+                BackgroundVariant::Dots,
+            );
+
+            assert_eq!(spacing, None, "zoom {zoom} cannot be painted");
+        }
     }
 
     #[test]
