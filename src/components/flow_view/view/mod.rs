@@ -26,6 +26,7 @@ use crate::bridge::{
     ZIndexMode,
 };
 use crate::components::background::BackgroundSpec;
+use crate::components::connect::pan_activation;
 use crate::components::resizer::ResizeSpec;
 use crate::components::types::{EdgeTypeSpec, NodeTypeSpec};
 use crate::controller::{Controller, ControllerHandle};
@@ -651,7 +652,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         // depending on the selection props; the platform only starts one when
         // the gesture can do something.
         .pan_enabled(input::pan_enabled(&state))
-        .pan_activation(crate::components::connect::pan_activation(
+        .pan_activation(pan_activation(
             state.core.pane_drag_threshold.get_untracked(),
         ))
         .on_layout(input::measure_page_origin(&state))
