@@ -248,6 +248,18 @@ pub enum NshFlowViewEvent {
     #[args(event)]
     PaneScroll(crate::bridge::PaneScrollEvent),
 
+    /// The mouse pointer entered the pane; phones never report it.
+    #[args(event)]
+    PaneMouseEnter(PaneEvent),
+
+    /// The mouse pointer left the pane.
+    #[args(event)]
+    PaneMouseLeave(PaneEvent),
+
+    /// The mouse pointer moved over the pane.
+    #[args(event)]
+    PaneMouseMove(PaneEvent),
+
     /// A press landed on a node.
     #[args(event)]
     NodeClick(crate::bridge::NodePointerEvent),
@@ -255,6 +267,18 @@ pub enum NshFlowViewEvent {
     /// A double press landed on a node.
     #[args(event)]
     NodeDoubleClick(crate::bridge::NodePointerEvent),
+
+    /// The mouse pointer entered a node; phones never report it.
+    #[args(event)]
+    NodeMouseEnter(crate::bridge::NodePointerEvent),
+
+    /// The mouse pointer left a node.
+    #[args(event)]
+    NodeMouseLeave(crate::bridge::NodePointerEvent),
+
+    /// The mouse pointer moved over a node.
+    #[args(event)]
+    NodeMouseMove(crate::bridge::NodePointerEvent),
 
     /// A context menu was asked for over a node.
     #[args(event)]
@@ -267,6 +291,18 @@ pub enum NshFlowViewEvent {
     /// A double press landed on an edge.
     #[args(event)]
     EdgeDoubleClick(crate::bridge::EdgePointerEvent),
+
+    /// The mouse pointer entered an edge; phones never report it.
+    #[args(event)]
+    EdgeMouseEnter(crate::bridge::EdgePointerEvent),
+
+    /// The mouse pointer left an edge.
+    #[args(event)]
+    EdgeMouseLeave(crate::bridge::EdgePointerEvent),
+
+    /// The mouse pointer moved over an edge.
+    #[args(event)]
+    EdgeMouseMove(crate::bridge::EdgePointerEvent),
 
     /// A context menu was asked for over an edge.
     #[args(event)]

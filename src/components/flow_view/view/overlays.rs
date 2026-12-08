@@ -23,7 +23,7 @@ use crate::core::hit::HandleKind;
 use crate::core::viewport::{Point, Rect};
 
 use super::super::emit::{deferred, deferred_seq};
-use super::super::hit::{edge_at_flow_point, node_at_flow_point};
+use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::paint::{
     paint_marquee, points, reconnect_endpoint_view, resolved_connection_line,
 };
@@ -551,7 +551,9 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             state.gestures.default_edge_options.as_ref(),
             flow,
             width,
-            state.core.elements_selectable.get_untracked(),
+            EdgeHitGate::Press {
+                global_selectable: state.core.elements_selectable.get_untracked(),
+            },
         );
 
         if let Some(edge) = hit_edge.and_then(|id| {

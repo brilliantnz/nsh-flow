@@ -483,6 +483,33 @@ export function CanvasStage() {
       onEdgeDoubleClick={(event) => {
         recordEvent(`edge double ${event.edge.id}`);
       }}
+      onNodeMouseEnter={(event) => {
+        recordEvent(`node enter ${event.node.id}`);
+      }}
+      onNodeMouseLeave={(event) => {
+        recordEvent(`node leave ${event.node.id}`);
+      }}
+      onNodeMouseMove={(event) => {
+        recordEvent(`node move ${event.node.id}`);
+      }}
+      onEdgeMouseEnter={(event) => {
+        recordEvent(`edge enter ${event.edge.id}`);
+      }}
+      onEdgeMouseLeave={(event) => {
+        recordEvent(`edge leave ${event.edge.id}`);
+      }}
+      onEdgeMouseMove={(event) => {
+        recordEvent(`edge move ${event.edge.id}`);
+      }}
+      onPaneMouseEnter={(event) => {
+        recordEvent(`pane enter ${Math.round(event.position.x)},${Math.round(event.position.y)}`);
+      }}
+      onPaneMouseLeave={(event) => {
+        recordEvent(`pane leave ${Math.round(event.position.x)},${Math.round(event.position.y)}`);
+      }}
+      onPaneMouseMove={(event) => {
+        recordEvent(`pane move ${Math.round(event.position.x)},${Math.round(event.position.y)}`);
+      }}
       onSelectionStart={() => {
         recordEvent('selection start');
       }}
