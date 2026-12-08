@@ -1,16 +1,79 @@
 //! `NshFlowMiniMap`: a small picture of the graph with the viewport rectangle.
 
+use std::rc::Rc;
+
 use nsh_base::theme;
-use nsh_core::element::{Color as Ink, Painter, Points};
+use nsh_core::element::{
+    Arg, Callback, Color as Ink, JsHost, JsIn, JsOwned, JsValue, Painter, Points, PropError,
+    TsTypes,
+};
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
-use crate::bridge::{PanelPosition, node_bounds};
+use crate::bridge::{EdgeRender, NodeRender, PanelPosition, node_bounds};
 use crate::components::flow_view::{
     LiveDrag, NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
 use crate::components::tokens;
 use crate::core::viewport::{Point, Rect, Viewport, ZoomRange};
+
+/// A node press reported by [`NshFlowMiniMap`].
+///
+/// A JSX app passes `(node) => void`; Rust hosts build
+/// [`MiniMapNodePress::native`].
+#[derive(Clone)]
+pub struct MiniMapNodePress(Rc<MiniMapNodePressInner>);
+
+/// What a [`MiniMapNodePress`] keeps.
+pub(crate) enum MiniMapNodePressInner {
+    /// The app's JS function, posted in order with the other posts.
+    Js(Callback<NodeRender>),
+
+    /// A Rust host's closure, called on the spot.
+    Native(Rc<dyn Fn(&NodeRender)>),
+}
+
+impl MiniMapNodePress {
+    /// A Rust handler, called with the pressed node.
+    pub fn native(handler: impl Fn(&NodeRender) + 'static) -> Self {
+        Self(Rc::new(MiniMapNodePressInner::Native(Rc::new(handler))))
+    }
+
+    /// The handler's callable form.
+    pub(crate) fn inner(&self) -> &MiniMapNodePressInner {
+        &self.0
+    }
+}
+
+/// The same handler instance.
+impl PartialEq for MiniMapNodePress {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for MiniMapNodePress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("MiniMapNodePress").finish()
+    }
+}
+
+/// TS: a `(node: NodeRender) => void` handler.
+impl JsValue for MiniMapNodePress {
+    fn ts_type(types: &mut TsTypes) -> String {
+        <Callback<NodeRender> as Arg>::ts_type(types)
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        <Callback<NodeRender> as Arg>::from_js(value)
+            .map(|callback| Self(Rc::new(MiniMapNodePressInner::Js(callback))))
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        // A prop callback has no form back in JS: props cross in only.
+        Ok(JsOwned::new(host, host.null()))
+    }
+}
 
 /// The props of [`NshFlowMiniMap`].
 #[derive(Debug, Clone, PartialEq, Props)]
@@ -66,6 +129,21 @@ pub struct NshFlowMiniMapProps {
 
     /// Scales the wheel's zoom step (default: 1; positive).
     pub zoom_step: Prop<Option<f64>>,
+
+    /// Whether a drag moves the viewport the opposite way (default: false).
+    #[prop(default)]
+    pub inverse_pan: Prop<bool>,
+
+    /// Picture points of extra margin around the graph (default: 5; read
+    /// once at mount).
+    pub offset_scale: Prop<Option<f64>>,
+
+    /// Whether the picture draws a line per edge (default: false).
+    #[prop(default)]
+    pub show_edges: Prop<bool>,
+
+    /// Called with the node a press in the picture lands on.
+    pub on_node_press: Prop<Option<MiniMapNodePress>>,
 }
 
 /// The default picture width.
@@ -76,6 +154,10 @@ const DEFAULT_HEIGHT: f64 = 120.0;
 
 /// The default flow-space margin around the graph.
 const DEFAULT_PADDING: f64 = 24.0;
+
+/// The default picture-point margin around the graph, matching upstream's
+/// `offsetScale`.
+const DEFAULT_OFFSET_SCALE: f64 = 5.0;
 
 /// How opaque the mask outside the viewport rectangle is.
 const MASK_OPACITY: f32 = 0.6;
@@ -122,6 +204,25 @@ impl Projection {
         }
 
         Some(Self { scale, offset })
+    }
+
+    /// The projection that fits `bounds` into a picture with `offset` points
+    /// of margin on every side.
+    fn fit_with_offset(bounds: Rect, width: f64, height: f64, offset: f64) -> Option<Self> {
+        let offset = if offset.is_finite() && offset > 0.0 {
+            offset
+        } else {
+            0.0
+        };
+
+        if offset == 0.0 || offset * 2.0 >= width.min(height) {
+            return Self::fit(bounds, width, height);
+        }
+
+        let mut projection = Self::fit(bounds, width - offset * 2.0, height - offset * 2.0)?;
+        projection.offset.x += offset;
+        projection.offset.y += offset;
+        Some(projection)
     }
 
     /// The picture point for `flow`.
@@ -257,6 +358,14 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
     let mask_stroke_width = props.mask_stroke_width;
     let aria_label = props.aria_label;
     let zoom_step = props.zoom_step;
+    let inverse_pan = props.inverse_pan;
+    let offset_scale = props
+        .offset_scale
+        .get_untracked()
+        .filter(|offset| offset.is_finite() && *offset >= 0.0)
+        .unwrap_or(DEFAULT_OFFSET_SCALE);
+    let show_edges = props.show_edges;
+    let node_press = props.on_node_press;
 
     let paint_scope = scope.clone();
     let picture = canvas(move || {
@@ -302,9 +411,23 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         let Some(bounds) = graph_bounds_of(&nodes, padding, live.as_ref()) else {
             return painter;
         };
-        let Some(projection) = Projection::fit(bounds, width, height) else {
+        let Some(projection) = Projection::fit_with_offset(bounds, width, height, offset_scale)
+        else {
             return painter;
         };
+
+        if show_edges.get() {
+            let edge_ink = node_stroke.unwrap_or(node_fill).opacity(0.35);
+            painter = painter.stroke_color(edge_ink).line_width(points(1.0));
+
+            for (from, to) in edge_lines(&nodes, &paint_scope.edges.get(), projection) {
+                painter = painter
+                    .begin_path()
+                    .move_to(points(from.x), points(from.y))
+                    .line_to(points(to.x), points(to.y))
+                    .stroke();
+            }
+        }
 
         for node in &nodes {
             let Some(node_box) = live_box(node, live.as_ref()) else {
@@ -419,7 +542,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         // With neither gesture on, the map is a picture: it must not swallow
         // the presses and wheels the canvas would otherwise take.
         .pointer_events(move || {
-            if pannable.get() || zoomable.get() {
+            if pannable.get() || zoomable.get() || node_press.get().is_some() {
                 PointerEvents::Auto
             } else {
                 PointerEvents::None
@@ -440,7 +563,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             });
         })
         .on_press(move |event: &PressEvent| {
-            if !pannable.get_untracked() || !press_scope.input_enabled.get_untracked() {
+            if !press_scope.input_enabled.get_untracked() {
                 return;
             }
 
@@ -448,11 +571,23 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             };
-            let Some(fit) = fit_picture(&press_scope, width, height, padding) else {
+            let Some(fit) = fit_picture(&press_scope, width, height, padding, offset_scale) else {
                 return;
             };
 
-            center_on(&press_scope, fit.to_flow(picture_point));
+            if let Some(handler) = node_press.get_untracked()
+                && let Some(node) =
+                    node_at_picture(&press_scope.placed.get_untracked(), fit, picture_point)
+            {
+                match handler.inner() {
+                    MiniMapNodePressInner::Native(handler) => handler(&node),
+                    MiniMapNodePressInner::Js(callback) => callback.post(node),
+                }
+            }
+
+            if pannable.get_untracked() {
+                center_on(&press_scope, fit.to_flow(picture_point));
+            }
         })
         .on_pan_end(move |event: &PanEvent| {
             if event.cancelled {
@@ -469,11 +604,16 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                 y: start.y + f64::from(event.value_y.unwrap_or(0.0)),
             };
 
-            let Some(fit) = fit_picture(&drag_scope, width, height, padding) else {
+            let Some(fit) = fit_picture(&drag_scope, width, height, padding, offset_scale) else {
                 return;
             };
 
-            center_on(&drag_scope, fit.to_flow(picture_point));
+            let start_flow = fit.to_flow(start);
+            let end_flow = fit.to_flow(picture_point);
+            center_on(
+                &drag_scope,
+                pan_target(start_flow, end_flow, inverse_pan.get_untracked()),
+            );
 
             // The next drag reports its translation from zero.
             drag_x.set(0.0);
@@ -591,6 +731,57 @@ enum Align {
     End,
 }
 
+/// The picture lines one per edge, between the two node centers.
+fn edge_lines(
+    nodes: &[NodeRender],
+    edges: &[EdgeRender],
+    projection: Projection,
+) -> Vec<(Point, Point)> {
+    edges
+        .iter()
+        .filter_map(|edge| {
+            let source = nodes.iter().find(|node| node.id == edge.source)?;
+            let target = nodes.iter().find(|node| node.id == edge.target)?;
+            let source = usable_box(source)?;
+            let target = usable_box(target)?;
+
+            Some((
+                projection.to_picture(Point {
+                    x: source.x + source.width / 2.0,
+                    y: source.y + source.height / 2.0,
+                }),
+                projection.to_picture(Point {
+                    x: target.x + target.width / 2.0,
+                    y: target.y + target.height / 2.0,
+                }),
+            ))
+        })
+        .collect()
+}
+
+/// The node whose painted box holds `picture`, topmost first.
+fn node_at_picture(
+    nodes: &[NodeRender],
+    projection: Projection,
+    picture: Point,
+) -> Option<NodeRender> {
+    nodes.iter().rev().find_map(|node| {
+        let node_box = usable_box(node)?;
+        let top_left = projection.to_picture(Point {
+            x: node_box.x,
+            y: node_box.y,
+        });
+        let width = node_box.width * projection.scale;
+        let height = node_box.height * projection.scale;
+        let inside = picture.x >= top_left.x
+            && picture.x <= top_left.x + width
+            && picture.y >= top_left.y
+            && picture.y <= top_left.y + height;
+
+        inside.then(|| node.clone())
+    })
+}
+
 /// The picture's current fit, when the graph has bounds.
 ///
 /// Called from event handlers, so the reads stay untracked; passing the
@@ -600,15 +791,30 @@ fn fit_picture(
     width: f64,
     height: f64,
     padding: f64,
+    offset_scale: f64,
 ) -> Option<Projection> {
     let nodes = scope.placed.get_untracked();
     let live = scope.live_drag.get_untracked();
 
-    Projection::fit(
+    Projection::fit_with_offset(
         graph_bounds_of(&nodes, padding, live.as_ref())?,
         width,
         height,
+        offset_scale,
     )
+}
+
+/// The flow point a drag centers on: the release point, or its mirror
+/// through the press when the drag is inverted.
+fn pan_target(start: Point, end: Point, inverse: bool) -> Point {
+    if inverse {
+        Point {
+            x: start.x * 2.0 - end.x,
+            y: start.y * 2.0 - end.y,
+        }
+    } else {
+        end
+    }
 }
 
 /// Centers the canvas on `flow`, keeping its zoom.
@@ -676,7 +882,7 @@ fn points(value: f64) -> Points {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bridge::NodeRender;
+    use crate::bridge::{EdgeRender, NodeRender};
 
     #[test]
     fn a_named_color_wins_and_an_unreadable_one_falls_back() {
@@ -693,6 +899,159 @@ mod tests {
             "an unreadable name keeps the role"
         );
         assert_eq!(ink_or(None, fallback), fallback(), "no name keeps the role");
+    }
+
+    #[test]
+    fn an_oversized_offset_falls_back_to_the_uninset_fit() {
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        };
+
+        let inset = Projection::fit_with_offset(bounds, 40.0, 30.0, 20.0).expect("a valid fit");
+        assert_eq!(
+            inset,
+            Projection::fit(bounds, 40.0, 30.0).expect("a valid fit"),
+        );
+    }
+
+    #[test]
+    fn an_inverse_drag_mirrors_the_release_through_the_press() {
+        let start = Point { x: 20.0, y: 30.0 };
+        let end = Point { x: 50.0, y: 70.0 };
+
+        assert_eq!(pan_target(start, end, false), end);
+        assert_eq!(
+            pan_target(start, end, true),
+            Point { x: -10.0, y: -10.0 },
+            "the viewport moves opposite the pointer",
+        );
+    }
+
+    #[test]
+    fn a_press_finds_the_node_under_the_picture_point() {
+        let nodes = [NodeRender::new("a", 0.0, 0.0, "A")];
+        let projection = Projection::fit(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 150.0,
+                height: 56.0,
+            },
+            180.0,
+            120.0,
+        )
+        .expect("a fit");
+        let center = projection.to_picture(Point { x: 75.0, y: 28.0 });
+
+        assert_eq!(
+            node_at_picture(&nodes, projection, center).map(|node| node.id),
+            Some("a".to_owned()),
+        );
+        assert_eq!(
+            node_at_picture(&nodes, projection, Point { x: 0.0, y: 0.0 }),
+            None,
+            "a point outside the box reports nothing",
+        );
+    }
+
+    #[test]
+    fn the_offset_scale_margins_the_picture() {
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        let projection =
+            Projection::fit_with_offset(bounds, 180.0, 120.0, 10.0).expect("a valid fit");
+
+        assert!((projection.scale - 100.0 / 100.0).abs() < 1e-9);
+        let corner = projection.to_picture(Point { x: 0.0, y: 0.0 });
+        assert!((corner.x - 40.0).abs() < 1e-9);
+        assert!((corner.y - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_press_finds_the_topmost_node_under_it() {
+        let nodes = [
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let projection = Projection::fit_with_offset(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 350.0,
+                height: 56.0,
+            },
+            350.0,
+            56.0,
+            0.0,
+        )
+        .expect("a valid fit");
+
+        let on_a = projection.to_picture(Point { x: 75.0, y: 28.0 });
+        let on_b = projection.to_picture(Point { x: 275.0, y: 28.0 });
+
+        assert_eq!(
+            node_at_picture(&nodes, projection, on_a).map(|node| node.id),
+            Some("a".to_owned()),
+        );
+        assert_eq!(
+            node_at_picture(&nodes, projection, on_b).map(|node| node.id),
+            Some("b".to_owned()),
+        );
+        assert_eq!(
+            node_at_picture(&nodes, projection, Point { x: -1.0, y: -1.0 }),
+            None,
+        );
+    }
+
+    #[test]
+    fn edge_lines_join_node_centers_and_skip_missing_nodes() {
+        let nodes = [
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let edges = [
+            EdgeRender {
+                id: "e1".to_owned(),
+                source: "a".to_owned(),
+                target: "b".to_owned(),
+                ..EdgeRender::default()
+            },
+            EdgeRender {
+                id: "e2".to_owned(),
+                source: "a".to_owned(),
+                target: "missing".to_owned(),
+                ..EdgeRender::default()
+            },
+        ];
+        let projection = Projection::fit(
+            Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 350.0,
+                height: 56.0,
+            },
+            350.0,
+            56.0,
+        )
+        .expect("a valid fit");
+
+        let lines = edge_lines(&nodes, &edges, projection);
+        assert_eq!(lines.len(), 1, "a dangling edge draws nothing");
+        assert_eq!(
+            lines[0].0,
+            projection.to_picture(Point { x: 75.0, y: 28.0 })
+        );
+        assert_eq!(
+            lines[0].1,
+            projection.to_picture(Point { x: 275.0, y: 28.0 })
+        );
     }
 
     #[test]

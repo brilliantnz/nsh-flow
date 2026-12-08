@@ -43,7 +43,9 @@ pub use components::controls::{
 };
 pub use components::flow_view::{NshFlowView, NshFlowViewEvent, NshFlowViewProps, nsh_flow_view};
 pub use components::handle::{NshFlowHandle, NshFlowHandleProps};
-pub use components::minimap::{NshFlowMiniMap, NshFlowMiniMapProps, nsh_flow_mini_map};
+pub use components::minimap::{
+    MiniMapNodePress, NshFlowMiniMap, NshFlowMiniMapProps, nsh_flow_mini_map,
+};
 pub use components::overlays::{
     NshFlowAttribution, NshFlowAttributionProps, NshFlowEdgeLabelRenderer, NshFlowEdgeText,
     NshFlowEdgeTextProps, NshFlowEdgeToolbar, NshFlowEdgeToolbarProps, NshFlowNodeToolbar,

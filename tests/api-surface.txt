@@ -137,6 +137,7 @@ struct InitEvent
 struct KeySpec
 struct LiveGestureEvent
 struct MarkerSpec
+struct MiniMapNodePress
 struct MoveEvent
 struct Node
 struct NodeChangeset
