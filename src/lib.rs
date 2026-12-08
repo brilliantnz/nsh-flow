@@ -602,7 +602,10 @@ mod tests {
                         samples.update(|count| *count += 1);
                         last.set(format!(
                             "{:.0},{:.0} delta {:.0},{:.0}",
-                            event.point.x, event.point.y, event.delta.x, event.delta.y
+                            event.point.x,
+                            event.point.y,
+                            event.delta_since_grant.x,
+                            event.delta_since_grant.y
                         ));
                     })
                     .on_node_drag_stop(move |_event: &NodeDragEvent| {

@@ -28,7 +28,7 @@ pub struct LiveGestureEvent {
     ///
     /// The responder's origin is the grant, not the press, so this misses
     /// the movement that activated the gesture.
-    pub delta: Point,
+    pub delta_since_grant: Point,
 }
 
 /// The committed selection after a change: every selected node and edge.

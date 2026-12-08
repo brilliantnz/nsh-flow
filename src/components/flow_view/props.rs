@@ -220,7 +220,10 @@ pub struct NshFlowViewProps {
     ///
     /// When on, a claimed drag reports every move through `onLiveGesture`
     /// while the native pan keeps running. When off, the canvas polls the
-    /// platform's animated translation as before.
+    /// platform's animated translation as before. Read once at mount, like
+    /// `nodeOrigin`: toggling it later needs a remount. Connection drags from
+    /// handles keep the tracking loop; only the canvas and node drags are
+    /// claimed.
     #[prop(default)]
     pub live_gestures: Prop<bool>,
 

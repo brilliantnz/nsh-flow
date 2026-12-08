@@ -79,8 +79,6 @@ pub(super) struct GestureState {
     pub(super) auto_total: Stored<Point>,
     /// The connection gesture's live pointer in flow coordinates.
     pub(super) live_pointer: Signal<Option<Point>>,
-    /// The last per-move sample of a claimed gesture, when live gestures run.
-    pub(super) live_gesture: Signal<Option<LiveGesture>>,
     /// The late-bound viewport fold a finished gesture applies.
     pub(super) auto_pan_fold: AutoPanFold,
     /// Starts a gesture's tracking loop; ends the loop, the next start bumps the generation.
@@ -195,7 +193,6 @@ impl GestureState {
         let auto_total = stored(Point::default());
         let auto_generation = Rc::new(Cell::new(0_u64));
         let live_pointer = signal(None::<Point>);
-        let live_gesture = signal(None::<LiveGesture>);
         let loop_owner = Owner::current();
 
         // Folds a finished gesture's offset into the viewport. It needs `apply`,
@@ -391,7 +388,6 @@ impl GestureState {
             auto_y,
             auto_total,
             live_pointer,
-            live_gesture,
             auto_pan_fold,
             start_auto_pan,
             stop_auto_pan,
@@ -708,25 +704,27 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
     }
 }
 
-/// A live pointer sample in flow coordinates.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) struct LiveGesture {
-    /// The pointer in flow coordinates.
-    pub(super) point: Point,
-    /// The displacement since the responder's grant, in flow points.
-    pub(super) delta: Point,
-}
-
 /// Reports each move of a claimed gesture when `live_gestures` is on.
 ///
-/// The flow point is absolute: it comes from the pointer's page position,
-/// not from accumulated deltas. The delta is since the responder's grant,
-/// which the platform places after the movement that activated it.
+/// The flow point is absolute against the committed viewport: during a
+/// pane pan or an auto-pan edge scroll it does not yet include the
+/// in-progress gesture offset, which folds in when the gesture ends. The
+/// delta is since the responder's grant, which the platform places after
+/// the movement that activated it.
 pub(super) fn live_move_handler(state: &State) -> impl Fn(&ResponderEvent) + 'static {
     let state = state.clone();
 
     move |event: &ResponderEvent| {
+        if !super::super::input_allowed(state.core.interactive, state.core.interactive_prop) {
+            return;
+        }
+
         let viewport = state.core.viewport.get_untracked();
+        let zoom = if viewport.zoom > 0.0 {
+            viewport.zoom
+        } else {
+            1.0
+        };
         let page_origin = state.gestures.page_origin.with(|page| *page);
         let page = Point {
             x: f64::from(event.page.x.0),
@@ -736,18 +734,17 @@ pub(super) fn live_move_handler(state: &State) -> impl Fn(&ResponderEvent) + 'st
             x: page.x - page_origin.x,
             y: page.y - page_origin.y,
         });
-        let delta = Point {
-            x: f64::from(event.gesture.position.x.0 - event.gesture.origin.x.0) / viewport.zoom,
-            y: f64::from(event.gesture.position.y.0 - event.gesture.origin.y.0) / viewport.zoom,
+        let delta_since_grant = Point {
+            x: f64::from(event.gesture.position.x.0 - event.gesture.origin.x.0) / zoom,
+            y: f64::from(event.gesture.position.y.0 - event.gesture.origin.y.0) / zoom,
         };
 
-        state
-            .gestures
-            .live_gesture
-            .set(Some(LiveGesture { point, delta }));
         deferred(
             &state.core.emit,
-            NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent { point, delta }),
+            NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent {
+                point,
+                delta_since_grant,
+            }),
         );
     }
 }
