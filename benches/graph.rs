@@ -38,7 +38,7 @@ fn fixtures(count: usize) -> (Vec<Node<()>>, Vec<Edge<()>>) {
         built_edges.push(Edge {
             id: format!("e{index}"),
             source: format!("n{index}"),
-            target: format!("n{}", (index + 1) % count),
+            target: format!("n{}", (index + 1) % count.max(1)),
             ..Default::default()
         });
     }
