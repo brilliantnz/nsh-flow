@@ -1,6 +1,7 @@
 import { Scroll, View } from 'nsh';
 import {
   cycleAutoPanSpeed,
+  formatViewport,
   cycleDeleteKey,
   cycleEdgeInteractionWidth,
   cycleSelectionMode,
@@ -25,6 +26,7 @@ import {
   toggleSelectNodesOnDrag,
   toggleSelectionKey,
   toggleZoomActivationKey,
+  viewport,
 } from '../state';
 import { readout, textAction } from '../ui';
 import { Page, Section } from '../ui/layout';
@@ -33,7 +35,7 @@ export function InteractionPage() {
   return (
     <Page
       title="Interaction"
-      description="The press, selection, keyboard, focus and auto-pan gates. Values start at their library defaults; every change here is the deliberate demonstration of a non-default value. deleteKeyCode registers its shortcut once at mount, so its control reports the prop value without re-binding the live key."
+      description="The press, selection, keyboard, focus and auto-pan gates. Values start at their library defaults; every change here is the deliberate demonstration of a non-default value. deleteKeyCode registers its shortcut once at mount, so its control reports the prop value without re-binding the live key. Hold the secondary mouse button and drag over empty pane to pan; the readout follows."
     >
       <Section
         title="Gates"
@@ -155,6 +157,7 @@ export function InteractionPage() {
           <View class="gap-1">
             {readout('interaction-readout', () => formatInteractionOptions())}
             {readout('positions', () => positions())}
+            {readout('interaction-viewport', () => formatViewport(viewport()))}
             {readout('deleted', () => `deleted: ${lastDelete()}`)}
           </View>
         </Scroll>

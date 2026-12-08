@@ -7,6 +7,7 @@
 //! the rest.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
@@ -33,6 +34,7 @@ use super::super::{
     DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
 };
 use super::State;
+use super::gestures::RightPan;
 
 /// The grid behind the graph.
 ///
@@ -500,15 +502,59 @@ pub(super) fn resize_controls(state: &State) -> impl IntoElement {
     })
 }
 
-/// The context menu: node, edge, selection or pane.
-///
+/// How long a pane context menu waits for a right drag to claim the press.
+const RIGHT_CONTEXT_DELAY: Duration = Duration::from_millis(150);
+
+/// Reports the pane's context menu, after the selection's when one exists.
+pub(super) fn emit_pane_context_menu(state: &State, flow: Point) {
+    let nodes = state.core.nodes.get_untracked();
+    let selected = state.core.selected_ids.get_untracked();
+    let mut events = Vec::new();
+
+    if !selected.is_empty() {
+        events.push(NshFlowViewEvent::SelectionContextMenu(
+            SelectionContextMenuEvent {
+                nodes: nodes
+                    .iter()
+                    .filter(|node| selected.contains(&node.id))
+                    .cloned()
+                    .collect(),
+                position: flow,
+            },
+        ));
+    }
+
+    events.push(NshFlowViewEvent::PaneContextMenu(PaneEvent {
+        position: flow,
+    }));
+    deferred_seq(&state.core.emit, events);
+}
+
+/// Marks a secondary press as claimed by a node or edge menu, so its
+/// releases do not start a pane pan.
+fn claim_secondary_press(state: &State) {
+    state.gestures.right_blocked.replace(true);
+    state.gestures.right_pan.replace(None);
+    state
+        .gestures
+        .right_menu_generation
+        .replace(state.gestures.right_menu_generation.get().wrapping_add(1));
+}
+
 /// A node under the pointer reports first, then an edge, then the pane. A
 /// selected node also reports the selection menu.
+#[expect(clippy::too_many_lines, reason = "one branch per menu target")]
 pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'static {
     let state = state.clone();
 
     move |event: &ContextMenuEvent| {
         if !input_allowed(state.core.interactive, state.core.interactive_prop) {
+            return;
+        }
+
+        // A pointer menu reported right after a right drag must not open;
+        // a keyboard or assistive menu is never gated by pointer state.
+        if event.pointer_type.is_some() && state.gestures.right_consumed.replace(false) {
             return;
         }
 
@@ -534,6 +580,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 return;
             };
 
+            claim_secondary_press(&state);
             let mut events = vec![NshFlowViewEvent::NodeContextMenu(NodeContextMenuEvent {
                 node: node.clone(),
                 position: flow,
@@ -573,6 +620,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 .into_iter()
                 .find(|edge| edge.id == id)
         }) {
+            claim_secondary_press(&state);
             deferred(
                 &state.core.emit,
                 NshFlowViewEvent::EdgeContextMenu(EdgeContextMenuEvent {
@@ -583,13 +631,49 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             return;
         }
 
-        let mut events = Vec::new();
-        if !selected.is_empty() {
-            events.push(NshFlowViewEvent::SelectionContextMenu(selection_payload()));
+        // A keyboard or assistive menu opens now; a secondary press waits to
+        // see whether a drag claims it, unless dragging pans are off.
+        if event.pointer_type.is_none() || !state.core.pan_on_drag.get_untracked() {
+            emit_pane_context_menu(&state, flow);
+            return;
         }
-        events.push(NshFlowViewEvent::PaneContextMenu(PaneEvent {
-            position: flow,
+
+        let generation = state.gestures.right_menu_generation.get().wrapping_add(1);
+        state.gestures.right_menu_generation.replace(generation);
+        state.gestures.right_blocked.replace(false);
+        state.gestures.right_pan.replace(Some(RightPan {
+            start: Point {
+                x: f64::from(event.position.x.0),
+                y: f64::from(event.position.y.0),
+            },
+            viewport: state.core.viewport.get_untracked(),
+            flow,
+            tracking: false,
+            moved: false,
+            started: false,
         }));
-        deferred_seq(&state.core.emit, events);
+
+        let delayed = state.clone();
+        set_timeout(RIGHT_CONTEXT_DELAY, move || {
+            if delayed.gestures.right_menu_generation.get() != generation {
+                return;
+            }
+
+            if !input_allowed(delayed.core.interactive, delayed.core.interactive_prop) {
+                delayed.gestures.right_pan.replace(None);
+                return;
+            }
+
+            let Some(pan) = delayed.gestures.right_pan.with(|pan| *pan) else {
+                return;
+            };
+
+            if pan.tracking || pan.moved || pan.started {
+                return;
+            }
+
+            delayed.gestures.right_pan.replace(None);
+            emit_pane_context_menu(&delayed, pan.flow);
+        });
     }
 }

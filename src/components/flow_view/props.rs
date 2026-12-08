@@ -106,9 +106,10 @@ pub struct NshFlowViewProps {
 
     /// Whether a background drag pans the view (default: true).
     ///
-    /// The platform has no portable right-button drag, so this is one switch
-    /// for the primary button; a right press reports
-    /// [`NshFlowViewEvent::PaneContextMenu`] instead of panning.
+    /// One switch for both buttons: a primary drag pans, and a secondary
+    /// press pans once it moves past `pane_drag_threshold`, otherwise it
+    /// reports [`NshFlowViewEvent::PaneContextMenu`]. With this off, a
+    /// secondary press reports the menu immediately instead of panning.
     #[prop(default = true)]
     pub pan_on_drag: Prop<bool>,
 

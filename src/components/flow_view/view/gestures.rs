@@ -33,6 +33,31 @@ use super::super::{
 };
 use super::{CoreState, State};
 
+/// A manual secondary-button pan.
+///
+/// There is no mouse capture, so the platform reports moves only while the
+/// pointer stays over the canvas: the pan stops at its edge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct RightPan {
+    /// The pointer's canvas-local screen point where tracking began.
+    pub(super) start: Point,
+
+    /// The viewport at that point, so the content stays under the cursor.
+    pub(super) viewport: Viewport,
+
+    /// The press's flow point, for the deferred context menu.
+    pub(super) flow: Point,
+
+    /// A move reported since the press; the menu must not open.
+    pub(super) tracking: bool,
+
+    /// The pointer passed the pane drag threshold.
+    pub(super) moved: bool,
+
+    /// `MoveStart` was emitted.
+    pub(super) started: bool,
+}
+
 /// The gesture, drag and connection state.
 ///
 /// Built once during setup by [`GestureState::init`]; the builders read it
@@ -58,6 +83,12 @@ pub(super) struct GestureState {
     pub(super) box_base_edges: Stored<BTreeSet<String>>,
     pub(super) box_multi: Stored<bool>,
     pub(super) box_preview: Stored<BTreeSet<String>>,
+    /// The manual secondary-button pan, whether a right press on a node or
+    /// edge claimed the gesture, and the deferred menu's generation.
+    pub(super) right_pan: Stored<Option<RightPan>>,
+    pub(super) right_blocked: Stored<bool>,
+    pub(super) right_consumed: Stored<bool>,
+    pub(super) right_menu_generation: Stored<u64>,
     /// Whether a pan or pinch announced its start.
     pub(super) pan_open: Stored<bool>,
     pub(super) pinch_open: Stored<bool>,
@@ -167,6 +198,12 @@ impl GestureState {
         let box_base_edges = stored(BTreeSet::<String>::new());
         let box_multi = stored(false);
         let box_preview = stored(BTreeSet::<String>::new());
+        // The secondary-button pan: its press, whether a hit node or edge
+        // claimed it, and the generation of the menu it deferred.
+        let right_pan = stored(Option::<RightPan>::None);
+        let right_blocked = stored(false);
+        let right_consumed = stored(false);
+        let right_menu_generation = stored(0_u64);
         // The gestures that announce a start, so a lock that lands mid-gesture
         // still reports the matching end.
         let pan_open = stored(false);
@@ -414,6 +451,10 @@ impl GestureState {
             box_base_edges,
             box_multi,
             box_preview,
+            right_pan,
+            right_blocked,
+            right_consumed,
+            right_menu_generation,
             pan_open,
             pinch_open,
             root_ref,

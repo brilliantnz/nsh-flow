@@ -15,7 +15,7 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     ControllerEdge, ControllerNode, EdgeRender, ErrorHandler, Extent, FlowError, FlowErrorCode,
-    NodeRender, SelectionEvent,
+    MoveEvent, NodeRender, SelectionEvent,
 };
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, HandleRegistry,
@@ -58,9 +58,28 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState) {
     let armed_hub = gestures.hub.clone();
     let interactive = core.interactive;
     let interactive_prop = core.interactive_prop;
+    // A lock ends a manual right pan, so its `MoveStart` always gets a
+    // `MoveEnd` even when no further move or leave arrives.
+    let right_pan = gestures.right_pan;
+    let right_menu_generation = gestures.right_menu_generation;
+    let right_blocked = gestures.right_blocked;
+    let viewport = core.viewport;
+    let cx = core.cx;
+
     effect(move || {
         if !interactive.get() || !interactive_prop.get() {
             armed_hub.cancel_armed();
+
+            if let Some(pan) = right_pan.replace(None) {
+                right_menu_generation.replace(right_menu_generation.get().wrapping_add(1));
+                right_blocked.replace(false);
+
+                if pan.started {
+                    cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
+                        viewport: viewport.get_untracked(),
+                    }));
+                }
+            }
         }
     });
 }

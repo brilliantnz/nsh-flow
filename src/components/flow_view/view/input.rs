@@ -33,7 +33,8 @@ use super::super::{
     AutoPanStart, BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, WHEEL_END_DEBOUNCE,
     input_allowed, viewport_changed, wheel_zoom_target,
 };
-use super::State;
+use super::gestures::{GestureState, RightPan};
+use super::{CoreState, State};
 
 /// Whether the platform may start a background gesture.
 ///
@@ -737,6 +738,191 @@ fn edge_payload(
     edges.iter().find(|edge| edge.id == id).cloned()
 }
 
+/// How long a finished right drag suppresses a context menu some platforms
+/// report on release.
+const RIGHT_MENU_SUPPRESS: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// The viewport a secondary-button pan shows for a pointer `delta`.
+fn right_pan_viewport(start: Viewport, delta: Point) -> Viewport {
+    Viewport {
+        x: start.x + delta.x,
+        y: start.y + delta.y,
+        zoom: start.zoom,
+    }
+}
+
+/// Starts or continues the manual secondary-button pan.
+///
+/// There is no mouse capture, so the pan follows the pointer only while it
+/// stays over the canvas; moves past its edge stop arriving, the known limit.
+fn right_button_move(state: &State, event: &MouseEvent) {
+    if event.pressed_button != Some(MouseButton::Right) {
+        return;
+    }
+
+    if !state.core.pan_on_drag.get_untracked() {
+        cancel_right_pan(&state.core, &state.gestures);
+        return;
+    }
+
+    if !input_allowed(state.core.interactive, state.core.interactive_prop) {
+        end_right_pan(state);
+        return;
+    }
+
+    if state.gestures.right_blocked.with(|blocked| *blocked) {
+        return;
+    }
+
+    let point = Point {
+        x: f64::from(event.position.x.0),
+        y: f64::from(event.position.y.0),
+    };
+    let viewport = state.core.viewport.get_untracked();
+    let flow = viewport.screen_to_flow(point);
+    let pan = if let Some(pan) = state.gestures.right_pan.with(|pan| *pan) {
+        pan
+    } else {
+        // The platform has no press event for the secondary button, so a
+        // move over a node, a handle or an edge must not start the pan.
+        let on_edge = edge_at_flow_point(
+            &state.core.placed.get_untracked(),
+            &state.core.edges.get_untracked(),
+            state.gestures.hub.registry(),
+            state.gestures.default_edge_options.as_ref(),
+            flow,
+            edge_width(state),
+            EdgeHitGate::Press {
+                global_selectable: state.core.elements_selectable.get_untracked(),
+            },
+        )
+        .is_some();
+
+        if state.gestures.hub.point_on_node(flow)
+            || state.gestures.hub.point_on_handle(flow)
+            || on_edge
+        {
+            state.gestures.right_blocked.replace(true);
+            return;
+        }
+
+        RightPan {
+            start: point,
+            viewport,
+            flow,
+            tracking: false,
+            moved: false,
+            started: false,
+        }
+    };
+
+    if !pan.tracking {
+        let generation = state.gestures.right_menu_generation.get().wrapping_add(1);
+        state.gestures.right_menu_generation.replace(generation);
+    }
+
+    let delta = Point {
+        x: point.x - pan.start.x,
+        y: point.y - pan.start.y,
+    };
+    let threshold = state.core.pane_drag_threshold.get_untracked().max(0.0);
+    let distance = delta.x.hypot(delta.y);
+    let moved = pan.moved || (distance > 0.0 && distance >= threshold);
+    let started = pan.started || moved;
+
+    if started && !pan.started {
+        state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
+            viewport: state.core.viewport.get_untracked(),
+        }));
+    }
+
+    state.gestures.right_pan.replace(Some(RightPan {
+        tracking: true,
+        moved,
+        started,
+        ..pan
+    }));
+
+    if !moved {
+        return;
+    }
+
+    let next = (state.wiring.apply)(right_pan_viewport(pan.viewport, delta));
+    state
+        .core
+        .cx
+        .emit(NshFlowViewEvent::Move(MoveEvent { viewport: next }));
+}
+
+/// Ends a manual right pan without a release (a lock or a leave).
+fn end_right_pan(state: &State) {
+    cancel_right_pan(&state.core, &state.gestures);
+}
+
+/// Ends a right pan held by a lock or a leave, answering its start.
+pub(super) fn cancel_right_pan(core: &CoreState, gestures: &GestureState) {
+    let Some(pan) = gestures.right_pan.replace(None) else {
+        return;
+    };
+
+    gestures
+        .right_menu_generation
+        .replace(gestures.right_menu_generation.get().wrapping_add(1));
+    gestures.right_blocked.replace(false);
+
+    if pan.started {
+        core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
+            viewport: core.viewport.get_untracked(),
+        }));
+    }
+}
+
+/// Ends the secondary gesture on release, or reports its deferred menu.
+pub(super) fn right_button_up(state: &State) -> impl Fn(&MouseEvent) + 'static {
+    let state = state.clone();
+
+    move |event: &MouseEvent| {
+        if event.button != Some(MouseButton::Right) {
+            return;
+        }
+
+        state.gestures.right_blocked.replace(false);
+        let Some(pan) = state.gestures.right_pan.replace(None) else {
+            return;
+        };
+
+        if pan.started {
+            state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
+                viewport: state.core.viewport.get_untracked(),
+            }));
+
+            // Some platforms report the context menu on release: a drag must
+            // not open one.
+            state.gestures.right_consumed.replace(true);
+            let consumed = state.gestures.right_consumed;
+            set_timeout(RIGHT_MENU_SUPPRESS, move || {
+                consumed.replace(false);
+            });
+            return;
+        }
+
+        // A press that never became a drag is a context menu; release is the
+        // point it can no longer become one, and a platform that repeats the
+        // release as its own menu event must not open a second one.
+        state
+            .gestures
+            .right_menu_generation
+            .replace(state.gestures.right_menu_generation.get().wrapping_add(1));
+        super::overlays::emit_pane_context_menu(&state, pan.flow);
+
+        state.gestures.right_consumed.replace(true);
+        let consumed = state.gestures.right_consumed;
+        set_timeout(RIGHT_MENU_SUPPRESS, move || {
+            consumed.replace(false);
+        });
+    }
+}
+
 /// The pointer entered the pane.
 pub(super) fn pane_mouse_enter(state: &State) -> impl Fn(&MouseEvent) + 'static {
     let state = state.clone();
@@ -756,6 +942,12 @@ pub(super) fn pane_mouse_leave(state: &State) -> impl Fn(&MouseEvent) + 'static 
     let state = state.clone();
 
     move |event: &MouseEvent| {
+        // No capture: a drag that leaves the canvas ends at its edge instead
+        // of waiting for a release the view will not hear.
+        if state.gestures.right_pan.with(|pan| pan.is_some()) {
+            end_right_pan(&state);
+        }
+
         let flow = mouse_flow(&state, event);
         let mut events = Vec::new();
 
@@ -779,6 +971,7 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
     let state = state.clone();
 
     move |event: &MouseEvent| {
+        right_button_move(&state, event);
         preview_box_selection(&state, event);
 
         let flow = mouse_flow(&state, event);
@@ -827,5 +1020,31 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
             position: flow,
         }));
         deferred_seq(&state.core.emit, events);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_right_pan_moves_the_viewport_by_the_pointer_delta() {
+        let start = Viewport {
+            x: 10.0,
+            y: 20.0,
+            zoom: 1.5,
+        };
+
+        let next = right_pan_viewport(start, Point { x: 30.0, y: -5.0 });
+
+        assert_eq!(
+            next,
+            Viewport {
+                x: 40.0,
+                y: 15.0,
+                zoom: 1.5,
+            },
+            "the content stays under the cursor and the zoom does not change",
+        );
     }
 }

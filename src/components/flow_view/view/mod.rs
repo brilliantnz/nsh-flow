@@ -678,6 +678,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         .on_mouse_enter(input::pane_mouse_enter(&state))
         .on_mouse_leave(input::pane_mouse_leave(&state))
         .on_mouse_move(input::pane_mouse_move(&state))
+        .on_mouse_up(input::right_button_up(&state))
         // A pinch delta is the scale change since the last event and
         // `pinch_value` multiplies the value the gesture started from; the
         // final apply settles the viewport from the gesture's scale factor.
