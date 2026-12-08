@@ -796,6 +796,9 @@ fn connection_end_point(start: Point, screen: (f32, f32), pan: Point, zoom: f64)
 /// The native pan activation for a press threshold in points.
 ///
 /// A non-finite or negative threshold falls back to the default one point.
+/// The platform activates on either axis, while the reference compares the
+/// Euclidean distance: a diagonal drag needs the full threshold on one axis
+/// here instead of the shorter diagonal distance.
 pub(crate) fn pan_activation(threshold: f64) -> PanActivation {
     let threshold = if threshold.is_finite() && threshold >= 0.0 {
         threshold
@@ -806,9 +809,9 @@ pub(crate) fn pan_activation(threshold: f64) -> PanActivation {
     #[expect(
         clippy::as_conversions,
         clippy::cast_possible_truncation,
-        reason = "a press threshold in points fits f32"
+        reason = "the threshold is saturated to f32's range first"
     )]
-    let threshold = threshold as f32;
+    let threshold = threshold.min(f64::from(f32::MAX)) as f32;
 
     PanActivation {
         active_offset_x: Some(px(threshold)),
@@ -859,5 +862,12 @@ mod tests {
         let fallback = pan_activation(-1.0);
         assert_eq!(fallback.active_offset_x, Some(px(1.0)));
         assert_eq!(fallback.active_offset_y, Some(px(1.0)));
+
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.5] {
+            assert_eq!(pan_activation(bad).active_offset_x, Some(px(1.0)));
+        }
+
+        assert_eq!(pan_activation(0.0).active_offset_x, Some(px(0.0)));
+        assert_eq!(pan_activation(1e300).active_offset_x, Some(px(f32::MAX)));
     }
 }

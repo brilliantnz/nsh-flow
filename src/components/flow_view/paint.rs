@@ -254,6 +254,9 @@ pub(super) fn reconnect_endpoint_view(
         .pan_values(Some(&conn_x), Some(&conn_y))
         // A locked canvas must not have the dot swallow the gesture.
         .pan_enabled(move || pan_hub.input_allowed())
+        .pan_activation(crate::components::connect::pan_activation(
+            hub.drag_threshold(),
+        ))
         .role(AccessibilityRole::Button)
         .label(label)
         .on_pan_start(move |event: &PanEvent| {
