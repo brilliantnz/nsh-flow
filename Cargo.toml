@@ -19,6 +19,49 @@ nsh-core = { version = "0.8" }
 nsh-core = { version = "0.8", features = ["declarations"] }
 nsh-engine = { version = "0.8", default-features = false }
 nsh-testing = { version = "0.8", default-features = false }
+approx = "0.7"
+criterion = "0.8"
+proptest = "1"
+
+[[bench]]
+name = "viewport"
+harness = false
+
+[[bench]]
+name = "edges"
+harness = false
+
+[[bench]]
+name = "hit"
+harness = false
+
+[[bench]]
+name = "graph"
+harness = false
+
+[[bench]]
+name = "grid_math"
+harness = false
+
+[[bench]]
+name = "resize"
+harness = false
+
+[[bench]]
+name = "changes"
+harness = false
+
+[[bench]]
+name = "subflows"
+harness = false
+
+[[bench]]
+name = "select"
+harness = false
+
+[[bench]]
+name = "a11y"
+harness = false
 
 [lints.rust]
 future_incompatible = { level = "warn", priority = -1 }
