@@ -24,11 +24,8 @@ pub struct LiveGestureEvent {
     /// The pointer in flow coordinates.
     pub point: Point,
 
-    /// How far it moved since the gesture was granted, in flow points.
-    ///
-    /// The responder's origin is the grant, not the press, so this misses
-    /// the movement that activated the gesture.
-    pub delta_since_grant: Point,
+    /// How far it moved since the pointer went down, in flow points.
+    pub delta: Point,
 }
 
 /// The committed selection after a change: every selected node and edge.

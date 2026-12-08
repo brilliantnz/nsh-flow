@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use nsh_core::keymap::Modifiers;
 use nsh_core::prelude::*;
+use nsh_core::{TouchEvent, TouchPhase};
 
 use crate::bridge::{
     ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, DefaultEdgeOptions, Extent,
@@ -704,47 +705,86 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
     }
 }
 
-/// Reports each move of a claimed gesture when `live_gestures` is on.
-///
-/// The flow point is absolute against the committed viewport: during a
-/// pane pan or an auto-pan edge scroll it does not yet include the
-/// in-progress gesture offset, which folds in when the gesture ends. The
-/// delta is since the responder's grant, which the platform places after
-/// the movement that activated it.
-pub(super) fn live_move_handler(state: &State) -> impl Fn(&ResponderEvent) + 'static {
-    let state = state.clone();
+/// What a live sample belongs to.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum LiveSource {
+    /// A node drag.
+    Node,
+    /// The canvas: a pane pan or a selection box.
+    Pane,
+}
 
-    move |event: &ResponderEvent| {
+/// Reports each move of a gesture when `live_gestures` is on.
+///
+/// Raw touches are observed without claiming the gesture, so the native pan
+/// stays the only owner. The flow point is absolute: the press point comes
+/// from the touch's start, and a node drag or a selection box adds the
+/// pointer's movement. A pane pan carries the content with the pointer, so
+/// it keeps the point the press grabbed; auto-pan during it folds in only
+/// when the gesture ends.
+pub(super) fn live_touch_handler(
+    state: &State,
+    source: LiveSource,
+) -> impl Fn(&TouchEvent) + 'static {
+    let state = state.clone();
+    let start: std::cell::Cell<Option<(Point, Point)>> = std::cell::Cell::new(None);
+
+    move |event: &TouchEvent| {
         if !super::super::input_allowed(state.core.interactive, state.core.interactive_prop) {
             return;
         }
 
+        let dragging = state.gestures.drag_state.get_untracked().is_some();
+        match source {
+            LiveSource::Node if !dragging => return,
+            LiveSource::Pane if dragging => return,
+            _ => {}
+        }
+
+        let Some(pointer) = event.points.iter().find(|point| point.changed) else {
+            return;
+        };
+        let page = Point {
+            x: f64::from(pointer.page.x.0),
+            y: f64::from(pointer.page.y.0),
+        };
         let viewport = state.core.viewport.get_untracked();
         let zoom = if viewport.zoom > 0.0 {
             viewport.zoom
         } else {
             1.0
         };
-        let page_origin = state.gestures.page_origin.with(|page| *page);
-        let page = Point {
-            x: f64::from(event.page.x.0),
-            y: f64::from(event.page.y.0),
+        let page_origin = state.gestures.page_origin.with(|origin| *origin);
+
+        let (start_flow, start_page) = match start.get() {
+            Some(anchor) if event.phase != TouchPhase::Start => anchor,
+            _ => {
+                let flow = viewport.screen_to_flow(Point {
+                    x: page.x - page_origin.x,
+                    y: page.y - page_origin.y,
+                });
+                start.set(Some((flow, page)));
+                (flow, page)
+            }
         };
-        let point = viewport.screen_to_flow(Point {
-            x: page.x - page_origin.x,
-            y: page.y - page_origin.y,
-        });
-        let delta_since_grant = Point {
-            x: f64::from(event.gesture.position.x.0 - event.gesture.origin.x.0) / zoom,
-            y: f64::from(event.gesture.position.y.0 - event.gesture.origin.y.0) / zoom,
+
+        let moved = Point {
+            x: start_flow.x + (page.x - start_page.x) / zoom,
+            y: start_flow.y + (page.y - start_page.y) / zoom,
+        };
+        let point = if dragging || state.gestures.box_gesture.get_untracked().is_some() {
+            moved
+        } else {
+            start_flow
+        };
+        let delta = Point {
+            x: (page.x - start_page.x) / zoom,
+            y: (page.y - start_page.y) / zoom,
         };
 
         deferred(
             &state.core.emit,
-            NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent {
-                point,
-                delta_since_grant,
-            }),
+            NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent { point, delta }),
         );
     }
 }

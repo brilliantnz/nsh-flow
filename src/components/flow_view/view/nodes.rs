@@ -523,9 +523,10 @@ pub(super) fn node_island(state: &State) -> AnyElement {
             }
 
             if owned.core.live_gestures.get_untracked() {
-                frame = frame
-                    .claim_touches(nsh_core::element::TouchClaim::on_move().block_native(false))
-                    .on_responder_move(super::gestures::live_move_handler(&owned));
+                frame = frame.on_touch(super::gestures::live_touch_handler(
+                    &owned,
+                    super::gestures::LiveSource::Node,
+                ));
             }
 
             frame = frame

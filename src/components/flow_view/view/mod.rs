@@ -685,9 +685,10 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         .on_context_menu(overlays::context_menu(&state));
 
     if state.core.live_gestures.get_untracked() {
-        root = root
-            .claim_touches(nsh_core::element::TouchClaim::on_move().block_native(false))
-            .on_responder_move(gestures::live_move_handler(&state));
+        root = root.on_touch(gestures::live_touch_handler(
+            &state,
+            gestures::LiveSource::Pane,
+        ));
     }
 
     root = root.child(overlays::background_grid(
