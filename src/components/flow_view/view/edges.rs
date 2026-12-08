@@ -496,11 +496,12 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
     dynamic(move || {
         let edge_list = edges.get();
         let node_list = placed.get();
-        let index = NodeIndex::new(&node_list);
         let visible = owned.visible_rect();
         let mut stops: Vec<AnyElement> = Vec::new();
 
         if !disable_keyboard_a11y.get() {
+            let index = NodeIndex::new(&node_list);
+
             for edge in &edge_list {
                 let Some((source, target)) = index.pair(edge) else {
                     continue;

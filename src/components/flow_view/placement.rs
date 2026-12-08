@@ -11,6 +11,7 @@ use super::{
     get_bounds_of_rects, get_overlapping_area, handle_anchor, is_node_intersecting, node_bounds,
 };
 use crate::core::viewport::Point;
+use std::collections::HashMap;
 
 mod layers;
 mod routing;
@@ -142,13 +143,13 @@ impl NodeOffsets<'_> {
 /// scanning the node list per edge. The first node with an id wins, matching
 /// the linear scan it replaces.
 pub(crate) struct NodeIndex<'a> {
-    by_id: std::collections::HashMap<&'a str, &'a NodeRender>,
+    by_id: HashMap<&'a str, &'a NodeRender>,
 }
 
 impl<'a> NodeIndex<'a> {
     /// Indexes `nodes` by id.
     pub(crate) fn new(nodes: &'a [NodeRender]) -> Self {
-        let mut by_id = std::collections::HashMap::with_capacity(nodes.len());
+        let mut by_id = HashMap::with_capacity(nodes.len());
 
         for node in nodes {
             by_id.entry(node.id.as_str()).or_insert(node);
