@@ -268,15 +268,15 @@ pub enum NshFlowViewEvent {
     #[args(event)]
     NodeDoubleClick(crate::bridge::NodePointerEvent),
 
-    /// The pointer entered a node.
+    /// The mouse pointer entered a node; phones never report it.
     #[args(event)]
     NodeMouseEnter(crate::bridge::NodePointerEvent),
 
-    /// The pointer left a node.
+    /// The mouse pointer left a node.
     #[args(event)]
     NodeMouseLeave(crate::bridge::NodePointerEvent),
 
-    /// The pointer moved over a node.
+    /// The mouse pointer moved over a node.
     #[args(event)]
     NodeMouseMove(crate::bridge::NodePointerEvent),
 

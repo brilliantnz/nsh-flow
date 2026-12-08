@@ -309,19 +309,29 @@ mod tests {
     }
 
     fn hover_edges() -> Vec<EdgeRender> {
-        vec![EdgeRender {
-            id: "e1".into(),
-            source: "a".into(),
-            target: "b".into(),
-            ..EdgeRender::default()
-        }]
+        vec![
+            EdgeRender {
+                id: "e1".into(),
+                source: "a".into(),
+                target: "b".into(),
+                ..EdgeRender::default()
+            },
+            // Hidden: it must never report a hover.
+            EdgeRender {
+                id: "e2".into(),
+                source: "a".into(),
+                target: "b".into(),
+                hidden: true,
+                ..EdgeRender::default()
+            },
+        ]
     }
 
     /// Appends a hover event to `log`, keeping the last ten.
     fn record_hover(log: Signal<Vec<String>>, entry: String) {
         log.update(|entries| {
             entries.push(entry);
-            if entries.len() > 10 {
+            if entries.len() > 20 {
                 entries.remove(0);
             }
         });
@@ -383,6 +393,19 @@ mod tests {
         })
     }
 
+    fn wait_for_hover_count(app: &mut Headless, needle: &str, count: usize) -> Result<(), String> {
+        app.wait_until("the hover count", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.matches(needle).count() == count)
+        })
+    }
+
+    fn hover_readout(app: &Headless) -> String {
+        app.screen().texts().join(" | ")
+    }
+
     #[test]
     fn hovering_a_node_reports_enter_and_leave() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<HoverHost>())?;
@@ -391,6 +414,11 @@ mod tests {
         app.hover("Node A")?;
         wait_for_hover(&mut app, "node enter a")?;
 
+        let seen = hover_readout(&app);
+        if seen.contains("edge enter") {
+            return Err(format!("a node hover reported an edge: {seen}"));
+        }
+
         app.hover("flow")?;
         wait_for_hover(&mut app, "node leave a")?;
 
@@ -398,13 +426,17 @@ mod tests {
     }
 
     #[test]
-    fn hovering_the_pane_reports_enter_and_move() -> Result<(), String> {
+    fn hovering_the_pane_reports_enter_move_and_leave() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<HoverHost>())?;
         app.wait_for("Node A")?;
 
         app.hover("flow")?;
         wait_for_hover(&mut app, "pane enter")?;
         wait_for_hover(&mut app, "pane move")?;
+
+        // The readout sits beside the canvas, so hovering it leaves the pane.
+        app.hover("hover-readout")?;
+        wait_for_hover(&mut app, "pane leave")?;
 
         Ok(())
     }
@@ -416,11 +448,31 @@ mod tests {
 
         // The canvas middle lies on the edge between the two nodes.
         app.hover("flow")?;
-        wait_for_hover(&mut app, "edge enter e1")?;
+        wait_for_hover_count(&mut app, "edge enter e1", 1)?;
         wait_for_hover(&mut app, "edge move e1")?;
+
+        let seen = hover_readout(&app);
+        if seen.contains("edge enter e2") {
+            return Err(format!("a hidden edge reported a hover: {seen}"));
+        }
 
         app.hover("Node A")?;
         wait_for_hover(&mut app, "edge leave e1")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn leaving_the_pane_clears_the_hovered_edge() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<HoverHost>())?;
+        app.wait_for("Node A")?;
+
+        app.hover("flow")?;
+        wait_for_hover(&mut app, "edge enter e1")?;
+
+        app.hover("hover-readout")?;
+        wait_for_hover(&mut app, "edge leave e1")?;
+        wait_for_hover(&mut app, "pane leave")?;
 
         Ok(())
     }

@@ -26,6 +26,17 @@ pub(super) fn node_at_flow_point(nodes: &[NodeRender], flow: Point) -> Option<&N
     })
 }
 
+/// Which gates an edge hit applies.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum EdgeHitGate {
+    /// A press or context menu: the per-edge selectable flag over the
+    /// global switch.
+    Press { global_selectable: bool },
+    /// A hover: no selectable gate, only hidden edges and missing
+    /// endpoints are skipped.
+    Hover,
+}
+
 /// The id of the painted edge nearest `point`, within `width`.
 pub(super) fn edge_at_flow_point(
     nodes: &[NodeRender],
@@ -34,14 +45,20 @@ pub(super) fn edge_at_flow_point(
     defaults: Option<&DefaultEdgeOptions>,
     point: Point,
     width: f64,
-    global_selectable: bool,
+    gate: EdgeHitGate,
 ) -> Option<String> {
     let mut nearest: Option<(&str, f64)> = None;
 
     for edge in edges {
         let resolved = resolved_edge_options(edge, defaults);
+        let selectable = match gate {
+            EdgeHitGate::Press { global_selectable } => {
+                resolved.selectable.unwrap_or(global_selectable)
+            }
+            EdgeHitGate::Hover => true,
+        };
 
-        if edge.hidden || !resolved.selectable.unwrap_or(global_selectable) {
+        if edge.hidden || !selectable {
             continue;
         }
 
