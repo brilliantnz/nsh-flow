@@ -20,7 +20,7 @@ use crate::components::flow_view::NshFlowViewEvent;
 use crate::core::edges::FlowPosition;
 use crate::core::hit::{
     ConnectionRule as CoreConnectionRule, HandleKind, RegisteredHandle, connection_valid,
-    get_closest_handle, handle_anchor,
+    handle_anchor,
 };
 use crate::core::viewport::{Point, Rect, Viewport};
 
@@ -120,9 +120,28 @@ impl HandleRegistry {
             .collect()
     }
 
-    /// Every entry in stable key order.
-    fn entries(&self) -> Vec<RegisteredEntry> {
-        self.handles.borrow().values().cloned().collect()
+    /// The entry nearest `point` within `radius`, excluding `from`.
+    ///
+    /// Searches the registered entries in place and copies only the winner, so
+    /// a pointer move during a connection does not clone the whole registry.
+    fn closest_entry(
+        &self,
+        point: Point,
+        radius: f64,
+        from: &RegisteredHandle,
+    ) -> Option<RegisteredEntry> {
+        let handles = self.handles.borrow();
+        let closest = crate::core::hit::closest_handle_in(
+            point,
+            radius,
+            handles.values().map(|entry| &entry.handle),
+            from,
+        )?;
+
+        handles
+            .values()
+            .find(|entry| same_handle(&entry.handle, closest))
+            .cloned()
     }
 
     /// The entry for one handle, when registered.
@@ -593,58 +612,50 @@ impl ConnectionContext {
 
     /// The handle a drop at `point` would accept, if any.
     fn accepted_entry(&self, active: &ActiveConnection, point: Point) -> Option<RegisteredEntry> {
-        let entries = self.0.registry.entries();
-        let handles: Vec<RegisteredHandle> =
-            entries.iter().map(|entry| entry.handle.clone()).collect();
+        let entry = self
+            .0
+            .registry
+            .closest_entry(point, self.0.radius, &active.from)?;
 
-        let target =
-            get_closest_handle(point, self.0.radius, &handles, &active.from).and_then(|closest| {
-                entries
-                    .iter()
-                    .find(|entry| same_handle(&entry.handle, closest))
-            });
+        if !self.node_connectable(&active.from.node_id)
+            || !self.node_connectable(&entry.handle.node_id)
+        {
+            return None;
+        }
 
-        target.and_then(|entry| {
-            if !self.node_connectable(&active.from.node_id)
-                || !self.node_connectable(&entry.handle.node_id)
-            {
-                return None;
-            }
+        if !entry.connectable || !entry.connectable_end {
+            return None;
+        }
 
-            if !entry.connectable || !entry.connectable_end {
-                return None;
-            }
-
-            let nodes = self.0.nodes.get_untracked();
-            let kind_of = |node: &str| {
-                nodes
-                    .iter()
-                    .find(|candidate| candidate.id == node)
-                    .and_then(|candidate| candidate.kind.as_deref())
-            };
-            let edges = self.0.edges.get_untracked();
-            let pairs: Vec<(&str, &str)> = edges
+        let nodes = self.0.nodes.get_untracked();
+        let kind_of = |node: &str| {
+            nodes
                 .iter()
-                .map(|edge| (edge.source.as_str(), edge.target.as_str()))
-                .collect();
-            let connections = connections_from(
-                &active.from,
-                &edges,
-                active.reconnect.as_ref().map(|edge| edge.id.as_str()),
-            );
+                .find(|candidate| candidate.id == node)
+                .and_then(|candidate| candidate.kind.as_deref())
+        };
+        let edges = self.0.edges.get_untracked();
+        let pairs: Vec<(&str, &str)> = edges
+            .iter()
+            .map(|edge| (edge.source.as_str(), edge.target.as_str()))
+            .collect();
+        let connections = connections_from(
+            &active.from,
+            &edges,
+            active.reconnect.as_ref().map(|edge| edge.id.as_str()),
+        );
 
-            connection_valid(
-                &self.0.rule,
-                entry.rule.as_ref(),
-                &active.from,
-                &entry.handle,
-                kind_of(&active.from.node_id),
-                kind_of(&entry.handle.node_id),
-                &pairs,
-                connections,
-            )
-            .then(|| entry.clone())
-        })
+        connection_valid(
+            &self.0.rule,
+            entry.rule.as_ref(),
+            &active.from,
+            &entry.handle,
+            kind_of(&active.from.node_id),
+            kind_of(&entry.handle.node_id),
+            &pairs,
+            connections,
+        )
+        .then_some(entry)
     }
 
     /// Resolves the gesture at a flow point: validates, emits, and clears.
@@ -823,6 +834,7 @@ pub(crate) fn pan_activation(threshold: f64) -> PanActivation {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::hit::get_closest_handle;
 
     #[test]
     fn a_connection_end_point_takes_the_auto_pan_out() {
@@ -851,6 +863,113 @@ mod tests {
             start,
             "a zero zoom leaves the start point alone",
         );
+    }
+
+    #[test]
+    fn the_registry_finds_the_same_handle_as_the_slice_search() {
+        let registry = HandleRegistry::default();
+        let handles = [
+            handle("a", HandleKind::Source, 0.0, 0.0),
+            handle("b", HandleKind::Target, 30.0, 0.0),
+            handle("c", HandleKind::Target, 0.0, 40.0),
+        ];
+
+        for registered in &handles {
+            registry.insert(
+                handle_key(&registered.node_id, registered.kind, None),
+                entry(registered),
+            );
+        }
+
+        let from = handles[0].clone();
+        let point = Point { x: 28.0, y: 2.0 };
+        let slice = get_closest_handle(point, 100.0, &handles, &from);
+        let found = registry.closest_entry(point, 100.0, &from);
+
+        assert_eq!(
+            found.as_ref().map(|entry| &entry.handle),
+            slice,
+            "the registry search must pick the same handle as the slice search",
+        );
+    }
+
+    #[test]
+    fn a_registry_search_outside_the_radius_finds_nothing() {
+        let registry = HandleRegistry::default();
+        let near = handle("a", HandleKind::Source, 0.0, 0.0);
+        let far = handle("b", HandleKind::Target, 500.0, 500.0);
+        registry.insert(handle_key(&near.node_id, near.kind, None), entry(&near));
+        registry.insert(handle_key(&far.node_id, far.kind, None), entry(&far));
+
+        let found = registry.closest_entry(Point { x: 0.0, y: 0.0 }, 10.0, &near);
+
+        assert!(found.is_none(), "a handle beyond the radius is ignored");
+    }
+
+    #[test]
+    fn a_registry_tie_prefers_the_opposite_kind() {
+        let registry = HandleRegistry::default();
+        let from = handle("a", HandleKind::Source, 0.0, 0.0);
+        let same_kind = handle("b", HandleKind::Source, 20.0, 0.0);
+        let opposite = handle("c", HandleKind::Target, -20.0, 0.0);
+
+        for candidate in [&from, &same_kind, &opposite] {
+            registry.insert(
+                handle_key(&candidate.node_id, candidate.kind, None),
+                entry(candidate),
+            );
+        }
+
+        let found = registry
+            .closest_entry(Point { x: 0.0, y: 0.0 }, 100.0, &from)
+            .expect("an equally near opposite-kind handle must be found");
+
+        assert_eq!(
+            found.handle.kind,
+            HandleKind::Target,
+            "a tie prefers the opposite kind, like the slice search",
+        );
+    }
+
+    #[test]
+    fn a_registry_search_skips_the_from_handle() {
+        let registry = HandleRegistry::default();
+        let from = handle("a", HandleKind::Source, 0.0, 0.0);
+        registry.insert(handle_key(&from.node_id, from.kind, None), entry(&from));
+
+        let found = registry.closest_entry(Point { x: 0.0, y: 0.0 }, 100.0, &from);
+
+        assert!(
+            found.is_none(),
+            "the handle a gesture started at is skipped"
+        );
+    }
+
+    /// A handle box whose center is `(x, y)`.
+    fn handle(node: &str, kind: HandleKind, x: f64, y: f64) -> RegisteredHandle {
+        RegisteredHandle {
+            node_id: node.to_owned(),
+            id: None,
+            kind,
+            position: FlowPosition::Right,
+            rect: Rect {
+                x,
+                y,
+                width: 0.0,
+                height: 0.0,
+            },
+        }
+    }
+
+    /// A connectable entry around `handle`.
+    fn entry(handle: &RegisteredHandle) -> RegisteredEntry {
+        RegisteredEntry {
+            handle: handle.clone(),
+            rule: None,
+            connectable: true,
+            connectable_start: true,
+            connectable_end: true,
+        }
     }
 
     #[test]

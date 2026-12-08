@@ -89,14 +89,28 @@ fn distance_squared(a: Point, b: Point) -> f64 {
 /// prefers a handle of the opposite kind; otherwise the first handle found
 /// wins. Handles farther than `radius` are ignored.
 #[must_use]
-#[expect(
-    clippy::float_cmp,
-    reason = "an exact tie is the reference's rule; a margin would merge distinct distances"
-)]
 pub fn get_closest_handle<'a>(
     point: Point,
     radius: f64,
     handles: &'a [RegisteredHandle],
+    from: &RegisteredHandle,
+) -> Option<&'a RegisteredHandle> {
+    closest_handle_in(point, radius, handles.iter(), from)
+}
+
+/// [`get_closest_handle`] over any borrowed iterator, so a registry can search
+/// its entries in place instead of copying every handle into a slice first.
+///
+/// The tie-break rule is the same one [`get_closest_handle`] documents.
+#[must_use]
+#[expect(
+    clippy::float_cmp,
+    reason = "an exact tie is the reference's rule; a margin would merge distinct distances"
+)]
+pub(crate) fn closest_handle_in<'a>(
+    point: Point,
+    radius: f64,
+    handles: impl IntoIterator<Item = &'a RegisteredHandle>,
     from: &RegisteredHandle,
 ) -> Option<&'a RegisteredHandle> {
     let radius_squared = radius * radius;

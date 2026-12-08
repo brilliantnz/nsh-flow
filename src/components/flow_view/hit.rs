@@ -52,6 +52,17 @@ pub(super) fn edge_at_flow_point(
 ) -> Option<String> {
     let mut nearest: Option<(&str, f64)> = None;
 
+    // One id index for the existence/hidden pre-check instead of two linear
+    // node scans per edge. The endpoint fallback in `edge_endpoints` still
+    // scans the node list when no handle is registered.
+    let mut by_id: std::collections::HashMap<&str, &NodeRender> =
+        std::collections::HashMap::with_capacity(nodes.len());
+
+    for node in nodes {
+        // First wins, matching the linear scan this replaces.
+        by_id.entry(node.id.as_str()).or_insert(node);
+    }
+
     for edge in edges {
         let resolved = resolved_edge_options(edge, defaults);
         let selectable = match gate {
@@ -66,8 +77,8 @@ pub(super) fn edge_at_flow_point(
         }
 
         let (Some(source_node), Some(target_node)) = (
-            nodes.iter().find(|node| node.id == edge.source),
-            nodes.iter().find(|node| node.id == edge.target),
+            by_id.get(edge.source.as_str()).copied(),
+            by_id.get(edge.target.as_str()).copied(),
         ) else {
             continue;
         };
