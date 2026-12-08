@@ -74,13 +74,18 @@ impl<C: ElementChange> Changeset<C> {
             self.change_ids
                 .insert(change_id, (element_id, ADD_CHANGE_INDEX));
         } else {
-            if !self.order.contains(&element_id) {
+            let queue = self.by_id.entry(element_id.clone()).or_default();
+            // An id is in `order` exactly while it has a non-empty queue, so
+            // this check is O(1) where the old `order.contains` was a scan per
+            // change (quadratic over a burst of changes).
+            let first = queue.is_empty();
+            let index = queue.len();
+            queue.push(change);
+
+            if first {
                 self.order.push(element_id.clone());
             }
 
-            let queue = self.by_id.entry(element_id.clone()).or_default();
-            let index = queue.len();
-            queue.push(change);
             self.change_ids.insert(change_id, (element_id, index));
         }
 
@@ -195,9 +200,11 @@ impl<C: ElementChange> Changeset<C> {
     /// length; an add whose id already exists is skipped. A remove wins over
     /// every other change for its element.
     pub(super) fn apply_to(&self, elements: &[C::Element]) -> Vec<C::Element> {
-        let existing: HashSet<String> = elements
+        // Borrowed ids: collecting owned strings here allocated once per
+        // element on every apply.
+        let existing: HashSet<&str> = elements
             .iter()
-            .map(|element| C::element_of_id(element).to_owned())
+            .map(|element| C::element_of_id(element))
             .collect();
 
         let mut result = Vec::with_capacity(elements.len() + self.adds.len());
@@ -216,7 +223,7 @@ impl<C: ElementChange> Changeset<C> {
         }
 
         for element_id in &self.add_order {
-            if existing.contains(element_id) {
+            if existing.contains(element_id.as_str()) {
                 continue;
             }
 
@@ -277,6 +284,7 @@ mod tests {
     use super::super::DimensionAttribute;
     use super::super::node::tests::{Payload, apply_nodes_both, node};
     use super::super::node::{NodeChange, NodeChangeset};
+    use super::ElementChange;
     use crate::core::elements::{Node, Size};
     use crate::core::viewport::Point;
 
@@ -490,6 +498,48 @@ mod tests {
 
         let defaulted = NodeChangeset::<Payload>::default();
         assert!(defaulted.is_empty(), "default changeset was not empty");
+    }
+
+    #[test]
+    fn a_drained_element_rejoins_the_order_at_the_end() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        let first = changeset.position_change("a", Point { x: 1.0, y: 1.0 });
+        changeset.position_change("b", Point { x: 2.0, y: 2.0 });
+        assert!(changeset.remove(first), "the queued change is removable");
+
+        // `a` left the order with its queue; the next change appends it once.
+        changeset.selection_change("a", true);
+
+        let order = changeset
+            .iter()
+            .map(|change| change.element_id().to_owned())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            order,
+            ["b", "a"],
+            "a drained element rejoins the order at the end, without a duplicate",
+        );
+    }
+
+    #[test]
+    fn a_partially_removed_element_keeps_its_order_position() {
+        let mut changeset = NodeChangeset::<Payload>::new();
+        changeset.selection_change("a", true);
+        let stale = changeset.selection_change("a", false);
+        changeset.selection_change("b", true);
+        assert!(changeset.remove(stale), "the queued change is removable");
+
+        let order = changeset
+            .iter()
+            .map(|change| change.element_id().to_owned())
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            order,
+            ["a", "b"],
+            "an element with changes left keeps its order position",
+        );
     }
 
     #[test]
