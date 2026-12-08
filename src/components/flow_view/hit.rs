@@ -4,7 +4,7 @@
 //! edge within its interaction width.
 
 use super::payload::edge_hit_width;
-use super::placement::{edge_endpoints, resolved_edge_options};
+use super::placement::{NodeIndex, edge_endpoints, resolved_edge_options};
 use super::{
     DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, NodeRender, distance_to_edge,
     node_bounds,
@@ -52,16 +52,9 @@ pub(super) fn edge_at_flow_point(
 ) -> Option<String> {
     let mut nearest: Option<(&str, f64)> = None;
 
-    // One id index for the existence/hidden pre-check instead of two linear
-    // node scans per edge. The endpoint fallback in `edge_endpoints` still
-    // scans the node list when no handle is registered.
-    let mut by_id: std::collections::HashMap<&str, &NodeRender> =
-        std::collections::HashMap::with_capacity(nodes.len());
-
-    for node in nodes {
-        // First wins, matching the linear scan this replaces.
-        by_id.entry(node.id.as_str()).or_insert(node);
-    }
+    // One node index for the whole pass: the endpoint pre-check was a linear
+    // node scan per edge, on every pointer move.
+    let index = NodeIndex::new(nodes);
 
     for edge in edges {
         let resolved = resolved_edge_options(edge, defaults);
@@ -76,10 +69,7 @@ pub(super) fn edge_at_flow_point(
             continue;
         }
 
-        let (Some(source_node), Some(target_node)) = (
-            by_id.get(edge.source.as_str()).copied(),
-            by_id.get(edge.target.as_str()).copied(),
-        ) else {
+        let Some((source_node, target_node)) = index.pair(edge) else {
             continue;
         };
 
@@ -87,7 +77,7 @@ pub(super) fn edge_at_flow_point(
             continue;
         }
 
-        let Some((source, target)) = edge_endpoints(edge, nodes, registry, None) else {
+        let Some((source, target)) = edge_endpoints(edge, &index, registry, None) else {
             continue;
         };
         let distance = distance_to_edge(

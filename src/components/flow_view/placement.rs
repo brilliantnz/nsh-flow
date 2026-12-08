@@ -136,6 +136,41 @@ impl NodeOffsets<'_> {
     }
 }
 
+/// An id index over the placed nodes.
+///
+/// A pass that visits every edge looks its endpoints up here instead of
+/// scanning the node list per edge. The first node with an id wins, matching
+/// the linear scan it replaces.
+pub(crate) struct NodeIndex<'a> {
+    by_id: std::collections::HashMap<&'a str, &'a NodeRender>,
+}
+
+impl<'a> NodeIndex<'a> {
+    /// Indexes `nodes` by id.
+    pub(crate) fn new(nodes: &'a [NodeRender]) -> Self {
+        let mut by_id = std::collections::HashMap::with_capacity(nodes.len());
+
+        for node in nodes {
+            by_id.entry(node.id.as_str()).or_insert(node);
+        }
+
+        Self { by_id }
+    }
+
+    /// The node `id` names, first registration wins.
+    pub(crate) fn get(&self, id: &str) -> Option<&'a NodeRender> {
+        self.by_id.get(id).copied()
+    }
+
+    /// Both endpoint nodes of `edge`, when both exist.
+    pub(crate) fn pair(
+        &self,
+        edge: &super::EdgeRender,
+    ) -> Option<(&'a NodeRender, &'a NodeRender)> {
+        Some((self.get(&edge.source)?, self.get(&edge.target)?))
+    }
+}
+
 /// The endpoint an edge uses at one node: its registered handle when the view
 /// has one for the edge's handle id, else the node's side midpoint.
 ///
@@ -147,7 +182,7 @@ fn edge_endpoint(
     edge_node: &str,
     kind: HandleKind,
     handle_id: Option<&str>,
-    nodes: &[NodeRender],
+    index: &NodeIndex<'_>,
     registry: &HandleRegistry,
     offsets: Option<NodeOffsets<'_>>,
 ) -> Option<EdgeEndpoint> {
@@ -157,7 +192,7 @@ fn edge_endpoint(
             side: handle.position,
         }
     } else {
-        let node = nodes.iter().find(|node| node.id == edge_node)?;
+        let node = index.get(edge_node)?;
         let bounds = node_bounds(node);
 
         // A node's declared fallback side wins over the reference default:
@@ -226,6 +261,23 @@ fn side_midpoint(bounds: Rect, side: FlowPosition) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_node_index_keeps_the_first_node_with_an_id() {
+        let nodes = vec![
+            crate::bridge::NodeRender::new("a", 0.0, 0.0, "A"),
+            crate::bridge::NodeRender::new("b", 10.0, 0.0, "B"),
+            crate::bridge::NodeRender::new("a", 20.0, 0.0, "A2"),
+        ];
+        let index = NodeIndex::new(&nodes);
+
+        assert_eq!(
+            index.get("a").map(|node| node.x),
+            Some(0.0),
+            "duplicate ids keep the first node, like the linear scan",
+        );
+        assert!(index.get("missing").is_none(), "an unknown id has no node");
+    }
 
     #[test]
     fn fit_bounds_unions_the_visible_nodes() {
@@ -319,9 +371,16 @@ mod tests {
         let offsets = NodeOffsets { ids: &ids, offset };
 
         let shifted = |kind, handle_id, offsets| {
-            edge_endpoint("a", kind, handle_id, &nodes, &registry, offsets)
-                .expect("the node exists")
-                .point
+            edge_endpoint(
+                "a",
+                kind,
+                handle_id,
+                &NodeIndex::new(&nodes),
+                &registry,
+                offsets,
+            )
+            .expect("the node exists")
+            .point
         };
 
         // A registered handle's anchor is measured at the committed box, so

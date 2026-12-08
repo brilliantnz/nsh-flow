@@ -25,8 +25,8 @@ use super::super::input::multi_modifier;
 use super::super::paint::{paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, edge_hidden};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, edge_overlaps, fit_bounds, rect_has_area, resolved_edge_options,
-    route_edge,
+    EdgeLayer, EdgePaint, NodeIndex, edge_overlaps, fit_bounds, rect_has_area,
+    resolved_edge_options, route_edge,
 };
 use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
 use super::super::viewport_ops::{pinch_end_viewport, pinch_step_zoom};
@@ -496,15 +496,13 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
     dynamic(move || {
         let edge_list = edges.get();
         let node_list = placed.get();
+        let index = NodeIndex::new(&node_list);
         let visible = owned.visible_rect();
         let mut stops: Vec<AnyElement> = Vec::new();
 
         if !disable_keyboard_a11y.get() {
             for edge in &edge_list {
-                let (Some(source), Some(target)) = (
-                    node_list.iter().find(|node| node.id == edge.source),
-                    node_list.iter().find(|node| node.id == edge.target),
-                ) else {
+                let Some((source, target)) = index.pair(edge) else {
                     continue;
                 };
 
@@ -525,13 +523,9 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 // The stops stay on the committed boxes: a drag owns the
                 // pointer, so nothing can focus them mid-gesture, and the
                 // commit rebuilds them with the painted edge.
-                let Some(routed) = route_edge(
-                    edge,
-                    &node_list,
-                    hub.registry(),
-                    focus_defaults.as_ref(),
-                    None,
-                ) else {
+                let Some(routed) =
+                    route_edge(edge, &index, hub.registry(), focus_defaults.as_ref(), None)
+                else {
                     continue;
                 };
                 let middle = Point {
@@ -677,6 +671,7 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
         if !registered.is_empty() {
             let edge_list = edge_list.get();
             let node_list = node_list.get();
+            let index = NodeIndex::new(&node_list);
             let live = live_drag.get();
             let visible = owned.visible_rect();
 
@@ -688,10 +683,7 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
                     continue;
                 };
 
-                let (Some(source), Some(target)) = (
-                    node_list.iter().find(|node| node.id == edge.source),
-                    node_list.iter().find(|node| node.id == edge.target),
-                ) else {
+                let Some((source, target)) = index.pair(edge) else {
                     continue;
                 };
 
@@ -707,7 +699,7 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
 
                 let Some(routed) = route_edge(
                     edge,
-                    &node_list,
+                    &index,
                     hub.registry(),
                     type_defaults.as_ref(),
                     live.as_ref().map(super::gestures::LiveDrag::offsets),
