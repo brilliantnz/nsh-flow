@@ -359,10 +359,14 @@ pub(crate) fn paint_background(
 
     match spec.variant() {
         BackgroundVariant::Dots => {
-            let radius = points((spec.size() / 2.0).max(screen_min / 2.0));
+            let radius_value = (spec.size() / 2.0).max(screen_min / 2.0);
+            let radius = points(radius_value);
 
             // One path holds every dot and one fill paints them all: the
-            // per-dot begin/fill pair was the frame's dominant cost.
+            // per-dot begin/fill pair was the frame's dominant cost. Each dot
+            // restarts with `move_to` at its own arc start, because an `arc`
+            // otherwise joins the previous subpath with a straight line and
+            // the fill would cover the connectors' area.
             painter = painter.begin_path();
 
             for row in 0..=rows {
@@ -371,7 +375,7 @@ pub(crate) fn paint_background(
                 for column in 0..=columns {
                     let x = start_x + f64::from(column) * spacing;
 
-                    painter = painter.arc(
+                    painter = painter.move_to(points(x + radius_value), points(y)).arc(
                         points(x),
                         points(y),
                         radius,
@@ -432,16 +436,20 @@ pub(crate) fn paint_background(
     painter
 }
 
-/// The most pattern marks one frame may draw. The worst default frame
-/// (0.5 zoom, 900 × 600, gap 20, overscan) is well under this; a denser one
-/// is coarsened until it fits.
 /// The most pattern marks one frame may draw, the backstop for an unusually
-/// large surface: a spacing that still overflows it is coarsened further.
+/// large surface: a spacing that still overflows it is coarsened further. The
+/// worst default frame (0.5 zoom, 900 × 600, gap 20, half-viewport overscan)
+/// is well under this.
 const MAX_MARKS: f64 = 262_144.0;
 
-/// The smallest gap the pattern keeps on screen, in screen points: below it
-/// the marks read as a fill and one frame's paint cost grows without bound as
-/// the view zooms out.
+/// The smallest gap the pattern keeps on screen, in screen points.
+///
+/// This floor, not [`MAX_MARKS`], is what normally bounds a frame: doubling to
+/// it makes the mark count `(width / floor) * (height / floor)` at every zoom.
+/// Eight points is a deliberate trade — twice the fidelity floor of four, with
+/// roughly a quarter of the marks per frame (about 22k instead of 135k on a
+/// 900 × 600 canvas with the default gap), which is what keeps a zoom tick off
+/// the frame budget. Lower it only with a bench showing the frame still fits.
 const MIN_SCREEN_GAP: f64 = 8.0;
 
 /// How much one coarsening step grows the spacing. Doubling keeps the coarser
