@@ -204,25 +204,60 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                             },
                         );
 
-                        if paint_line_component.is_none()
-                            && let Some(active) = connection_state.get()
-                        {
-                            painter = paint_connection(
-                                painter,
-                                &active,
-                                conn_x.sub(&auto_x),
-                                conn_y.sub(&auto_y),
-                                zoom,
-                                connection_line_kind,
-                                paint_line_style.as_ref(),
-                            );
-                        }
-
                         painter
                     })
                 })
             })
         })
+    }
+}
+
+/// The in-progress connection line, above every layer.
+///
+/// The line is a preview, so it must never disappear under a container or a
+/// node: it starts at a handle and has to reach the pointer, which also makes
+/// the drop point read as the line's end. Its geometry is built from animated
+/// values, so the platform moves it natively; a state or validity change
+/// repaints it.
+pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
+    let connection_state = state.gestures.connection_state;
+    let conn_x = state.gestures.conn_x;
+    let conn_y = state.gestures.conn_y;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
+    let zoom = state.core.zoom;
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let gesture_x = state.gestures.gesture_offset_x;
+    let gesture_y = state.gestures.gesture_offset_y;
+    let line_kind = state.gestures.connection_line_kind;
+    let line_style = state.gestures.connection_line_style.clone();
+    let line_component = state.gestures.connection_line_component.clone();
+
+    move || {
+        if line_component.is_some() {
+            return Painter::new();
+        }
+
+        let Some(active) = connection_state.get() else {
+            return Painter::new();
+        };
+
+        let live_x = pan_x.add(&auto_x).add(&gesture_x);
+        let live_y = pan_y.add(&auto_y).add(&gesture_y);
+        let painter = Painter::new()
+            .translate(&live_x, &live_y)
+            .scale(&zoom, &zoom);
+
+        paint_connection(
+            painter,
+            &active,
+            conn_x.sub(&auto_x),
+            conn_y.sub(&auto_y),
+            zoom,
+            line_kind,
+            line_style.as_ref(),
+        )
     }
 }
 

@@ -308,13 +308,10 @@ pub(super) fn end_dot(state: &State) -> impl IntoElement {
     let dot_hub = state.gestures.hub.clone();
     let live_pointer = state.gestures.live_pointer;
     let connection_state = state.gestures.connection_state;
-    let dot_size = state
-        .gestures
-        .connection_line_style
-        .as_ref()
-        .and_then(|style| style.width)
-        .filter(|width| width.is_finite() && *width >= 0.0)
-        .unwrap_or(6.0);
+    // The dot is its own decoration, not the line's width: a 2-point styled
+    // line would otherwise leave a 2-point dot that reads as part of the
+    // dash. The reference marks the pointer end with a 6-point dot.
+    let dot_size = CONNECTION_END_DOT;
 
     view()
         .absolute()
@@ -353,6 +350,35 @@ pub(super) fn end_dot(state: &State) -> impl IntoElement {
         // handle, not this decoration.
         .pointer_events(PointerEvents::None)
         .into_element()
+}
+
+/// The diameter of the dot marking a connection's pointer end, in points.
+const CONNECTION_END_DOT: f64 = 6.0;
+
+/// The connection's end dot, above every layer.
+///
+/// The built-in line paints on the root preview canvas, so the dot rides the
+/// same flow transform on its own root layer: it never sits under a container
+/// or a node while the line is above them.
+pub(super) fn end_dot_layer(state: &State) -> impl IntoElement {
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
+    let gesture_x = state.gestures.gesture_offset_x;
+    let gesture_y = state.gestures.gesture_offset_y;
+    let zoom = state.core.zoom;
+
+    view()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .origin_top_left()
+        .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
+        .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
+        .bind_scale(&zoom)
+        .pointer_events(PointerEvents::None)
+        .child(end_dot(state))
 }
 
 /// The custom connection line layer.
