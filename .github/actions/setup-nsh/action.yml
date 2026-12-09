@@ -1,0 +1,46 @@
+name: Setup NSH
+description: >-
+  Install the pinned NSH CLI, reusing a cached install when the version
+  matches. The cache key is the exact release tag, so a version bump is a
+  cache miss and installs fresh.
+
+inputs:
+  version:
+    description: NSH release tag to install, pinned to the release the test app targets.
+    required: false
+    default: v0.9.0
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v4
+      id: nsh-cache
+      with:
+        path: ~/.nsh
+        key: nsh-${{ inputs.version }}-${{ runner.os }}
+
+    - name: Install NSH
+      if: steps.nsh-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        NSH_VERSION: ${{ inputs.version }}
+      run: |
+        set -o pipefail
+        for attempt in 1 2 3 4; do
+          if curl -fsSL https://nsh.dev/install.sh | sh; then break; fi
+          if [ "$attempt" -eq 4 ]; then
+            echo "::error::Installing NSH failed 4 times"
+            exit 1
+          fi
+          echo "Installing NSH failed (attempt $attempt of 4); trying again in $((attempt * 15)) s"
+          sleep $((attempt * 15))
+        done
+
+    - name: Link nsh into PATH
+      shell: bash
+      run: |
+        mkdir -p "$HOME/.local/bin"
+        ln -sf "$HOME/.nsh/bin/nsh" "$HOME/.local/bin/nsh"
+        echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.local/bin:$PATH"
+        nsh --version

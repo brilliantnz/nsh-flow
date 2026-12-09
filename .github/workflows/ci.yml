@@ -28,22 +28,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      # The engine links its C dependency, so the runner needs a C toolchain.
-      - name: Install C toolchain
-        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev
+      - uses: ./.github/actions/linux-system-packages
 
-      - name: Install Rust
-        run: |
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          fi
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      # rust-toolchain.toml selects the pinned version and components.
-      - name: Install pinned toolchain
-        run: rustup show
-
-      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: clippy, rustfmt
+          cache-key: rust
 
       - name: Format
         run: cargo fmt --all --check

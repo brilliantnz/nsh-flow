@@ -3,7 +3,13 @@
   "private": true,
   "scripts": {
     "fmt": "oxfmt",
-    "fmt:check": "oxfmt --check"
+    "fmt:check": "oxfmt --check",
+    "nsh": "node scripts/nsh.mjs .",
+    "tests:app": "node scripts/nsh.mjs tests/app",
+    "app:check": "node scripts/nsh.mjs tests/app check",
+    "app:test": "node scripts/nsh.mjs tests/app test",
+    "app:run": "node scripts/nsh.mjs tests/app run",
+    "example:studio": "node scripts/nsh.mjs examples/flow-studio-tsx"
   },
   "devDependencies": {
     "oxfmt": "0.81.0"

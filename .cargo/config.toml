@@ -1,0 +1,8 @@
+# Share one build directory at the workspace root, whichever subdirectory
+# cargo is invoked from (plain cargo walks up to this config, and so do
+# rust-analyzer and other tools that read it).
+#
+# Note: the nsh CLI does not consult this file for build placement — nsh
+# builds still need CARGO_TARGET_DIR pointed at this same directory.
+[build]
+target-dir = "target"

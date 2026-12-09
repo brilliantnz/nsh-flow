@@ -1,0 +1,37 @@
+name: Linux system packages
+description: >-
+  Install the C toolchain the NSH engine links against on a Linux runner.
+
+runs:
+  using: composite
+  steps:
+    # The engine links its C dependency, so the runner needs a C toolchain.
+    # A hung mirror is a real failure mode on hosted runners and plain
+    # `apt-get` has no timeout, so every call is capped and retried.
+    - name: Install system packages
+      shell: bash
+      run: |
+        set -euo pipefail
+
+        packages=(
+          clang
+          libclang-dev
+        )
+
+        retry() {
+          local attempt=1
+          local max=3
+          until "$@"; do
+            if [ "$attempt" -ge "$max" ]; then
+              echo "gave up after $max attempts: $*" >&2
+              return 1
+            fi
+            echo "attempt $attempt failed, retrying in 15s: $*" >&2
+            attempt=$((attempt + 1))
+            sleep 15
+          done
+        }
+
+        retry sudo timeout 300 apt-get update -y
+        retry sudo timeout 900 env DEBIAN_FRONTEND=noninteractive \
+          apt-get install -y --no-install-recommends "${packages[@]}"

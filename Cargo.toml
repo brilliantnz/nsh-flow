@@ -6,7 +6,21 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/brilliantnz/nsh-flow"
-publish = false
+documentation = "https://docs.rs/nsh-flow"
+# crates.io caps these at 5 keywords and 2 categories; publishing fails past that.
+keywords = ["nsh", "nshm", "flow", "graph", "canvas"]
+categories = ["gui", "visualization"]
+include = [
+  "/Cargo.toml",
+  "/README.md",
+  "/LICENSE",
+  "/LICENSE-NOTICE.md",
+  "/assets/demo-app.png",
+  "/src/**",
+]
+# Benches are declared explicitly below; without this, benches/common.rs is
+# autodiscovered as a phantom bench target.
+autobenches = false
 
 [lib]
 path = "src/lib.rs"
