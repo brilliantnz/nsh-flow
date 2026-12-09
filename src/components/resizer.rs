@@ -10,7 +10,7 @@
 //! from the same math at the end.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -21,6 +21,7 @@ use crate::bridge::{
     NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizePosition,
     ShouldResize, node_bounds,
 };
+use crate::components::flow_view::placement::container_ids;
 use crate::components::flow_view::{NshFlowViewEvent, NshFlowViewScope, extent_box, input_allowed};
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
@@ -256,6 +257,10 @@ pub(crate) struct ResizeLayerParts {
     /// The same nodes placed in flow coordinates.
     pub(crate) placed: Memo<Vec<NodeRender>>,
 
+    /// The running node drag's carried ids and flow offset, so the controls
+    /// follow their node while it is dragged.
+    pub(crate) live_drag: Signal<Option<crate::components::flow_view::LiveDrag>>,
+
     /// The fraction of a node's own size its position refers to.
     pub(crate) node_origin: Point,
 
@@ -270,6 +275,12 @@ pub(crate) struct ResizeLayerParts {
 
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
+
+    /// Whether this layer draws the controls of sub-flow containers. The
+    /// containers paint below the edges that reach their children, so their
+    /// box and handles belong in that band; the other nodes' controls paint
+    /// above every node.
+    pub(crate) containers: bool,
 
     /// The committed viewport.
     pub(crate) viewport: Signal<Viewport>,
@@ -351,11 +362,29 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
         }
     });
 
+    // One placed-bounds lookup per commit: a live drag re-runs every control's
+    // computed each frame, and scanning the whole node list per control would
+    // be quadratic on a large graph.
+    let placed_bounds: Memo<Rc<HashMap<String, Rect>>> = computed({
+        let placed = parts.placed;
+
+        move || {
+            let bounds = placed
+                .get()
+                .iter()
+                .map(|node| (node.id.clone(), node_bounds(node)))
+                .collect();
+
+            Rc::new(bounds)
+        }
+    });
+
     dynamic(move || {
         let _ = parts.version.get();
         let selected = parts.selection.get();
         let registrations = parts.registrations.get_untracked();
         let node_list = parts.placed.get_untracked();
+        let containers = container_ids(&node_list);
         let mut items: Vec<AnyElement> = Vec::new();
 
         for spec in &registrations {
@@ -363,13 +392,24 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
                 continue;
             };
 
+            if containers.contains(node.id.as_str()) != parts.containers {
+                continue;
+            }
+
             let bounds = node_bounds(node);
             if !usable_box(bounds) {
                 continue;
             }
 
             for control in &spec.controls {
-                items.push(control_view(&parts, spec, *control, node, bounds));
+                items.push(control_view(
+                    &parts,
+                    spec,
+                    *control,
+                    node,
+                    bounds,
+                    placed_bounds,
+                ));
             }
         }
 
@@ -403,6 +443,84 @@ fn resolve_target<'a>(
     nodes.iter().find(|node| &node.id == id)
 }
 
+/// The cursor a control shows: its side or corner, narrowed to its axis when
+/// the control may resize on one axis only.
+fn resize_cursor(position: ResizePosition, direction: Option<ResizeDirection>) -> Cursor {
+    match direction {
+        Some(ResizeDirection::Horizontal) => Cursor::ColResize,
+        Some(ResizeDirection::Vertical) => Cursor::RowResize,
+        None => match position {
+            ResizePosition::Top | ResizePosition::Bottom => Cursor::RowResize,
+            ResizePosition::Left | ResizePosition::Right => Cursor::ColResize,
+            ResizePosition::TopLeft | ResizePosition::BottomRight => Cursor::NwseResize,
+            ResizePosition::TopRight | ResizePosition::BottomLeft => Cursor::NeswResize,
+        },
+    }
+}
+
+/// The geometry of one control: the placed box while a live gesture previews
+/// every frame, else its built rect riding the control's own pan.
+///
+/// A live gesture rewrites the node's box each frame, so the rect follows it
+/// and the dragged control needs no pan translation: the rect already reaches
+/// the pointer. Without live gestures the box stays committed, so the control
+/// keeps its built rect and the pan moves it.
+fn control_geometry(
+    parts: &ResizeLayerParts,
+    node: &NodeRender,
+    control: ResizeControlSpec,
+    rect: Rect,
+    follow_x: &AnimatedNode,
+    follow_y: &AnimatedNode,
+    placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
+) -> View {
+    let live_rect = {
+        let node_id = node.id.clone();
+        let live_drag = parts.live_drag;
+        computed(move || {
+            let offset = live_drag
+                .with(|live| {
+                    live.as_ref()
+                        .filter(|live| live.ids.contains(&node_id))
+                        .map(|live| live.offset)
+                })
+                .unwrap_or_default();
+            let rect = placed_bounds
+                .get()
+                .get(&node_id)
+                .copied()
+                .filter(|bounds| usable_box(*bounds))
+                .map_or(rect, |bounds| control_rect(bounds, control));
+
+            Rect {
+                x: rect.x + offset.x,
+                y: rect.y + offset.y,
+                ..rect
+            }
+        })
+    };
+
+    let mut control_view = view().absolute();
+
+    if parts.live_gestures {
+        control_view = control_view
+            .left(move || px(points(live_rect.get().x)))
+            .top(move || px(points(live_rect.get().y)))
+            .w(move || px(points(live_rect.get().width)))
+            .h(move || px(points(live_rect.get().height)));
+    } else {
+        control_view = control_view
+            .left(px(points(rect.x)))
+            .top(px(points(rect.y)))
+            .w(px(points(rect.width)))
+            .h(px(points(rect.height)))
+            .bind_translate_x(follow_x)
+            .bind_translate_y(follow_y);
+    }
+
+    control_view
+}
+
 /// Draws one control of one registration, with its own pan claim.
 fn control_view(
     parts: &ResizeLayerParts,
@@ -410,6 +528,7 @@ fn control_view(
     control: ResizeControlSpec,
     node: &NodeRender,
     bounds: Rect,
+    placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
 ) -> AnyElement {
     let rect = control_rect(bounds, control);
     let pan_x = animated_value(0.0);
@@ -445,19 +564,23 @@ fn control_view(
     let test_id = control_test_id(&node.id, control);
     let pan_parts = parts.clone();
 
-    let mut control_view = view()
-        .absolute()
-        .left(px(points(rect.x)))
-        .top(px(points(rect.y)))
-        .w(px(points(rect.width)))
-        .h(px(points(rect.height)))
+    let control_view = control_geometry(
+        parts,
+        node,
+        control,
+        rect,
+        &follow_x,
+        &follow_y,
+        placed_bounds,
+    );
+
+    let mut control_view = control_view
         .hit_slop(EdgeInsets::all(px(points(CONTROL_HIT_SLOP))))
+        .cursor(resize_cursor(control.position, control.direction))
         .test_id(&test_id)
         .accessibility_elements_hidden(true)
         .pan_values(Some(&pan_x), Some(&pan_y))
-        .pan_enabled(move || input_allowed(pan_parts.interactive, pan_parts.interactive_prop))
-        .bind_translate_x(&follow_x)
-        .bind_translate_y(&follow_y);
+        .pan_enabled(move || input_allowed(pan_parts.interactive, pan_parts.interactive_prop));
 
     control_view = match control.variant {
         ResizeControlVariant::Handle => {
@@ -1104,4 +1227,42 @@ pub fn NshFlowNodeResizeControl(props: NshFlowNodeResizeControlProps) -> impl In
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_control_shows_its_resize_cursor() {
+        let cases = [
+            (ResizePosition::Top, Cursor::RowResize),
+            (ResizePosition::Bottom, Cursor::RowResize),
+            (ResizePosition::Left, Cursor::ColResize),
+            (ResizePosition::Right, Cursor::ColResize),
+            (ResizePosition::TopLeft, Cursor::NwseResize),
+            (ResizePosition::BottomRight, Cursor::NwseResize),
+            (ResizePosition::TopRight, Cursor::NeswResize),
+            (ResizePosition::BottomLeft, Cursor::NeswResize),
+        ];
+
+        for (position, cursor) in cases {
+            assert_eq!(resize_cursor(position, None), cursor);
+        }
+    }
+
+    #[test]
+    fn a_one_axis_control_narrows_its_cursor() {
+        assert_eq!(
+            resize_cursor(
+                ResizePosition::BottomRight,
+                Some(ResizeDirection::Horizontal)
+            ),
+            Cursor::ColResize,
+        );
+        assert_eq!(
+            resize_cursor(ResizePosition::TopLeft, Some(ResizeDirection::Vertical)),
+            Cursor::RowResize,
+        );
+    }
 }

@@ -25,7 +25,7 @@ use super::super::input::multi_modifier;
 use super::super::paint::{paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, edge_hidden};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, NodeIndex, edge_overlaps, fit_bounds, rect_has_area,
+    EdgeLayer, EdgePaint, NodeIndex, edge_in_layer, edge_overlaps, fit_bounds, rect_has_area,
     resolved_edge_options, route_edge,
 };
 use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
@@ -134,17 +134,13 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
     let edges = state.core.edges;
     let paint_selection = state.core.selected_ids;
     let focused_edge = state.gestures.focused_edge;
-    let connection_state = state.gestures.connection_state;
-    let conn_x = state.gestures.conn_x;
-    let conn_y = state.gestures.conn_y;
     let auto_x = state.gestures.auto_x;
     let auto_y = state.gestures.auto_y;
     let zoom = state.core.zoom;
     let pan_x = state.core.pan_x;
     let pan_y = state.core.pan_y;
-    let connection_line_kind = state.gestures.connection_line_kind;
-    let paint_line_style = state.gestures.connection_line_style.clone();
-    let paint_line_component = state.gestures.connection_line_component.clone();
+    let gesture_x = state.gestures.gesture_offset_x;
+    let gesture_y = state.gestures.gesture_offset_y;
     let default_marker_color = state.gestures.default_marker_color.clone();
     let dash_phase = state.core.dash_phase;
     let elevate_edges_on_select = state.core.elevate_edges_on_select;
@@ -169,10 +165,15 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
             edges.with(|edge_list| {
                 paint_selection.with(|edge_selection| {
                     live_drag.with(|live| {
+                        // This canvas sits at the root; the painter carries
+                        // the whole live transform so a native pan repaints it
+                        // at its live position instead of freezing.
+                        let live_x = pan_x.add(&auto_x).add(&gesture_x);
+                        let live_y = pan_y.add(&auto_y).add(&gesture_y);
                         let mut painter = Painter::new()
                             .line_width(points(tokens::number(tokens::EDGE_WIDTH, 1.0)))
                             .stroke_color(stroke)
-                            .translate(&pan_x, &pan_y)
+                            .translate(&live_x, &live_y)
                             .scale(&zoom, &zoom);
 
                         painter = paint_edge_set(
@@ -203,25 +204,60 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                             },
                         );
 
-                        if paint_line_component.is_none()
-                            && let Some(active) = connection_state.get()
-                        {
-                            painter = paint_connection(
-                                painter,
-                                &active,
-                                conn_x.sub(&auto_x),
-                                conn_y.sub(&auto_y),
-                                zoom,
-                                connection_line_kind,
-                                paint_line_style.as_ref(),
-                            );
-                        }
-
                         painter
                     })
                 })
             })
         })
+    }
+}
+
+/// The in-progress connection line, above every layer.
+///
+/// The line is a preview, so it must never disappear under a container or a
+/// node: it starts at a handle and has to reach the pointer, which also makes
+/// the drop point read as the line's end. Its geometry is built from animated
+/// values, so the platform moves it natively; a state or validity change
+/// repaints it.
+pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
+    let connection_state = state.gestures.connection_state;
+    let conn_x = state.gestures.conn_x;
+    let conn_y = state.gestures.conn_y;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
+    let zoom = state.core.zoom;
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let gesture_x = state.gestures.gesture_offset_x;
+    let gesture_y = state.gestures.gesture_offset_y;
+    let line_kind = state.gestures.connection_line_kind;
+    let line_style = state.gestures.connection_line_style.clone();
+    let line_component = state.gestures.connection_line_component.clone();
+
+    move || {
+        if line_component.is_some() {
+            return Painter::new();
+        }
+
+        let Some(active) = connection_state.get() else {
+            return Painter::new();
+        };
+
+        let live_x = pan_x.add(&auto_x).add(&gesture_x);
+        let live_y = pan_y.add(&auto_y).add(&gesture_y);
+        let painter = Painter::new()
+            .translate(&live_x, &live_y)
+            .scale(&zoom, &zoom);
+
+        paint_connection(
+            painter,
+            &active,
+            conn_x.sub(&auto_x),
+            conn_y.sub(&auto_y),
+            zoom,
+            line_kind,
+            line_style.as_ref(),
+        )
     }
 }
 
@@ -236,9 +272,13 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
     let paint_above_defaults = state.gestures.default_edge_options.clone();
     let placed = state.core.placed;
     let edges = state.core.edges;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
     let pan_x = state.core.pan_x;
     let pan_y = state.core.pan_y;
     let zoom = state.core.zoom;
+    let gesture_x = state.gestures.gesture_offset_x;
+    let gesture_y = state.gestures.gesture_offset_y;
     let z_index_mode = state.core.z_index_mode;
     let focused_edge = state.gestures.focused_edge;
     let dash_phase = state.core.dash_phase;
@@ -269,10 +309,16 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
             edges.with(|edge_list| {
                 paint_above_selection.with(|above_selection| {
                     live_drag.with(|live| {
+                        // This canvas sits at the root, above the node layer;
+                        // the painter carries the whole live transform so an
+                        // above edge follows a pan, an auto-pan and a live
+                        // gesture exactly as a node does.
+                        let live_x = pan_x.add(&auto_x).add(&gesture_x);
+                        let live_y = pan_y.add(&auto_y).add(&gesture_y);
                         let painter = Painter::new()
                             .line_width(2.0)
                             .stroke_color(stroke)
-                            .translate(&pan_x, &pan_y)
+                            .translate(&live_x, &live_y)
                             .scale(&zoom, &zoom);
 
                         paint_edge_set(
@@ -678,17 +724,34 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
 ///
 /// A registered edge kind draws its content at the edge's label point; the
 /// path, markers and hit stops stay the canvas's own.
-pub(super) fn custom_types(state: &State) -> AnyElement {
+pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     let registered = state.core.edge_types;
     let edge_list = state.core.edges;
     let node_list = state.core.placed;
     let hub = state.gestures.hub.clone();
     let type_defaults = state.gestures.default_edge_options.clone();
     let live_drag = state.gestures.live_drag;
+    let mode = state.core.z_index_mode;
+    // The content draws at flow coordinates on a root layer, so it carries
+    // the same live transform the node layer does.
+    let custom_pan_x = state.core.pan_x;
+    let custom_pan_y = state.core.pan_y;
+    let custom_auto_x = state.gestures.auto_x;
+    let custom_auto_y = state.gestures.auto_y;
+    let custom_gesture_x = state.gestures.gesture_offset_x;
+    let custom_gesture_y = state.gestures.gesture_offset_y;
+    let custom_zoom = state.core.zoom;
     let owned = state.clone();
 
     dynamic(move || {
         let registered = registered.get();
+
+        // A handle that registers at a new place moves the label point this
+        // content routes to; rerun when its measurement lands.
+        if let Some(version) = hub.registry().version() {
+            let _ = version.get();
+        }
+
         let mut items: Vec<AnyElement> = Vec::new();
 
         if !registered.is_empty() {
@@ -697,8 +760,13 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
             let index = NodeIndex::new(&node_list);
             let live = live_drag.get();
             let visible = owned.visible_rect();
+            let mode = mode.get();
 
             for edge in &edge_list {
+                if !edge_in_layer(layer, edge, &node_list, mode) {
+                    continue;
+                }
+
                 let Some(name) = edge.edge_type.as_deref() else {
                     continue;
                 };
@@ -743,7 +811,20 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
             }
         }
 
-        view().children(items).into_element()
+        let live_x = custom_pan_x.add(&custom_auto_x).add(&custom_gesture_x);
+        let live_y = custom_pan_y.add(&custom_auto_y).add(&custom_gesture_y);
+
+        view()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .origin_top_left()
+            .bind_translate_x(&live_x)
+            .bind_translate_y(&live_y)
+            .bind_scale(&custom_zoom)
+            .pointer_events(PointerEvents::None)
+            .children(items)
+            .into_element()
     })
 }
 

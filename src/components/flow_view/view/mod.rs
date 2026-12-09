@@ -36,6 +36,7 @@ use crate::core::viewport::{
     Point, Rect, Viewport, ZoomRange, fit_padding, fit_zoom_range, get_viewport_for_bounds,
 };
 
+use self::domain_placement::EdgeLayer;
 use super::paint::points;
 use super::placement as domain_placement;
 use super::viewport_ops as domain_viewport_ops;
@@ -96,6 +97,10 @@ pub(super) struct CoreState {
 
     /// A gesture wrote its viewport through the controller just now; the mirror task must not animate that write a second time.
     pub(super) self_write: Stored<bool>,
+    /// The viewport a running pan has reached but not committed; `None` at
+    /// rest. The picture, culling and the reported moves read it, so a drag
+    /// updates them before the commit.
+    pub(super) live_viewport: Signal<Option<Viewport>>,
     /// A wheel burst's generation and whether one is open; a stale timer is a no-op.
     pub(super) wheel_burst: Stored<u64>,
     pub(super) wheel_active: Stored<bool>,
@@ -343,6 +348,7 @@ impl CoreState {
         // A wheel burst reports one MoveStart, a Move per event, and a MoveEnd
         // once it has been idle for WHEEL_END_DEBOUNCE. The generation makes a
         // stale timer a no-op; each timer task ends after its check.
+        let live_viewport = signal(Option::<Viewport>::None);
         let wheel_burst = stored(0_u64);
         let wheel_active = stored(false);
         let hovered_edge = stored(Option::<String>::None);
@@ -378,6 +384,7 @@ impl CoreState {
             fitted,
             init_done,
             self_write,
+            live_viewport,
             wheel_burst,
             wheel_active,
             hovered_edge,
@@ -450,10 +457,15 @@ impl State {
         }
 
         let (width, height) = self.core.size.get();
-        Some(super::visible_flow_rect(
-            self.core.viewport.get(),
-            (width, height),
-        ))
+        // A running pan has already moved the view: culling reads its
+        // viewport so nothing pops in or out mid-drag.
+        let viewport = self
+            .core
+            .live_viewport
+            .get()
+            .unwrap_or_else(|| self.core.viewport.get());
+
+        Some(super::visible_flow_rect(viewport, (width, height)))
     }
 }
 
@@ -518,8 +530,13 @@ pub(super) fn provide_scope(state: &State) {
         })
     };
 
+    let gesture_offset_x = state.gestures.auto_x.add(&state.gestures.gesture_offset_x);
+    let gesture_offset_y = state.gestures.auto_y.add(&state.gestures.gesture_offset_y);
     provide_context(NshFlowViewScope {
         viewport: state.core.viewport,
+        live_viewport: state.core.live_viewport,
+        gesture_offset_x,
+        gesture_offset_y,
         pan_x: state.core.pan_x,
         pan_y: state.core.pan_y,
         zoom: state.core.zoom,
@@ -544,12 +561,12 @@ pub(super) fn provide_scope(state: &State) {
     });
 }
 
-/// The main layer: the edge canvas and the node layer.
+/// A flow-space layer: the gesture's live translation around the pan and
+/// zoom.
 ///
-/// The root gesture's live translation: a background pan moves both layers
-/// with it, while a selection box keeps it at zero and moves only the
-/// marquee's corners.
-fn main_layer(state: &State) -> impl IntoElement {
+/// A background pan moves every layer with it, while a selection box keeps it
+/// at zero and moves only the marquee's corners.
+fn transformed_layer(state: &State, content: AnyElement) -> impl IntoElement {
     let auto_gesture_x = state.gestures.auto_x.add(&state.gestures.gesture_offset_x);
     let auto_gesture_y = state.gestures.auto_y.add(&state.gestures.gesture_offset_y);
     let pan_x = state.core.pan_x;
@@ -560,48 +577,64 @@ fn main_layer(state: &State) -> impl IntoElement {
         .absolute()
         .inset_0()
         .origin_top_left()
+        // The layer covers the canvas but takes no press itself, so a press
+        // reaches the layer below it when no node frame is under the pointer.
+        .pointer_events(PointerEvents::BoxNone)
         .bind_translate_x(&auto_gesture_x)
         .bind_translate_y(&auto_gesture_y)
-        .child(
-            canvas(edges::paint_canvas(state))
-                .absolute()
-                .inset_0()
-                .on_layout(edges::paint_layout(state)),
-        )
         .child(
             view()
                 .absolute()
                 .inset_0()
                 .origin_top_left()
+                .pointer_events(PointerEvents::BoxNone)
                 .bind_translate_x(&pan_x)
                 .bind_translate_y(&pan_y)
                 .bind_scale(&zoom)
-                .child(nodes::node_island(state))
-                // Edges that touch a group's child paint above the nodes,
-                // so a child never hides its own connections.
-                .child(
-                    canvas(edges::paint_above(state))
-                        .absolute()
-                        .inset_0()
-                        .pointer_events(PointerEvents::None),
-                )
-                // The resize controls sit above the nodes: a press on a
-                // corner handle wins over the node box under it, and
-                // each control follows the pointer natively.
-                .child(overlays::resize_controls(state))
-                // Edges are painted on the canvas, so their focus stops
-                // are invisible views at each painted midpoint: Tab
-                // reaches them, Space toggles the edge, and the canvas
-                // paints a ring around the focused one.
-                .child(edges::focus_stops(state))
-                .child(overlays::end_dot(state))
-                // A registered edge kind draws its content at the edge's
-                // label point; the path, markers and hit stops stay the
-                // canvas's own.
-                .child(edges::custom_types(state))
-                .children(overlays::custom_line(state))
-                .child(overlays::marquee_canvas(state)),
+                .child(content),
         )
+}
+
+/// The sub-flow containers.
+///
+/// A container paints under the edges that reach into its children, so a
+/// connection between a regular node and a child stays visible over the
+/// container while the regular node still covers it.
+fn container_layer(state: &State) -> impl IntoElement {
+    let content = view()
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(nodes::node_island(state, nodes::NodeLayer::Containers))
+        // A container's resize box belongs to its band: a child node paints
+        // over the container's border instead of the border cutting across it.
+        .child(overlays::resize_controls(state, true))
+        .into_element();
+
+    transformed_layer(state, content)
+}
+
+/// The regular nodes and the children of a container, with the overlays that
+/// float above them.
+fn node_layer(state: &State) -> impl IntoElement {
+    let content = view()
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::BoxNone)
+        .child(nodes::node_island(state, nodes::NodeLayer::Others))
+        // The resize controls sit above the nodes: a press on a corner
+        // handle wins over the node box under it, and each control follows
+        // the pointer natively.
+        .child(overlays::resize_controls(state, false))
+        // Edges are painted on the canvas, so their focus stops are
+        // invisible views at each painted midpoint: Tab reaches them, Space
+        // toggles the edge, and the canvas paints a ring around the focused
+        // one.
+        .child(edges::focus_stops(state))
+        .children(overlays::custom_line(state))
+        .into_element();
+
+    transformed_layer(state, content)
 }
 
 /// Builds the view: state in setup order, then the root element.
@@ -628,6 +661,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
 
     provide_scope(&state);
 
+    nodes::register_changes(&state);
     edges::register_dash(&state);
     input::register_delete_key(&state);
     input::register_arrows(&state);
@@ -701,10 +735,45 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         auto_gesture_y,
     ));
 
-    root.child(main_layer(&state))
-        // Edge labels are flow-space views above the canvas, so they measure
-        // their own text and follow the pan/zoom transform.
-        .child(overlays::edge_labels(&state))
-        .child(overlays::attribution(&state))
-        .child(state.core.props.children)
+    // The paint order is the stacking contract, bottom to top: the grid,
+    // the regular edges, their labels, the sub-flow containers, the edges
+    // that reach into a container's children (over the container, under the
+    // regular nodes), their labels, the regular nodes and children, and the
+    // floating overlays. Both edge canvases sit at the root and paint the
+    // whole live transform themselves, so the animator's viewport writes
+    // repaint them during a native pan instead of leaving a frozen raster.
+    root.child(
+        canvas(edges::paint_canvas(&state))
+            .absolute()
+            .inset_0()
+            .on_layout(edges::paint_layout(&state))
+            .pointer_events(PointerEvents::None),
+    )
+    .child(overlays::edge_labels(&state, EdgeLayer::BelowNodes))
+    .child(edges::custom_types(&state, EdgeLayer::BelowNodes))
+    .child(container_layer(&state))
+    .child(
+        canvas(edges::paint_above(&state))
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::None),
+    )
+    .child(overlays::edge_labels(&state, EdgeLayer::AboveNodes))
+    .child(edges::custom_types(&state, EdgeLayer::AboveNodes))
+    .child(node_layer(&state))
+    // The in-progress connection paints above every node: a preview that slid
+    // under a container or a node would stop short of the pointer and hide
+    // where the drop lands.
+    .child(
+        canvas(edges::paint_preview(&state))
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::None),
+    )
+    .child(overlays::end_dot_layer(&state))
+    // The marquee paints at the root, in screen points, so no zoom or
+    // canvas transform can cut it short of the pointer.
+    .child(overlays::marquee_canvas(&state))
+    .child(overlays::attribution(&state))
+    .child(state.core.props.children)
 }

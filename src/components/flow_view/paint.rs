@@ -416,37 +416,59 @@ pub(super) fn points(value: f64) -> f32 {
     value as f32
 }
 
-/// Paints the selection marquee in flow coordinates.
+/// Paints the selection marquee in canvas-local screen points.
 ///
-/// The corners are the gesture's start plus its live offset divided by the
-/// zoom, so the platform moves them natively without a per-frame callback. The
-/// border is dashed in the theme's ring color and the fill is the primary color
-/// at low opacity.
+/// The anchored corner follows the content through pan, auto-pan and zoom; the
+/// free corner is the pointer the preview used, so the box follows the cursor
+/// even while an auto-pan moves the picture.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the marquee carries its anchor, pointer, transform and painter"
+)]
 pub(super) fn paint_marquee(
     painter: Painter,
     box_gesture: Signal<Option<BoxGesture>>,
     start_x: AnimatedValue,
     start_y: AnimatedValue,
-    offset_x: AnimatedNode,
-    offset_y: AnimatedNode,
+    cursor: Signal<Option<Point>>,
+    pan_x: AnimatedValue,
+    pan_y: AnimatedValue,
+    auto: Signal<Point>,
+    gesture_x: AnimatedValue,
+    gesture_y: AnimatedValue,
     zoom: AnimatedValue,
 ) -> Painter {
     if box_gesture.get().is_none() {
         return painter;
     }
 
-    let right = start_x.add(&offset_x.div(&zoom));
-    let bottom = start_y.add(&offset_y.div(&zoom));
+    let auto = auto.get();
+    let left = start_x.mul(&zoom).add(&pan_x).add(points(auto.x));
+    let top = start_y.mul(&zoom).add(&pan_y).add(points(auto.y));
+
+    // A mouse move reports the pointer in screen points. A box driven by a
+    // pan (a touch screen has no mouse moves) has no such sample, so the
+    // gesture's live translation is the free corner instead.
+    let free_x = start_x.mul(&zoom).add(&pan_x).add(&gesture_x);
+    let free_y = start_y.mul(&zoom).add(&pan_y).add(&gesture_y);
+    let (right, bottom) = match cursor.get() {
+        Some(end) => (
+            CanvasArg::from(points(end.x)),
+            CanvasArg::from(points(end.y)),
+        ),
+        None => (CanvasArg::from(&free_x), CanvasArg::from(&free_y)),
+    };
+
     // Canvas paints take packed colors, not the adaptive pair.
     let base = color(tokens::color(tokens::SELECTION_FILL, || theme().primary));
     let ring = color(tokens::color(tokens::SELECTION_STROKE, || theme().ring));
 
     painter
         .begin_path()
-        .move_to(&start_x, &start_y)
-        .line_to(&right, &start_y)
-        .line_to(&right, &bottom)
-        .line_to(&start_x, &bottom)
+        .move_to(&left, &top)
+        .line_to(right.clone(), &top)
+        .line_to(right, bottom.clone())
+        .line_to(&left, bottom)
         .close_path()
         .fill_style(base.opacity(SELECTION_FILL_OPACITY))
         .fill()

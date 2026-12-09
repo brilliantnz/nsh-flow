@@ -215,8 +215,10 @@ test('press-click connects two handles', async () => {
   await app.press('label:handle d target in');
   await app.waitUntil(() => app.texts().some((text) => text.includes('a:out → d:in')));
 
+  // A click connection reports `Connect` and its own click pair, never the
+  // drag pair, so the end and start readouts stay untouched.
   expect(
-    app.texts().some((text) => text.includes('connection: a:out → d:in · end: a:out → d:in')),
+    app.texts().some((text) => text.includes('connection: a:out → d:in · end: none · start: none')),
   ).toBe(true);
 });
 

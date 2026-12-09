@@ -31,7 +31,9 @@ use super::super::paint::{
     paint_marquee, points, reconnect_endpoint_view, resolved_connection_line,
 };
 use super::super::payload::{edge_hidden, edge_label, edge_reconnectable};
-use super::super::placement::{BuiltInKind, NodeIndex, edge_overlaps, rect_has_area, route_edge};
+use super::super::placement::{
+    BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, rect_has_area, route_edge,
+};
 use super::super::{
     DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
 };
@@ -306,13 +308,10 @@ pub(super) fn end_dot(state: &State) -> impl IntoElement {
     let dot_hub = state.gestures.hub.clone();
     let live_pointer = state.gestures.live_pointer;
     let connection_state = state.gestures.connection_state;
-    let dot_size = state
-        .gestures
-        .connection_line_style
-        .as_ref()
-        .and_then(|style| style.width)
-        .filter(|width| width.is_finite() && *width >= 0.0)
-        .unwrap_or(6.0);
+    // The dot is its own decoration, not the line's width: a 2-point styled
+    // line would otherwise leave a 2-point dot that reads as part of the
+    // dash. The reference marks the pointer end with a 6-point dot.
+    let dot_size = CONNECTION_END_DOT;
 
     view()
         .absolute()
@@ -353,6 +352,35 @@ pub(super) fn end_dot(state: &State) -> impl IntoElement {
         .into_element()
 }
 
+/// The diameter of the dot marking a connection's pointer end, in points.
+const CONNECTION_END_DOT: f64 = 6.0;
+
+/// The connection's end dot, above every layer.
+///
+/// The built-in line paints on the root preview canvas, so the dot rides the
+/// same flow transform on its own root layer: it never sits under a container
+/// or a node while the line is above them.
+pub(super) fn end_dot_layer(state: &State) -> impl IntoElement {
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
+    let gesture_x = state.gestures.gesture_offset_x;
+    let gesture_y = state.gestures.gesture_offset_y;
+    let zoom = state.core.zoom;
+
+    view()
+        .absolute()
+        .left(px(0.0))
+        .top(px(0.0))
+        .origin_top_left()
+        .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
+        .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
+        .bind_scale(&zoom)
+        .pointer_events(PointerEvents::None)
+        .child(end_dot(state))
+}
+
 /// The custom connection line layer.
 ///
 /// When the app renders the in-progress line itself, the built-in line and
@@ -370,6 +398,10 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
             let kind = state.gestures.connection_line_kind;
             let pan_x = state.core.pan_x;
             let pan_y = state.core.pan_y;
+            let auto_x = state.gestures.auto_x;
+            let auto_y = state.gestures.auto_y;
+            let gesture_x = state.gestures.gesture_offset_x;
+            let gesture_y = state.gestures.gesture_offset_y;
             let zoom = state.core.zoom;
             let live_pointer = state.gestures.live_pointer;
 
@@ -377,8 +409,8 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
                 .absolute()
                 .inset_0()
                 .origin_top_left()
-                .bind_translate_x(&pan_x)
-                .bind_translate_y(&pan_y)
+                .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
+                .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
                 .bind_scale(&zoom)
                 .app_class(move || container.clone())
                 .pointer_events(PointerEvents::None)
@@ -410,26 +442,33 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
 
 /// The selection marquee canvas.
 ///
-/// The selection marquee floats above the nodes: its own canvas inside the
-/// pan and zoom layer, with the corners following the gesture natively.
+/// The selection marquee floats above the nodes: its own screen-space canvas on
+/// the root, outside the pan and zoom layer, with the corners following the
+/// gesture natively.
 pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
     let box_gesture = state.gestures.box_gesture;
-    let box_start_x = state.gestures.box_start_x;
-    let box_start_y = state.gestures.box_start_y;
+    let start_x = state.gestures.box_start_x;
+    let start_y = state.gestures.box_start_y;
+    let pointer = state.gestures.box_pointer;
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let auto = state.gestures.auto_shift;
     let gesture_x = state.gestures.gesture_x;
     let gesture_y = state.gestures.gesture_y;
-    let auto_x = state.gestures.auto_x;
-    let auto_y = state.gestures.auto_y;
     let zoom = state.core.zoom;
 
     canvas(move || {
         paint_marquee(
             Painter::new(),
             box_gesture,
-            box_start_x,
-            box_start_y,
-            gesture_x.sub(&auto_x),
-            gesture_y.sub(&auto_y),
+            start_x,
+            start_y,
+            pointer,
+            pan_x,
+            pan_y,
+            auto,
+            gesture_x,
+            gesture_y,
             zoom,
         )
     })
@@ -444,16 +483,24 @@ pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
 /// own text and follow the pan/zoom transform. A registered edge type draws
 /// the edge's content, label included; the built-in label would sit under
 /// it.
-pub(super) fn edge_labels(state: &State) -> AnyElement {
+pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
     let label_edges = state.core.edges;
     let label_nodes = state.core.placed;
     let label_types = state.core.edge_types;
     let label_hub = state.gestures.hub.clone();
     let label_defaults = state.gestures.default_edge_options.clone();
     let label_live = state.gestures.live_drag;
+    let label_mode = state.core.z_index_mode;
     let owned = state.clone();
 
     dynamic(move || {
+        // A handle that registers at a new place moves the endpoints the
+        // labels route against; rerun when its measurement lands, like the
+        // painted edges do.
+        if let Some(version) = label_hub.registry().version() {
+            let _ = version.get();
+        }
+
         // Borrow the payloads instead of deep-cloning every node and edge on
         // each label rebuild.
         label_nodes.with(|node_list| {
@@ -464,7 +511,16 @@ pub(super) fn edge_labels(state: &State) -> AnyElement {
                         let mut labels: Vec<AnyElement> = Vec::new();
                         let index = NodeIndex::new(node_list);
 
+                        let mode = label_mode.get();
+
                         for edge in edge_list {
+                            // Each edge has one label, in the band its layer
+                            // paints: below the nodes for a regular edge, over
+                            // the container for one that reaches a child.
+                            if !edge_in_layer(layer, edge, node_list, mode) {
+                                continue;
+                            }
+
                             // A registered edge type draws the edge's content, label
                             // included; the built-in label would sit under it.
                             let custom = edge.edge_type.as_deref().is_some_and(|name| {
@@ -515,7 +571,10 @@ pub(super) fn edge_labels(state: &State) -> AnyElement {
                             );
                         }
 
-                        view().children(labels).into_element()
+                        view()
+                            .pointer_events(PointerEvents::None)
+                            .children(labels)
+                            .into_element()
                     })
                 })
             })
@@ -618,11 +677,13 @@ pub(super) fn fallback_handles(
 ///
 /// Each control follows the pointer natively; a press on a corner handle
 /// wins over the node box under it.
-pub(super) fn resize_controls(state: &State) -> impl IntoElement {
+pub(super) fn resize_controls(state: &State, containers: bool) -> impl IntoElement {
     resize_layer(ResizeLayerParts {
+        containers,
         registrations: state.core.resize,
         nodes: state.core.nodes,
         placed: state.core.placed,
+        live_drag: state.gestures.live_drag,
         node_origin: state.core.node_origin,
         snap: state.core.props.snap_to_grid,
         grid: state.core.props.snap_grid,

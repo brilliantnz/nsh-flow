@@ -22,7 +22,9 @@ use crate::components::connect::{ActiveConnection, ConnectionContext};
 use crate::core::select::{SelectionMode as CoreSelectionMode, nodes_in_box, rect_from_points};
 use crate::core::viewport::{Point, Viewport, auto_pan_movement, constrain_viewport};
 
-use super::super::drag::{drag_commits, live_drag_offset, reset_drag};
+use super::super::drag::{
+    drag_commits, drag_offset, live_drag_offset, payload_position, reset_drag,
+};
 use super::super::emit::{deferred, deferred_scope};
 use super::super::paint::points;
 use super::super::placement::NodeOffsets;
@@ -31,6 +33,10 @@ use super::super::{
     AutoPanFold, AutoPanStart, BoxGesture, DEFAULT_RECONNECT_RADIUS, DragItem, DragState,
     NshFlowViewEvent, input_allowed,
 };
+
+/// The position change that counts as the extent clamping an axis, rather
+/// than rounding noise from the two offset computations.
+const EXTENT_AXIS_EPSILON: f64 = 1e-9;
 use super::{CoreState, State};
 
 /// A manual secondary-button pan.
@@ -64,6 +70,8 @@ pub(super) struct RightPan {
 /// through [`State`].
 #[derive(Clone)]
 pub(super) struct GestureState {
+    /// Ends the pan's per-frame follow loop when a newer pan starts.
+    pub(super) pan_generation: Rc<Cell<u64>>,
     /// The root's pan gesture offset, live while a background pan runs.
     pub(super) gesture_x: AnimatedValue,
     pub(super) gesture_y: AnimatedValue,
@@ -77,6 +85,10 @@ pub(super) struct GestureState {
     pub(super) box_start_x: AnimatedValue,
     pub(super) box_start_y: AnimatedValue,
     pub(super) box_gesture: Signal<Option<BoxGesture>>,
+    /// The pointer the last box mouse move reported, in canvas-local screen
+    /// points. The marquee paints its free corner here, so it follows the
+    /// cursor even while the auto-pan moves the content.
+    pub(super) box_pointer: Signal<Option<Point>>,
     /// The running box's press-time selection (nodes and edges), its live
     /// multi mode, and the set the last preview wrote.
     pub(super) box_base: Stored<BTreeSet<String>>,
@@ -116,6 +128,11 @@ pub(super) struct GestureState {
     pub(super) auto_x: AnimatedValue,
     pub(super) auto_y: AnimatedValue,
     pub(super) auto_total: Stored<Point>,
+    /// The same accumulated auto-pan as a signal, so the marquee and its
+    /// selection preview read the identical value. It is written next to
+    /// `auto_total` in the auto-pan tick, reset in `listeners::fold_auto_pan`
+    /// and cleared by `clear_box`; keep the three in sync.
+    pub(super) auto_shift: Signal<Point>,
     /// The connection gesture's live pointer in flow coordinates.
     pub(super) live_pointer: Signal<Option<Point>>,
     /// The late-bound viewport fold a finished gesture applies.
@@ -170,6 +187,34 @@ pub(super) struct GestureState {
     pub(super) hub: ConnectionContext,
 }
 
+/// The auto-pan movement left after the dragged reference's extent clamp.
+///
+/// An axis the reference cannot move on is dropped, so the view does not run
+/// away from a pinned node; the free axis keeps panning. The tolerance scales
+/// with the coordinate, since a large flow point's rounding is not a clamp.
+fn extent_limited_movement(movement: Point, raw: Point, clamped: Point) -> Point {
+    let free =
+        |raw: f64, clamped: f64| (clamped - raw).abs() <= EXTENT_AXIS_EPSILON * raw.abs().max(1.0);
+
+    Point {
+        x: if free(raw.x, clamped.x) {
+            movement.x
+        } else {
+            0.0
+        },
+        y: if free(raw.y, clamped.y) {
+            movement.y
+        } else {
+            0.0
+        },
+    }
+}
+
+/// Whether a finished follow loop still owns the live viewport it would clear.
+fn owns_live_viewport(current: u64, generation: u64) -> bool {
+    current == generation
+}
+
 impl GestureState {
     /// Creates the gesture state and the connection hub, in setup order.
     #[expect(
@@ -181,6 +226,7 @@ impl GestureState {
         // background pan runs and stays at zero while a selection box is drawn;
         // the viewport takes the offset when the gesture commits. Binding it,
         // rather than the viewport, lets one gesture mean either a pan or a box.
+        let pan_generation = Rc::new(Cell::new(0_u64));
         let gesture_x = animated_value(0.0);
         let gesture_y = animated_value(0.0);
         let gesture_gate = animated_value(1.0);
@@ -192,6 +238,7 @@ impl GestureState {
         let box_start_x = animated_value(0.0);
         let box_start_y = animated_value(0.0);
         let box_gesture = signal(None::<BoxGesture>);
+        let box_pointer = signal(None::<Point>);
         // The box's press-time selection and live mode, so a modifier that
         // changes mid-box previews and commits the same set.
         let box_base = stored(BTreeSet::<String>::new());
@@ -253,6 +300,7 @@ impl GestureState {
         let auto_x = animated_value(0.0);
         let auto_y = animated_value(0.0);
         let auto_total = stored(Point::default());
+        let auto_shift = signal(Point::default());
         let auto_generation = Rc::new(Cell::new(0_u64));
         let live_pointer = signal(None::<Point>);
         let loop_owner = Owner::current();
@@ -271,12 +319,19 @@ impl GestureState {
         // pans the view when it enters the edge band. A later gesture bumps
         // the generation, so the old loop ends without touching the new
         // gesture's offset.
+        let drag_state = signal(None::<DragState>);
         let start_auto_pan: Rc<dyn Fn(AutoPanStart)> = {
             let loop_size = core.size;
             let loop_viewport = core.viewport;
             let loop_extent = core.translate_extent;
             let loop_speed = core.auto_pan_speed;
             let loop_tracking = core.live_tracking;
+            let loop_drag_state = drag_state;
+            let loop_placed = core.placed;
+            let loop_nodes = core.nodes;
+            let loop_snap = core.props.snap_to_grid;
+            let loop_grid = core.props.snap_grid;
+            let loop_node_extent = core.props.node_extent;
             let auto_generation_start = Rc::clone(&auto_generation);
 
             Rc::new(move |start| {
@@ -342,10 +397,40 @@ impl GestureState {
                             }
 
                             let movement = auto_pan_movement(pointer, width, height, speed);
-                            let movement = Point {
+                            let mut movement = Point {
                                 x: movement.x * frame_scale,
                                 y: movement.y * frame_scale,
                             };
+
+                            // A dragged reference already pinned at its extent
+                            // cannot move further on that axis: panning would
+                            // only leave it behind. The free axis keeps
+                            // panning, so a node pinned in x still follows y.
+                            if let Some(drag) = loop_drag_state.get_untracked() {
+                                let zoom_now = loop_viewport.get_untracked().zoom;
+                                let screen = Point {
+                                    x: value_x - total.x,
+                                    y: value_y - total.y,
+                                };
+                                let snap = loop_snap.get_untracked();
+                                let grid = loop_grid.get_untracked();
+                                let extent =
+                                    loop_node_extent.get_untracked().and_then(Extent::rect);
+                                let raw = drag_offset(&drag.items, screen, zoom_now, snap, grid);
+                                let clamped = live_drag_offset(
+                                    &drag.items,
+                                    &loop_placed.get_untracked(),
+                                    &loop_nodes.get_untracked(),
+                                    screen,
+                                    zoom_now,
+                                    snap,
+                                    grid,
+                                    extent,
+                                );
+
+                                movement = extent_limited_movement(movement, raw, clamped);
+                            }
+
                             if movement == Point::default() {
                                 continue;
                             }
@@ -368,6 +453,7 @@ impl GestureState {
 
                             if next != total {
                                 auto_total.replace(next);
+                                auto_shift.set(next);
                                 auto_x.set(points(next.x));
                                 auto_y.set(points(next.y));
                             }
@@ -394,7 +480,6 @@ impl GestureState {
         // runs; the raw values above stay what the platform writes.
         let drag_live_x = animated_value(0.0);
         let drag_live_y = animated_value(0.0);
-        let drag_state = signal(None::<DragState>);
         let dragging = stored(false);
         let gates = stored(BTreeMap::<String, AnimatedValue>::new());
         let live_drag = signal(None::<LiveDrag>);
@@ -439,6 +524,7 @@ impl GestureState {
             &auto_pan_fold,
         );
         Self {
+            pan_generation,
             gesture_x,
             gesture_y,
             gesture_gate,
@@ -447,6 +533,7 @@ impl GestureState {
             box_start_x,
             box_start_y,
             box_gesture,
+            box_pointer,
             box_base,
             box_base_edges,
             box_multi,
@@ -470,6 +557,7 @@ impl GestureState {
             auto_x,
             auto_y,
             auto_total,
+            auto_shift,
             live_pointer,
             auto_pan_fold,
             start_auto_pan,
@@ -503,6 +591,7 @@ impl GestureState {
 /// Clears the running box and its preview state.
 fn clear_box(state: &State) {
     state.gestures.box_gesture.set(None);
+    state.gestures.box_pointer.set(None);
     state.gestures.box_base.replace(BTreeSet::new());
     state.gestures.box_base_edges.replace(BTreeSet::new());
     state.gestures.box_multi.replace(false);
@@ -522,6 +611,12 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
 
     move |event: &PanEvent| {
         let started = state.gestures.pan_open.replace(false);
+        // End the per-frame follow loop; the commit below is the last word.
+        state
+            .gestures
+            .pan_generation
+            .set(state.gestures.pan_generation.get().wrapping_add(1));
+        state.core.live_viewport.set(None);
         let had_box = state.gestures.box_gesture.get_untracked().is_some();
         let base = state.gestures.box_base.with(|base| base.clone());
         let base_edges = state.gestures.box_base_edges.with(|edges| edges.clone());
@@ -656,6 +751,7 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         // values return to zero for the next gesture.
         state.gestures.gesture_x.set(0.0);
         state.gestures.gesture_y.set(0.0);
+        state.gestures.gesture_gate.set(1.0);
 
         let event = MoveEvent {
             viewport: final_viewport,
@@ -964,6 +1060,30 @@ pub(super) fn live_touch_handler(
             y: (page.y - start_page.y) / start_zoom,
         };
 
+        // A pane pan moves the picture natively. The display-frame loop can
+        // stall while the platform runs its drag tracking, so mirror the
+        // reached viewport here as well: the canvas paint reads it to repaint
+        // at the live position, and the host hears its moves.
+        if !dragging && !in_box {
+            let next = Viewport {
+                x: viewport.x + (page.x - start_page.x),
+                y: viewport.y + (page.y - start_page.y),
+                zoom,
+            };
+
+            if state
+                .core
+                .live_viewport
+                .with(|previous| previous.as_ref() != Some(&next))
+            {
+                state.core.live_viewport.set(Some(next));
+                deferred(
+                    &state.core.emit,
+                    NshFlowViewEvent::Move(MoveEvent { viewport: next }),
+                );
+            }
+        }
+
         deferred(
             &state.core.emit,
             NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent { point, delta }),
@@ -991,6 +1111,63 @@ impl LiveDrag {
     }
 }
 
+/// Mirrors a running pan into `live_viewport` and reports it once per frame.
+///
+/// A pan moves the layers through animated values the platform writes without
+/// calling back, so nothing else sees it until the commit. This loop reads the
+/// same values each frame and writes the viewport they add up to, so the
+/// minimap, culling and the app's moves follow a drag instead of jumping when
+/// it ends. The loop ends when the pan closes or a newer one starts.
+pub(super) fn follow_pan(state: &State) {
+    let gesture_x = state.gestures.gesture_x;
+    let gesture_y = state.gestures.gesture_y;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
+    let pan_open = state.gestures.pan_open;
+    let viewport = state.core.viewport;
+    let live = state.core.live_viewport;
+    let emit = Rc::clone(&state.core.emit);
+    let generation = state.gestures.pan_generation.get().wrapping_add(1);
+    state.gestures.pan_generation.set(generation);
+    let current = Rc::clone(&state.gestures.pan_generation);
+
+    state.gestures.follow_owner.run(move || {
+        spawn(async move {
+            loop {
+                next_frame().await;
+
+                if current.get() != generation || !pan_open.with(|open| *open) {
+                    // Only the owning generation may clear the live viewport:
+                    // a stale loop that wakes after a newer pan started must
+                    // not wipe the value that pan just wrote.
+                    if owns_live_viewport(current.get(), generation) {
+                        live.set(None);
+                    }
+                    break;
+                }
+
+                // The committed viewport holds the pan's origin: the offsets
+                // are what the commit adds to it.
+                let base = viewport.get_untracked();
+                let offset = Point {
+                    x: f64::from(gesture_x.value().await) + f64::from(auto_x.value().await),
+                    y: f64::from(gesture_y.value().await) + f64::from(auto_y.value().await),
+                };
+                let next = Viewport {
+                    x: base.x + offset.x,
+                    y: base.y + offset.y,
+                    zoom: base.zoom,
+                };
+
+                if live.with(|previous| previous.as_ref() != Some(&next)) {
+                    live.set(Some(next));
+                    emit(NshFlowViewEvent::Move(MoveEvent { viewport: next }));
+                }
+            }
+        });
+    });
+}
+
 /// Follows a running node drag for the layers that paint around it.
 ///
 /// The node frames move through animated values the platform writes without
@@ -1000,6 +1177,10 @@ impl LiveDrag {
 /// the shared pan translation, less the auto-pan correction, over the zoom,
 /// then the reference node's snap and extent clamp. The node frames read the
 /// same offset, so the last live frame and the commit land on one box.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one frame loop ties the live reads to the painted offset and the report"
+)]
 pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
     let drag_x = state.gestures.drag_x;
     let drag_y = state.gestures.drag_y;
@@ -1015,9 +1196,14 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
     let live = state.gestures.live_drag;
     let drag_live_x = state.gestures.drag_live_x;
     let drag_live_y = state.gestures.drag_live_y;
-    let items = drag_state
-        .get_untracked()
-        .map_or_else(Vec::new, |drag| drag.items);
+    let start_drag = drag_state.get_untracked();
+    let items = start_drag
+        .as_ref()
+        .map_or_else(Vec::new, |drag| drag.items.clone());
+    let pressed = start_drag.as_ref().map(|drag| drag.pressed.clone());
+    let selected_ids = state.core.selected_ids;
+    let node_origin = state.core.node_origin;
+    let emit = Rc::clone(&state.core.emit);
     let generation = state.gestures.live_generation.get().wrapping_add(1);
     state.gestures.live_generation.set(generation);
     let current = Rc::clone(&state.gestures.live_generation);
@@ -1060,15 +1246,16 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
                     break;
                 }
 
+                let screen = Point {
+                    x: x - auto.x,
+                    y: y - auto.y,
+                };
                 let offset = if zoom_now.is_finite() && zoom_now > 0.0 {
                     live_drag_offset(
                         &items,
                         &placed.get_untracked(),
                         &nodes.get_untracked(),
-                        Point {
-                            x: x - auto.x,
-                            y: y - auto.y,
-                        },
+                        screen,
                         zoom_now,
                         snap.get_untracked(),
                         grid.get_untracked(),
@@ -1093,7 +1280,163 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
                     drag_live_y.set(points(offset.y));
                     live.set(Some(next));
                 });
+
+                if zoom_now.is_finite() && zoom_now > 0.0 {
+                    emit_live_drag(
+                        &emit,
+                        &items,
+                        pressed.as_deref(),
+                        nodes,
+                        placed,
+                        selected_ids,
+                        node_origin,
+                        screen,
+                        zoom_now,
+                        snap,
+                        grid,
+                        extent,
+                    );
+                }
             }
         });
     });
+}
+
+/// Reports a running drag at its current positions.
+///
+/// The event carries the boxes the commit will write, so a host that follows
+/// it tracks the gesture instead of waiting for the release. Nothing is
+/// reported when the drag set is empty or the pressed node left the list.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a live report mirrors the commit's inputs plus the emitter"
+)]
+fn emit_live_drag(
+    emit: &Rc<dyn Fn(NshFlowViewEvent)>,
+    items: &[DragItem],
+    pressed: Option<&str>,
+    nodes: Signal<Vec<NodeRender>>,
+    placed: Memo<Vec<NodeRender>>,
+    selected: Signal<BTreeSet<String>>,
+    node_origin: Point,
+    screen: Point,
+    zoom: f64,
+    snap: Prop<bool>,
+    grid: Prop<Option<Point>>,
+    extent: Prop<Option<Extent>>,
+) {
+    let Some(pressed) = pressed else {
+        return;
+    };
+
+    let nodes_now = nodes.get_untracked();
+    let placed_now = placed.get_untracked();
+    let commits = drag_commits(
+        items,
+        &placed_now,
+        &nodes_now,
+        screen,
+        zoom,
+        snap.get_untracked(),
+        grid.get_untracked(),
+        extent.get_untracked().and_then(Extent::rect),
+    );
+    let selected_now = selected.get_untracked();
+    let payload: Vec<NodeRender> = items
+        .iter()
+        .filter_map(|item| {
+            let node = nodes_now.iter().find(|node| node.id == item.id)?;
+            let commit = commits.iter().find(|commit| commit.id == item.id)?;
+            let position = payload_position(commit, &commits, &placed_now, node_origin);
+
+            Some(NodeRender {
+                x: position.x,
+                y: position.y,
+                selected: selected_now.contains(&item.id),
+                ..node.clone()
+            })
+        })
+        .collect();
+
+    let Some(node) = payload.iter().find(|node| node.id == pressed).cloned() else {
+        return;
+    };
+
+    emit(NshFlowViewEvent::NodeDrag(NodeDragEvent {
+        node,
+        nodes: payload,
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_axis_the_extent_pins_stops_only_that_axis() {
+        let movement = Point { x: 12.0, y: 7.0 };
+        let raw = Point { x: 500.0, y: 300.0 };
+
+        let pinned_x = Point { x: 460.0, y: 300.0 };
+        assert_eq!(
+            extent_limited_movement(movement, raw, pinned_x),
+            Point { x: 0.0, y: 7.0 },
+            "a node pinned in x still pans in y"
+        );
+
+        let pinned_y = Point { x: 500.0, y: 260.0 };
+        assert_eq!(
+            extent_limited_movement(movement, raw, pinned_y),
+            Point { x: 12.0, y: 0.0 },
+            "a node pinned in y still pans in x"
+        );
+
+        let pinned = Point { x: 460.0, y: 260.0 };
+        assert_eq!(
+            extent_limited_movement(movement, raw, pinned),
+            Point::default(),
+            "a node pinned on both axes stops the auto-pan"
+        );
+    }
+
+    #[test]
+    fn the_clamp_tolerance_scales_with_the_coordinate() {
+        let movement = Point { x: 5.0, y: 5.0 };
+        let raw = Point {
+            x: 1_000_000.0,
+            y: 1_000_000.0,
+        };
+
+        let roundoff = Point {
+            x: 1_000_000.000_1,
+            y: 1_000_000.0,
+        };
+        assert_eq!(
+            extent_limited_movement(movement, raw, roundoff),
+            movement,
+            "rounding at a large coordinate is not a clamp"
+        );
+
+        let clamped = Point {
+            x: 999_000.0,
+            y: 1_000_000.0,
+        };
+        assert_eq!(
+            extent_limited_movement(movement, raw, clamped),
+            Point { x: 0.0, y: 5.0 },
+            "a real clamp still stops its axis"
+        );
+    }
+
+    #[test]
+    fn only_the_owning_pan_clears_the_live_viewport() {
+        assert!(
+            owns_live_viewport(7, 7),
+            "the owning generation clears its own value"
+        );
+        assert!(
+            !owns_live_viewport(8, 7),
+            "a stale loop leaves the newer pan's viewport alone"
+        );
+    }
 }

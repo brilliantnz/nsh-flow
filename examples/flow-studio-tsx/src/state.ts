@@ -18,6 +18,7 @@ import {
   type EdgeRender,
   type MarkerType,
   type NodeRender,
+  type NodeDragEvent,
   type Point,
   type ReconnectEvent,
   type Rect,
@@ -110,6 +111,19 @@ export function nodeById(id: string | null | undefined): ControllerNode | null {
   return nodes().find((node) => node.id === id) ?? null;
 }
 
+/** The node a running drag last reported, so the inspector tracks the gesture. */
+export const liveDrag = signal<{ id: string; x: number; y: number } | null>(null);
+
+/** Mirrors a live drag report without touching the node list. */
+export function noteNodeDrag(event: NodeDragEvent): void {
+  liveDrag.set({ id: event.node.id, x: event.node.x, y: event.node.y });
+  recordVerbose(
+    'node',
+    'drag',
+    `${event.node.id} ${Math.round(event.node.x)},${Math.round(event.node.y)}`,
+  );
+}
+
 /** One edge from the mirror, or null. */
 export function edgeById(id: string | null | undefined): ControllerEdge | null {
   if (!id) return null;
@@ -132,8 +146,43 @@ export function formatViewport(value: Viewport): string {
   return `x ${offset(value.x)} · y ${offset(value.y)} · ${value.zoom.toFixed(2)}×`;
 }
 
+// The window frame is restored after the first layout, so the fit that runs on
+// init can measure a smaller canvas than the one the app finally gets. Until
+// the user moves the view, a canvas resize refits the graph, so it opens
+// centered on the space it actually has instead of sticking to a corner.
+let viewportPristine = true;
+let settleFitTimers: number[] = [];
+
+/** Stops the startup refit: the user owns the viewport from here on. */
+export function noteViewportGesture(): void {
+  viewportPristine = false;
+
+  for (const timer of settleFitTimers) clearTimeout(timer);
+  settleFitTimers = [];
+}
+
+/** Refits once the platform has delivered the new layout to the controller. */
+function scheduleSettleFit(): void {
+  for (const timer of settleFitTimers) clearTimeout(timer);
+
+  // The controller learns the new view size on its next paint, so fit again
+  // after it has landed.
+  settleFitTimers = [80, 320].map((delay) =>
+    setTimeout(() => {
+      if (viewportPristine) fitGraph();
+    }, delay),
+  );
+}
+
 export function setCanvasSize(width: number, height: number): void {
+  const previous = canvasSize();
+
   canvasSize.set({ width, height });
+
+  if (!viewportPristine || width <= 0 || height <= 0) return;
+  if (previous.width === width && previous.height === height) return;
+
+  scheduleSettleFit();
 }
 
 // A node's box follows its content: the library has no DOM measurement pass,
@@ -259,6 +308,74 @@ export function addNode(kind: NodeKind, at?: Point): string {
 /** Adds a node centered on a flow point and selects it. */
 export function addNodeAt(kind: NodeKind, point: Point): string {
   return addNode(kind, point);
+}
+
+/** A node's flow-space box, with every parent offset resolved. */
+function absoluteBox(node: ControllerNode): Rect {
+  let x = node.x;
+  let y = node.y;
+  let parentId = node.parentId;
+  const seen = new Set<string>();
+
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId);
+
+    const parent = nodeById(parentId);
+
+    if (!parent) break;
+
+    x += parent.x;
+    y += parent.y;
+    parentId = parent.parentId;
+  }
+
+  return { x, y, width: node.width ?? 150, height: node.height ?? 56 };
+}
+
+/**
+ * Adds the node a connection dropped on empty canvas creates.
+ *
+ * The drop point is the new edge's connection point, so the new node's target
+ * (a `source` origin) or source (a `target` origin) handle lands exactly on
+ * the pointer instead of the node center. A drop from a node inside a
+ * sub-flow parents the new node to the same container, so it belongs to that
+ * sub-flow and the container grows to hold it.
+ */
+export function addConnectedNode(
+  kind: NodeKind,
+  at: Point,
+  origin: 'source' | 'target',
+  parentId: string | null,
+): string {
+  const spec = kindSpec(kind);
+  const width = fittedNodeWidth(spec.label, spec.hint);
+  const height = spec.height;
+  // A source drag lands on the new node's target (left), a target drag on its
+  // source (right); both are at the side's midpoint.
+  const x = origin === 'source' ? at.x : at.x - width;
+  const y = at.y - height / 2;
+  const parent = parentId ? nodeById(parentId) : null;
+  const parentBox = parent ? absoluteBox(parent) : null;
+  const id = newNodeId(kind);
+  const node: ControllerNode = {
+    id,
+    x: Math.round(x - (parentBox?.x ?? 0)),
+    y: Math.round(y - (parentBox?.y ?? 0)),
+    width,
+    height,
+    selected: true,
+    label: spec.label,
+    kind: kind === 'badge' ? 'badge' : null,
+    parentId: parent ? parentId : null,
+    expandParent: Boolean(parent),
+    data: { studioKind: kind, note: spec.hint },
+  };
+
+  deselectAll();
+  flow.addNodes([node]);
+  recordEvent('app', 'add node', `${kind} ${id}`);
+
+  return id;
 }
 
 export interface PaletteDrag {
@@ -497,14 +614,13 @@ export function noteConnectStart(event: ConnectStartEvent): void {
 }
 
 function pointInNode(point: Point, node: ControllerNode): boolean {
-  const width = node.width ?? 150;
-  const height = node.height ?? 56;
+  const box = absoluteBox(node);
 
   return (
-    point.x >= node.x &&
-    point.x <= node.x + width &&
-    point.y >= node.y &&
-    point.y <= node.y + height
+    point.x >= box.x &&
+    point.x <= box.x + box.width &&
+    point.y >= box.y &&
+    point.y <= box.y + box.height
   );
 }
 
@@ -531,7 +647,8 @@ export function finishConnect(event: ConnectEndEvent): void {
   if (landedOnNode) return;
 
   const kind: NodeKind = origin.kind === 'source' ? 'action' : 'trigger';
-  const id = addNodeAt(kind, event.position);
+  const parentId = nodeById(origin.node)?.parentId ?? null;
+  const id = addConnectedNode(kind, event.position, origin.kind, parentId);
   const connection: Connection =
     origin.kind === 'source'
       ? {

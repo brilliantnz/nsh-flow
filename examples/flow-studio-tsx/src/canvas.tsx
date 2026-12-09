@@ -45,6 +45,7 @@ import {
   formatViewport,
   gridVariant,
   interactive,
+  liveDrag,
   liveTracking,
   loadSeed,
   nodeById,
@@ -52,6 +53,7 @@ import {
   nodesConnectable,
   nodesDraggable,
   noteConnectStart,
+  noteNodeDrag,
   panOnDrag,
   panOnScroll,
   reconnectEdge,
@@ -60,6 +62,7 @@ import {
   reverseEdge,
   selectedEdge,
   selectedGroupId,
+  noteViewportGesture,
   selectedNode,
   setCanvasSize,
   showMinimapEdges,
@@ -265,10 +268,16 @@ export function Canvas() {
           viewport.set(event.viewport);
           recordEvent('viewport', 'viewport', formatViewport(event.viewport));
         }}
-        onMoveStart={(event) =>
-          recordVerbose('viewport', 'move start', formatViewport(event.viewport))
-        }
-        onMove={(event) => recordVerbose('viewport', 'move', formatViewport(event.viewport))}
+        onMoveStart={(event) => {
+          noteViewportGesture();
+          recordVerbose('viewport', 'move start', formatViewport(event.viewport));
+        }}
+        onMove={(event) => {
+          // A drag reports its live position per frame; the inspector follows
+          // the move instead of waiting for the commit.
+          viewport.set(event.viewport);
+          recordVerbose('viewport', 'move', formatViewport(event.viewport));
+        }}
         onMoveEnd={(event) => recordEvent('viewport', 'move end', formatViewport(event.viewport))}
         onPanePress={(event) =>
           recordEvent(
@@ -350,7 +359,11 @@ export function Canvas() {
           recordEvent('selection', 'context menu', `${event.nodes.length} nodes`)
         }
         onNodeDragStart={(event) => recordEvent('node', 'drag start', event.node.id)}
-        onNodeDragStop={(event) => recordEvent('node', 'drag stop', event.node.id)}
+        onNodeDrag={(event) => noteNodeDrag(event)}
+        onNodeDragStop={(event) => {
+          liveDrag.set(null);
+          recordEvent('node', 'drag stop', event.node.id);
+        }}
         onNodeResizeStart={(event) =>
           recordEvent(
             'resize',
@@ -393,7 +406,9 @@ export function Canvas() {
         onInit={(event) => {
           recordEvent('system', 'init', formatViewport(event.viewport));
           // The document loads once the canvas and its kind registries are
-          // mounted; the controller's fit then frames the whole graph.
+          // mounted; the controller's fit then frames the whole graph. The
+          // window frame can still be restored after this layout, so the
+          // startup window refits when the canvas settles at its real size.
           loadSeed();
           fitGraph();
         }}
@@ -430,9 +445,18 @@ export function Canvas() {
         <NshFlowControls
           position="topRight"
           orientation="vertical"
-          onZoomIn={() => recordEvent('viewport', 'controls', 'zoom in')}
-          onZoomOut={() => recordEvent('viewport', 'controls', 'zoom out')}
-          onFitView={() => recordEvent('viewport', 'controls', 'fit')}
+          onZoomIn={() => {
+            noteViewportGesture();
+            recordEvent('viewport', 'controls', 'zoom in');
+          }}
+          onZoomOut={() => {
+            noteViewportGesture();
+            recordEvent('viewport', 'controls', 'zoom out');
+          }}
+          onFitView={() => {
+            noteViewportGesture();
+            recordEvent('viewport', 'controls', 'fit');
+          }}
           onInteractiveChange={(value) =>
             recordEvent('viewport', 'controls', `interactive ${value}`)
           }

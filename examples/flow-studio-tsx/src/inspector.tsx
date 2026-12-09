@@ -36,7 +36,9 @@ import {
   interactive,
   liveTracking,
   logLiveGestures,
+  liveDrag,
   nodeById,
+  noteViewportGesture,
   nodesConnectable,
   nodesDraggable,
   panOnDrag,
@@ -195,6 +197,16 @@ function nodeNote(): string {
 function NodeInspector() {
   const node = () => selectedNode();
   const id = () => node()?.id ?? '';
+  // A running drag reports its own positions, so the box readout tracks the
+  // gesture before the commit.
+  const position = () => {
+    const live = liveDrag();
+    const current = node();
+
+    return live && current && live.id === current.id
+      ? { ...current, x: live.x, y: live.y }
+      : current;
+  };
 
   return (
     <View class="gap-3">
@@ -249,14 +261,14 @@ function NodeInspector() {
       <Block title="Box" hint="flow points">
         <FieldRow label="X / Y">
           <NumberField
-            value={node()?.x ?? 0}
+            value={position()?.x ?? 0}
             onChange={(value) => {
               if (id()) flow.updateNode(id(), { x: value });
             }}
             accessibilityLabel="Node x"
           />
           <NumberField
-            value={node()?.y ?? 0}
+            value={position()?.y ?? 0}
             onChange={(value) => {
               if (id()) flow.updateNode(id(), { y: value });
             }}
@@ -627,7 +639,13 @@ function GraphSummary() {
         <Value label="Center" value={canvasCenterText()} mono />
         <View class="flex-row gap-1">
           <Button label="Fit graph" onPress={fitGraph} />
-          <Button label="Identity" onPress={() => flow.setViewport({ x: 0, y: 0, zoom: 1 })} />
+          <Button
+            label="Identity"
+            onPress={() => {
+              noteViewportGesture();
+              flow.setViewport({ x: 0, y: 0, zoom: 1 });
+            }}
+          />
         </View>
       </Block>
 

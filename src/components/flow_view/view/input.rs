@@ -298,11 +298,29 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
         state.gestures.box_multi.replace(multi);
     }
 
-    let flow = state.core.viewport.get_untracked().screen_to_flow(Point {
+    // The live viewport includes the auto-pan a box folds in at its end, so
+    // the free corner stays under the pointer while the start follows the
+    // content.
+    let viewport = state.core.viewport.get_untracked();
+    let auto = state.gestures.auto_shift.get();
+    let zoom = if viewport.zoom.is_finite() && viewport.zoom > 0.0 {
+        viewport.zoom
+    } else {
+        1.0
+    };
+    let flow = viewport.screen_to_flow(Point {
         x: f64::from(event.position.x.0),
         y: f64::from(event.position.y.0),
     });
+    let flow = Point {
+        x: flow.x - auto.x / zoom,
+        y: flow.y - auto.y / zoom,
+    };
     let rect = rect_from_points(boxed.start, flow);
+    state.gestures.box_pointer.set(Some(Point {
+        x: f64::from(event.position.x.0),
+        y: f64::from(event.position.y.0),
+    }));
     let core = render_core_nodes(
         &state.core.placed.get_untracked(),
         state.core.elements_selectable.get_untracked(),
@@ -421,6 +439,8 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
         state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
             viewport: state.core.viewport.get_untracked(),
         }));
+        // Report the drag per frame, not only when it ends.
+        super::gestures::follow_pan(&state);
     }
 }
 
