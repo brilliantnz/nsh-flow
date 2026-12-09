@@ -172,10 +172,12 @@ These rules apply to both TSX apps. The demo app lives in
 
 Releases are automated but maintainer-driven; nothing publishes on its own:
 
-1. Merge Conventional Commits to `main`. release-plz keeps a Release PR open
-   with the version bump and the `CHANGELOG.md` entry generated from those
-   commits; review the entry, then merge the Release PR with the default
-   merge commit (not squash).
+1. When ready to release, run the Release Plz workflow manually
+   (Actions → Release Plz → Run workflow, branch `main`). It opens a Release
+   PR with the version bump and the `CHANGELOG.md` entry generated from the
+   commits since the last release; review the entry, then merge the Release
+   PR with the default merge commit (not squash). Routine pushes to `main`
+   never open a Release PR on their own.
 2. Tag the exact version from the merged `Cargo.toml` and push it:
    `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag must equal the
    `Cargo.toml` version, and `CHANGELOG.md` must contain a `## [Unreleased]`
