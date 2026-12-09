@@ -381,7 +381,9 @@ impl ConnectionContext {
             click,
         }));
 
-        if reconnect.is_none() {
+        // A click connection reports its own start; the drag pair only
+        // brackets a press-drag-release, as the reference does.
+        if reconnect.is_none() && !click {
             (self.0.emit)(NshFlowViewEvent::ConnectStart(ConnectStartEvent {
                 node: from.node_id,
                 handle: from.id,
@@ -589,10 +591,14 @@ impl ConnectionContext {
                 connection: None,
             }));
         } else {
-            (self.0.emit)(NshFlowViewEvent::ConnectEnd(ConnectEndEvent {
-                connection: None,
-                position: point,
-            }));
+            // A click connection closes with its own end event, so no drag
+            // pair is reported for a press that never dragged.
+            if !active.click {
+                (self.0.emit)(NshFlowViewEvent::ConnectEnd(ConnectEndEvent {
+                    connection: None,
+                    position: point,
+                }));
+            }
 
             if active.click {
                 self.emit_later(NshFlowViewEvent::ClickConnectEnd(
@@ -683,10 +689,14 @@ impl ConnectionContext {
                 connection: accepted,
             }));
         } else {
-            (self.0.emit)(NshFlowViewEvent::ConnectEnd(ConnectEndEvent {
-                connection: accepted.clone(),
-                position: point,
-            }));
+            // The drag pair ends only a press-drag-release; a click
+            // connection closes with its own end event.
+            if !active.click {
+                (self.0.emit)(NshFlowViewEvent::ConnectEnd(ConnectEndEvent {
+                    connection: accepted.clone(),
+                    position: point,
+                }));
+            }
 
             if active.click {
                 self.emit_later(NshFlowViewEvent::ClickConnectEnd(

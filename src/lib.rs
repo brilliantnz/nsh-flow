@@ -1895,7 +1895,7 @@ mod tests {
                                     .id(Some("out".to_owned())),
                             )
                     })
-                    .on_connect_start(move |event: &ConnectStartEvent| {
+                    .on_click_connect_start(move |event: &ConnectStartEvent| {
                         start.set(format!("start {}", event.node));
                     })
                     .on_connect(move |connection: &Connection| {
@@ -2030,19 +2030,23 @@ mod tests {
         app.wait_for("edges e1 a>- b>- · e2 a>- c>-")?;
 
         app.press("label:handle a source default")?;
-        app.wait_for("start a source default")?;
+        app.wait_for("click-start a")?;
 
         app.press_at("flow", point(px(700.0), px(500.0)))?;
-        app.wait_for("end none")?;
+        app.wait_for("click-end none")?;
 
-        if !app
-            .screen()
-            .texts()
-            .iter()
-            .any(|text| text.contains("connect -"))
-        {
+        let texts = app.screen().texts();
+
+        if !texts.iter().any(|text| text.contains("connect -")) {
             return Err("a cancelled click connection must not connect".to_owned());
         }
+
+        // A click that ends on empty pane cancels, so no drag end fires and an
+        // app that adds a node on an empty drop never sees it.
+        if texts.contains(&"end none") {
+            return Err("a cancelled click connection reported a drag end".to_owned());
+        }
+
         app.wait_for("edges e1 a>- b>- · e2 a>- c>-")?;
 
         Ok(())
@@ -2054,9 +2058,9 @@ mod tests {
         app.wait_for("edges e1 a>- b>- · e2 a>- c>-")?;
 
         app.press("label:handle a source default")?;
-        app.wait_for("start a source default")?;
+        app.wait_for("click-start a")?;
         app.press("label:handle a source default")?;
-        app.wait_for("end none")?;
+        app.wait_for("click-end none")?;
 
         app.wait_for("edges e1 a>- b>- · e2 a>- c>-")?;
 
@@ -2351,6 +2355,8 @@ mod tests {
         let reconnect_text = signal("reconnect -".to_owned());
         let reconnect_end_text = signal("reconnect-end -".to_owned());
         let reconnect_start_text = signal("reconnect-start -".to_owned());
+        let click_start_text = signal("click-start -".to_owned());
+        let click_end_text = signal("click-end -".to_owned());
 
         let stops = stored(Vec::<crate::controller::NativeStop>::new());
         let node_instance = flow.clone();
@@ -2382,6 +2388,8 @@ mod tests {
             .child(text(move || reconnect_text.get()).test_id("conn-reconnect"))
             .child(text(move || reconnect_end_text.get()).test_id("conn-reconnect-end"))
             .child(text(move || reconnect_start_text.get()).test_id("conn-reconnect-start"))
+            .child(text(move || click_start_text.get()).test_id("conn-click-start"))
+            .child(text(move || click_end_text.get()).test_id("conn-click-end"))
             .child(
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
@@ -2432,6 +2440,16 @@ mod tests {
                             .as_ref()
                             .map_or_else(|| "none".to_owned(), connection_readout);
                         end_text.set(format!("end {accepted}"));
+                    })
+                    .on_click_connect_start(move |event: &ConnectStartEvent| {
+                        click_start_text.set(format!("click-start {}", event.node));
+                    })
+                    .on_click_connect_end(move |event: &ClickConnectEndEvent| {
+                        let accepted = event
+                            .connection
+                            .as_ref()
+                            .map_or_else(|| "none".to_owned(), connection_readout);
+                        click_end_text.set(format!("click-end {accepted}"));
                     })
                     .on_reconnect_start(move |event: &crate::bridge::ReconnectStartEvent| {
                         reconnect_start_text.set(format!(
@@ -2732,7 +2750,21 @@ mod tests {
         app.wait_until("the click connection", Duration::from_secs(1), |screen| {
             screen.texts().contains(&"connect b - > c -")
         })?;
-        app.wait_for("end connect b - > c -")?;
+        app.wait_for("click-end connect b - > c -")?;
+
+        // A click connection reports its own pair, never the drag pair, so an
+        // app that creates a node on a drag's empty drop cannot fire here.
+        let texts = app.screen().texts();
+
+        if texts
+            .iter()
+            .any(|text| text.starts_with("start ") && *text != "start -")
+            || texts
+                .iter()
+                .any(|text| text.starts_with("end ") && *text != "end -")
+        {
+            return Err("a click connection reported the drag pair".to_owned());
+        }
 
         Ok(())
     }
