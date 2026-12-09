@@ -24,9 +24,19 @@ jobs:
       contents: read
     uses: ./.github/workflows/ci.yml
 
+  # Full TSX suite (all test-app tests incl. visuals) before publishing: the
+  # fast subset runs on every PR via tsx.yml, the full run guards the release.
+  tsx-gate:
+    name: TSX gate (full)
+    permissions:
+      contents: read
+    uses: ./.github/workflows/tsx.yml
+    with:
+      full: true
+
   release:
     name: Release
-    needs: gate
+    needs: [gate, tsx-gate]
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -46,26 +56,13 @@ jobs:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           fetch-depth: 0
 
-      # The packaging check builds the engine's C dependency.
-      - name: Install C toolchain
-        run: sudo apt-get update && sudo apt-get install -y clang libclang-dev
+      - uses: ./.github/actions/linux-system-packages
 
-      - name: Install Rust
-        run: |
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          fi
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: release
 
-      - name: Install pinned toolchain
-        run: rustup show
-
-      - name: Install nsh
-        env:
-          NSH_VERSION: v0.9.0
-        run: |
-          curl -fsSL https://nsh.dev/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/setup-nsh
 
       - name: Validate version
         run: |

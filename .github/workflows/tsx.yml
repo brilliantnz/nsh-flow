@@ -1,0 +1,95 @@
+name: TSX (Test App)
+
+# Fast TSX gate for pull requests: type-check the test app against the Rust
+# declarations and run the lightweight behavior subset (Controller/Geometry
+# and the uncontrolled canvas). The full test-app suite — page flows, events,
+# and visual baselines — is too slow for every PR, so it runs in the Release
+# workflow gate, on a weekly schedule, and on manual dispatch instead.
+
+on:
+  pull_request:
+    paths:
+      - 'tests/app/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/tsx.yml'
+      - 'scripts/check-packaging.sh'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/app/**'
+      - 'src/**'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.github/workflows/tsx.yml'
+      - 'scripts/check-packaging.sh'
+  schedule:
+    # Mondays 06:00 UTC: full suite, so slow regressions surface weekly even
+    # without a release.
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Run the full test-app suite, not just the fast subset
+        type: boolean
+        default: false
+  workflow_call:
+    inputs:
+      full:
+        description: Run the full test-app suite
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tsx-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # One target directory for cargo and the NSH builds, so the rust-cache
+  # entry covers both instead of a separate nested build tree.
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  tsx:
+    name: TSX (Test App)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/linux-system-packages
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: tsx
+
+      - uses: ./.github/actions/setup-nsh
+
+      - name: Check test app types
+        working-directory: tests/app
+        run: nsh check
+
+      # Fast subset: the Controller/Geometry behavior tests and the
+      # uncontrolled canvas. Together with `nsh check` above they cover the
+      # shipped TSX surface (types, controller API, rendering) in seconds;
+      # the remaining page/event/visual tests are timing-heavy and live in
+      # the full suite below.
+      - name: Test test app (fast subset)
+        if: ${{ !inputs.full && github.event_name != 'schedule' }}
+        working-directory: tests/app
+        run: |
+          nsh test Controller.test.tsx
+          nsh test Uncontrolled.test.tsx
+
+      - name: Test test app (full suite)
+        if: ${{ inputs.full || github.event_name == 'schedule' }}
+        working-directory: tests/app
+        run: nsh test
