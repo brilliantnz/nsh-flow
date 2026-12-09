@@ -22,7 +22,9 @@ use crate::components::connect::{ActiveConnection, ConnectionContext};
 use crate::core::select::{SelectionMode as CoreSelectionMode, nodes_in_box, rect_from_points};
 use crate::core::viewport::{Point, Viewport, auto_pan_movement, constrain_viewport};
 
-use super::super::drag::{drag_commits, live_drag_offset, reset_drag};
+use super::super::drag::{
+    drag_commits, drag_offset, live_drag_offset, payload_position, reset_drag,
+};
 use super::super::emit::{deferred, deferred_scope};
 use super::super::paint::points;
 use super::super::placement::NodeOffsets;
@@ -280,12 +282,19 @@ impl GestureState {
         // pans the view when it enters the edge band. A later gesture bumps
         // the generation, so the old loop ends without touching the new
         // gesture's offset.
+        let drag_state = signal(None::<DragState>);
         let start_auto_pan: Rc<dyn Fn(AutoPanStart)> = {
             let loop_size = core.size;
             let loop_viewport = core.viewport;
             let loop_extent = core.translate_extent;
             let loop_speed = core.auto_pan_speed;
             let loop_tracking = core.live_tracking;
+            let loop_drag_state = drag_state;
+            let loop_placed = core.placed;
+            let loop_nodes = core.nodes;
+            let loop_snap = core.props.snap_to_grid;
+            let loop_grid = core.props.snap_grid;
+            let loop_node_extent = core.props.node_extent;
             let auto_generation_start = Rc::clone(&auto_generation);
 
             Rc::new(move |start| {
@@ -359,6 +368,37 @@ impl GestureState {
                                 continue;
                             }
 
+                            // A dragged reference already pinned at its extent
+                            // cannot move further: panning would only leave it
+                            // behind, so stop until the pointer brings it off
+                            // the boundary.
+                            if let Some(drag) = loop_drag_state.get_untracked() {
+                                let zoom_now = loop_viewport.get_untracked().zoom;
+                                let screen = Point {
+                                    x: value_x - total.x,
+                                    y: value_y - total.y,
+                                };
+                                let snap = loop_snap.get_untracked();
+                                let grid = loop_grid.get_untracked();
+                                let extent =
+                                    loop_node_extent.get_untracked().and_then(Extent::rect);
+                                let raw = drag_offset(&drag.items, screen, zoom_now, snap, grid);
+                                let clamped = live_drag_offset(
+                                    &drag.items,
+                                    &loop_placed.get_untracked(),
+                                    &loop_nodes.get_untracked(),
+                                    screen,
+                                    zoom_now,
+                                    snap,
+                                    grid,
+                                    extent,
+                                );
+
+                                if clamped != raw {
+                                    continue;
+                                }
+                            }
+
                             let base = loop_viewport.get_untracked();
                             let candidate = Viewport {
                                 x: base.x + total.x + movement.x,
@@ -404,7 +444,6 @@ impl GestureState {
         // runs; the raw values above stay what the platform writes.
         let drag_live_x = animated_value(0.0);
         let drag_live_y = animated_value(0.0);
-        let drag_state = signal(None::<DragState>);
         let dragging = stored(false);
         let gates = stored(BTreeMap::<String, AnimatedValue>::new());
         let live_drag = signal(None::<LiveDrag>);
