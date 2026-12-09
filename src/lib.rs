@@ -6322,7 +6322,11 @@ mod tests {
         let mut app = start_desktop(Root::of::<SubflowDeleteHost>())?;
         app.wait_for("p 100,60; c1 10,10; c2 5,5; x 400,60; y 5,5")?;
 
-        app.press("label:node p")?;
+        // p is 200x100; c1 sits at (10,10) size 150x56 and c2 nests inside it,
+        // covering (15,15)-(165,71) in p-local coords. The default center press
+        // lands on c2, which the 0.9 harness rejects as covered, so press p's
+        // bottom-right corner instead: inside p, clear of both children.
+        app.press_at("label:node p", point(px(180.0), px(85.0)))?;
         app.press_key("backspace")?;
 
         app.wait_until(
