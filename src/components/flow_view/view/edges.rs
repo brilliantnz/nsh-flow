@@ -25,7 +25,7 @@ use super::super::input::multi_modifier;
 use super::super::paint::{paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, edge_hidden};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, NodeIndex, edge_overlaps, fit_bounds, rect_has_area,
+    EdgeLayer, EdgePaint, NodeIndex, edge_in_layer, edge_overlaps, fit_bounds, rect_has_area,
     resolved_edge_options, route_edge,
 };
 use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
@@ -689,17 +689,34 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
 ///
 /// A registered edge kind draws its content at the edge's label point; the
 /// path, markers and hit stops stay the canvas's own.
-pub(super) fn custom_types(state: &State) -> AnyElement {
+pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     let registered = state.core.edge_types;
     let edge_list = state.core.edges;
     let node_list = state.core.placed;
     let hub = state.gestures.hub.clone();
     let type_defaults = state.gestures.default_edge_options.clone();
     let live_drag = state.gestures.live_drag;
+    let mode = state.core.z_index_mode;
+    // The content draws at flow coordinates on a root layer, so it carries
+    // the same live transform the node layer does.
+    let custom_pan_x = state.core.pan_x;
+    let custom_pan_y = state.core.pan_y;
+    let custom_auto_x = state.gestures.auto_x;
+    let custom_auto_y = state.gestures.auto_y;
+    let custom_gesture_x = state.gestures.gesture_offset_x;
+    let custom_gesture_y = state.gestures.gesture_offset_y;
+    let custom_zoom = state.core.zoom;
     let owned = state.clone();
 
     dynamic(move || {
         let registered = registered.get();
+
+        // A handle that registers at a new place moves the label point this
+        // content routes to; rerun when its measurement lands.
+        if let Some(version) = hub.registry().version() {
+            let _ = version.get();
+        }
+
         let mut items: Vec<AnyElement> = Vec::new();
 
         if !registered.is_empty() {
@@ -708,8 +725,13 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
             let index = NodeIndex::new(&node_list);
             let live = live_drag.get();
             let visible = owned.visible_rect();
+            let mode = mode.get();
 
             for edge in &edge_list {
+                if !edge_in_layer(layer, edge, &node_list, mode) {
+                    continue;
+                }
+
                 let Some(name) = edge.edge_type.as_deref() else {
                     continue;
                 };
@@ -754,7 +776,20 @@ pub(super) fn custom_types(state: &State) -> AnyElement {
             }
         }
 
-        view().children(items).into_element()
+        let live_x = custom_pan_x.add(&custom_auto_x).add(&custom_gesture_x);
+        let live_y = custom_pan_y.add(&custom_auto_y).add(&custom_gesture_y);
+
+        view()
+            .absolute()
+            .left(px(0.0))
+            .top(px(0.0))
+            .origin_top_left()
+            .bind_translate_x(&live_x)
+            .bind_translate_y(&live_y)
+            .bind_scale(&custom_zoom)
+            .pointer_events(PointerEvents::None)
+            .children(items)
+            .into_element()
     })
 }
 

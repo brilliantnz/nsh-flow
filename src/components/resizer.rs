@@ -275,6 +275,12 @@ pub(crate) struct ResizeLayerParts {
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
 
+    /// Whether this layer draws the controls of sub-flow containers. The
+    /// containers paint below the edges that reach their children, so their
+    /// box and handles belong in that band; the other nodes' controls paint
+    /// above every node.
+    pub(crate) containers: bool,
+
     /// The committed viewport.
     pub(crate) viewport: Signal<Viewport>,
 
@@ -360,12 +366,20 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
         let selected = parts.selection.get();
         let registrations = parts.registrations.get_untracked();
         let node_list = parts.placed.get_untracked();
+        let container_ids: BTreeSet<&str> = node_list
+            .iter()
+            .filter_map(|node| node.parent_id.as_deref())
+            .collect();
         let mut items: Vec<AnyElement> = Vec::new();
 
         for spec in &registrations {
             let Some(node) = resolve_target(spec, &node_list, &selected) else {
                 continue;
             };
+
+            if container_ids.contains(node.id.as_str()) != parts.containers {
+                continue;
+            }
 
             let bounds = node_bounds(node);
             if !usable_box(bounds) {

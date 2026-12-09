@@ -228,6 +228,28 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             .iter()
             .filter(|node| visible_ids.contains(&node.id) && !node.hidden)
             .collect();
+
+        // Both islands run this builder, so the focus handles are retained
+        // against every mounted node before this island filters its layer.
+        let mounted_ids: BTreeSet<&str> =
+            visible_nodes.iter().map(|node| node.id.as_str()).collect();
+        keyboard_node_refs
+            .borrow_mut()
+            .retain(|id, _| mounted_ids.contains(id.as_str()));
+
+        // A container is a node some mounted node names as its parent.
+        let container_ids: BTreeSet<&str> = current_placed
+            .iter()
+            .filter_map(|node| node.parent_id.as_deref())
+            .collect();
+        visible_nodes.retain(|node| {
+            let container = container_ids.contains(node.id.as_str());
+            match layer {
+                NodeLayer::Containers => container,
+                NodeLayer::Others => !container,
+            }
+        });
+
         let elevated = elevate_nodes.get();
         let selected = selection.get_untracked();
         sort_nodes_for_paint(
@@ -237,16 +259,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             &selected,
             &current_placed,
         );
-
-        // Only a mounted node has a focus stop, so only it keeps a focus
-        // handle: a culled or deleted node must not leave a stale one
-        // behind, and arrow navigation must not target a stop that is not
-        // there.
-        let mounted_ids: BTreeSet<&str> =
-            visible_nodes.iter().map(|node| node.id.as_str()).collect();
-        keyboard_node_refs
-            .borrow_mut()
-            .retain(|id, _| mounted_ids.contains(id.as_str()));
 
         for node in visible_nodes {
             let bounds = crate::bridge::node_bounds(node);
@@ -653,7 +665,15 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             items.push(frame.child(node_box).into_element());
         }
 
-        view().absolute().inset_0().children(items)
+        // The island covers the canvas so its nodes can be placed in flow
+        // coordinates, but it must never swallow a press: an empty part of
+        // the upper island falls through to the container island and the
+        // root gesture behind it.
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::BoxNone)
+            .children(items)
     })
 }
 

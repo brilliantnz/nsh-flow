@@ -31,7 +31,9 @@ use super::super::paint::{
     paint_marquee, points, reconnect_endpoint_view, resolved_connection_line,
 };
 use super::super::payload::{edge_hidden, edge_label, edge_reconnectable};
-use super::super::placement::{BuiltInKind, NodeIndex, edge_overlaps, rect_has_area, route_edge};
+use super::super::placement::{
+    BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, rect_has_area, route_edge,
+};
 use super::super::{
     DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
 };
@@ -447,16 +449,24 @@ pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
 /// own text and follow the pan/zoom transform. A registered edge type draws
 /// the edge's content, label included; the built-in label would sit under
 /// it.
-pub(super) fn edge_labels(state: &State) -> AnyElement {
+pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
     let label_edges = state.core.edges;
     let label_nodes = state.core.placed;
     let label_types = state.core.edge_types;
     let label_hub = state.gestures.hub.clone();
     let label_defaults = state.gestures.default_edge_options.clone();
     let label_live = state.gestures.live_drag;
+    let label_mode = state.core.z_index_mode;
     let owned = state.clone();
 
     dynamic(move || {
+        // A handle that registers at a new place moves the endpoints the
+        // labels route against; rerun when its measurement lands, like the
+        // painted edges do.
+        if let Some(version) = label_hub.registry().version() {
+            let _ = version.get();
+        }
+
         // Borrow the payloads instead of deep-cloning every node and edge on
         // each label rebuild.
         label_nodes.with(|node_list| {
@@ -467,7 +477,16 @@ pub(super) fn edge_labels(state: &State) -> AnyElement {
                         let mut labels: Vec<AnyElement> = Vec::new();
                         let index = NodeIndex::new(node_list);
 
+                        let mode = label_mode.get();
+
                         for edge in edge_list {
+                            // Each edge has one label, in the band its layer
+                            // paints: below the nodes for a regular edge, over
+                            // the container for one that reaches a child.
+                            if !edge_in_layer(layer, edge, node_list, mode) {
+                                continue;
+                            }
+
                             // A registered edge type draws the edge's content, label
                             // included; the built-in label would sit under it.
                             let custom = edge.edge_type.as_deref().is_some_and(|name| {
@@ -621,11 +640,13 @@ pub(super) fn fallback_handles(
 ///
 /// Each control follows the pointer natively; a press on a corner handle
 /// wins over the node box under it.
-pub(super) fn resize_controls(state: &State) -> impl IntoElement {
+pub(super) fn resize_controls(state: &State, containers: bool) -> impl IntoElement {
     resize_layer(ResizeLayerParts {
+        containers,
         registrations: state.core.resize,
         nodes: state.core.nodes,
         placed: state.core.placed,
+        live_drag: state.gestures.live_drag,
         node_origin: state.core.node_origin,
         snap: state.core.props.snap_to_grid,
         grid: state.core.props.snap_grid,
