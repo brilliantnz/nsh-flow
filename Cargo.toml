@@ -6,7 +6,10 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/brilliantnz/nsh-flow"
-publish = false
+documentation = "https://docs.rs/nsh-flow"
+keywords = ["nsh", "nshm", "flow", "graph", "canvas"]
+categories = ["gui", "visualization"]
+include = ["/Cargo.toml", "/README.md", "/LICENSE", "/LICENSE-NOTICE.md", "/src/**"]
 
 [lib]
 path = "src/lib.rs"
