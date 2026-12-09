@@ -58,6 +58,12 @@ pub(super) fn background_grid(
     let pan_y = state.core.pan_y;
     let zoom = state.core.zoom;
     let program = stored(Option::<Shader>::None);
+
+    // Set by the layer's `on_error` when the device refuses the grid
+    // program's pipeline; a signal, so the dynamic below repaints the grid
+    // on the canvas instead.
+    let pipeline_refused = signal(false);
+
     let transform = GridTransform {
         auto_gesture_x,
         auto_gesture_y,
@@ -70,7 +76,8 @@ pub(super) fn background_grid(
 
     // The shader draws the dots per pixel from the live transform, so a
     // gesture needs no repaint; a platform or build without shaders keeps the
-    // painted field.
+    // painted field, as does a program whose pipeline the device refuses
+    // (reported through the layer's `on_error`).
     view()
         .absolute()
         .inset_0()
@@ -87,16 +94,11 @@ pub(super) fn background_grid(
                 return canvas_layer(spec, transform).into_element();
             };
 
-            shader_layer(
-                shader,
-                spec,
-                auto_gesture_x,
-                auto_gesture_y,
-                pan_x,
-                pan_y,
-                zoom,
-            )
-            .into_element()
+            if pipeline_refused.get() {
+                return canvas_layer(spec, transform).into_element();
+            }
+
+            shader_layer(shader, spec, transform, pipeline_refused).into_element()
         }))
 }
 
@@ -129,15 +131,24 @@ struct GridTransform {
 }
 
 /// The grid as a fragment shader, which follows the transform per frame.
+///
+/// A pipeline the device refuses reports once through `on_error`, and the
+/// grid falls back to the painted field.
 fn shader_layer(
     program: Shader,
     spec: BackgroundSpec,
-    auto_gesture_x: AnimatedNode,
-    auto_gesture_y: AnimatedNode,
-    pan_x: AnimatedValue,
-    pan_y: AnimatedValue,
-    zoom: AnimatedValue,
+    transform: GridTransform,
+    pipeline_refused: Signal<bool>,
 ) -> impl IntoElement {
+    let GridTransform {
+        auto_gesture_x,
+        auto_gesture_y,
+        pan_x,
+        pan_y,
+        zoom,
+        ..
+    } = transform;
+
     let pan_total_x = auto_gesture_x.add(&pan_x);
     let pan_total_y = auto_gesture_y.add(&pan_y);
     let ink = spec.color().map_or_else(
@@ -161,6 +172,9 @@ fn shader_layer(
 
     shader()
         .source(program)
+        .on_error(move |_: &ShaderErrorEvent| {
+            pipeline_refused.set(true);
+        })
         .uniform("phase_x", &uniforms.phase_x)
         .uniform("phase_y", &uniforms.phase_y)
         .uniform("spacing", &uniforms.spacing)
