@@ -105,14 +105,15 @@ impl BackgroundSpec {
             Some(gap) if gap.is_finite() && gap > 0.0 => gap.max(MIN_GAP),
             _ => default_gap,
         };
-        let default_size = tokens
-            .size
-            .filter(|size| size.is_finite() && *size > 0.0)
-            .unwrap_or(if variant == BackgroundVariant::Cross {
-                DEFAULT_CROSS_SIZE
-            } else {
-                DEFAULT_SIZE
-            });
+        // `nshf-grid-size` is the dot/line size; a cross keeps its own arm
+        // default, because a size meant for a one-point dot collapses its
+        // arms into a dot. An explicit `size` prop still wins for every
+        // variant.
+        let token_size = tokens.size.filter(|size| size.is_finite() && *size > 0.0);
+        let default_size = match variant {
+            BackgroundVariant::Cross => DEFAULT_CROSS_SIZE,
+            _ => token_size.unwrap_or(DEFAULT_SIZE),
+        };
         let size = size
             .filter(|size| size.is_finite() && *size > 0.0)
             .map_or(default_size, |size| size.min(MAX_SIZE));
@@ -177,11 +178,12 @@ const MIN_GAP: f64 = 4.0;
 /// The reference's default gap, in flow points.
 const DEFAULT_GAP: f64 = 20.0;
 
-/// The reference's default pattern size, in flow points.
-const DEFAULT_SIZE: f64 = 1.0;
+/// The reference's default pattern size, in flow points: the dot diameter and
+/// the line thickness.
+const DEFAULT_SIZE: f64 = 3.0;
 
 /// The reference's default cross arm, in flow points.
-const DEFAULT_CROSS_SIZE: f64 = 6.0;
+const DEFAULT_CROSS_SIZE: f64 = 4.0;
 
 /// The largest pattern size a request may set, in flow points: beyond it a
 /// mark is larger than any node and its radius overflows the canvas's
@@ -336,9 +338,21 @@ pub(crate) fn paint_background(
     let rows = axis_marks(start_y, bottom, spacing);
 
     // Sizes are flow points, but a mark never shrinks below a point on
-    // screen: the zoom converts the floor back to flow points.
+    // screen: the zoom converts the floor back to flow points. The thickness
+    // follows the shader's model: a line draws one point thinner than a dot,
+    // a cross's arms stay thin.
     let screen_min = 1.0 / zoom_value;
-    let line = spec.size().max(screen_min);
+    let thickness = match spec.variant() {
+        BackgroundVariant::Dots => spec.size(),
+        BackgroundVariant::Lines => (spec.size() - 1.0).max(1.0),
+        BackgroundVariant::Cross => spec.size().min(2.0),
+    };
+    let line = thickness.max(screen_min);
+    // A cross arm keeps two screen points so it never reads as a dot.
+    let arm_floor = 2.0 / zoom_value;
+    // A dot keeps two and a half screen points, so it stays legible when the
+    // view zooms out.
+    let dot_floor = 2.5 / zoom_value;
 
     painter = painter.translate(pan_x, pan_y).scale(zoom, zoom);
 
@@ -359,7 +373,7 @@ pub(crate) fn paint_background(
 
     match spec.variant() {
         BackgroundVariant::Dots => {
-            let radius_value = (spec.size() / 2.0).max(screen_min / 2.0);
+            let radius_value = (spec.size() / 2.0).max(dot_floor / 2.0);
             let radius = points(radius_value);
 
             // One path holds every dot and one fill paints them all: the
@@ -410,7 +424,7 @@ pub(crate) fn paint_background(
             painter = painter.stroke();
         }
         BackgroundVariant::Cross => {
-            let arm = (spec.size().max(1.0) / 2.0).max(screen_min / 2.0);
+            let arm = ((spec.size().max(1.0) / 2.0).max(screen_min / 2.0)).max(arm_floor);
 
             // One path holds every cross's two arms and one stroke paints them.
             painter = painter.begin_path();

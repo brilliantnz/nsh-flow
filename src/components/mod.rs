@@ -3,6 +3,9 @@
 /// The canvas grid drawn behind the graph.
 pub mod background;
 
+/// The dot grid as a fragment shader.
+pub(crate) mod background_shader;
+
 /// Zoom, fit, and lock buttons for the canvas.
 pub mod controls;
 

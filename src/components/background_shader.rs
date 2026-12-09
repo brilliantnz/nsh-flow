@@ -1,0 +1,196 @@
+//! The grid as a fragment shader.
+//!
+//! Every variant is evaluated per pixel from the live pan and zoom, so the
+//! grid follows a gesture without a repaint, covers the whole canvas at any
+//! drag length, and needs no mark budget. It is the reference's SVG
+//! `<pattern>` model with the pattern evaluated in the fragment instead of
+//! tiled by a compositor.
+//!
+//! The canvas painter stays as the fallback for a platform without shaders, or
+//! a build whose `shader` feature is off.
+
+use nsh_core::color::Hsla;
+use nsh_core::element::{AnimatedNode, AnimatedValue};
+use nsh_core::shader::Shader;
+
+use super::background::BackgroundVariant;
+
+/// The program for every variant.
+///
+/// `phase` is the negated screen-space pattern origin, so `p + phase` is a
+/// multiple of `spacing` at a pattern point. All sizes are screen points, so a
+/// mark keeps its size whatever the zoom. Distances are signed so one
+/// antialiased coverage term serves a disc and a line alike.
+const GRID_SOURCE: &str = r"
+struct Uniforms {
+    phase_x: f32,
+    phase_y: f32,
+    spacing: f32,
+    size: f32,
+    arm: f32,
+    mode: f32,
+    pad0: f32,
+    pad1: f32,
+    ink: vec4f,
+    fill: vec4f
+}
+
+fn shade(uv: vec2f) -> vec4f {
+    let p = uv * nsh.size + vec2f(uniforms.phase_x, uniforms.phase_y);
+    let s = max(uniforms.spacing, 0.0001);
+
+    // The signed offset from the nearest pattern point, in screen points.
+    let cell = (fract(p / s) - vec2f(0.5)) * s;
+    let px = max(1.0 / nsh.scale, 0.0001);
+
+    // A dot keeps two and a half screen points, so it stays legible when the
+    // view zooms out; a line and a cross arm need only one.
+    var floor_size = 1.0;
+    if (uniforms.mode < 0.5) {
+        floor_size = 2.5;
+    }
+    let half = max(uniforms.size, floor_size) * 0.5;
+
+    var d = 1.0e9;
+
+    if (uniforms.mode < 0.5) {
+        // Dots: a disc at every pattern point.
+        d = length(cell) - half;
+    } else if (uniforms.mode < 1.5) {
+        // Lines: one hairline per axis through every pattern point.
+        d = min(abs(cell.x), abs(cell.y)) - half;
+    } else {
+        // Cross: two arms of `arm` half-length, `size` thick, per point. The
+        // arm keeps at least two screen points so a zoomed-out cross still
+        // reads as a plus instead of collapsing into a dot.
+        let arm = max(uniforms.arm, max(half, 2.0));
+        let across = length(vec2f(max(abs(cell.x) - arm, 0.0), cell.y));
+        let down = length(vec2f(cell.x, max(abs(cell.y) - arm, 0.0)));
+        d = min(across, down) - half;
+    }
+
+    let a = 1.0 - smoothstep(-px, px, d);
+    return vec4f(
+        mix(uniforms.fill.rgb, uniforms.ink.rgb, a),
+        mix(uniforms.fill.a, uniforms.ink.a, a)
+    );
+}
+";
+
+/// The compiled grid program, when this build can compile shaders.
+pub(crate) fn grid_shader() -> Option<Shader> {
+    Shader::compile(GRID_SOURCE).ok()
+}
+
+/// The uniforms that place the pattern.
+pub(crate) struct GridUniforms {
+    /// The negated screen-space pattern origin, per axis.
+    pub(crate) phase_x: AnimatedNode,
+    pub(crate) phase_y: AnimatedNode,
+
+    /// The screen distance between pattern points.
+    pub(crate) spacing: AnimatedNode,
+
+    /// The dot diameter, line thickness or cross thickness, in screen points.
+    pub(crate) size: AnimatedNode,
+
+    /// The cross arm half-length, in screen points; unused by other variants.
+    pub(crate) arm: AnimatedNode,
+
+    /// The dot ink.
+    pub(crate) ink: Hsla,
+
+    /// The fill behind the pattern; transparent when the app sets none.
+    pub(crate) fill: Hsla,
+}
+
+/// What one grid frame needs from the pattern.
+pub(crate) struct GridPattern {
+    /// The variant.
+    pub(crate) variant: BackgroundVariant,
+
+    /// Flow points between origins.
+    pub(crate) gap: f64,
+
+    /// The mark size in flow points: dot diameter, line thickness, or cross
+    /// arm length.
+    pub(crate) size: f64,
+
+    /// The pattern's flow-space shift.
+    pub(crate) offset: (f64, f64),
+
+    /// The dot ink.
+    pub(crate) ink: Hsla,
+
+    /// The fill behind the pattern.
+    pub(crate) fill: Hsla,
+}
+
+/// A flow value as the shader's `f32`.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "shader uniforms are f32"
+)]
+fn scalar(value: f64) -> f32 {
+    value as f32
+}
+
+impl GridPattern {
+    /// The pattern's mode in the shader's `Uniforms`.
+    fn mode(&self) -> f32 {
+        match self.variant {
+            BackgroundVariant::Dots => 0.0,
+            BackgroundVariant::Lines => 1.0,
+            BackgroundVariant::Cross => 2.0,
+        }
+    }
+
+    /// The thickness in flow points: a dot is as wide as its diameter, a line
+    /// draws one point thinner so a grid reads lighter than the dots, and a
+    /// cross's arms stay thin.
+    fn thickness(&self) -> f64 {
+        match self.variant {
+            BackgroundVariant::Dots => self.size,
+            BackgroundVariant::Lines => (self.size - 1.0).max(1.0),
+            BackgroundVariant::Cross => self.size.min(2.0),
+        }
+    }
+}
+
+/// Builds the uniforms from the animated transform and the pattern.
+///
+/// `pan` is the total screen translation (the committed pan plus a live
+/// gesture's), so the pattern moves with the graph natively.
+pub(crate) fn grid_uniforms(
+    pan: (&AnimatedNode, &AnimatedNode),
+    zoom: &AnimatedValue,
+    pattern: &GridPattern,
+) -> GridUniforms {
+    let (pan_x, pan_y) = pan;
+    let (offset_x, offset_y) = pattern.offset;
+
+    // screen = pan + zoom * flow, so the pattern origin sits at
+    // `-(pan + zoom * offset)` and repeats every `gap * zoom` screen points.
+    let phase_x = pan_x.add(&zoom.mul(scalar(offset_x))).mul(-1.0);
+    let phase_y = pan_y.add(&zoom.mul(scalar(offset_y))).mul(-1.0);
+    let arm = match pattern.variant {
+        BackgroundVariant::Cross => pattern.size * 0.5,
+        _ => 0.0,
+    };
+
+    GridUniforms {
+        phase_x,
+        phase_y,
+        spacing: zoom.mul(scalar(pattern.gap)),
+        size: zoom.mul(scalar(pattern.thickness())),
+        arm: zoom.mul(scalar(arm)),
+        ink: pattern.ink,
+        fill: pattern.fill,
+    }
+}
+
+/// The mode number for `variant`, as a static uniform.
+pub(crate) fn mode_of(pattern: &GridPattern) -> f32 {
+    pattern.mode()
+}
