@@ -434,21 +434,30 @@ pub(super) fn paint_marquee(
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
     auto: Signal<Point>,
+    gesture_x: AnimatedValue,
+    gesture_y: AnimatedValue,
     zoom: AnimatedValue,
 ) -> Painter {
     if box_gesture.get().is_none() {
         return painter;
     }
 
-    let Some(end) = cursor.get() else {
-        return painter;
-    };
-
     let auto = auto.get();
     let left = start_x.mul(&zoom).add(&pan_x).add(points(auto.x));
     let top = start_y.mul(&zoom).add(&pan_y).add(points(auto.y));
-    let right = points(end.x);
-    let bottom = points(end.y);
+
+    // A mouse move reports the pointer in screen points. A box driven by a
+    // pan (a touch screen has no mouse moves) has no such sample, so the
+    // gesture's live translation is the free corner instead.
+    let free_x = start_x.mul(&zoom).add(&pan_x).add(&gesture_x);
+    let free_y = start_y.mul(&zoom).add(&pan_y).add(&gesture_y);
+    let (right, bottom) = match cursor.get() {
+        Some(end) => (
+            CanvasArg::from(points(end.x)),
+            CanvasArg::from(points(end.y)),
+        ),
+        None => (CanvasArg::from(&free_x), CanvasArg::from(&free_y)),
+    };
 
     // Canvas paints take packed colors, not the adaptive pair.
     let base = color(tokens::color(tokens::SELECTION_FILL, || theme().primary));
@@ -457,8 +466,8 @@ pub(super) fn paint_marquee(
     painter
         .begin_path()
         .move_to(&left, &top)
-        .line_to(right, &top)
-        .line_to(right, bottom)
+        .line_to(right.clone(), &top)
+        .line_to(right, bottom.clone())
         .line_to(&left, bottom)
         .close_path()
         .fill_style(base.opacity(SELECTION_FILL_OPACITY))

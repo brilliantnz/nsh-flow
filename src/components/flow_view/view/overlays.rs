@@ -453,6 +453,8 @@ pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
     let pan_x = state.core.pan_x;
     let pan_y = state.core.pan_y;
     let auto = state.gestures.auto_shift;
+    let gesture_x = state.gestures.gesture_x;
+    let gesture_y = state.gestures.gesture_y;
     let zoom = state.core.zoom;
 
     canvas(move || {
@@ -465,6 +467,8 @@ pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
             pan_x,
             pan_y,
             auto,
+            gesture_x,
+            gesture_y,
             zoom,
         )
     })
