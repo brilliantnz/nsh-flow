@@ -42,4 +42,5 @@ runs:
         mkdir -p "$HOME/.local/bin"
         ln -sf "$HOME/.nsh/bin/nsh" "$HOME/.local/bin/nsh"
         echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+        export PATH="$HOME/.local/bin:$PATH"
         nsh --version
