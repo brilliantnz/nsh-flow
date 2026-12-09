@@ -77,6 +77,10 @@ pub(super) struct GestureState {
     pub(super) box_start_x: AnimatedValue,
     pub(super) box_start_y: AnimatedValue,
     pub(super) box_gesture: Signal<Option<BoxGesture>>,
+    /// The pointer the last box mouse move reported, in canvas-local screen
+    /// points. The marquee paints its free corner here, so it follows the
+    /// cursor even while the auto-pan moves the content.
+    pub(super) box_pointer: Signal<Option<Point>>,
     /// The running box's press-time selection (nodes and edges), its live
     /// multi mode, and the set the last preview wrote.
     pub(super) box_base: Stored<BTreeSet<String>>,
@@ -116,6 +120,9 @@ pub(super) struct GestureState {
     pub(super) auto_x: AnimatedValue,
     pub(super) auto_y: AnimatedValue,
     pub(super) auto_total: Stored<Point>,
+    /// The same accumulated auto-pan as a signal, so the marquee and its
+    /// selection preview read the identical value.
+    pub(super) auto_shift: Signal<Point>,
     /// The connection gesture's live pointer in flow coordinates.
     pub(super) live_pointer: Signal<Option<Point>>,
     /// The late-bound viewport fold a finished gesture applies.
@@ -192,6 +199,7 @@ impl GestureState {
         let box_start_x = animated_value(0.0);
         let box_start_y = animated_value(0.0);
         let box_gesture = signal(None::<BoxGesture>);
+        let box_pointer = signal(None::<Point>);
         // The box's press-time selection and live mode, so a modifier that
         // changes mid-box previews and commits the same set.
         let box_base = stored(BTreeSet::<String>::new());
@@ -253,6 +261,7 @@ impl GestureState {
         let auto_x = animated_value(0.0);
         let auto_y = animated_value(0.0);
         let auto_total = stored(Point::default());
+        let auto_shift = signal(Point::default());
         let auto_generation = Rc::new(Cell::new(0_u64));
         let live_pointer = signal(None::<Point>);
         let loop_owner = Owner::current();
@@ -368,6 +377,7 @@ impl GestureState {
 
                             if next != total {
                                 auto_total.replace(next);
+                                auto_shift.set(next);
                                 auto_x.set(points(next.x));
                                 auto_y.set(points(next.y));
                             }
@@ -447,6 +457,7 @@ impl GestureState {
             box_start_x,
             box_start_y,
             box_gesture,
+            box_pointer,
             box_base,
             box_base_edges,
             box_multi,
@@ -470,6 +481,7 @@ impl GestureState {
             auto_x,
             auto_y,
             auto_total,
+            auto_shift,
             live_pointer,
             auto_pan_fold,
             start_auto_pan,
@@ -503,6 +515,7 @@ impl GestureState {
 /// Clears the running box and its preview state.
 fn clear_box(state: &State) {
     state.gestures.box_gesture.set(None);
+    state.gestures.box_pointer.set(None);
     state.gestures.box_base.replace(BTreeSet::new());
     state.gestures.box_base_edges.replace(BTreeSet::new());
     state.gestures.box_multi.replace(false);

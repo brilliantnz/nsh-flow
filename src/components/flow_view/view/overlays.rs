@@ -410,26 +410,29 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
 
 /// The selection marquee canvas.
 ///
-/// The selection marquee floats above the nodes: its own canvas inside the
-/// pan and zoom layer, with the corners following the gesture natively.
+/// The selection marquee floats above the nodes: its own screen-space canvas on
+/// the root, outside the pan and zoom layer, with the corners following the
+/// gesture natively.
 pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
     let box_gesture = state.gestures.box_gesture;
-    let box_start_x = state.gestures.box_start_x;
-    let box_start_y = state.gestures.box_start_y;
-    let gesture_x = state.gestures.gesture_x;
-    let gesture_y = state.gestures.gesture_y;
-    let auto_x = state.gestures.auto_x;
-    let auto_y = state.gestures.auto_y;
+    let start_x = state.gestures.box_start_x;
+    let start_y = state.gestures.box_start_y;
+    let pointer = state.gestures.box_pointer;
+    let pan_x = state.core.pan_x;
+    let pan_y = state.core.pan_y;
+    let auto = state.gestures.auto_shift;
     let zoom = state.core.zoom;
 
     canvas(move || {
         paint_marquee(
             Painter::new(),
             box_gesture,
-            box_start_x,
-            box_start_y,
-            gesture_x.sub(&auto_x),
-            gesture_y.sub(&auto_y),
+            start_x,
+            start_y,
+            pointer,
+            pan_x,
+            pan_y,
+            auto,
             zoom,
         )
     })

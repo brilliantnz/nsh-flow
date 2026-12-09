@@ -560,6 +560,7 @@ pub(super) fn init(core: &CoreState, gestures: &GestureState) -> WiringState {
         let auto_total = gestures.auto_total;
         let auto_x = gestures.auto_x;
         let auto_y = gestures.auto_y;
+        let auto_shift = gestures.auto_shift;
         let live_pointer = gestures.live_pointer;
         let viewport = core.viewport;
 
@@ -567,6 +568,7 @@ pub(super) fn init(core: &CoreState, gestures: &GestureState) -> WiringState {
             let total = auto_total.replace(Point::default());
             auto_x.set(0.0);
             auto_y.set(0.0);
+            auto_shift.set(Point::default());
             live_pointer.set(None);
 
             if total == Point::default() {
