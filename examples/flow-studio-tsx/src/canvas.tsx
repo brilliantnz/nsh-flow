@@ -62,6 +62,7 @@ import {
   reverseEdge,
   selectedEdge,
   selectedGroupId,
+  noteViewportGesture,
   selectedNode,
   setCanvasSize,
   showMinimapEdges,
@@ -267,9 +268,10 @@ export function Canvas() {
           viewport.set(event.viewport);
           recordEvent('viewport', 'viewport', formatViewport(event.viewport));
         }}
-        onMoveStart={(event) =>
-          recordVerbose('viewport', 'move start', formatViewport(event.viewport))
-        }
+        onMoveStart={(event) => {
+          noteViewportGesture();
+          recordVerbose('viewport', 'move start', formatViewport(event.viewport));
+        }}
         onMove={(event) => {
           // A drag reports its live position per frame; the inspector follows
           // the move instead of waiting for the commit.
@@ -404,7 +406,9 @@ export function Canvas() {
         onInit={(event) => {
           recordEvent('system', 'init', formatViewport(event.viewport));
           // The document loads once the canvas and its kind registries are
-          // mounted; the controller's fit then frames the whole graph.
+          // mounted; the controller's fit then frames the whole graph. The
+          // window frame can still be restored after this layout, so the
+          // startup window refits when the canvas settles at its real size.
           loadSeed();
           fitGraph();
         }}
@@ -441,9 +445,18 @@ export function Canvas() {
         <NshFlowControls
           position="topRight"
           orientation="vertical"
-          onZoomIn={() => recordEvent('viewport', 'controls', 'zoom in')}
-          onZoomOut={() => recordEvent('viewport', 'controls', 'zoom out')}
-          onFitView={() => recordEvent('viewport', 'controls', 'fit')}
+          onZoomIn={() => {
+            noteViewportGesture();
+            recordEvent('viewport', 'controls', 'zoom in');
+          }}
+          onZoomOut={() => {
+            noteViewportGesture();
+            recordEvent('viewport', 'controls', 'zoom out');
+          }}
+          onFitView={() => {
+            noteViewportGesture();
+            recordEvent('viewport', 'controls', 'fit');
+          }}
           onInteractiveChange={(value) =>
             recordEvent('viewport', 'controls', `interactive ${value}`)
           }

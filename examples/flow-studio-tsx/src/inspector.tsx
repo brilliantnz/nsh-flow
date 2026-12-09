@@ -38,6 +38,7 @@ import {
   logLiveGestures,
   liveDrag,
   nodeById,
+  noteViewportGesture,
   nodesConnectable,
   nodesDraggable,
   panOnDrag,
@@ -638,7 +639,13 @@ function GraphSummary() {
         <Value label="Center" value={canvasCenterText()} mono />
         <View class="flex-row gap-1">
           <Button label="Fit graph" onPress={fitGraph} />
-          <Button label="Identity" onPress={() => flow.setViewport({ x: 0, y: 0, zoom: 1 })} />
+          <Button
+            label="Identity"
+            onPress={() => {
+              noteViewportGesture();
+              flow.setViewport({ x: 0, y: 0, zoom: 1 });
+            }}
+          />
         </View>
       </Block>
 
