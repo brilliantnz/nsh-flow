@@ -11,17 +11,19 @@ use std::time::Duration;
 
 use nsh_base::theme;
 use nsh_core::prelude::*;
+use nsh_core::shader::Shader;
 
 use crate::bridge::{
     ConnectionLineRender, EdgeContextMenuEvent, NodeContextMenuEvent, PaneEvent, PanelPosition,
     SelectionContextMenuEvent,
 };
-use crate::components::background::paint_background;
+use crate::components::background::{BackgroundSpec, paint_background};
 use crate::components::handle::nsh_flow_handle;
 use crate::components::overlays::{default_attribution, nsh_flow_edge_text};
 use crate::components::resizer::{ResizeLayerParts, resize_layer};
+use crate::components::tokens;
 use crate::core::hit::HandleKind;
-use crate::core::viewport::{Point, Rect};
+use crate::core::viewport::{Point, Rect, Viewport};
 
 use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
@@ -53,9 +55,141 @@ pub(super) fn background_grid(
     let pan_x = state.core.pan_x;
     let pan_y = state.core.pan_y;
     let zoom = state.core.zoom;
+    let program = stored(Option::<Shader>::None);
+    let transform = GridTransform {
+        auto_gesture_x,
+        auto_gesture_y,
+        pan_x,
+        pan_y,
+        zoom,
+        viewport,
+        size,
+    };
 
-    // The grid sits inside the same gesture translation as the graph, so a
-    // pan moves it with the nodes; the committed viewport recenters its
+    // The shader draws the dots per pixel from the live transform, so a
+    // gesture needs no repaint; a platform or build without shaders keeps the
+    // painted field.
+    view()
+        .absolute()
+        .inset_0()
+        .origin_top_left()
+        .pointer_events(PointerEvents::None)
+        .child(dynamic(move || {
+            let Some(spec) = background.get().last().copied() else {
+                return view().into_element();
+            };
+
+            let shader = shader_program(program);
+
+            let Some(shader) = shader else {
+                return canvas_layer(spec, transform).into_element();
+            };
+
+            shader_layer(
+                shader,
+                spec,
+                auto_gesture_x,
+                auto_gesture_y,
+                pan_x,
+                pan_y,
+                zoom,
+            )
+            .into_element()
+        }))
+}
+
+/// The compiled grid program, or `None` when this platform cannot draw one.
+fn shader_program(program: Stored<Option<Shader>>) -> Option<Shader> {
+    if let Some(shader) = program.with(|cached| cached.clone()) {
+        return Some(shader);
+    }
+
+    if !shaders_available() {
+        return None;
+    }
+
+    let shader = crate::components::background_shader::grid_shader()?;
+    program.replace(Some(shader.clone()));
+
+    Some(shader)
+}
+
+/// The transform and layers a grid frame reads.
+#[derive(Clone, Copy)]
+struct GridTransform {
+    auto_gesture_x: AnimatedNode,
+    auto_gesture_y: AnimatedNode,
+    pan_x: AnimatedValue,
+    pan_y: AnimatedValue,
+    zoom: AnimatedValue,
+    viewport: Signal<Viewport>,
+    size: Signal<(f64, f64)>,
+}
+
+/// The grid as a fragment shader, which follows the transform per frame.
+fn shader_layer(
+    program: Shader,
+    spec: BackgroundSpec,
+    auto_gesture_x: AnimatedNode,
+    auto_gesture_y: AnimatedNode,
+    pan_x: AnimatedValue,
+    pan_y: AnimatedValue,
+    zoom: AnimatedValue,
+) -> impl IntoElement {
+    let pan_total_x = auto_gesture_x.add(&pan_x);
+    let pan_total_y = auto_gesture_y.add(&pan_y);
+    let ink = spec.color().map_or_else(
+        || color(tokens::color(tokens::BACKGROUND_PATTERN, || theme().border)),
+        Hsla::from,
+    );
+    let fill = spec.bg().map_or(NO_FILL, Hsla::from);
+    let pattern = crate::components::background_shader::GridPattern {
+        variant: spec.variant(),
+        gap: spec.gap(),
+        size: spec.size(),
+        offset: (spec.offset().x, spec.offset().y),
+        ink,
+        fill,
+    };
+    let uniforms = crate::components::background_shader::grid_uniforms(
+        (&pan_total_x, &pan_total_y),
+        &zoom,
+        &pattern,
+    );
+
+    shader()
+        .source(program)
+        .uniform("phase_x", &uniforms.phase_x)
+        .uniform("phase_y", &uniforms.phase_y)
+        .uniform("spacing", &uniforms.spacing)
+        .uniform("size", &uniforms.size)
+        .uniform("arm", &uniforms.arm)
+        .uniform(
+            "mode",
+            crate::components::background_shader::mode_of(&pattern),
+        )
+        .uniform("ink", uniforms.ink)
+        .uniform("fill", uniforms.fill)
+        .absolute()
+        .inset_0()
+        .origin_top_left()
+        .pointer_events(PointerEvents::None)
+}
+
+/// The grid as a painted mark field, the fallback without shaders.
+fn canvas_layer(spec: BackgroundSpec, transform: GridTransform) -> impl IntoElement {
+    let GridTransform {
+        auto_gesture_x,
+        auto_gesture_y,
+        pan_x,
+        pan_y,
+        zoom,
+        viewport,
+        size,
+    } = transform;
+
+    // The painted pattern sits in the same gesture translation as the graph,
+    // so a pan moves it with the nodes; the committed viewport recenters its
     // overscanned area when the gesture ends.
     view()
         .absolute()
@@ -66,10 +200,6 @@ pub(super) fn background_grid(
         .pointer_events(PointerEvents::None)
         .child(
             canvas(move || {
-                let Some(spec) = background.get().last().copied() else {
-                    return Painter::new();
-                };
-
                 let current = viewport.get();
                 let (width, height) = size.get();
                 let visible = visible_flow_rect(current, (width, height));
@@ -89,6 +219,14 @@ pub(super) fn background_grid(
             .pointer_events(PointerEvents::None),
         )
 }
+
+/// No fill behind the pattern: the view's own background shows through.
+const NO_FILL: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.0,
+    a: 0.0,
+};
 
 /// The reconnect dots of the selected edges.
 ///

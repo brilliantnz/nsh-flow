@@ -20,8 +20,8 @@ interface ThemeParts {
 const BASE_THEME: Record<string, string> = {
   radius: '0.375rem',
   'nshf-edge-width': '1.5px',
-  'nshf-grid-gap': '16px',
-  'nshf-grid-size': '1px',
+  'nshf-grid-gap': '20px',
+  'nshf-grid-size': '3px',
   'nshf-chrome-padding': '6px',
   'nshf-chrome-radius': '0.375rem',
   'nshf-chrome-text-size': '11px',
