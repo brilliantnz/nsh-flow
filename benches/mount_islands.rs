@@ -128,13 +128,16 @@ fn mount_host(count: usize) -> impl IntoElement {
         translate_extent: None,
         edge_id_separator: false,
     });
-    controller.set_view_size(900.0, 600.0);
+    controller.set_view_size(f64::from(VIEW_WIDTH), f64::from(VIEW_HEIGHT));
 
     let flow = Instance::new(controller);
 
     view().flex_1().child(
         nsh_flow_view()
             .controller(Some(ControllerHandle::new(flow)))
+            // Nodes disabled so a drag on one falls through to the canvas
+            // pan even where a node covers the grab point at dense scales.
+            .nodes_draggable(false)
             .render_node(|node: &NodeRender| text(node.label.clone())),
     )
 }
@@ -163,12 +166,14 @@ fn start_app(count: usize) -> Headless {
     };
 
     let mut config = EngineConfig::new(root);
-    config.viewport = nsh_core::Size::new(Points(VIEW_WIDTH), Points(VIEW_HEIGHT));
+    config.viewport = Size::new(Points(VIEW_WIDTH), Points(VIEW_HEIGHT));
     config.environment.os = nsh_core::platform::Os::Web;
     config.environment.idiom = nsh_core::platform::Idiom::Desktop;
 
     let mut app = Headless::start(config).expect("headless app starts");
-    app.wait_for("n0").expect("first frame mounts the nodes");
+    // A debug build mounts 10k nodes well past the default 5 s wait.
+    app.wait_for_within("n0", Duration::from_secs(60))
+        .expect("first frame mounts the nodes");
     app
 }
 
@@ -234,6 +239,8 @@ fn rebuild(criterion: &mut Criterion) {
             bench.iter_batched(
                 || start_app(count),
                 |mut app| {
+                    // 10pt exceeds the default 1pt pane-drag threshold, so
+                    // this commits a viewport.
                     app.drag("flow", point(px(10.0), px(0.0)), DragOptions::default())
                         .expect("pane drag dispatches");
                     black_box(app.screen().texts().len());
