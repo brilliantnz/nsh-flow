@@ -6,6 +6,7 @@ use nsh_core::element::Color;
 use nsh_core::prelude::*;
 
 use crate::bridge::{NodeRender, PanelPosition, node_bounds};
+use crate::components::flow_view::LiveDrag;
 use crate::components::flow_view::NshFlowViewScope;
 use crate::core::edges::{DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points};
 use crate::core::viewport::{Point, Rect};
@@ -249,8 +250,8 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
 
     if let Some(scope) = scope {
         layer = layer
-            .bind_translate_x(&scope.pan_x)
-            .bind_translate_y(&scope.pan_y)
+            .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
+            .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))
             .bind_scale(&scope.zoom);
     }
 
@@ -271,8 +272,8 @@ fn transformed_layer(
         .left(px(0.0))
         .top(px(0.0))
         .origin_top_left()
-        .bind_translate_x(&scope.pan_x)
-        .bind_translate_y(&scope.pan_y)
+        .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
+        .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))
         .bind_scale(&scope.zoom)
         .pointer_events(PointerEvents::BoxNone)
         .label(label)
@@ -380,6 +381,7 @@ pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
 
     let nodes = scope.placed;
     let selection = scope.selection;
+    let live_drag = scope.live_drag;
     let node = props.node;
     let group = props.nodes;
     let is_visible = props.is_visible;
@@ -398,11 +400,13 @@ pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
         let selection = selection.get();
         let wanted = node.get();
         let group = group.get();
+        let live = live_drag.get();
         anchor.set(toolbar_bounds(
             &list,
             &selection,
             wanted.as_deref(),
             group.as_deref(),
+            live.as_ref(),
         ));
     });
 
@@ -577,8 +581,8 @@ fn toolbar_layer(
         .left(px(0.0))
         .top(px(0.0))
         .origin_top_left()
-        .bind_translate_x(&scope.pan_x)
-        .bind_translate_y(&scope.pan_y)
+        .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
+        .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))
         .bind_scale(&scope.zoom)
         .pointer_events(PointerEvents::BoxNone)
         .child(
@@ -611,28 +615,45 @@ const DEFAULT_TOOLBAR_OFFSET: f64 = 8.0;
 
 /// The box a node toolbar anchors to: the union of the named nodes, the
 /// named node, or the first selected.
+///
+/// A node that a live drag carries is shifted by the gesture's flow offset,
+/// so the toolbar follows the node before the drag commits.
 fn toolbar_bounds(
     nodes: &[NodeRender],
     selection: &std::collections::BTreeSet<String>,
     node: Option<&str>,
     group: Option<&[String]>,
+    live: Option<&LiveDrag>,
 ) -> Option<Rect> {
     if let Some(ids) = group {
-        return union_bounds(nodes, ids);
+        return union_bounds(nodes, ids, live);
     }
 
-    anchored_node(nodes, selection, node).map(|node| node_bounds(&node))
+    let node = anchored_node(nodes, selection, node)?;
+    let mut bounds = node_bounds(&node);
+
+    if let Some(live) = live.filter(|live| live.ids.contains(&node.id)) {
+        bounds.x += live.offset.x;
+        bounds.y += live.offset.y;
+    }
+
+    Some(bounds)
 }
 
 /// The union of the placed boxes of `ids`, skipping hidden nodes.
-fn union_bounds(nodes: &[NodeRender], ids: &[String]) -> Option<Rect> {
+fn union_bounds(nodes: &[NodeRender], ids: &[String], live: Option<&LiveDrag>) -> Option<Rect> {
     let mut union: Option<Rect> = None;
 
     for id in ids {
         let Some(node) = nodes.iter().find(|node| node.id == *id && !node.hidden) else {
             continue;
         };
-        let bounds = node_bounds(node);
+        let mut bounds = node_bounds(node);
+
+        if let Some(live) = live.filter(|live| live.ids.contains(id)) {
+            bounds.x += live.offset.x;
+            bounds.y += live.offset.y;
+        }
 
         union = Some(match union {
             None => bounds,
@@ -847,7 +868,7 @@ mod tests {
         let ids = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
 
         assert_eq!(
-            toolbar_bounds(&nodes, &BTreeSet::new(), Some("a"), Some(&ids)),
+            toolbar_bounds(&nodes, &BTreeSet::new(), Some("a"), Some(&ids), None),
             Some(Rect {
                 x: 10.0,
                 y: 20.0,
@@ -865,7 +886,7 @@ mod tests {
         let nodes = [NodeRender::new("a", 10.0, 20.0, "A"), hidden];
         let ids = vec!["a".to_owned(), "b".to_owned()];
 
-        let bounds = toolbar_bounds(&nodes, &BTreeSet::new(), None, Some(&ids))
+        let bounds = toolbar_bounds(&nodes, &BTreeSet::new(), None, Some(&ids), None)
             .expect("one visible node has a box");
         assert_eq!(
             bounds,
@@ -883,7 +904,7 @@ mod tests {
         let nodes = [NodeRender::new("a", 10.0, 20.0, "A")];
 
         assert_eq!(
-            toolbar_bounds(&nodes, &BTreeSet::new(), Some("a"), Some(&[])),
+            toolbar_bounds(&nodes, &BTreeSet::new(), Some("a"), Some(&[]), None),
             None,
             "an explicit empty list anchors to nothing, even over a named node",
         );
@@ -892,7 +913,8 @@ mod tests {
                 &nodes,
                 &BTreeSet::new(),
                 None,
-                Some(&["missing".to_owned()])
+                Some(&["missing".to_owned()]),
+                None,
             ),
             None,
         );
@@ -906,11 +928,33 @@ mod tests {
         ];
         let selection = BTreeSet::from(["b".to_owned()]);
 
-        let named = toolbar_bounds(&nodes, &selection, Some("a"), None).expect("a is placed");
+        let named = toolbar_bounds(&nodes, &selection, Some("a"), None, None).expect("a is placed");
         assert_eq!((named.x, named.y), (10.0, 20.0));
 
-        let selected = toolbar_bounds(&nodes, &selection, None, None).expect("b is selected");
+        let selected = toolbar_bounds(&nodes, &selection, None, None, None).expect("b is selected");
         assert_eq!((selected.x, selected.y), (300.0, 100.0));
+    }
+
+    #[test]
+    fn a_live_drag_shifts_the_toolbar_anchor() {
+        let nodes = [
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 300.0, 100.0, "B"),
+        ];
+        let selection = BTreeSet::from(["a".to_owned()]);
+        let live = LiveDrag {
+            ids: std::rc::Rc::new(BTreeSet::from(["a".to_owned()])),
+            offset: crate::core::viewport::Point { x: 40.0, y: 15.0 },
+        };
+
+        let bounds =
+            toolbar_bounds(&nodes, &selection, None, None, Some(&live)).expect("a is placed");
+
+        assert_eq!(
+            (bounds.x, bounds.y),
+            (50.0, 35.0),
+            "the toolbar follows the node the gesture carries",
+        );
     }
 
     #[test]

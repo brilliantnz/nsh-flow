@@ -439,6 +439,8 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
         state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
             viewport: state.core.viewport.get_untracked(),
         }));
+        // Report the drag per frame, not only when it ends.
+        super::gestures::follow_pan(&state);
     }
 }
 

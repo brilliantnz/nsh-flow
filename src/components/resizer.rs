@@ -256,6 +256,10 @@ pub(crate) struct ResizeLayerParts {
     /// The same nodes placed in flow coordinates.
     pub(crate) placed: Memo<Vec<NodeRender>>,
 
+    /// The running node drag's carried ids and flow offset, so the controls
+    /// follow their node while it is dragged.
+    pub(crate) live_drag: Signal<Option<crate::components::flow_view::LiveDrag>>,
+
     /// The fraction of a node's own size its position refers to.
     pub(crate) node_origin: Point,
 
@@ -403,6 +407,85 @@ fn resolve_target<'a>(
     nodes.iter().find(|node| &node.id == id)
 }
 
+/// The cursor a control shows: its side or corner, narrowed to its axis when
+/// the control may resize on one axis only.
+fn resize_cursor(position: ResizePosition, direction: Option<ResizeDirection>) -> Cursor {
+    match direction {
+        Some(ResizeDirection::Horizontal) => Cursor::ColResize,
+        Some(ResizeDirection::Vertical) => Cursor::RowResize,
+        None => match position {
+            ResizePosition::Top | ResizePosition::Bottom => Cursor::RowResize,
+            ResizePosition::Left | ResizePosition::Right => Cursor::ColResize,
+            ResizePosition::TopLeft | ResizePosition::BottomRight => Cursor::NwseResize,
+            ResizePosition::TopRight | ResizePosition::BottomLeft => Cursor::NeswResize,
+        },
+    }
+}
+
+/// The geometry of one control: the placed box while a live gesture previews
+/// every frame, else its built rect riding the control's own pan.
+///
+/// A live gesture rewrites the node's box each frame, so the rect follows it
+/// and the dragged control needs no pan translation: the rect already reaches
+/// the pointer. Without live gestures the box stays committed, so the control
+/// keeps its built rect and the pan moves it.
+fn control_geometry(
+    parts: &ResizeLayerParts,
+    node: &NodeRender,
+    control: ResizeControlSpec,
+    rect: Rect,
+    follow_x: &AnimatedNode,
+    follow_y: &AnimatedNode,
+) -> View {
+    let live_rect = {
+        let node_id = node.id.clone();
+        let placed = parts.placed;
+        let live_drag = parts.live_drag;
+        computed(move || {
+            let offset = live_drag
+                .with(|live| {
+                    live.as_ref()
+                        .filter(|live| live.ids.contains(&node_id))
+                        .map(|live| live.offset)
+                })
+                .unwrap_or_default();
+            let rect = placed
+                .get()
+                .iter()
+                .find(|candidate| candidate.id == node_id)
+                .map(node_bounds)
+                .filter(|bounds| usable_box(*bounds))
+                .map_or(rect, |bounds| control_rect(bounds, control));
+
+            Rect {
+                x: rect.x + offset.x,
+                y: rect.y + offset.y,
+                ..rect
+            }
+        })
+    };
+
+    let mut control_view = view().absolute();
+
+    if parts.live_gestures {
+        control_view = control_view
+            .left(move || px(points(live_rect.get().x)))
+            .top(move || px(points(live_rect.get().y)))
+            .w(move || px(points(live_rect.get().width)))
+            .h(move || px(points(live_rect.get().height)));
+    } else {
+        control_view = control_view
+            .left(px(points(rect.x)))
+            .top(px(points(rect.y)))
+            .w(px(points(rect.width)))
+            .h(px(points(rect.height)))
+            .bind_translate_x(follow_x)
+            .bind_translate_y(follow_y);
+    }
+
+    control_view
+}
+
 /// Draws one control of one registration, with its own pan claim.
 fn control_view(
     parts: &ResizeLayerParts,
@@ -445,19 +528,15 @@ fn control_view(
     let test_id = control_test_id(&node.id, control);
     let pan_parts = parts.clone();
 
-    let mut control_view = view()
-        .absolute()
-        .left(px(points(rect.x)))
-        .top(px(points(rect.y)))
-        .w(px(points(rect.width)))
-        .h(px(points(rect.height)))
+    let control_view = control_geometry(parts, node, control, rect, &follow_x, &follow_y);
+
+    let mut control_view = control_view
         .hit_slop(EdgeInsets::all(px(points(CONTROL_HIT_SLOP))))
+        .cursor(resize_cursor(control.position, control.direction))
         .test_id(&test_id)
         .accessibility_elements_hidden(true)
         .pan_values(Some(&pan_x), Some(&pan_y))
-        .pan_enabled(move || input_allowed(pan_parts.interactive, pan_parts.interactive_prop))
-        .bind_translate_x(&follow_x)
-        .bind_translate_y(&follow_y);
+        .pan_enabled(move || input_allowed(pan_parts.interactive, pan_parts.interactive_prop));
 
     control_view = match control.variant {
         ResizeControlVariant::Handle => {
@@ -1104,4 +1183,42 @@ pub fn NshFlowNodeResizeControl(props: NshFlowNodeResizeControlProps) -> impl In
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .into_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_control_shows_its_resize_cursor() {
+        let cases = [
+            (ResizePosition::Top, Cursor::RowResize),
+            (ResizePosition::Bottom, Cursor::RowResize),
+            (ResizePosition::Left, Cursor::ColResize),
+            (ResizePosition::Right, Cursor::ColResize),
+            (ResizePosition::TopLeft, Cursor::NwseResize),
+            (ResizePosition::BottomRight, Cursor::NwseResize),
+            (ResizePosition::TopRight, Cursor::NeswResize),
+            (ResizePosition::BottomLeft, Cursor::NeswResize),
+        ];
+
+        for (position, cursor) in cases {
+            assert_eq!(resize_cursor(position, None), cursor);
+        }
+    }
+
+    #[test]
+    fn a_one_axis_control_narrows_its_cursor() {
+        assert_eq!(
+            resize_cursor(
+                ResizePosition::BottomRight,
+                Some(ResizeDirection::Horizontal)
+            ),
+            Cursor::ColResize,
+        );
+        assert_eq!(
+            resize_cursor(ResizePosition::TopLeft, Some(ResizeDirection::Vertical)),
+            Cursor::RowResize,
+        );
+    }
 }

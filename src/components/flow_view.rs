@@ -153,6 +153,17 @@ pub(crate) struct NshFlowViewScope {
     /// The committed viewport.
     pub(crate) viewport: Signal<Viewport>,
 
+    /// The viewport a running pan has reached but not committed; `None` at
+    /// rest.
+    pub(crate) live_viewport: Signal<Option<Viewport>>,
+
+    /// The live pan a gesture adds on top of the committed pan, so a flow
+    /// overlay follows a drag instead of waiting for the commit.
+    pub(crate) gesture_offset_x: AnimatedNode,
+
+    /// The live pan a gesture adds on top of the committed pan, vertical.
+    pub(crate) gesture_offset_y: AnimatedNode,
+
     /// The live horizontal translation.
     pub(crate) pan_x: AnimatedValue,
 
@@ -239,8 +250,9 @@ pub enum NshFlowViewEvent {
     #[args(event)]
     MoveStart(MoveEvent),
 
-    /// A background pan, a wheel event, or a pinch moved the view. A drag
-    /// reports one per committed step, never per frame.
+    /// A background pan, a wheel event, or a pinch moved the view. A
+    /// background pan reports once per frame while the drag runs, so an app
+    /// can show the live viewport before the commit.
     #[args(event)]
     Move(MoveEvent),
 
@@ -351,6 +363,13 @@ pub enum NshFlowViewEvent {
     /// A drag gesture started on a draggable node and its drag set.
     #[args(event)]
     NodeDragStart(NodeDragEvent),
+
+    /// A running drag reported the nodes at their current positions.
+    ///
+    /// Reported at most once per frame a drag moved, only while
+    /// `live_gestures` is on, with the same boxes the commit will write.
+    #[args(event)]
+    NodeDrag(NodeDragEvent),
 
     /// A drag gesture stopped and its final positions were committed.
     #[args(event)]

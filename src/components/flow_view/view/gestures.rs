@@ -66,6 +66,8 @@ pub(super) struct RightPan {
 /// through [`State`].
 #[derive(Clone)]
 pub(super) struct GestureState {
+    /// Ends the pan's per-frame follow loop when a newer pan starts.
+    pub(super) pan_generation: Rc<Cell<u64>>,
     /// The root's pan gesture offset, live while a background pan runs.
     pub(super) gesture_x: AnimatedValue,
     pub(super) gesture_y: AnimatedValue,
@@ -190,6 +192,7 @@ impl GestureState {
         // background pan runs and stays at zero while a selection box is drawn;
         // the viewport takes the offset when the gesture commits. Binding it,
         // rather than the viewport, lets one gesture mean either a pan or a box.
+        let pan_generation = Rc::new(Cell::new(0_u64));
         let gesture_x = animated_value(0.0);
         let gesture_y = animated_value(0.0);
         let gesture_gate = animated_value(1.0);
@@ -488,6 +491,7 @@ impl GestureState {
             &auto_pan_fold,
         );
         Self {
+            pan_generation,
             gesture_x,
             gesture_y,
             gesture_gate,
@@ -574,6 +578,12 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
 
     move |event: &PanEvent| {
         let started = state.gestures.pan_open.replace(false);
+        // End the per-frame follow loop; the commit below is the last word.
+        state
+            .gestures
+            .pan_generation
+            .set(state.gestures.pan_generation.get().wrapping_add(1));
+        state.core.live_viewport.set(None);
         let had_box = state.gestures.box_gesture.get_untracked().is_some();
         let base = state.gestures.box_base.with(|base| base.clone());
         let base_edges = state.gestures.box_base_edges.with(|edges| edges.clone());
@@ -708,6 +718,7 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         // values return to zero for the next gesture.
         state.gestures.gesture_x.set(0.0);
         state.gestures.gesture_y.set(0.0);
+        state.gestures.gesture_gate.set(1.0);
 
         let event = MoveEvent {
             viewport: final_viewport,
@@ -1016,6 +1027,30 @@ pub(super) fn live_touch_handler(
             y: (page.y - start_page.y) / start_zoom,
         };
 
+        // A pane pan moves the picture natively. The display-frame loop can
+        // stall while the platform runs its drag tracking, so mirror the
+        // reached viewport here as well: the canvas paint reads it to repaint
+        // at the live position, and the host hears its moves.
+        if !dragging && !in_box {
+            let next = Viewport {
+                x: viewport.x + (page.x - start_page.x),
+                y: viewport.y + (page.y - start_page.y),
+                zoom,
+            };
+
+            if state
+                .core
+                .live_viewport
+                .with(|previous| previous.as_ref() != Some(&next))
+            {
+                state.core.live_viewport.set(Some(next));
+                deferred(
+                    &state.core.emit,
+                    NshFlowViewEvent::Move(MoveEvent { viewport: next }),
+                );
+            }
+        }
+
         deferred(
             &state.core.emit,
             NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent { point, delta }),
@@ -1043,6 +1078,58 @@ impl LiveDrag {
     }
 }
 
+/// Mirrors a running pan into `live_viewport` and reports it once per frame.
+///
+/// A pan moves the layers through animated values the platform writes without
+/// calling back, so nothing else sees it until the commit. This loop reads the
+/// same values each frame and writes the viewport they add up to, so the
+/// minimap, culling and the app's moves follow a drag instead of jumping when
+/// it ends. The loop ends when the pan closes or a newer one starts.
+pub(super) fn follow_pan(state: &State) {
+    let gesture_x = state.gestures.gesture_x;
+    let gesture_y = state.gestures.gesture_y;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
+    let pan_open = state.gestures.pan_open;
+    let viewport = state.core.viewport;
+    let live = state.core.live_viewport;
+    let emit = Rc::clone(&state.core.emit);
+    let generation = state.gestures.pan_generation.get().wrapping_add(1);
+    state.gestures.pan_generation.set(generation);
+    let current = Rc::clone(&state.gestures.pan_generation);
+
+    state.gestures.follow_owner.run(move || {
+        spawn(async move {
+            loop {
+                next_frame().await;
+
+                if current.get() != generation || !pan_open.with(|open| *open) {
+                    live.set(None);
+                    break;
+                }
+
+                // The committed viewport holds the pan's origin: the offsets
+                // are what the commit adds to it.
+                let base = viewport.get_untracked();
+                let offset = Point {
+                    x: f64::from(gesture_x.value().await) + f64::from(auto_x.value().await),
+                    y: f64::from(gesture_y.value().await) + f64::from(auto_y.value().await),
+                };
+                let next = Viewport {
+                    x: base.x + offset.x,
+                    y: base.y + offset.y,
+                    zoom: base.zoom,
+                };
+
+                if live.with(|previous| previous.as_ref() != Some(&next)) {
+                    live.set(Some(next));
+                    emit(NshFlowViewEvent::Move(MoveEvent { viewport: next }));
+                }
+            }
+        });
+    });
+}
+
 /// Follows a running node drag for the layers that paint around it.
 ///
 /// The node frames move through animated values the platform writes without
@@ -1052,6 +1139,10 @@ impl LiveDrag {
 /// the shared pan translation, less the auto-pan correction, over the zoom,
 /// then the reference node's snap and extent clamp. The node frames read the
 /// same offset, so the last live frame and the commit land on one box.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one frame loop ties the live reads to the painted offset and the report"
+)]
 pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
     let drag_x = state.gestures.drag_x;
     let drag_y = state.gestures.drag_y;
@@ -1067,9 +1158,14 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
     let live = state.gestures.live_drag;
     let drag_live_x = state.gestures.drag_live_x;
     let drag_live_y = state.gestures.drag_live_y;
-    let items = drag_state
-        .get_untracked()
-        .map_or_else(Vec::new, |drag| drag.items);
+    let start_drag = drag_state.get_untracked();
+    let items = start_drag
+        .as_ref()
+        .map_or_else(Vec::new, |drag| drag.items.clone());
+    let pressed = start_drag.as_ref().map(|drag| drag.pressed.clone());
+    let selected_ids = state.core.selected_ids;
+    let node_origin = state.core.node_origin;
+    let emit = Rc::clone(&state.core.emit);
     let generation = state.gestures.live_generation.get().wrapping_add(1);
     state.gestures.live_generation.set(generation);
     let current = Rc::clone(&state.gestures.live_generation);
@@ -1112,15 +1208,16 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
                     break;
                 }
 
+                let screen = Point {
+                    x: x - auto.x,
+                    y: y - auto.y,
+                };
                 let offset = if zoom_now.is_finite() && zoom_now > 0.0 {
                     live_drag_offset(
                         &items,
                         &placed.get_untracked(),
                         &nodes.get_untracked(),
-                        Point {
-                            x: x - auto.x,
-                            y: y - auto.y,
-                        },
+                        screen,
                         zoom_now,
                         snap.get_untracked(),
                         grid.get_untracked(),
@@ -1145,7 +1242,90 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
                     drag_live_y.set(points(offset.y));
                     live.set(Some(next));
                 });
+
+                if zoom_now.is_finite() && zoom_now > 0.0 {
+                    emit_live_drag(
+                        &emit,
+                        &items,
+                        pressed.as_deref(),
+                        nodes,
+                        placed,
+                        selected_ids,
+                        node_origin,
+                        screen,
+                        zoom_now,
+                        snap,
+                        grid,
+                        extent,
+                    );
+                }
             }
         });
     });
+}
+
+/// Reports a running drag at its current positions.
+///
+/// The event carries the boxes the commit will write, so a host that follows
+/// it tracks the gesture instead of waiting for the release. Nothing is
+/// reported when the drag set is empty or the pressed node left the list.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a live report mirrors the commit's inputs plus the emitter"
+)]
+fn emit_live_drag(
+    emit: &Rc<dyn Fn(NshFlowViewEvent)>,
+    items: &[DragItem],
+    pressed: Option<&str>,
+    nodes: Signal<Vec<NodeRender>>,
+    placed: Memo<Vec<NodeRender>>,
+    selected: Signal<BTreeSet<String>>,
+    node_origin: Point,
+    screen: Point,
+    zoom: f64,
+    snap: Prop<bool>,
+    grid: Prop<Option<Point>>,
+    extent: Prop<Option<Extent>>,
+) {
+    let Some(pressed) = pressed else {
+        return;
+    };
+
+    let nodes_now = nodes.get_untracked();
+    let placed_now = placed.get_untracked();
+    let commits = drag_commits(
+        items,
+        &placed_now,
+        &nodes_now,
+        screen,
+        zoom,
+        snap.get_untracked(),
+        grid.get_untracked(),
+        extent.get_untracked().and_then(Extent::rect),
+    );
+    let selected_now = selected.get_untracked();
+    let payload: Vec<NodeRender> = items
+        .iter()
+        .filter_map(|item| {
+            let node = nodes_now.iter().find(|node| node.id == item.id)?;
+            let commit = commits.iter().find(|commit| commit.id == item.id)?;
+            let position = payload_position(commit, &commits, &placed_now, node_origin);
+
+            Some(NodeRender {
+                x: position.x,
+                y: position.y,
+                selected: selected_now.contains(&item.id),
+                ..node.clone()
+            })
+        })
+        .collect();
+
+    let Some(node) = payload.iter().find(|node| node.id == pressed).cloned() else {
+        return;
+    };
+
+    emit(NshFlowViewEvent::NodeDrag(NodeDragEvent {
+        node,
+        nodes: payload,
+    }));
 }

@@ -958,6 +958,106 @@ mod tests {
         live_snap_view(true, None)
     }
 
+    /// A controller-backed host with one labeled edge, for the live drag's
+    /// label after the commit.
+    #[component]
+    fn LiveControllerLabelHost() -> impl IntoElement {
+        let selection_text = signal("sel -".to_owned());
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: vec![
+                ControllerNode {
+                    id: "a".into(),
+                    x: 100.0,
+                    y: 100.0,
+                    width: Some(150.0),
+                    height: Some(56.0),
+                    selected: true,
+                    label: Some("Node A".into()),
+                    ..Default::default()
+                },
+                ControllerNode {
+                    id: "b".into(),
+                    x: 400.0,
+                    y: 100.0,
+                    width: Some(150.0),
+                    height: Some(56.0),
+                    label: Some("Node B".into()),
+                    ..Default::default()
+                },
+            ],
+            initial_edges: vec![ControllerEdge {
+                id: "e1".into(),
+                source: "a".into(),
+                target: "b".into(),
+                label: Some("L".into()),
+                ..Default::default()
+            }],
+            viewport: Some(Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            }),
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_separator: false,
+        }));
+
+        view()
+            .flex_1()
+            .child(
+                text(move || selection_text.get())
+                    .test_id("sel-out")
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .live_gestures(true)
+                    .on_selection_change(move |event: &crate::bridge::SelectionEvent| {
+                        selection_text.set(format!(
+                            "sel {}n {}e",
+                            event.nodes.len(),
+                            event.edges.len()
+                        ));
+                    })
+                    .render_node(|node: &NodeRender| {
+                        let id = if node.id == "a" { "node-a" } else { "node-b" };
+                        text(node.label.clone()).test_id(id)
+                    }),
+            )
+    }
+
+    #[test]
+    fn a_controller_drag_keeps_the_label_at_the_committed_box() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveControllerLabelHost>())?;
+        app.wait_for("Node A")?;
+        let before = corner(&app, "text:L")?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(60.0), px(40.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_until("the live label", Duration::from_secs(2), |screen| {
+            screen
+                .layout("text:L")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| f64::from(layout.bounds.origin.x.0) > before.0 + 1.0)
+        })?;
+
+        app.drop_held()?;
+        app.wait(Duration::from_millis(300))?;
+
+        let after = corner(&app, "text:L")?;
+        assert_offset(before, after, (30.0, 20.0), "the committed label")?;
+
+        Ok(())
+    }
+
     /// The same host with `live_gestures` at its default off.
     #[component]
     fn LiveSnapOffHost() -> impl IntoElement {
@@ -976,6 +1076,61 @@ mod tests {
                 height: 300.0,
             })),
         )
+    }
+
+    /// A host that reports the running node drag's positions.
+    #[component]
+    fn LiveDragEventHost() -> impl IntoElement {
+        let readout = signal("move -".to_owned());
+        let nodes = vec![NodeRender::new("a", 100.0, 100.0, "Node A")];
+
+        view()
+            .flex_1()
+            .child(
+                text(move || readout.get())
+                    .test_id("live-move")
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                nsh_flow_view()
+                    .nodes(nodes)
+                    .live_gestures(true)
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
+                    .on_node_drag(move |event: &NodeDragEvent| {
+                        readout.set(format!(
+                            "move {} {},{} x{}",
+                            event.node.id,
+                            event.node.x.round(),
+                            event.node.y.round(),
+                            event.nodes.len(),
+                        ));
+                    }),
+            )
+    }
+
+    #[test]
+    fn a_live_node_drag_reports_moves_while_the_drag_runs() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveDragEventHost>())?;
+        app.wait_for("move -")?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(40.0), px(30.0)),
+            DragOptions::default(),
+        )?;
+
+        // The gesture is still held: no stop has fired yet, so a position
+        // report here can only come from the per-move event.
+        app.wait_until("a live move report", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("move a ") && *text != "move a 100,100")
+        })?;
+
+        app.drop_held()?;
+
+        Ok(())
     }
 
     #[test]
@@ -1998,6 +2153,30 @@ mod tests {
             Duration::from_secs(1),
             |screen| screen.texts().contains(&"vp 40,20,1.00"),
         )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_pane_pan_reports_moves_while_the_drag_runs() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<WheelZoomHost>())?;
+        app.wait_for("text:moves:")?;
+
+        app.drag("flow", point(px(120.0), px(80.0)), DragOptions::default())?;
+
+        let moves = app
+            .screen()
+            .texts()
+            .iter()
+            .find(|text| text.starts_with("moves:"))
+            .map_or_else(String::new, |text| (*text).to_owned());
+        let count = moves.matches(" move ").count();
+
+        if count < 2 {
+            return Err(format!(
+                "a pan must report its viewport while it runs, not only at the end: {moves}"
+            ));
+        }
 
         Ok(())
     }
@@ -5041,6 +5220,7 @@ mod tests {
     fn live_resize_previews_the_box_each_frame() -> Result<(), String> {
         let mut app = start_resize(Root::of::<LiveResizeHost>())?;
         app.wait_for("a 150x56")?;
+        let control_before = corner(&app, "id:resize-a-handle-bottom-right")?;
 
         app.drag_and_hold(
             "id:resize-a-handle-bottom-right",
@@ -5066,6 +5246,17 @@ mod tests {
                 app.screen().texts()
             ));
         }
+
+        // The control itself follows the previewed box: the bottom-right
+        // handle reaches the corner the node grew to, not the box it was
+        // built from.
+        let control_during = corner(&app, "id:resize-a-handle-bottom-right")?;
+        assert_offset(
+            control_before,
+            control_during,
+            (120.0, 80.0),
+            "the live resize control",
+        )?;
 
         app.drop_held()?;
         app.wait_for("a 270x136")?;

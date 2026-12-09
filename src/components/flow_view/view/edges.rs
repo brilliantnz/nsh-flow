@@ -134,17 +134,13 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
     let edges = state.core.edges;
     let paint_selection = state.core.selected_ids;
     let focused_edge = state.gestures.focused_edge;
-    let connection_state = state.gestures.connection_state;
-    let conn_x = state.gestures.conn_x;
-    let conn_y = state.gestures.conn_y;
     let auto_x = state.gestures.auto_x;
     let auto_y = state.gestures.auto_y;
     let zoom = state.core.zoom;
     let pan_x = state.core.pan_x;
     let pan_y = state.core.pan_y;
-    let connection_line_kind = state.gestures.connection_line_kind;
-    let paint_line_style = state.gestures.connection_line_style.clone();
-    let paint_line_component = state.gestures.connection_line_component.clone();
+    let gesture_x = state.gestures.gesture_offset_x;
+    let gesture_y = state.gestures.gesture_offset_y;
     let default_marker_color = state.gestures.default_marker_color.clone();
     let dash_phase = state.core.dash_phase;
     let elevate_edges_on_select = state.core.elevate_edges_on_select;
@@ -169,10 +165,15 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
             edges.with(|edge_list| {
                 paint_selection.with(|edge_selection| {
                     live_drag.with(|live| {
+                        // This canvas sits at the root; the painter carries
+                        // the whole live transform so a native pan repaints it
+                        // at its live position instead of freezing.
+                        let live_x = pan_x.add(&auto_x).add(&gesture_x);
+                        let live_y = pan_y.add(&auto_y).add(&gesture_y);
                         let mut painter = Painter::new()
                             .line_width(points(tokens::number(tokens::EDGE_WIDTH, 1.0)))
                             .stroke_color(stroke)
-                            .translate(&pan_x, &pan_y)
+                            .translate(&live_x, &live_y)
                             .scale(&zoom, &zoom);
 
                         painter = paint_edge_set(
@@ -236,9 +237,13 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
     let paint_above_defaults = state.gestures.default_edge_options.clone();
     let placed = state.core.placed;
     let edges = state.core.edges;
+    let auto_x = state.gestures.auto_x;
+    let auto_y = state.gestures.auto_y;
     let pan_x = state.core.pan_x;
     let pan_y = state.core.pan_y;
     let zoom = state.core.zoom;
+    let gesture_x = state.gestures.gesture_offset_x;
+    let gesture_y = state.gestures.gesture_offset_y;
     let z_index_mode = state.core.z_index_mode;
     let focused_edge = state.gestures.focused_edge;
     let dash_phase = state.core.dash_phase;
@@ -269,10 +274,16 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
             edges.with(|edge_list| {
                 paint_above_selection.with(|above_selection| {
                     live_drag.with(|live| {
+                        // This canvas sits at the root, above the node layer;
+                        // the painter carries the whole live transform so an
+                        // above edge follows a pan, an auto-pan and a live
+                        // gesture exactly as a node does.
+                        let live_x = pan_x.add(&auto_x).add(&gesture_x);
+                        let live_y = pan_y.add(&auto_y).add(&gesture_y);
                         let painter = Painter::new()
                             .line_width(2.0)
                             .stroke_color(stroke)
-                            .translate(&pan_x, &pan_y)
+                            .translate(&live_x, &live_y)
                             .scale(&zoom, &zoom);
 
                         paint_edge_set(

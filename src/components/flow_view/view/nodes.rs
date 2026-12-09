@@ -31,15 +31,100 @@ use super::super::{NshFlowViewEvent, input_allowed};
 use super::State;
 use super::node_drag::node_drag_start;
 
+/// Reports committed node and edge changes as the reference's changesets.
+///
+/// This runs as its own effect rather than inside the node layer: an edge
+/// selection must not rebuild the node views, whose pressed view owns the
+/// native pan of a running drag.
+pub(super) fn register_changes(state: &State) {
+    let nodes = state.core.nodes;
+    let edges = state.core.edges;
+    let changes_emit = Rc::clone(&state.core.emit);
+    let previous_nodes = stored(Vec::<NodeRender>::new());
+    let previous_edges = stored(Vec::<crate::bridge::EdgeRender>::new());
+    let ready = stored(false);
+
+    effect(move || {
+        let current = nodes.get();
+        let current_edges = edges.get();
+        let had_previous = ready.replace(true);
+        let old_nodes = previous_nodes.replace(current.clone());
+        let old_edges = previous_edges.replace(current_edges.clone());
+
+        if !had_previous {
+            return;
+        }
+
+        let node_changes = node_changes_between(&old_nodes, &current);
+        if !node_changes.is_empty() {
+            deferred(&changes_emit, NshFlowViewEvent::NodesChange(node_changes));
+        }
+
+        let edge_changes = edge_changes_between(&old_edges, &current_edges);
+        if !edge_changes.is_empty() {
+            deferred(&changes_emit, NshFlowViewEvent::EdgesChange(edge_changes));
+        }
+    });
+}
+
+/// Whether `id` is carried by the running drag.
+fn follows_drag(state: &State, id: &str) -> bool {
+    if let Some(live) = state.gestures.live_drag.get_untracked() {
+        return live.ids.contains(id);
+    }
+
+    let Some(drag) = state.gestures.drag_state.get_untracked() else {
+        return false;
+    };
+
+    if drag.items.iter().any(|item| item.id == id) {
+        return true;
+    }
+
+    // A descendant of a dragged node follows through its parent chain.
+    let placed = state.core.placed.get_untracked();
+    let mut current = id;
+
+    while let Some(node) = placed.iter().find(|node| node.id == current) {
+        let Some(parent) = node.parent_id.as_deref() else {
+            return false;
+        };
+
+        if drag.items.iter().any(|item| item.id == parent) {
+            return true;
+        }
+
+        current = parent;
+    }
+
+    false
+}
+
+/// Which nodes one island paints.
+///
+/// A sub-flow container paints below the edges that reach into it, while the
+/// nodes it holds paint above the whole graph. The view builds the two islands
+/// around those edge layers, so a mixed connection never crosses over a
+/// regular node and the container never hides a child's edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NodeLayer {
+    /// Nodes that are the parent of another node.
+    Containers,
+
+    /// Every other node: the regular ones and the children inside a container.
+    Others,
+}
+
 /// The node island: the mounted node views in flow coordinates.
 ///
 /// Only a mounted node has a focus stop, so only it keeps a focus handle:
 /// a culled or deleted node must not leave a stale one behind, and arrow
-/// navigation must not target a stop that is not there.
+/// navigation must not target a stop that is not there. The layer keeps that
+/// contract across both islands by retaining against every mounted node, not
+/// only the ones this island draws.
 #[expect(clippy::too_many_lines, reason = "one builder per node layer")]
-pub(super) fn node_island(state: &State) -> AnyElement {
+pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     let render_node = state.core.props.render_node;
-    let changes_emit = Rc::clone(&state.core.emit);
     let nodes_draggable = state.core.props.nodes_draggable;
     let selection = state.core.selected_ids;
     let selectable = state.core.elements_selectable;
@@ -50,7 +135,6 @@ pub(super) fn node_island(state: &State) -> AnyElement {
     let press_controller = state.core.controller.clone();
     let keyboard_node_refs = Rc::clone(&state.gestures.node_refs);
     let nodes = state.core.nodes;
-    let edges = state.core.edges;
     let placed = state.core.placed;
     let gates = state.gestures.gates;
     let drag_live_x = state.gestures.drag_live_x;
@@ -84,42 +168,23 @@ pub(super) fn node_island(state: &State) -> AnyElement {
     let live_gestures = state.core.live_gestures.get_untracked();
     let owned = state.clone();
 
-    // Changeset callbacks diff every committed node/edge list against the
-    // previous one inside the node layer, which re-runs on each commit.
-    let previous_nodes = stored(Vec::<NodeRender>::new());
-    let previous_edges = stored(Vec::<crate::bridge::EdgeRender>::new());
-    let changes_ready = stored(false);
-
     dynamic(move || {
         let renderer = render_node.get();
         let type_registry = owned.core.node_types.get();
         let _connectable_global = nodes_connectable.get();
         let global_draggable = nodes_draggable.get();
         let current = nodes.get();
-        let current_edges_for_changes = edges.get();
-        let had_previous = changes_ready.replace(true);
-        let old_nodes = previous_nodes.replace(current.clone());
-        let old_edges = previous_edges.replace(current_edges_for_changes.clone());
-
-        if had_previous {
-            let node_changes = node_changes_between(&old_nodes, &current);
-            if !node_changes.is_empty() {
-                deferred(&changes_emit, NshFlowViewEvent::NodesChange(node_changes));
-            }
-
-            let edge_changes = edge_changes_between(&old_edges, &current_edges_for_changes);
-            if !edge_changes.is_empty() {
-                deferred(&changes_emit, NshFlowViewEvent::EdgesChange(edge_changes));
-            }
-        }
         let visible = owned.visible_rect();
 
         let mut items: Vec<AnyElement> = Vec::new();
 
         // Selected edges show one invisible hit view at each end; dragging
         // one reconnects that end while the other stays fixed. The dots
-        // themselves live in the overlay layer.
-        items.extend(super::overlays::reconnect_dots(&owned));
+        // themselves live in the overlay layer. Only the upper island owns
+        // them, so they are not built twice.
+        if layer == NodeLayer::Others {
+            items.extend(super::overlays::reconnect_dots(&owned));
+        }
 
         let current_ids: BTreeSet<String> = current.iter().map(|node| node.id.clone()).collect();
         gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
@@ -206,7 +271,14 @@ pub(super) fn node_island(state: &State) -> AnyElement {
 
             // This run's gate; a committed drag makes the region run again
             // with every gate at zero.
-            let gate = animated_value(0.0);
+            // A rebuild can land mid-drag (an app change to another layer);
+            // the node must keep following the gesture it is already in
+            // instead of starting at zero.
+            let gate = animated_value(if follows_drag(&owned, &node_id) {
+                1.0
+            } else {
+                0.0
+            });
             gates.with(|map| {
                 map.insert(node_id.clone(), gate);
             });

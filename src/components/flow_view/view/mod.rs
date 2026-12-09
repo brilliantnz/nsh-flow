@@ -96,6 +96,10 @@ pub(super) struct CoreState {
 
     /// A gesture wrote its viewport through the controller just now; the mirror task must not animate that write a second time.
     pub(super) self_write: Stored<bool>,
+    /// The viewport a running pan has reached but not committed; `None` at
+    /// rest. The picture, culling and the reported moves read it, so a drag
+    /// updates them before the commit.
+    pub(super) live_viewport: Signal<Option<Viewport>>,
     /// A wheel burst's generation and whether one is open; a stale timer is a no-op.
     pub(super) wheel_burst: Stored<u64>,
     pub(super) wheel_active: Stored<bool>,
@@ -343,6 +347,7 @@ impl CoreState {
         // A wheel burst reports one MoveStart, a Move per event, and a MoveEnd
         // once it has been idle for WHEEL_END_DEBOUNCE. The generation makes a
         // stale timer a no-op; each timer task ends after its check.
+        let live_viewport = signal(Option::<Viewport>::None);
         let wheel_burst = stored(0_u64);
         let wheel_active = stored(false);
         let hovered_edge = stored(Option::<String>::None);
@@ -378,6 +383,7 @@ impl CoreState {
             fitted,
             init_done,
             self_write,
+            live_viewport,
             wheel_burst,
             wheel_active,
             hovered_edge,
@@ -450,10 +456,15 @@ impl State {
         }
 
         let (width, height) = self.core.size.get();
-        Some(super::visible_flow_rect(
-            self.core.viewport.get(),
-            (width, height),
-        ))
+        // A running pan has already moved the view: culling reads its
+        // viewport so nothing pops in or out mid-drag.
+        let viewport = self
+            .core
+            .live_viewport
+            .get()
+            .unwrap_or_else(|| self.core.viewport.get());
+
+        Some(super::visible_flow_rect(viewport, (width, height)))
     }
 }
 
@@ -518,8 +529,13 @@ pub(super) fn provide_scope(state: &State) {
         })
     };
 
+    let gesture_offset_x = state.gestures.auto_x.add(&state.gestures.gesture_offset_x);
+    let gesture_offset_y = state.gestures.auto_y.add(&state.gestures.gesture_offset_y);
     provide_context(NshFlowViewScope {
         viewport: state.core.viewport,
+        live_viewport: state.core.live_viewport,
+        gesture_offset_x,
+        gesture_offset_y,
         pan_x: state.core.pan_x,
         pan_y: state.core.pan_y,
         zoom: state.core.zoom,
@@ -628,6 +644,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
 
     provide_scope(&state);
 
+    nodes::register_changes(&state);
     edges::register_dash(&state);
     input::register_delete_key(&state);
     input::register_arrows(&state);

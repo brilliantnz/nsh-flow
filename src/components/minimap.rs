@@ -405,7 +405,12 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         // a live drag moves the carried boxes before the commit.
         let nodes = paint_scope.placed.get();
         let live = paint_scope.live_drag.get();
-        let viewport = paint_scope.viewport.get();
+        // A running pan reports its viewport before the commit, so the
+        // rectangle follows the drag instead of jumping when it ends.
+        let viewport = paint_scope
+            .live_viewport
+            .get()
+            .unwrap_or_else(|| paint_scope.viewport.get());
         let (canvas_width, canvas_height) = paint_scope.size.get();
 
         let Some(bounds) = graph_bounds_of(&nodes, padding, live.as_ref()) else {
