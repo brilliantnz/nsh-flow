@@ -213,6 +213,17 @@ pub(crate) fn edge_in_layer(
     }
 }
 
+/// The ids of the nodes that hold at least one child: the sub-flow containers.
+///
+/// A container stays in the container band even when it is itself a child of
+/// another container; only its own children paint above it.
+pub(crate) fn container_ids(nodes: &[NodeRender]) -> BTreeSet<&str> {
+    nodes
+        .iter()
+        .filter_map(|node| node.parent_id.as_deref())
+        .collect()
+}
+
 /// Whether one endpoint of `edge` lives inside a group.
 pub(super) fn edge_in_subflow(edge: &EdgeRender, nodes: &[NodeRender]) -> bool {
     [edge.source.as_str(), edge.target.as_str()]
@@ -333,6 +344,30 @@ mod tests {
 
         let ordered = paint_order(&nodes, ZIndexMode::Auto, true, &[]);
         assert_eq!(ordered.len(), 2, "a cycle paints both nodes: {ordered:?}");
+    }
+
+    #[test]
+    fn a_node_that_holds_a_child_is_a_container() {
+        let mut parent = NodeRender::new("p", 0.0, 0.0, "P");
+        parent.width = Some(300.0);
+        parent.height = Some(200.0);
+        let mut child = NodeRender::new("c", 20.0, 20.0, "C");
+        child.parent_id = Some("p".to_owned());
+        let mut nested = NodeRender::new("n", 10.0, 10.0, "N");
+        nested.parent_id = Some("c".to_owned());
+        let nodes = vec![parent, child, nested, NodeRender::new("d", 400.0, 0.0, "D")];
+
+        let containers = container_ids(&nodes);
+
+        assert_eq!(
+            containers,
+            BTreeSet::from(["p", "c"]),
+            "a node with a child is a container, even when it is a child itself"
+        );
+        assert!(
+            !containers.contains("d"),
+            "a childless node stays in the regular band"
+        );
     }
 
     #[test]

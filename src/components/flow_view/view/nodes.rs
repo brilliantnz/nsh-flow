@@ -16,6 +16,7 @@ use nsh_core::prelude::*;
 use crate::bridge::{NodePointerEvent, NodeRender};
 use crate::components::connect::pan_activation;
 use crate::core::viewport::{Point, Viewport};
+use crate::{EdgeChangeset, NodeChangeset};
 
 use super::super::changes::{edge_changes_between, node_changes_between};
 use super::super::emit::{deferred, deferred_seq};
@@ -39,30 +40,47 @@ use super::node_drag::node_drag_start;
 pub(super) fn register_changes(state: &State) {
     let nodes = state.core.nodes;
     let edges = state.core.edges;
-    let changes_emit = Rc::clone(&state.core.emit);
+
+    // Nodes and edges diff in separate effects: a node commit must not clone
+    // and compare the edge list, and the borrowed read avoids cloning the
+    // current list twice per run.
     let previous_nodes = stored(Vec::<NodeRender>::new());
-    let previous_edges = stored(Vec::<crate::bridge::EdgeRender>::new());
-    let ready = stored(false);
-
+    let nodes_ready = stored(false);
+    let node_emit = Rc::clone(&state.core.emit);
     effect(move || {
-        let current = nodes.get();
-        let current_edges = edges.get();
-        let had_previous = ready.replace(true);
-        let old_nodes = previous_nodes.replace(current.clone());
-        let old_edges = previous_edges.replace(current_edges.clone());
+        let changes = nodes.with(|current| {
+            let had_previous = nodes_ready.replace(true);
+            let previous = previous_nodes.replace(current.clone());
 
-        if !had_previous {
-            return;
+            if had_previous {
+                node_changes_between(&previous, current)
+            } else {
+                NodeChangeset::new()
+            }
+        });
+
+        if !changes.is_empty() {
+            deferred(&node_emit, NshFlowViewEvent::NodesChange(changes));
         }
+    });
 
-        let node_changes = node_changes_between(&old_nodes, &current);
-        if !node_changes.is_empty() {
-            deferred(&changes_emit, NshFlowViewEvent::NodesChange(node_changes));
-        }
+    let previous_edges = stored(Vec::<crate::bridge::EdgeRender>::new());
+    let edges_ready = stored(false);
+    let edge_emit = Rc::clone(&state.core.emit);
+    effect(move || {
+        let changes = edges.with(|current| {
+            let had_previous = edges_ready.replace(true);
+            let previous = previous_edges.replace(current.clone());
 
-        let edge_changes = edge_changes_between(&old_edges, &current_edges);
-        if !edge_changes.is_empty() {
-            deferred(&changes_emit, NshFlowViewEvent::EdgesChange(edge_changes));
+            if had_previous {
+                edge_changes_between(&previous, current)
+            } else {
+                EdgeChangeset::new()
+            }
+        });
+
+        if !changes.is_empty() {
+            deferred(&edge_emit, NshFlowViewEvent::EdgesChange(changes));
         }
     });
 }
@@ -112,6 +130,8 @@ pub(super) enum NodeLayer {
     Containers,
 
     /// Every other node: the regular ones and the children inside a container.
+    /// A container that is itself a child (a nested sub-flow) stays in the
+    /// container band; only its own children paint above it.
     Others,
 }
 
@@ -238,10 +258,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             .retain(|id, _| mounted_ids.contains(id.as_str()));
 
         // A container is a node some mounted node names as its parent.
-        let container_ids: BTreeSet<&str> = current_placed
-            .iter()
-            .filter_map(|node| node.parent_id.as_deref())
-            .collect();
+        let container_ids = super::super::placement::container_ids(&current_placed);
         visible_nodes.retain(|node| {
             let container = container_ids.contains(node.id.as_str());
             match layer {

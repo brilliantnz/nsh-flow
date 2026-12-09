@@ -10,7 +10,7 @@
 //! from the same math at the end.
 
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -21,6 +21,7 @@ use crate::bridge::{
     NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizePosition,
     ShouldResize, node_bounds,
 };
+use crate::components::flow_view::placement::container_ids;
 use crate::components::flow_view::{NshFlowViewEvent, NshFlowViewScope, extent_box, input_allowed};
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
@@ -361,15 +362,29 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
         }
     });
 
+    // One placed-bounds lookup per commit: a live drag re-runs every control's
+    // computed each frame, and scanning the whole node list per control would
+    // be quadratic on a large graph.
+    let placed_bounds: Memo<Rc<HashMap<String, Rect>>> = computed({
+        let placed = parts.placed;
+
+        move || {
+            let bounds = placed
+                .get()
+                .iter()
+                .map(|node| (node.id.clone(), node_bounds(node)))
+                .collect();
+
+            Rc::new(bounds)
+        }
+    });
+
     dynamic(move || {
         let _ = parts.version.get();
         let selected = parts.selection.get();
         let registrations = parts.registrations.get_untracked();
         let node_list = parts.placed.get_untracked();
-        let container_ids: BTreeSet<&str> = node_list
-            .iter()
-            .filter_map(|node| node.parent_id.as_deref())
-            .collect();
+        let containers = container_ids(&node_list);
         let mut items: Vec<AnyElement> = Vec::new();
 
         for spec in &registrations {
@@ -377,7 +392,7 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
                 continue;
             };
 
-            if container_ids.contains(node.id.as_str()) != parts.containers {
+            if containers.contains(node.id.as_str()) != parts.containers {
                 continue;
             }
 
@@ -387,7 +402,14 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
             }
 
             for control in &spec.controls {
-                items.push(control_view(&parts, spec, *control, node, bounds));
+                items.push(control_view(
+                    &parts,
+                    spec,
+                    *control,
+                    node,
+                    bounds,
+                    placed_bounds,
+                ));
             }
         }
 
@@ -450,10 +472,10 @@ fn control_geometry(
     rect: Rect,
     follow_x: &AnimatedNode,
     follow_y: &AnimatedNode,
+    placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
 ) -> View {
     let live_rect = {
         let node_id = node.id.clone();
-        let placed = parts.placed;
         let live_drag = parts.live_drag;
         computed(move || {
             let offset = live_drag
@@ -463,11 +485,10 @@ fn control_geometry(
                         .map(|live| live.offset)
                 })
                 .unwrap_or_default();
-            let rect = placed
+            let rect = placed_bounds
                 .get()
-                .iter()
-                .find(|candidate| candidate.id == node_id)
-                .map(node_bounds)
+                .get(&node_id)
+                .copied()
                 .filter(|bounds| usable_box(*bounds))
                 .map_or(rect, |bounds| control_rect(bounds, control));
 
@@ -507,6 +528,7 @@ fn control_view(
     control: ResizeControlSpec,
     node: &NodeRender,
     bounds: Rect,
+    placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
 ) -> AnyElement {
     let rect = control_rect(bounds, control);
     let pan_x = animated_value(0.0);
@@ -542,7 +564,15 @@ fn control_view(
     let test_id = control_test_id(&node.id, control);
     let pan_parts = parts.clone();
 
-    let control_view = control_geometry(parts, node, control, rect, &follow_x, &follow_y);
+    let control_view = control_geometry(
+        parts,
+        node,
+        control,
+        rect,
+        &follow_x,
+        &follow_y,
+        placed_bounds,
+    );
 
     let mut control_view = control_view
         .hit_slop(EdgeInsets::all(px(points(CONTROL_HIT_SLOP))))

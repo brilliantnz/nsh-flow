@@ -64,7 +64,7 @@ mod hit;
 mod input;
 mod paint;
 mod payload;
-mod placement;
+pub(crate) mod placement;
 mod props;
 mod selection;
 mod viewport_ops;
