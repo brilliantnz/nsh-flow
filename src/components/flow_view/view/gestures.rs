@@ -33,6 +33,10 @@ use super::super::{
     AutoPanFold, AutoPanStart, BoxGesture, DEFAULT_RECONNECT_RADIUS, DragItem, DragState,
     NshFlowViewEvent, input_allowed,
 };
+
+/// The position change that counts as the extent clamping an axis, rather
+/// than rounding noise from the two offset computations.
+const EXTENT_AXIS_EPSILON: f64 = 1e-9;
 use super::{CoreState, State};
 
 /// A manual secondary-button pan.
@@ -125,7 +129,9 @@ pub(super) struct GestureState {
     pub(super) auto_y: AnimatedValue,
     pub(super) auto_total: Stored<Point>,
     /// The same accumulated auto-pan as a signal, so the marquee and its
-    /// selection preview read the identical value.
+    /// selection preview read the identical value. It is written next to
+    /// `auto_total` in the auto-pan tick, reset in `listeners::fold_auto_pan`
+    /// and cleared by `clear_box`; keep the three in sync.
     pub(super) auto_shift: Signal<Point>,
     /// The connection gesture's live pointer in flow coordinates.
     pub(super) live_pointer: Signal<Option<Point>>,
@@ -363,18 +369,15 @@ impl GestureState {
                             }
 
                             let movement = auto_pan_movement(pointer, width, height, speed);
-                            let movement = Point {
+                            let mut movement = Point {
                                 x: movement.x * frame_scale,
                                 y: movement.y * frame_scale,
                             };
-                            if movement == Point::default() {
-                                continue;
-                            }
 
                             // A dragged reference already pinned at its extent
-                            // cannot move further: panning would only leave it
-                            // behind, so stop until the pointer brings it off
-                            // the boundary.
+                            // cannot move further on that axis: panning would
+                            // only leave it behind. The free axis keeps
+                            // panning, so a node pinned in x still follows y.
                             if let Some(drag) = loop_drag_state.get_untracked() {
                                 let zoom_now = loop_viewport.get_untracked().zoom;
                                 let screen = Point {
@@ -397,9 +400,16 @@ impl GestureState {
                                     extent,
                                 );
 
-                                if clamped != raw {
-                                    continue;
+                                if (clamped.x - raw.x).abs() > EXTENT_AXIS_EPSILON {
+                                    movement.x = 0.0;
                                 }
+                                if (clamped.y - raw.y).abs() > EXTENT_AXIS_EPSILON {
+                                    movement.y = 0.0;
+                                }
+                            }
+
+                            if movement == Point::default() {
+                                continue;
                             }
 
                             let base = loop_viewport.get_untracked();
@@ -1104,7 +1114,12 @@ pub(super) fn follow_pan(state: &State) {
                 next_frame().await;
 
                 if current.get() != generation || !pan_open.with(|open| *open) {
-                    live.set(None);
+                    // Only the owning generation may clear the live viewport:
+                    // a stale loop that wakes after a newer pan started must
+                    // not wipe the value that pan just wrote.
+                    if current.get() == generation {
+                        live.set(None);
+                    }
                     break;
                 }
 

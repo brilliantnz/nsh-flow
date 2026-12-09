@@ -398,6 +398,10 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
             let kind = state.gestures.connection_line_kind;
             let pan_x = state.core.pan_x;
             let pan_y = state.core.pan_y;
+            let auto_x = state.gestures.auto_x;
+            let auto_y = state.gestures.auto_y;
+            let gesture_x = state.gestures.gesture_offset_x;
+            let gesture_y = state.gestures.gesture_offset_y;
             let zoom = state.core.zoom;
             let live_pointer = state.gestures.live_pointer;
 
@@ -405,8 +409,8 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
                 .absolute()
                 .inset_0()
                 .origin_top_left()
-                .bind_translate_x(&pan_x)
-                .bind_translate_y(&pan_y)
+                .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
+                .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
                 .bind_scale(&zoom)
                 .app_class(move || container.clone())
                 .pointer_events(PointerEvents::None)
@@ -563,7 +567,10 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                             );
                         }
 
-                        view().children(labels).into_element()
+                        view()
+                            .pointer_events(PointerEvents::None)
+                            .children(labels)
+                            .into_element()
                     })
                 })
             })
