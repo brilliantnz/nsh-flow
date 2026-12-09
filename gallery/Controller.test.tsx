@@ -150,7 +150,7 @@ test('the controller mutators follow the reference semantics', async () => {
 });
 
 test('the controller notifies its listeners and stops them', async () => {
-  const app = await open('./App.tsx');
+  const app = await open('./App.tsx', { clock: {} });
 
   const flow = new Controller({ initialNodes: [], initialEdges: [] });
   // Viewport writes wait for the first reported size, so report one before
@@ -175,6 +175,12 @@ test('the controller notifies its listeners and stops them', async () => {
   expect(edgesSeen[0].map((edge) => edge.id)).toEqual(['e']);
   expect(viewportsSeen[0]).toEqual({ x: 5, y: 6, zoom: 1.5 });
 
+  // Pause the manual clock at the confirmed counts, then step exactly the
+  // 10ms the old sleep waited: `runFor` resolves once the app is quiet, so a
+  // notification the stopped listeners wrongly posted would be delivered on
+  // the way and the counts would move before they are asserted.
+  app.clock?.pause();
+
   stopNodes();
   stopEdges();
   stopViewport();
@@ -182,7 +188,7 @@ test('the controller notifies its listeners and stops them', async () => {
   flow.updateNode('a', { x: 9 });
   flow.updateEdge('e', { selected: true });
   flow.setViewport({ x: 7, y: 8, zoom: 1.5 });
-  await app.wait(10);
+  await app.clock?.runFor(10);
 
   expect(nodesSeen.length).toBe(1);
   expect(edgesSeen.length).toBe(1);
@@ -198,7 +204,9 @@ test('the controller notifies its listeners and stops them', async () => {
   flow.updateEdge('ghost', { selected: true });
   flow.addNodes([{ id: 'a', x: 1, y: 2, selected: false, data: null }]);
   flow.setViewport({ x: 7, y: 8, zoom: NaN });
-  await app.wait(10);
+  // Same paused clock: step another exact 10ms so any wrongly posted no-op
+  // notification is delivered before the counts are asserted again.
+  await app.clock?.runFor(10);
 
   expect(nodesSeen.length).toBe(1);
   expect(edgesSeen.length).toBe(1);
