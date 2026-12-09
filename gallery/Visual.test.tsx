@@ -9,9 +9,10 @@ function resetShots(): void {
   mismatched.length = 0;
 }
 
-// Open the gallery on one section, with reduced motion for stable shots.
+// Open the gallery on one section, with reduced motion for stable shots and
+// a manual clock so settling is stepped by the test, not slept through.
 function openView(view: string): Promise<App> {
-  return openPage(view, { reducedMotion: true });
+  return openPage(view, { reducedMotion: true, clock: {} });
 }
 
 function assertShots(): void {
@@ -30,8 +31,10 @@ function assertShots(): void {
 }
 
 async function shot(app: App, name: string): Promise<void> {
-  // A shot taken right after an interaction can still be settling.
-  await app.wait(800);
+  // A shot taken right after an interaction can still be settling. On the
+  // manual clock, `runFor` steps exactly that time (frames run as they come
+  // due), so the shot is taken at the same settled moment every run.
+  await app.clock?.runFor(800);
 
   let actual: Uint8Array;
   try {

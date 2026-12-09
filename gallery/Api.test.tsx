@@ -206,14 +206,19 @@ test('the viewport options page cycles the live view props', async () => {
 }, 60_000);
 
 test('interactive false stops a node press from selecting it', async () => {
-  const app = await openPage('viewport-options');
+  const app = await openPage('viewport-options', { clock: {} });
   await app.waitUntil(() => app.texts().includes(INITIAL_POSITIONS));
 
   await app.press('id:vp-interactive');
   await app.waitUntil(() => app.texts().some((text) => text.includes('interactive off')));
 
+  // Pause the manual clock so the press cannot move time, then step exactly
+  // the 100ms the old sleep waited: `runFor` runs frames and timers as they
+  // come due, so a selection landing in that window would show before the
+  // assertions. The absence is proven at a known +100ms.
+  app.clock?.pause();
   await app.press('label:node c');
-  await app.wait(100);
+  await app.clock?.runFor(100);
 
   expect(app.accessibility('label:node c')?.selected).toBe(false);
   expect(app.texts()).toContain(INITIAL_POSITIONS);
@@ -231,14 +236,19 @@ test('nodesDraggable false stops a node drag', async () => {
 });
 
 test('elementsSelectable false stops a node press from selecting it', async () => {
-  const app = await openPage('interaction');
+  const app = await openPage('interaction', { clock: {} });
   await app.waitUntil(() => app.texts().includes(INITIAL_POSITIONS));
 
   await app.press('id:int-elements-selectable');
   await app.waitUntil(() => app.texts().some((text) => text.includes('elementsSelectable off')));
 
+  // Pause the manual clock so the press cannot move time, then step exactly
+  // the 100ms the old sleep waited: `runFor` runs frames and timers as they
+  // come due, so a selection landing in that window would show before the
+  // assertions. The absence is proven at a known +100ms.
+  app.clock?.pause();
   await app.press('label:node c');
-  await app.wait(100);
+  await app.clock?.runFor(100);
 
   expect(app.accessibility('label:node c')?.selected).toBe(false);
   expect(app.texts()).toContain(INITIAL_POSITIONS);

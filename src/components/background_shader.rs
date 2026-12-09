@@ -7,7 +7,14 @@
 //! tiled by a compositor.
 //!
 //! The canvas painter stays as the fallback for a platform without shaders, or
-//! a build whose `shader` feature is off.
+//! a build whose `shader` feature is off. A compiled program the device still
+//! refuses at draw time reports through the layer's `on_error`, which paints
+//! the canvas instead (see `background_grid` in the flow view overlays).
+//!
+//! `on_ready` and `render_scale` stay unwired on purpose: nothing waits on
+//! the grid's first frame, and every mark is already sized in screen points
+//! (`nsh.scale` only sets the antialias width), so a lower render scale
+//! would only soften the marks.
 
 use nsh_core::color::Hsla;
 use nsh_core::element::{AnimatedNode, AnimatedValue};
@@ -193,4 +200,32 @@ pub(crate) fn grid_uniforms(
 /// The mode number for `variant`, as a static uniform.
 pub(crate) fn mode_of(pattern: &GridPattern) -> f32 {
     pattern.mode()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_grid_source_compiles() {
+        match Shader::compile(GRID_SOURCE) {
+            Ok(_) => {}
+            Err(error) if error.message.contains("no shader compiler") => {
+                // No compiler in this build: the canvas fallback is the
+                // expected path, so there is no WGSL to pin.
+            }
+            Err(error) => panic!(
+                "the grid source is fixed: a break must fail here, not fall back to the canvas silently: {error}"
+            ),
+        }
+
+        for uniform in [
+            "phase_x", "phase_y", "spacing", "size", "arm", "mode", "ink", "fill",
+        ] {
+            assert!(
+                GRID_SOURCE.contains(&format!("{uniform}:")),
+                "grid uniform `{uniform}` is set on the layer but missing from `Uniforms`"
+            );
+        }
+    }
 }
