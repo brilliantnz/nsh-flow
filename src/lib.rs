@@ -123,6 +123,9 @@ mod tests {
     use nsh_core::Command;
     use nsh_core::JsonValue;
     use nsh_core::prelude::*;
+    use nsh_core::{
+        ApproxPrepared, ApproxTextEngine, AttributedText, TextEngine, TextLayout, TextLine,
+    };
     use nsh_engine::{EngineConfig, Root};
     use nsh_testing::{DragOptions, Headless};
 
@@ -1691,6 +1694,308 @@ mod tests {
     fn edge_labels_paint_their_text() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<EdgeLabelHost>())?;
         app.wait_for("Approved")?;
+
+        Ok(())
+    }
+
+    /// How wide one character steps in [`WrappingTextEngine`]'s measure:
+    /// [`ApproxTextEngine`]'s documented uniform advance, `0.55` of the
+    /// font size, which the fake keeps so unconstrained widths match it.
+    const WRAP_ADVANCE_PER_FONT: f32 = 0.55;
+
+    /// A [`TextEngine`] that wraps like the platform engines do, for the
+    /// edge-label collapse regression: greedy word wrap inside the given
+    /// maximum width, an overlong word broken by character with at least
+    /// one character on every line (the macOS screenshot's per-character
+    /// column), the natural single-run size otherwise. Trailing-space and
+    /// empty-paragraph handling is approximate; only the zero-width
+    /// collapse path is asserted. Everything but width-constrained
+    /// measurement delegates to [`ApproxTextEngine`], so drawing, carets
+    /// and unconstrained sizes behave as the suite already proves.
+    #[derive(Debug, Default, Clone, Copy)]
+    struct WrappingTextEngine;
+
+    /// Typesetting state for [`WrappingTextEngine`].
+    #[derive(Debug, Clone)]
+    struct WrappingPrepared {
+        /// The full string, wrapped a paragraph at a time.
+        text: String,
+
+        /// One character's advance, uniform like the inner engine's.
+        advance: Points,
+
+        /// One line's height, from the largest span.
+        line_height: Points,
+
+        /// Maximum lines; zero means no limit.
+        max_lines: u32,
+
+        /// The inner engine's state, for natural sizes and drawing.
+        approx: ApproxPrepared,
+    }
+
+    impl TextEngine for WrappingTextEngine {
+        type Prepared = WrappingPrepared;
+
+        fn prepare(&self, text: &AttributedText) -> Self::Prepared {
+            WrappingPrepared {
+                text: text.text.clone(),
+                advance: largest_advance(text),
+                line_height: largest_line_height(text),
+                max_lines: text.max_lines,
+                approx: ApproxTextEngine.prepare(text),
+            }
+        }
+
+        fn measure(&self, prepared: &Self::Prepared, max_width: Option<Points>) -> Size<Points> {
+            let natural = ApproxTextEngine.measure(&prepared.approx, None);
+
+            let limit = match max_width {
+                None => return natural,
+                Some(max) if max.0 >= natural.width.0 => return natural,
+                Some(max) => max.0.max(0.0),
+            };
+
+            let advance = prepared.advance.0;
+
+            if advance <= 0.0 {
+                return natural;
+            }
+
+            let mut lines: Vec<f32> = Vec::new();
+
+            for paragraph in prepared.text.split('\n') {
+                let mut current = 0.0_f32;
+                let mut empty = true;
+
+                for word in paragraph.split(' ') {
+                    if word.is_empty() {
+                        // A run of spaces steps one space, never starting
+                        // a line with one, as wrapped lines do.
+                        if !empty {
+                            current += advance;
+                        }
+
+                        continue;
+                    }
+
+                    let width = word.chars().fold(0.0_f32, |total, _| total + advance);
+                    let placed = if empty {
+                        width
+                    } else {
+                        current + advance + width
+                    };
+
+                    if placed <= limit {
+                        current = placed;
+                        empty = false;
+                    } else if empty {
+                        wrap_word(&mut lines, &mut current, &mut empty, word, advance, limit);
+                    } else {
+                        lines.push(current);
+                        current = 0.0;
+                        empty = true;
+                        wrap_word(&mut lines, &mut current, &mut empty, word, advance, limit);
+                    }
+                }
+
+                lines.push(current);
+            }
+
+            let mut kept = lines.len();
+
+            if prepared.max_lines > 0 {
+                kept = kept.min(usize::try_from(prepared.max_lines).unwrap_or(usize::MAX));
+            }
+
+            let mut widest = 0.0_f32;
+            let mut height = 0.0_f32;
+
+            for width in lines.iter().take(kept) {
+                widest = widest.max(*width);
+                height += prepared.line_height.0;
+            }
+
+            Size::new(Points(widest), Points(height))
+        }
+
+        fn first_baseline(&self, prepared: &Self::Prepared, width: Points) -> Option<Points> {
+            ApproxTextEngine.first_baseline(&prepared.approx, width)
+        }
+
+        fn layout(&self, prepared: &Self::Prepared, size: Size<Points>) -> TextLayout {
+            ApproxTextEngine.layout(&prepared.approx, size)
+        }
+
+        fn lines(&self, layout: &TextLayout) -> Vec<TextLine> {
+            ApproxTextEngine.lines(layout)
+        }
+    }
+
+    /// Lays `word`'s characters onto lines at most `limit` wide, keeping
+    /// at least one character on every line: an overlong word overflows
+    /// its line rather than vanishing, as the platform engines lay it.
+    fn wrap_word(
+        lines: &mut Vec<f32>,
+        current: &mut f32,
+        empty: &mut bool,
+        word: &str,
+        advance: f32,
+        limit: f32,
+    ) {
+        for _ in word.chars() {
+            if !*empty && *current + advance > limit {
+                lines.push(*current);
+                *current = 0.0;
+                *empty = true;
+            }
+
+            *current += advance;
+            *empty = false;
+        }
+    }
+
+    /// The widest character advance in `text`, uniform per character.
+    fn largest_advance(text: &AttributedText) -> Points {
+        let mut font = Points::ZERO;
+
+        for span in &text.spans {
+            font = font.max(span.style.font_size.max(px(1.0)));
+        }
+
+        (if text.spans.is_empty() {
+            px(14.0)
+        } else {
+            font
+        }) * WRAP_ADVANCE_PER_FONT
+    }
+
+    /// The tallest line height in `text`.
+    fn largest_line_height(text: &AttributedText) -> Points {
+        let mut line = Points::ZERO;
+
+        for span in &text.spans {
+            line = line.max(span.style.approx_line_height());
+        }
+
+        if text.spans.is_empty() {
+            px(14.0) * 1.2
+        } else {
+            line
+        }
+    }
+
+    /// Starts `root`'s app like [`start_desktop`], but laying text out
+    /// with [`WrappingTextEngine`] instead of [`ApproxTextEngine`], so a
+    /// width-constrained measure wraps the way the platform engines do.
+    fn start_wrapping(root: Root) -> Result<Headless, String> {
+        let mut config = EngineConfig::new(root);
+        config.viewport = nsh_core::Size::new(Points(900.0), Points(600.0));
+        config.environment.os = nsh_core::platform::Os::Web;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+
+        Headless::start_with_text_engine(config, || WrappingTextEngine)
+            .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn an_edge_label_lays_out_on_one_line() -> Result<(), String> {
+        let mut app = start_wrapping(Root::of::<EdgeLabelHost>())?;
+        app.wait_for("Approved")?;
+
+        let (width, height) = layout_size(&app, "text:Approved")?;
+
+        // "Approved" is one short word: on one line it is wider than
+        // tall, while wrapped one character per character it stacks into
+        // a tall narrow column.
+        if width <= height {
+            return Err(format!(
+                "the edge label wrapped vertically: {width:.1}x{height:.1}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// A host with a registered edge kind rendering bare text, probing
+    /// whether custom edge content collapses the same way.
+    #[component]
+    fn CustomTextEdgeHost() -> impl IntoElement {
+        let edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            edge_type: Some("probe".to_owned()),
+            ..EdgeRender::default()
+        };
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(sample_nodes())
+                .edges(vec![edge])
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    nsh_flow_edge_type()
+                        .kind("probe".to_owned())
+                        .render(|_edge: &EdgeRender| text("Custom").test_id("probe-edge")),
+                ),
+        )
+    }
+
+    /// A host with a portal layer rendering positioned bare text, like the
+    /// gallery's badges: an abspos wrapper at flow coordinates, probing
+    /// whether portal content collapses the same way.
+    #[component]
+    fn PortalTextHost() -> impl IntoElement {
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(sample_nodes())
+                .edges(sample_edges())
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    crate::components::overlays::nsh_flow_viewport_portal().children([view()
+                        .absolute()
+                        .left(px(100.0))
+                        .top(px(100.0))
+                        .child(text("Portal").test_id("probe-portal"))]),
+                ),
+        )
+    }
+
+    #[test]
+    fn a_portal_text_lays_out_on_one_line() -> Result<(), String> {
+        let mut app = start_wrapping(Root::of::<PortalTextHost>())?;
+        app.wait_for("Portal")?;
+
+        let (width, height) = layout_size(&app, "id:probe-portal")?;
+
+        // Like the built-in label: one short word stays on one line,
+        // wider than tall, instead of stacking one character per line
+        // against the layer's zero width.
+        if width <= height {
+            return Err(format!(
+                "the portal text wrapped vertically: {width:.1}x{height:.1}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_custom_edge_text_lays_out_on_one_line() -> Result<(), String> {
+        let mut app = start_wrapping(Root::of::<CustomTextEdgeHost>())?;
+        app.wait_for("Custom")?;
+
+        let (width, height) = layout_size(&app, "id:probe-edge")?;
+
+        // Like the built-in label: one short word stays on one line,
+        // wider than tall, instead of stacking one character per line
+        // against the layer's zero width.
+        if width <= height {
+            return Err(format!(
+                "the custom edge text wrapped vertically: {width:.1}x{height:.1}"
+            ));
+        }
 
         Ok(())
     }

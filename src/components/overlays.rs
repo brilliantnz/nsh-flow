@@ -173,8 +173,10 @@ pub struct NshFlowEdgeTextProps {
 ///
 /// The label centers itself on (`x`, `y`) and follows the canvas's pan and zoom
 /// when it is a child of [`NshFlowView`](crate::NshFlowView). It takes no
-/// presses. The label paints a `card` background box by default; turn
-/// `show_bg` off for bare text.
+/// presses. The label is a single line and never wraps, like upstream's SVG
+/// `<text>`: long labels overflow their center point rather than wrapping.
+/// The label paints a `card` background box by default; turn `show_bg` off
+/// for bare text.
 #[component]
 pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
     let x = props.x;
@@ -221,11 +223,21 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
                 }
             });
         })
-        .child(text(move || label.get()).text_sm().text_color(move || {
-            color
-                .get()
-                .map_or_else(|| theme().card_foreground, AdaptiveColor::from)
-        }));
+        .child(
+            text(move || label.get())
+                // The label never wraps: the layer below is zero-size, and
+                // since the 0.9 layout update an abspos text measures against
+                // that zero width instead of its own content, stacking one
+                // character per character. No wrap measures the text at its
+                // natural width, so the available space no longer matters.
+                .whitespace_nowrap()
+                .text_sm()
+                .text_color(move || {
+                    color
+                        .get()
+                        .map_or_else(|| theme().card_foreground, AdaptiveColor::from)
+                }),
+        );
 
     let positioned = view()
         .absolute()
@@ -265,12 +277,14 @@ fn transformed_layer(
     children: Children,
     label: impl Fn() -> String + 'static,
 ) -> AnyElement {
-    // A zero-size origin: the transform places the children, and the layer
-    // itself never covers the canvas or takes a press.
+    // A full-size layer, so abspos content measures against the
+    // canvas width: a zero-size layer would pass the platform engines
+    // a zero available width, stacking bare text one character per
+    // character since the 0.9 layout update. The layer itself takes no
+    // presses, so its size adds no hit area.
     view()
         .absolute()
-        .left(px(0.0))
-        .top(px(0.0))
+        .inset_0()
         .origin_top_left()
         .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
         .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))

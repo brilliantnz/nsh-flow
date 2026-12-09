@@ -814,10 +814,15 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
         let live_x = custom_pan_x.add(&custom_auto_x).add(&custom_gesture_x);
         let live_y = custom_pan_y.add(&custom_auto_y).add(&custom_gesture_y);
 
+        // A full-size layer, so abspos content measures against the
+        // canvas width: a zero-size layer would pass the platform engines
+        // a zero available width, stacking bare text one character per
+        // character since the 0.9 layout update. The layer takes no
+        // presses itself, and neither does each item wrapper, so its size
+        // adds no hit area; edge presses stay on the canvas's hit stops.
         view()
             .absolute()
-            .left(px(0.0))
-            .top(px(0.0))
+            .inset_0()
             .origin_top_left()
             .bind_translate_x(&live_x)
             .bind_translate_y(&live_y)
