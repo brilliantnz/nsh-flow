@@ -187,6 +187,34 @@ pub(super) struct GestureState {
     pub(super) hub: ConnectionContext,
 }
 
+/// The auto-pan movement left after the dragged reference's extent clamp.
+///
+/// An axis the reference cannot move on is dropped, so the view does not run
+/// away from a pinned node; the free axis keeps panning. The tolerance scales
+/// with the coordinate, since a large flow point's rounding is not a clamp.
+fn extent_limited_movement(movement: Point, raw: Point, clamped: Point) -> Point {
+    let free =
+        |raw: f64, clamped: f64| (clamped - raw).abs() <= EXTENT_AXIS_EPSILON * raw.abs().max(1.0);
+
+    Point {
+        x: if free(raw.x, clamped.x) {
+            movement.x
+        } else {
+            0.0
+        },
+        y: if free(raw.y, clamped.y) {
+            movement.y
+        } else {
+            0.0
+        },
+    }
+}
+
+/// Whether a finished follow loop still owns the live viewport it would clear.
+fn owns_live_viewport(current: u64, generation: u64) -> bool {
+    current == generation
+}
+
 impl GestureState {
     /// Creates the gesture state and the connection hub, in setup order.
     #[expect(
@@ -400,12 +428,7 @@ impl GestureState {
                                     extent,
                                 );
 
-                                if (clamped.x - raw.x).abs() > EXTENT_AXIS_EPSILON {
-                                    movement.x = 0.0;
-                                }
-                                if (clamped.y - raw.y).abs() > EXTENT_AXIS_EPSILON {
-                                    movement.y = 0.0;
-                                }
+                                movement = extent_limited_movement(movement, raw, clamped);
                             }
 
                             if movement == Point::default() {
@@ -1117,7 +1140,7 @@ pub(super) fn follow_pan(state: &State) {
                     // Only the owning generation may clear the live viewport:
                     // a stale loop that wakes after a newer pan started must
                     // not wipe the value that pan just wrote.
-                    if current.get() == generation {
+                    if owns_live_viewport(current.get(), generation) {
                         live.set(None);
                     }
                     break;
@@ -1343,4 +1366,77 @@ fn emit_live_drag(
         node,
         nodes: payload,
     }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_axis_the_extent_pins_stops_only_that_axis() {
+        let movement = Point { x: 12.0, y: 7.0 };
+        let raw = Point { x: 500.0, y: 300.0 };
+
+        let pinned_x = Point { x: 460.0, y: 300.0 };
+        assert_eq!(
+            extent_limited_movement(movement, raw, pinned_x),
+            Point { x: 0.0, y: 7.0 },
+            "a node pinned in x still pans in y"
+        );
+
+        let pinned_y = Point { x: 500.0, y: 260.0 };
+        assert_eq!(
+            extent_limited_movement(movement, raw, pinned_y),
+            Point { x: 12.0, y: 0.0 },
+            "a node pinned in y still pans in x"
+        );
+
+        let pinned = Point { x: 460.0, y: 260.0 };
+        assert_eq!(
+            extent_limited_movement(movement, raw, pinned),
+            Point::default(),
+            "a node pinned on both axes stops the auto-pan"
+        );
+    }
+
+    #[test]
+    fn the_clamp_tolerance_scales_with_the_coordinate() {
+        let movement = Point { x: 5.0, y: 5.0 };
+        let raw = Point {
+            x: 1_000_000.0,
+            y: 1_000_000.0,
+        };
+
+        let roundoff = Point {
+            x: 1_000_000.000_1,
+            y: 1_000_000.0,
+        };
+        assert_eq!(
+            extent_limited_movement(movement, raw, roundoff),
+            movement,
+            "rounding at a large coordinate is not a clamp"
+        );
+
+        let clamped = Point {
+            x: 999_000.0,
+            y: 1_000_000.0,
+        };
+        assert_eq!(
+            extent_limited_movement(movement, raw, clamped),
+            Point { x: 0.0, y: 5.0 },
+            "a real clamp still stops its axis"
+        );
+    }
+
+    #[test]
+    fn only_the_owning_pan_clears_the_live_viewport() {
+        assert!(
+            owns_live_viewport(7, 7),
+            "the owning generation clears its own value"
+        );
+        assert!(
+            !owns_live_viewport(8, 7),
+            "a stale loop leaves the newer pan's viewport alone"
+        );
+    }
 }
