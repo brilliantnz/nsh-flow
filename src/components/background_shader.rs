@@ -45,13 +45,13 @@ fn shade(uv: vec2f) -> vec4f {
 
     // A dot keeps two and a half screen points, so it stays legible when the
     // view zooms out; a line and a cross arm need only one.
-    var floor_size = 1.0;
+    var floor_size: f32 = 1.0;
     if (uniforms.mode < 0.5) {
         floor_size = 2.5;
     }
     let half = max(uniforms.size, floor_size) * 0.5;
 
-    var d = 1.0e9;
+    var d: f32 = 1.0e9;
 
     if (uniforms.mode < 0.5) {
         // Dots: a disc at every pattern point.
@@ -152,7 +152,7 @@ impl GridPattern {
     fn thickness(&self) -> f64 {
         match self.variant {
             BackgroundVariant::Dots => self.size,
-            BackgroundVariant::Lines => (self.size - 1.0).max(1.0),
+            BackgroundVariant::Lines => (self.size - 1.0).clamp(1.0, 2.0),
             BackgroundVariant::Cross => self.size.min(2.0),
         }
     }
@@ -175,7 +175,7 @@ pub(crate) fn grid_uniforms(
     let phase_x = pan_x.add(&zoom.mul(scalar(offset_x))).mul(-1.0);
     let phase_y = pan_y.add(&zoom.mul(scalar(offset_y))).mul(-1.0);
     let arm = match pattern.variant {
-        BackgroundVariant::Cross => pattern.size * 0.5,
+        BackgroundVariant::Cross => pattern.size.max(1.0) * 0.5,
         _ => 0.0,
     };
 

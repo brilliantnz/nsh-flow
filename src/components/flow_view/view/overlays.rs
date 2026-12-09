@@ -142,15 +142,7 @@ fn shader_layer(
         || color(tokens::color(tokens::BACKGROUND_PATTERN, || theme().border)),
         Hsla::from,
     );
-    let fill = spec.bg().map_or(
-        Hsla {
-            h: 0.0,
-            s: 0.0,
-            l: 0.0,
-            a: 0.0,
-        },
-        Hsla::from,
-    );
+    let fill = spec.bg().map_or(NO_FILL, Hsla::from);
     let pattern = crate::components::background_shader::GridPattern {
         variant: spec.variant(),
         gap: spec.gap(),
@@ -180,6 +172,7 @@ fn shader_layer(
         .uniform("fill", uniforms.fill)
         .absolute()
         .inset_0()
+        .origin_top_left()
         .pointer_events(PointerEvents::None)
 }
 
@@ -226,6 +219,14 @@ fn canvas_layer(spec: BackgroundSpec, transform: GridTransform) -> impl IntoElem
             .pointer_events(PointerEvents::None),
         )
 }
+
+/// No fill behind the pattern: the view's own background shows through.
+const NO_FILL: Hsla = Hsla {
+    h: 0.0,
+    s: 0.0,
+    l: 0.0,
+    a: 0.0,
+};
 
 /// The reconnect dots of the selected edges.
 ///

@@ -35,7 +35,7 @@ pub struct NshFlowBackgroundProps {
     pub gap: Prop<Option<f64>>,
 
     /// The pattern's size in flow points: dot diameter, line width, or cross
-    /// arm (default: 1, or 6 for crosses; positive, at most 64).
+    /// arm (default: 3, or 4 for crosses; positive, at most 64).
     pub size: Prop<Option<f64>>,
 
     /// The pattern's flow-space shift (default: none).
@@ -614,6 +614,39 @@ mod tests {
             spec(BackgroundVariant::Cross, None, Some(2.0), None).size(),
             2.0,
             "an explicit size still wins"
+        );
+    }
+
+    #[test]
+    fn a_grid_token_does_not_collapse_a_cross() {
+        let tokens = GridTokens {
+            gap: None,
+            size: Some(1.0),
+        };
+        let dots = BackgroundSpec::resolve(
+            BackgroundVariant::Dots,
+            None,
+            None,
+            None,
+            None,
+            None,
+            tokens,
+        );
+        let cross = BackgroundSpec::resolve(
+            BackgroundVariant::Cross,
+            None,
+            None,
+            None,
+            None,
+            None,
+            tokens,
+        );
+
+        assert_eq!(dots.size(), 1.0, "a token sets the dot size");
+        assert_eq!(
+            cross.size(),
+            DEFAULT_CROSS_SIZE,
+            "a dot-sized token must not collapse the cross arms",
         );
     }
 
