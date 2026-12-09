@@ -1,9 +1,11 @@
 name: Release Plz
 
+# Manual trigger only: run this workflow when preparing a release. Routine
+# pushes to `main` never open a release PR; after release-plz opens one,
+# merge it (default merge commit) and push the `vX.Y.Z` tag to trigger the
+# Release workflow that publishes.
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
 
 jobs:
   release-plz-pr:
