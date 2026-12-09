@@ -28,6 +28,8 @@ jobs:
         uses: release-plz/action@v0.5.149
         with:
           command: release-pr
+          # Pinned to the binary exercised against this repo's changelog
+          # format locally; bump deliberately, not with the action tag.
           version: 0.5.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

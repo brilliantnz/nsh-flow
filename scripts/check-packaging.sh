@@ -89,7 +89,7 @@ if [ "$mode" = "github" ]; then
 elif [ "$mode" = "crates-io" ]; then
   echo "    source: crates.io nsh-flow@$version"
   attempts=0
-  until curl -sf -A "nsh-flow-release (github.com/brilliantnz/nsh-flow)" "https://crates.io/api/v1/crates/nsh-flow/$version" > /dev/null; do
+  until curl -sf --max-time 30 -A "nsh-flow-release (github.com/brilliantnz/nsh-flow)" "https://crates.io/api/v1/crates/nsh-flow/$version" > /dev/null; do
     attempts=$((attempts + 1))
     if [ "$attempts" -ge 30 ]; then
       echo "error: nsh-flow $version is not visible on crates.io after 30 attempts" >&2

@@ -89,7 +89,7 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          if curl -sf -A "nsh-flow-release (github.com/brilliantnz/nsh-flow)" "https://crates.io/api/v1/crates/nsh-flow/$version" > /dev/null; then
+          if curl -sf --max-time 30 -A "nsh-flow-release (github.com/brilliantnz/nsh-flow)" "https://crates.io/api/v1/crates/nsh-flow/$version" > /dev/null; then
             echo "nsh-flow $version is already on crates.io, skipping publish"
           else
             if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
