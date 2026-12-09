@@ -45,6 +45,7 @@ import {
   formatViewport,
   gridVariant,
   interactive,
+  liveDrag,
   liveTracking,
   loadSeed,
   nodeById,
@@ -52,6 +53,7 @@ import {
   nodesConnectable,
   nodesDraggable,
   noteConnectStart,
+  noteNodeDrag,
   panOnDrag,
   panOnScroll,
   reconnectEdge,
@@ -268,7 +270,12 @@ export function Canvas() {
         onMoveStart={(event) =>
           recordVerbose('viewport', 'move start', formatViewport(event.viewport))
         }
-        onMove={(event) => recordVerbose('viewport', 'move', formatViewport(event.viewport))}
+        onMove={(event) => {
+          // A drag reports its live position per frame; the inspector follows
+          // the move instead of waiting for the commit.
+          viewport.set(event.viewport);
+          recordVerbose('viewport', 'move', formatViewport(event.viewport));
+        }}
         onMoveEnd={(event) => recordEvent('viewport', 'move end', formatViewport(event.viewport))}
         onPanePress={(event) =>
           recordEvent(
@@ -350,7 +357,11 @@ export function Canvas() {
           recordEvent('selection', 'context menu', `${event.nodes.length} nodes`)
         }
         onNodeDragStart={(event) => recordEvent('node', 'drag start', event.node.id)}
-        onNodeDragStop={(event) => recordEvent('node', 'drag stop', event.node.id)}
+        onNodeDrag={(event) => noteNodeDrag(event)}
+        onNodeDragStop={(event) => {
+          liveDrag.set(null);
+          recordEvent('node', 'drag stop', event.node.id);
+        }}
         onNodeResizeStart={(event) =>
           recordEvent(
             'resize',

@@ -18,6 +18,7 @@ import {
   type EdgeRender,
   type MarkerType,
   type NodeRender,
+  type NodeDragEvent,
   type Point,
   type ReconnectEvent,
   type Rect,
@@ -108,6 +109,19 @@ export function nodeById(id: string | null | undefined): ControllerNode | null {
   if (!id) return null;
 
   return nodes().find((node) => node.id === id) ?? null;
+}
+
+/** The node a running drag last reported, so the inspector tracks the gesture. */
+export const liveDrag = signal<{ id: string; x: number; y: number } | null>(null);
+
+/** Mirrors a live drag report without touching the node list. */
+export function noteNodeDrag(event: NodeDragEvent): void {
+  liveDrag.set({ id: event.node.id, x: event.node.x, y: event.node.y });
+  recordVerbose(
+    'node',
+    'drag',
+    `${event.node.id} ${Math.round(event.node.x)},${Math.round(event.node.y)}`,
+  );
 }
 
 /** One edge from the mirror, or null. */
