@@ -31,6 +31,7 @@ enum ControlOrientation
 enum DeleteDecision
 enum DimensionAttribute
 enum EdgeChange
+enum EdgeIdFormat
 enum EdgeKind
 enum Extent
 enum FlowErrorCode

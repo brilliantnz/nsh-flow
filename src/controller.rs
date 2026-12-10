@@ -21,8 +21,8 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     Connection, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
-    ControllerNodePatch, DefaultEdgeOptions, Deletion, Extent, FitViewOptions, NodeConnection,
-    ReconnectOptions, Snapshot,
+    ControllerNodePatch, DefaultEdgeOptions, Deletion, EdgeIdFormat, Extent, FitViewOptions,
+    NodeConnection, ReconnectOptions, Snapshot,
 };
 use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_node_changes};
 use crate::core::elements::{Edge, ElementData, Node, Size};
@@ -347,8 +347,8 @@ pub struct Controller {
     /// The fraction of a node's own size its position refers to.
     node_origin: Point,
 
-    /// Whether generated edge ids separate the endpoint parts.
-    edge_id_separator: bool,
+    /// How generated edge ids encode the endpoint parts.
+    edge_id_format: EdgeIdFormat,
 
     /// Listeners told about node changes.
     nodes_listeners: Listeners<Vec<ControllerNode>>,
@@ -427,7 +427,7 @@ impl Controller {
             pending_viewport: None,
             translate_extent: config.translate_extent.and_then(Extent::rect),
             node_origin: config.node_origin.unwrap_or_default(),
-            edge_id_separator: config.edge_id_separator,
+            edge_id_format: config.edge_id_format,
             nodes_listeners: new_listeners(),
             edges_listeners: new_listeners(),
             viewport_listeners: new_listeners(),
@@ -949,9 +949,10 @@ impl Controller {
 
     /// Returns the id a connection without one gets.
     ///
-    /// The separator format is opt-in through
-    /// [`ControllerConfig::edge_id_separator`]; the default keeps the
-    /// reference's concatenation, with this library's own prefix.
+    /// The format is [`ControllerConfig::edge_id_format`], the injective
+    /// bracket form by default, with this library's `nshf-edge__` prefix.
+    /// `edge_id_format` replaced the former `edge_id_separator` flag; see
+    /// [`EdgeIdFormat`] for the mapping.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "a TSX member takes its argument by value"
@@ -962,7 +963,7 @@ impl Controller {
             connection.source_handle.as_deref(),
             &connection.target,
             connection.target_handle.as_deref(),
-            self.edge_id_separator,
+            self.edge_id_format,
         )
     }
 
@@ -994,7 +995,7 @@ impl Controller {
         };
 
         let previous = self.edges.remove(index);
-        let id = reconnected_edge_id(&previous.id, &connection, options, self.edge_id_separator);
+        let id = reconnected_edge_id(&previous.id, &connection, options, self.edge_id_format);
 
         self.edges.push(Edge {
             id,
@@ -1394,8 +1395,13 @@ impl Geometry {
 
     /// Returns the id a connection without one gets.
     ///
-    /// The format is the reference's, with the project's own prefix:
-    /// `nshf-edge__{source}{sourceHandle}-{target}{targetHandle}`.
+    /// The format is the injective bracket form with this library's
+    /// `nshf-edge__` prefix:
+    /// `nshf-edge__{source}[{sourceHandle}]->{target}[{targetHandle}]`, with
+    /// `\`, `[`, `]` and `>` escaped inside each part. A [`Controller`]
+    /// configured with [`EdgeIdFormat::Legacy`] uses the reference's plain
+    /// concatenation instead; see [`EdgeIdFormat`] for the former
+    /// `edge_id_separator` mapping.
     #[expect(
         clippy::needless_pass_by_value,
         reason = "a TSX module function takes its argument by value"
@@ -1481,8 +1487,8 @@ impl Geometry {
     /// reference: its data, selection, route and markers survive, and its id
     /// is regenerated from the connection unless the options keep it.
     ///
-    /// The id format here is the default concatenation. An app that enabled
-    /// [`ControllerConfig::edge_id_separator`] should reconnect through
+    /// The id format here is the injective default. A controller configured
+    /// with [`EdgeIdFormat::Legacy`] should reconnect through
     /// [`Controller::reconnect_edge`] so the new id uses the same format.
     ///
     /// An `old` edge that is not in `edges`, or a connection missing its
@@ -1506,7 +1512,7 @@ impl Geometry {
         };
 
         let previous = edges.remove(index);
-        let id = reconnected_edge_id(&previous.id, &connection, options, false);
+        let id = reconnected_edge_id(&previous.id, &connection, options, EdgeIdFormat::Injective);
 
         edges.push(ControllerEdge {
             id,
@@ -1523,14 +1529,14 @@ impl Geometry {
 
 /// The id a reconnected edge keeps or regenerates.
 ///
-/// `separator` is the controller's id format: the geometry helper always uses
-/// the reference concatenation, while the controller honors its configured
-/// [`ControllerConfig::edge_id_separator`].
+/// `format` is the controller's id format: the geometry helpers always use
+/// the injective default, while the controller honors its configured
+/// [`ControllerConfig::edge_id_format`].
 fn reconnected_edge_id(
     previous_id: &str,
     connection: &Connection,
     options: ReconnectOptions,
-    separator: bool,
+    format: EdgeIdFormat,
 ) -> String {
     if !options.should_replace_id {
         return previous_id.to_owned();
@@ -1541,47 +1547,74 @@ fn reconnected_edge_id(
         connection.source_handle.as_deref(),
         &connection.target,
         connection.target_handle.as_deref(),
-        separator,
+        format,
     )
 }
 
-/// Formats the id of a connection in the default (reference) format.
+/// Formats the id of a connection in the injective default format.
 fn format_edge_id(
     source: &str,
     source_handle: Option<&str>,
     target: &str,
     target_handle: Option<&str>,
 ) -> String {
-    format_edge_id_of(source, source_handle, target, target_handle, false)
+    format_edge_id_of(
+        source,
+        source_handle,
+        target,
+        target_handle,
+        EdgeIdFormat::Injective,
+    )
 }
 
-/// Formats the id of a connection, optionally separating its four parts.
+/// Formats the id of a connection in `format`.
 ///
-/// The default concatenates the parts like the reference. The separator form
-/// brackets each handle and joins the endpoints with `->`, so `('a', 'bc')`
-/// and `('ab', 'c')` no longer produce the same id.
+/// The injective form brackets each handle and joins the endpoints with `->`,
+/// escaping `\`, `[`, `]` and `>` inside every part, so two connections share
+/// an id only when they are the same connection. The legacy form concatenates
+/// the parts like the reference and can collide.
 fn format_edge_id_of(
     source: &str,
     source_handle: Option<&str>,
     target: &str,
     target_handle: Option<&str>,
-    separator: bool,
+    format: EdgeIdFormat,
 ) -> String {
-    if separator {
-        return format!(
-            "{EDGE_ID_PREFIX}{source}[{}]->{target}[{}]",
+    match format {
+        EdgeIdFormat::Legacy => format!(
+            "{EDGE_ID_PREFIX}{}{}-{}{}",
+            source,
             source_handle.unwrap_or(""),
+            target,
             target_handle.unwrap_or(""),
-        );
+        ),
+        EdgeIdFormat::Injective => format!(
+            "{EDGE_ID_PREFIX}{}[{}]->{}[{}]",
+            escape_id_part(source),
+            escape_id_part(source_handle.unwrap_or("")),
+            escape_id_part(target),
+            escape_id_part(target_handle.unwrap_or("")),
+        ),
+    }
+}
+
+/// Escapes the injective form's delimiters inside one id part.
+///
+/// `\`, `[` and `]` are what unambiguity needs; `>` is escaped too so a naive
+/// `split("->")` reader cannot mistake a part for the framing either. `-` is
+/// deliberately not escaped: framing always pivots on an unescaped bracket.
+fn escape_id_part(part: &str) -> String {
+    let mut escaped = String::with_capacity(part.len());
+
+    for character in part.chars() {
+        if matches!(character, '\\' | '[' | ']' | '>') {
+            escaped.push('\\');
+        }
+
+        escaped.push(character);
     }
 
-    format!(
-        "{EDGE_ID_PREFIX}{}{}-{}{}",
-        source,
-        source_handle.unwrap_or(""),
-        target,
-        target_handle.unwrap_or(""),
-    )
+    escaped
 }
 
 /// Whether two edges connect the same endpoints under the reference's
@@ -1682,7 +1715,7 @@ mod tests {
 
         proptest::test_runner::TestRunner::new_with_rng(
             Config {
-                cases: 64,
+                cases: 256,
                 failure_persistence: None,
                 ..Config::default()
             },
@@ -1722,7 +1755,7 @@ mod tests {
             min_zoom: Some(0.25),
             max_zoom: Some(4.0),
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         });
 
         assert_eq!(
@@ -3591,10 +3624,10 @@ mod tests {
     }
 
     #[test]
-    fn geometry_edge_id_uses_the_reference_format() {
+    fn geometry_edge_id_uses_the_injective_format() {
         assert_eq!(
             Geometry::edge_id(connection("a", "b")),
-            "nshf-edge__a-b",
+            "nshf-edge__a[]->b[]",
             "a connection without handles has empty handle parts",
         );
 
@@ -3605,18 +3638,14 @@ mod tests {
         };
         assert_eq!(
             Geometry::edge_id(with_handles),
-            "nshf-edge__aout-bin",
-            "the handles are concatenated into the id",
+            "nshf-edge__a[out]->b[in]",
+            "the handles are bracketed into the id",
         );
     }
 
     #[test]
-    fn edge_id_separator_keeps_concat_parts_apart() {
-        let flow = Controller::new(ControllerConfig {
-            node_origin: None,
-            edge_id_separator: true,
-            ..ControllerConfig::default()
-        });
+    fn the_injective_edge_id_format_keeps_parts_apart() {
+        let flow = Controller::new(ControllerConfig::default());
 
         let first = flow.edge_id(Connection {
             source: "a".to_owned(),
@@ -3633,14 +3662,9 @@ mod tests {
 
         assert_eq!(first, "nshf-edge__a[]->bc[]");
         assert_eq!(second, "nshf-edge__ab[]->c[]");
-        assert_ne!(
-            first, second,
-            "the separator form must not join different endpoints",
-        );
+        assert_ne!(first, second, "distinct endpoints must not share an id");
 
-        // The default format concatenates a handle into its source, so a
-        // source handle and a longer source can collide unless the separator
-        // is turned on.
+        // A handle and a longer source used to concatenate into one id.
         let handled = Connection {
             source: "a".to_owned(),
             source_handle: Some("b".to_owned()),
@@ -3653,15 +3677,20 @@ mod tests {
             target: "c".to_owned(),
             target_handle: None,
         };
-        assert_eq!(
+        assert_ne!(
             Geometry::edge_id(handled.clone()),
             Geometry::edge_id(longer_source.clone()),
-            "the default format preserves the reference's collision",
+            "a handle stays apart from the source",
         );
-        assert_ne!(
-            flow.edge_id(handled),
-            flow.edge_id(longer_source),
-            "the separator form keeps a handle apart from the source",
+        assert_eq!(
+            flow.edge_id(handled.clone()),
+            Geometry::edge_id(handled),
+            "the controller default agrees with Geometry",
+        );
+        assert_eq!(
+            flow.edge_id(longer_source.clone()),
+            Geometry::edge_id(longer_source),
+            "the controller default agrees with Geometry",
         );
 
         let with_handles = flow.edge_id(Connection {
@@ -3674,11 +3703,167 @@ mod tests {
     }
 
     #[test]
+    fn the_legacy_edge_id_format_keeps_the_reference_concatenation() {
+        let flow = Controller::new(ControllerConfig {
+            edge_id_format: EdgeIdFormat::Legacy,
+            ..ControllerConfig::default()
+        });
+
+        let handled = Connection {
+            source: "a".to_owned(),
+            source_handle: Some("b".to_owned()),
+            target: "c".to_owned(),
+            target_handle: None,
+        };
+        let longer_source = Connection {
+            source: "ab".to_owned(),
+            source_handle: None,
+            target: "c".to_owned(),
+            target_handle: None,
+        };
+
+        assert_eq!(flow.edge_id(handled.clone()), "nshf-edge__ab-c");
+        assert_eq!(
+            flow.edge_id(handled),
+            flow.edge_id(longer_source),
+            "the legacy format preserves the reference's collision",
+        );
+    }
+
+    /// One id part, including the delimiters and non-ASCII text.
+    fn edge_part() -> impl proptest::prelude::Strategy<Value = String> {
+        use proptest::prelude::{Strategy, any, prop, prop_oneof};
+
+        prop_oneof![
+            prop::sample::select(vec![
+                "", "a", "b", "ab", "-", "->", "]->", "][", "[]->", "[", "]", ">", "\\", "\\\\",
+                "\\[", "a[b", "b[", "üñî",
+            ])
+            .prop_map(str::to_owned),
+            any::<String>(),
+        ]
+    }
+
+    /// One connection from generated parts.
+    fn connection_parts() -> impl proptest::prelude::Strategy<Value = Connection> {
+        use proptest::prelude::{Strategy, prop};
+
+        (
+            edge_part(),
+            prop::option::of(edge_part()),
+            edge_part(),
+            prop::option::of(edge_part()),
+        )
+            .prop_map(
+                |(source, source_handle, target, target_handle)| Connection {
+                    source,
+                    source_handle,
+                    target,
+                    target_handle,
+                },
+            )
+    }
+
+    #[test]
+    fn generated_edge_ids_are_injective() {
+        use proptest::prelude::prop_assert_eq;
+
+        let flow = Controller::new(ControllerConfig::default());
+        let mut runner = property_runner();
+
+        let result = runner.run(&(connection_parts(), connection_parts()), |(a, b)| {
+            let same_connection = a.source == b.source
+                && normalized_handle(a.source_handle.as_deref())
+                    == normalized_handle(b.source_handle.as_deref())
+                && a.target == b.target
+                && normalized_handle(a.target_handle.as_deref())
+                    == normalized_handle(b.target_handle.as_deref());
+
+            prop_assert_eq!(
+                Geometry::edge_id(a.clone()) == Geometry::edge_id(b.clone()),
+                same_connection,
+                "two ids are equal exactly for one normalized connection: {:?} vs {:?}",
+                a,
+                b
+            );
+            prop_assert_eq!(flow.edge_id(a.clone()), Geometry::edge_id(a));
+            prop_assert_eq!(flow.edge_id(b.clone()), Geometry::edge_id(b));
+
+            Ok(())
+        });
+
+        assert!(
+            result.is_ok(),
+            "generated ids must be injective: {result:?}"
+        );
+    }
+
+    #[test]
+    fn formerly_colliding_connections_stay_separately_addressable() {
+        let handled = Connection {
+            source: "a".to_owned(),
+            source_handle: Some("b".to_owned()),
+            target: "c".to_owned(),
+            target_handle: None,
+        };
+        let longer_source = Connection {
+            source: "ab".to_owned(),
+            source_handle: None,
+            target: "c".to_owned(),
+            target_handle: None,
+        };
+
+        // Both connections are kept: the dedupe compares endpoints, not ids.
+        let edges = Geometry::add_edge(handled, vec![]);
+        let edges = Geometry::add_edge(longer_source, edges);
+        assert_eq!(edges.len(), 2, "both distinct connections are kept");
+        assert_ne!(
+            edges[0].id, edges[1].id,
+            "distinct connections get distinct ids",
+        );
+
+        let first = edges[0].id.clone();
+        let second = edges[1].id.clone();
+        let mut flow = Controller::new(ControllerConfig {
+            initial_edges: edges,
+            ..ControllerConfig::default()
+        });
+
+        // Each edge is addressable by its own id.
+        flow.update_edge(
+            first.clone(),
+            ControllerEdgePatch {
+                selected: Some(true),
+                ..ControllerEdgePatch::default()
+            },
+        );
+        assert_eq!(
+            flow.get_edge(first.clone()).map(|edge| edge.selected),
+            Some(true),
+        );
+        assert_eq!(
+            flow.get_edge(second.clone()).map(|edge| edge.selected),
+            Some(false),
+            "the update names one edge, not the first with a former shared id",
+        );
+
+        flow.delete_elements(vec![], vec![second.clone()]);
+        assert!(
+            flow.get_edge(first).is_some(),
+            "the other edge survives the delete",
+        );
+        assert!(
+            flow.get_edge(second).is_none(),
+            "only the named edge is removed",
+        );
+    }
+
+    #[test]
     fn add_edge_appends_a_generated_edge() {
         let edges = Geometry::add_edge(connection("a", "b"), vec![]);
 
         assert_eq!(edges.len(), 1, "the connection becomes one edge");
-        assert_eq!(edges[0].id, "nshf-edge__a-b");
+        assert_eq!(edges[0].id, "nshf-edge__a[]->b[]");
         assert!(!edges[0].selected, "a generated edge is unselected");
         assert_eq!(
             edges[0].data,
@@ -3833,7 +4018,7 @@ mod tests {
 
         assert_eq!(next.len(), 2);
         assert_eq!(
-            next[1].id, "nshf-edge__aout-cin",
+            next[1].id, "nshf-edge__a[out]->c[in]",
             "the regenerated id is appended last",
         );
         assert_eq!(next[1].kind, Some(crate::bridge::EdgeKind::Step));
@@ -3881,7 +4066,7 @@ mod tests {
         let edges = flow.get_edges();
         assert_eq!(edges[0].id, "e2");
         assert_eq!(
-            edges[1].id, "nshf-edge__a-c",
+            edges[1].id, "nshf-edge__a[]->c[]",
             "the default regenerates and appends"
         );
         assert_eq!(edges[1].target, "c");

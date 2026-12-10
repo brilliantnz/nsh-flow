@@ -22,8 +22,8 @@ use nsh_core::JsonValue;
 use nsh_core::prelude::*;
 use nsh_engine::{EngineConfig, Root};
 use nsh_flow::{
-    Controller, ControllerConfig, ControllerEdge, ControllerHandle, ControllerNode, NodeRender,
-    nsh_flow_view,
+    Controller, ControllerConfig, ControllerEdge, ControllerHandle, ControllerNode, EdgeIdFormat,
+    NodeRender, nsh_flow_view,
 };
 use nsh_testing::{DragOptions, Headless};
 
@@ -126,7 +126,7 @@ fn mount_host(count: usize) -> impl IntoElement {
         min_zoom: None,
         max_zoom: None,
         translate_extent: None,
-        edge_id_separator: false,
+        edge_id_format: EdgeIdFormat::Injective,
     });
     controller.set_view_size(f64::from(VIEW_WIDTH), f64::from(VIEW_HEIGHT));
 

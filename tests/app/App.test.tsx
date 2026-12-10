@@ -164,12 +164,12 @@ test('dragging a source handle onto a target connects the nodes', async () => {
   // delta.
   await app.drag('label:handle c source out', { x: -410, y: 200 });
   await app.waitUntil(() => app.texts().some((text) => text.includes('c:out → d:in')));
-  await app.waitUntil(() => app.texts().some((text) => text.includes('nshf-edge__cout-din')));
+  await app.waitUntil(() => app.texts().some((text) => text.includes('nshf-edge__c[out]->d[in]')));
 
   expect(app.texts().some((text) => text.includes('connection: c:out → d:in'))).toBe(true);
-  expect(app.texts()).toContain(EDGES + ' · nshf-edge__cout-din c:out>d:in');
+  expect(app.texts()).toContain(EDGES + ' · nshf-edge__c[out]->d[in] c:out>d:in');
   // The connect path stores the defaults, not just the render fallback.
-  expect(app.texts().some((text) => text.includes('nshf-edge__cout-din bezier'))).toBe(true);
+  expect(app.texts().some((text) => text.includes('nshf-edge__c[out]->d[in] bezier'))).toBe(true);
 });
 
 test('dropping a connection on empty canvas ends without connecting', async () => {
@@ -244,11 +244,11 @@ test('reconnecting the selected edge regenerates its id by default', async () =>
   // the new connection unless the app asks it to keep the old one.
   await app.drag('label:reconnect a-b target in', { x: 260, y: -100 });
   await app.waitUntil(() =>
-    app.texts().some((text) => text.includes('nshf-edge__aout-cin a:out>c:in*')),
+    app.texts().some((text) => text.includes('nshf-edge__a[out]->c[in] a:out>c:in*')),
   );
 
   expect(app.texts()).toContain(
-    'b-c b:out>c:in · b-d b:out>d:in · nshf-edge__aout-cin a:out>c:in*',
+    'b-c b:out>c:in · b-d b:out>d:in · nshf-edge__a[out]->c[in] a:out>c:in*',
   );
 });
 
