@@ -33,8 +33,8 @@ use super::super::{
     AutoPanStart, BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, WHEEL_END_DEBOUNCE,
     input_allowed, viewport_changed, wheel_zoom_target,
 };
-use super::gestures::{GestureState, RightPan};
-use super::{CoreState, State};
+use super::State;
+use super::gestures::RightPan;
 
 /// Whether the platform may start a background gesture.
 ///
@@ -301,8 +301,8 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
     // The live viewport includes the auto-pan a box folds in at its end, so
     // the free corner stays under the pointer while the start follows the
     // content.
-    let viewport = state.core.viewport.get_untracked();
-    let auto = state.gestures.auto_shift.get();
+    let viewport = state.viewport.viewport.get_untracked();
+    let auto = state.viewport.auto_shift.get();
     let zoom = if viewport.zoom.is_finite() && viewport.zoom > 0.0 {
         viewport.zoom
     } else {
@@ -364,7 +364,7 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
         // A locked canvas never opens a pan: no live translation, no
         // `MoveStart`.
         if !input_allowed(state.core.interactive, state.core.interactive_prop) {
-            state.gestures.gesture_gate.set(0.0);
+            state.viewport.gesture_gate.set(0.0);
             return;
         }
 
@@ -374,7 +374,11 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
             x: f64::from(event.origin.x.0) - state.gestures.page_origin.with(|origin| origin.x),
             y: f64::from(event.origin.y.0) - state.gestures.page_origin.with(|origin| origin.y),
         };
-        let flow = state.core.viewport.get_untracked().screen_to_flow(origin);
+        let flow = state
+            .viewport
+            .viewport
+            .get_untracked()
+            .screen_to_flow(origin);
 
         // A second pointer while a box runs must not start a pan.
         if state.gestures.box_gesture.get_untracked().is_some() {
@@ -416,10 +420,10 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
                 state.core.cx,
                 NshFlowViewEvent::SelectionStart(PaneEvent { position: flow }),
             );
-            state.gestures.gesture_gate.set(0.0);
+            state.viewport.gesture_gate.set(0.0);
             (state.gestures.start_auto_pan)(AutoPanStart {
-                value_x: state.gestures.gesture_x,
-                value_y: state.gestures.gesture_y,
+                value_x: state.viewport.gesture_x,
+                value_y: state.viewport.gesture_y,
                 origin,
                 pan: state.core.auto_pan_on_selection.get_untracked(),
                 connection: None,
@@ -430,14 +434,14 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
         if !state.core.pan_on_drag.get_untracked() {
             // The gesture was claimed for the selection key; without the
             // key held it does nothing, and the view must not move.
-            state.gestures.gesture_gate.set(0.0);
+            state.viewport.gesture_gate.set(0.0);
             return;
         }
 
-        state.gestures.gesture_gate.set(1.0);
+        state.viewport.gesture_gate.set(1.0);
         state.gestures.pan_open.replace(true);
         state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
-            viewport: state.core.viewport.get_untracked(),
+            viewport: state.viewport.viewport.get_untracked(),
         }));
         // Report the drag per frame, not only when it ends.
         super::gestures::follow_pan(&state);
@@ -458,7 +462,7 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
             return;
         }
 
-        let current = state.core.viewport.get_untracked();
+        let current = state.viewport.viewport.get_untracked();
         let anchor = Point {
             x: f64::from(event.position.x.0),
             y: f64::from(event.position.y.0),
@@ -541,7 +545,7 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
         state.core.wheel_burst.replace(generation);
         let burst = state.core.wheel_burst;
         let active = state.core.wheel_active;
-        let target = state.core.viewport;
+        let target = state.viewport.viewport;
         let emit = Rc::clone(&state.core.emit);
 
         set_timeout(WHEEL_END_DEBOUNCE, move || {
@@ -580,10 +584,14 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
         // record the node's press left behind must not outlive it.
         state.gestures.pointer_focus.replace(None);
 
-        let flow = state.core.viewport.get_untracked().screen_to_flow(Point {
-            x: f64::from(event.position.x.0),
-            y: f64::from(event.position.y.0),
-        });
+        let flow = state
+            .viewport
+            .viewport
+            .get_untracked()
+            .screen_to_flow(Point {
+                x: f64::from(event.position.x.0),
+                y: f64::from(event.position.y.0),
+            });
 
         // An armed click connection consumes the press before the pane
         // sees it.
@@ -679,7 +687,7 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
 
         if event.clicks == 2 {
             if state.core.zoom_on_double_click.get_untracked() {
-                let current = state.core.viewport.get_untracked();
+                let current = state.viewport.viewport.get_untracked();
                 (state.wiring.apply_animated)(current.zoomed_around(
                     Point {
                         x: f64::from(event.position.x.0),
@@ -717,10 +725,14 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
 
 /// The flow point a mouse event is at, in canvas coordinates.
 fn mouse_flow(state: &State, event: &MouseEvent) -> Point {
-    state.core.viewport.get_untracked().screen_to_flow(Point {
-        x: f64::from(event.position.x.0),
-        y: f64::from(event.position.y.0),
-    })
+    state
+        .viewport
+        .viewport
+        .get_untracked()
+        .screen_to_flow(Point {
+            x: f64::from(event.position.x.0),
+            y: f64::from(event.position.y.0),
+        })
 }
 
 /// The id of the edge under `flow`, if any: a node over it wins, and a
@@ -788,7 +800,7 @@ fn right_button_move(state: &State, event: &MouseEvent) {
     }
 
     if !state.core.pan_on_drag.get_untracked() {
-        cancel_right_pan(&state.core, &state.gestures);
+        cancel_right_pan(state);
         return;
     }
 
@@ -805,7 +817,7 @@ fn right_button_move(state: &State, event: &MouseEvent) {
         x: f64::from(event.position.x.0),
         y: f64::from(event.position.y.0),
     };
-    let viewport = state.core.viewport.get_untracked();
+    let viewport = state.viewport.viewport.get_untracked();
     let flow = viewport.screen_to_flow(point);
     let pan = if let Some(pan) = state.gestures.right_pan.with(|pan| *pan) {
         pan
@@ -863,7 +875,7 @@ fn right_button_move(state: &State, event: &MouseEvent) {
 
     if started && !pan.started {
         state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
-            viewport: state.core.viewport.get_untracked(),
+            viewport: state.viewport.viewport.get_untracked(),
         }));
     }
 
@@ -887,11 +899,12 @@ fn right_button_move(state: &State, event: &MouseEvent) {
 
 /// Ends a manual right pan without a release (a lock or a leave).
 fn end_right_pan(state: &State) {
-    cancel_right_pan(&state.core, &state.gestures);
+    cancel_right_pan(state);
 }
 
 /// Ends a right pan held by a lock or a leave, answering its start.
-pub(super) fn cancel_right_pan(core: &CoreState, gestures: &GestureState) {
+pub(super) fn cancel_right_pan(state: &State) {
+    let gestures = &state.gestures;
     let Some(pan) = gestures.right_pan.replace(None) else {
         return;
     };
@@ -902,8 +915,8 @@ pub(super) fn cancel_right_pan(core: &CoreState, gestures: &GestureState) {
     gestures.right_blocked.replace(false);
 
     if pan.started {
-        core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-            viewport: core.viewport.get_untracked(),
+        state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
+            viewport: state.viewport.viewport.get_untracked(),
         }));
     }
 }
@@ -924,7 +937,7 @@ pub(super) fn right_button_up(state: &State) -> impl Fn(&MouseEvent) + 'static {
 
         if pan.started {
             state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-                viewport: state.core.viewport.get_untracked(),
+                viewport: state.viewport.viewport.get_untracked(),
             }));
 
             // Some platforms report the context menu on release: a drag must

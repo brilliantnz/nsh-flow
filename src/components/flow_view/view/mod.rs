@@ -14,8 +14,10 @@ mod listeners;
 mod node_drag;
 mod nodes;
 mod overlays;
+mod viewport;
 
 pub(crate) use self::gestures::LiveDrag;
+use self::viewport::ViewportState;
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -29,7 +31,6 @@ use crate::bridge::{
 };
 use crate::components::background::BackgroundSpec;
 use crate::components::connect::pan_activation;
-use crate::components::geom::px;
 use crate::components::resizer::ResizeSpec;
 use crate::components::types::{EdgeTypeSpec, NodeTypeSpec};
 use crate::controller::{Controller, ControllerHandle};
@@ -49,14 +50,17 @@ use super::{
 /// The state every view builder shares.
 ///
 /// The pieces are built in setup order in [`render`]: [`CoreState`] first,
-/// then the gesture state, then the viewport wiring. Builders take `&State`
-/// and clone the handles they capture, so every `get` still runs where the
-/// reference implementation runs it: at event time inside the handler, or
-/// tracked inside the reactive closure.
+/// then the [`ViewportState`], then the gesture state, then the viewport
+/// wiring. Builders take `&State` and clone the handles they capture, so
+/// every `get` still runs where the reference implementation runs it: at
+/// event time inside the handler, or tracked inside the reactive closure.
 #[derive(Clone)]
 pub(super) struct State {
     /// The canvas's core signals, props and emit.
     core: CoreState,
+
+    /// The viewport handles the layers, gestures and overlays share.
+    viewport: ViewportState,
 
     /// The gesture, drag and connection state.
     gestures: gestures::GestureState,
@@ -65,8 +69,8 @@ pub(super) struct State {
     wiring: listeners::WiringState,
 }
 
-/// The canvas's core signals: the committed viewport, the render payloads,
-/// the selection and the app-facing emit.
+/// The canvas's core signals: the render payloads, the selection and the
+/// app-facing emit.
 ///
 /// Created first, before any gesture or listener wiring, like the
 /// reference implementation's setup.
@@ -83,13 +87,6 @@ pub(super) struct CoreState {
     pub(super) controller: Option<ControllerHandle>,
     pub(super) controller_store: Stored<Option<ControllerHandle>>,
 
-    /// The live translation and zoom, and the committed viewport.
-    pub(super) pan_x: AnimatedValue,
-    pub(super) pan_y: AnimatedValue,
-    pub(super) zoom: AnimatedValue,
-    pub(super) viewport: Signal<Viewport>,
-    /// The viewport a pinch started from.
-    pub(super) pinch_start: Signal<Viewport>,
     /// The canvas's size in points.
     pub(super) size: Signal<(f64, f64)>,
     /// Whether the initial fit and the first layout report already ran.
@@ -98,10 +95,6 @@ pub(super) struct CoreState {
 
     /// A gesture wrote its viewport through the controller just now; the mirror task must not animate that write a second time.
     pub(super) self_write: Stored<bool>,
-    /// The viewport a running pan has reached but not committed; `None` at
-    /// rest. The picture, culling and the reported moves read it, so a drag
-    /// updates them before the commit.
-    pub(super) live_viewport: Signal<Option<Viewport>>,
     /// A wheel burst's generation and whether one is open; a stale timer is a no-op.
     pub(super) wheel_burst: Stored<u64>,
     pub(super) wheel_active: Stored<bool>,
@@ -335,17 +328,15 @@ impl ChromeSignals {
 impl CoreState {
     /// Creates the core signals, exactly as the reference setup does before
     /// any gesture wiring.
-    pub(super) fn init(cx: Scope<NshFlowViewEvent>, props: NshFlowViewProps) -> Self {
+    ///
+    /// Returns the state and the viewport the canvas shows first, so the
+    /// viewport state can start from the same value.
+    pub(super) fn init(cx: Scope<NshFlowViewEvent>, props: NshFlowViewProps) -> (Self, Viewport) {
         let seed = ViewportSeed::new(&props);
         let chrome = ChromeSignals::new(cx, &props);
         let initial = seed.initial;
         let limits = seed.limits;
 
-        let pan_x = animated_value(px(initial.x));
-        let pan_y = animated_value(px(initial.y));
-        let zoom = animated_value(px(initial.zoom));
-        let viewport = signal(initial);
-        let pinch_start = signal(initial);
         let size = signal((0.0_f64, 0.0_f64));
         let fitted = stored(false);
         let init_done = stored(false);
@@ -358,7 +349,6 @@ impl CoreState {
         // A wheel burst reports one MoveStart, a Move per event, and a MoveEnd
         // once it has been idle for WHEEL_END_DEBOUNCE. The generation makes a
         // stale timer a no-op; each timer task ends after its check.
-        let live_viewport = signal(Option::<Viewport>::None);
         let wheel_burst = stored(0_u64);
         let wheel_active = stored(false);
         let hovered_edge = stored(Option::<String>::None);
@@ -380,21 +370,15 @@ impl CoreState {
         // not rebuild the node views while their native pan is running.
         let selected_ids = signal(BTreeSet::<String>::new());
 
-        Self {
+        let state = Self {
             cx,
             limits,
             controller: seed.controller,
             controller_store: seed.controller_store,
-            pan_x,
-            pan_y,
-            zoom,
-            viewport,
-            pinch_start,
             size,
             fitted,
             init_done,
             self_write,
-            live_viewport,
             wheel_burst,
             wheel_active,
             hovered_edge,
@@ -450,7 +434,9 @@ impl CoreState {
             auto_pan_on_node_focus: props.auto_pan_on_node_focus,
             emit: chrome.emit,
             props,
-        }
+        };
+
+        (state, initial)
     }
 }
 
@@ -470,10 +456,10 @@ impl State {
         // A running pan has already moved the view: culling reads its
         // viewport so nothing pops in or out mid-drag.
         let viewport = self
-            .core
+            .viewport
             .live_viewport
             .get()
-            .unwrap_or_else(|| self.core.viewport.get());
+            .unwrap_or_else(|| self.viewport.viewport.get());
 
         Some(super::visible_flow_rect(viewport, (width, height)))
     }
@@ -540,16 +526,16 @@ pub(super) fn provide_scope(state: &State) {
         })
     };
 
-    let gesture_offset_x = state.gestures.auto_x.add(&state.gestures.gesture_offset_x);
-    let gesture_offset_y = state.gestures.auto_y.add(&state.gestures.gesture_offset_y);
+    let gesture_offset_x = state.viewport.auto_x.add(&state.viewport.gesture_offset_x);
+    let gesture_offset_y = state.viewport.auto_y.add(&state.viewport.gesture_offset_y);
     provide_context(NshFlowViewScope {
-        viewport: state.core.viewport,
-        live_viewport: state.core.live_viewport,
+        viewport: state.viewport.viewport,
+        live_viewport: state.viewport.live_viewport,
         gesture_offset_x,
         gesture_offset_y,
-        pan_x: state.core.pan_x,
-        pan_y: state.core.pan_y,
-        zoom: state.core.zoom,
+        pan_x: state.viewport.pan_x,
+        pan_y: state.viewport.pan_y,
+        zoom: state.viewport.zoom,
         size: state.core.size,
         placed: state.core.placed,
         edges: state.core.edges,
@@ -577,11 +563,11 @@ pub(super) fn provide_scope(state: &State) {
 /// A background pan moves every layer with it, while a selection box keeps it
 /// at zero and moves only the marquee's corners.
 fn transformed_layer(state: &State, content: AnyElement) -> impl IntoElement {
-    let auto_gesture_x = state.gestures.auto_x.add(&state.gestures.gesture_offset_x);
-    let auto_gesture_y = state.gestures.auto_y.add(&state.gestures.gesture_offset_y);
-    let pan_x = state.core.pan_x;
-    let pan_y = state.core.pan_y;
-    let zoom = state.core.zoom;
+    let auto_gesture_x = state.viewport.auto_x.add(&state.viewport.gesture_offset_x);
+    let auto_gesture_y = state.viewport.auto_y.add(&state.viewport.gesture_offset_y);
+    let pan_x = state.viewport.pan_x;
+    let pan_y = state.viewport.pan_y;
+    let zoom = state.viewport.zoom;
 
     view()
         .absolute()
@@ -649,22 +635,28 @@ fn node_layer(state: &State) -> impl IntoElement {
 
 /// Builds the view: state in setup order, then the root element.
 ///
-/// The registration order matches the reference setup: core signals, gesture
-/// state, the armed-connection guard, the controller mirror, the selection
-/// and focus trackers, the viewport prop mirror, the viewport fold, the
-/// canvas scope, the dash ticker, the keys, and the diagnostics.
+/// The registration order matches the reference setup: core signals, viewport
+/// state, gesture state, the armed-connection guard, the controller mirror,
+/// the selection and focus trackers, the viewport prop mirror, the viewport
+/// fold, the canvas scope, the dash ticker, the keys, and the diagnostics.
+#[expect(
+    clippy::too_many_lines,
+    reason = "setup order mirrors the reference: one block per state group"
+)]
 pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl IntoElement {
-    let core = CoreState::init(cx, props);
-    let gestures = gestures::GestureState::init(&core);
-    listeners::arm_lock(&core, &gestures);
+    let (core, initial) = CoreState::init(cx, props);
+    let viewport = ViewportState::init(initial);
+    let gestures = gestures::GestureState::init(&core, &viewport);
+    listeners::arm_lock(&core, &gestures, &viewport);
     provide_context(gestures.hub.clone());
-    listeners::mirror(&core, &gestures);
+    listeners::mirror(&core, &gestures, &viewport);
     listeners::report_selection(&core, &gestures);
     listeners::track_focus(&core, &gestures);
-    listeners::mirror_viewport_prop(&core);
-    let wiring = listeners::init(&core, &gestures);
+    listeners::mirror_viewport_prop(&core, &viewport);
+    let wiring = listeners::init(&core, &gestures, &viewport);
     let state = State {
         core,
+        viewport,
         gestures,
         wiring,
     };
@@ -679,11 +671,11 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
 
     let aria = state.core.aria;
     let root_ref = state.gestures.root_ref;
-    let gesture_x = state.gestures.gesture_x;
-    let gesture_y = state.gestures.gesture_y;
-    let auto_gesture_x = state.gestures.auto_x.add(&state.gestures.gesture_offset_x);
-    let auto_gesture_y = state.gestures.auto_y.add(&state.gestures.gesture_offset_y);
-    let zoom = state.core.zoom;
+    let gesture_x = state.viewport.gesture_x;
+    let gesture_y = state.viewport.gesture_y;
+    let auto_gesture_x = state.viewport.auto_x.add(&state.viewport.gesture_offset_x);
+    let auto_gesture_y = state.viewport.auto_y.add(&state.viewport.gesture_offset_y);
+    let zoom = state.viewport.zoom;
 
     let mut root = view()
         .flex_1()

@@ -133,13 +133,13 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
     let edges = state.core.edges;
     let paint_selection = state.core.selected_ids;
     let focused_edge = state.gestures.focused_edge;
-    let auto_x = state.gestures.auto_x;
-    let auto_y = state.gestures.auto_y;
-    let zoom = state.core.zoom;
-    let pan_x = state.core.pan_x;
-    let pan_y = state.core.pan_y;
-    let gesture_x = state.gestures.gesture_offset_x;
-    let gesture_y = state.gestures.gesture_offset_y;
+    let auto_x = state.viewport.auto_x;
+    let auto_y = state.viewport.auto_y;
+    let zoom = state.viewport.zoom;
+    let pan_x = state.viewport.pan_x;
+    let pan_y = state.viewport.pan_y;
+    let gesture_x = state.viewport.gesture_offset_x;
+    let gesture_y = state.viewport.gesture_offset_y;
     let default_marker_color = state.gestures.default_marker_color.clone();
     let dash_phase = state.core.dash_phase;
     let elevate_edges_on_select = state.core.elevate_edges_on_select;
@@ -222,13 +222,13 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
     let connection_state = state.gestures.connection_state;
     let conn_x = state.gestures.conn_x;
     let conn_y = state.gestures.conn_y;
-    let auto_x = state.gestures.auto_x;
-    let auto_y = state.gestures.auto_y;
-    let zoom = state.core.zoom;
-    let pan_x = state.core.pan_x;
-    let pan_y = state.core.pan_y;
-    let gesture_x = state.gestures.gesture_offset_x;
-    let gesture_y = state.gestures.gesture_offset_y;
+    let auto_x = state.viewport.auto_x;
+    let auto_y = state.viewport.auto_y;
+    let zoom = state.viewport.zoom;
+    let pan_x = state.viewport.pan_x;
+    let pan_y = state.viewport.pan_y;
+    let gesture_x = state.viewport.gesture_offset_x;
+    let gesture_y = state.viewport.gesture_offset_y;
     let line_kind = state.gestures.connection_line_kind;
     let line_style = state.gestures.connection_line_style.clone();
     let line_component = state.gestures.connection_line_component.clone();
@@ -271,13 +271,13 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
     let paint_above_defaults = state.gestures.default_edge_options.clone();
     let placed = state.core.placed;
     let edges = state.core.edges;
-    let auto_x = state.gestures.auto_x;
-    let auto_y = state.gestures.auto_y;
-    let pan_x = state.core.pan_x;
-    let pan_y = state.core.pan_y;
-    let zoom = state.core.zoom;
-    let gesture_x = state.gestures.gesture_offset_x;
-    let gesture_y = state.gestures.gesture_offset_y;
+    let auto_x = state.viewport.auto_x;
+    let auto_y = state.viewport.auto_y;
+    let pan_x = state.viewport.pan_x;
+    let pan_y = state.viewport.pan_y;
+    let zoom = state.viewport.zoom;
+    let gesture_x = state.viewport.gesture_offset_x;
+    let gesture_y = state.viewport.gesture_offset_y;
     let z_index_mode = state.core.z_index_mode;
     let focused_edge = state.gestures.focused_edge;
     let dash_phase = state.core.dash_phase;
@@ -367,7 +367,7 @@ pub(super) fn paint_layout(state: &State) -> impl Fn(&Bounds<Points>) + 'static 
     let fit_view_options = state.core.props.fit_view_options;
     let placed = state.core.placed;
     let limits = state.core.limits;
-    let viewport = state.core.viewport;
+    let viewport = state.viewport.viewport;
     let init_emit = Rc::clone(&state.core.emit);
     let apply = Rc::clone(&state.wiring.apply);
     let apply_animated = Rc::clone(&state.wiring.apply_animated);
@@ -451,7 +451,7 @@ pub(super) fn pinch(state: &State) -> impl Fn(&PinchEvent) + 'static {
             return;
         }
 
-        let current = state.core.viewport.get_untracked();
+        let current = state.viewport.viewport.get_untracked();
         let next_zoom = state
             .core
             .limits
@@ -485,12 +485,12 @@ pub(super) fn pinch_start(state: &State) -> impl Fn(&GestureEvent) + 'static {
         }
 
         state
-            .core
+            .viewport
             .pinch_start
-            .set(state.core.viewport.get_untracked());
+            .set(state.viewport.viewport.get_untracked());
         state.gestures.pinch_open.replace(true);
         state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
-            viewport: state.core.viewport.get_untracked(),
+            viewport: state.viewport.viewport.get_untracked(),
         }));
     }
 }
@@ -507,7 +507,7 @@ pub(super) fn pinch_end(state: &State) -> impl Fn(&GestureEvent) + 'static {
             // so the pair stays balanced.
             if state.gestures.pinch_open.replace(false) {
                 state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-                    viewport: state.core.viewport.get_untracked(),
+                    viewport: state.viewport.viewport.get_untracked(),
                 }));
             }
             return;
@@ -520,7 +520,7 @@ pub(super) fn pinch_end(state: &State) -> impl Fn(&GestureEvent) + 'static {
         }
 
         let final_viewport = (state.wiring.apply)(pinch_end_viewport(
-            state.core.pinch_start.get_untracked(),
+            state.viewport.pinch_start.get_untracked(),
             f64::from(event.value),
             state.core.size.get_untracked(),
             &state.core.limits,
@@ -736,13 +736,13 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     let mode = state.core.z_index_mode;
     // The content draws at flow coordinates on a root layer, so it carries
     // the same live transform the node layer does.
-    let custom_pan_x = state.core.pan_x;
-    let custom_pan_y = state.core.pan_y;
-    let custom_auto_x = state.gestures.auto_x;
-    let custom_auto_y = state.gestures.auto_y;
-    let custom_gesture_x = state.gestures.gesture_offset_x;
-    let custom_gesture_y = state.gestures.gesture_offset_y;
-    let custom_zoom = state.core.zoom;
+    let custom_pan_x = state.viewport.pan_x;
+    let custom_pan_y = state.viewport.pan_y;
+    let custom_auto_x = state.viewport.auto_x;
+    let custom_auto_y = state.viewport.auto_y;
+    let custom_gesture_x = state.viewport.gesture_offset_x;
+    let custom_gesture_y = state.viewport.gesture_offset_y;
+    let custom_zoom = state.viewport.zoom;
     let owned = state.clone();
 
     dynamic(move || {
