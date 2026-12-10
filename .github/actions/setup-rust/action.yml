@@ -16,6 +16,10 @@ inputs:
     description: Restore and save the Rust cache. Off for jobs that do not compile.
     required: false
     default: 'true'
+  cache-workspace-crates:
+    description: Cache workspace-crate build artifacts too, not only dependencies.
+    required: false
+    default: 'false'
 
 runs:
   using: composite
@@ -56,8 +60,12 @@ runs:
     # up. Only a green job on `main` writes one; pull requests restore the
     # base branch cache but never write their own, so branch caches cannot
     # evict the main cache within the repository's 10 GB budget.
+    #
+    # Workspace crates retained only when requested, else recompiled
+    # every run. Bump the key once: an exact hit suppresses re-saving.
     - uses: Swatinem/rust-cache@v2
       if: inputs.cache == 'true'
       with:
         key: ${{ inputs.cache-key }}
+        cache-workspace-crates: ${{ inputs.cache-workspace-crates }}
         save-if: ${{ github.ref == 'refs/heads/main' }}

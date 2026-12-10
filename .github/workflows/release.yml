@@ -18,25 +18,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Full run before publishing.
   gate:
     name: CI gate
-    permissions:
-      contents: read
+    permissions: { contents: read }
     uses: ./.github/workflows/ci.yml
-
-  # Full TSX suite (all test-app tests incl. visuals) before publishing: the
-  # fast subset runs on every PR via tsx.yml, the full run guards the release.
-  tsx-gate:
-    name: TSX gate (full)
-    permissions:
-      contents: read
-    uses: ./.github/workflows/tsx.yml
-    with:
-      full: true
+    with: { full: true }
 
   release:
     name: Release
-    needs: [gate, tsx-gate]
+    needs: gate
     runs-on: ubuntu-latest
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
