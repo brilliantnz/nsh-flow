@@ -45,7 +45,7 @@ and can be folded, except the palette and inspector on the desktop minimum.
 | Run token                  | Flow-space dot follows the active node; no tween, one position per step                      |
 | Wiretap row arrives        | Newest-first list; rows are data updates, not animated (many per second)                     |
 | Wiretap fold               | Height change is a layout update; reduced motion: instant                                    |
-| Theme preset change        | Token colors change natively; no cross-fade (the canvas must stay legible while it changes)  |
+| Theme/tuning/appearance    | Token values change natively; no cross-fade (the canvas must stay legible while it changes)  |
 | Connection line            | Dashed primary line follows the pointer (library-owned)                                      |
 | Toolbar on selection       | Popup surface appears; library-owned placement, no app motion                                |
 

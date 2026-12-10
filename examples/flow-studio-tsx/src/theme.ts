@@ -195,10 +195,30 @@ export interface ThemeTuning {
   gridGap: string;
 }
 
+/** The compact-tuning overrides, mirrored into every appearance bucket. */
+function tuningVars(tuning: ThemeTuning): Record<string, string> {
+  return {
+    radius: tuning.radius,
+    'nshf-edge-width': tuning.edgeWidth,
+    'nshf-grid-gap': tuning.gridGap,
+    'nshf-chrome-radius': tuning.radius,
+  };
+}
+
 /** Applies a preset, with the Theme Lab's compact tuning on top. */
 export function applyTheme(name: ThemeName, tuning: ThemeTuning): void {
+  const tune = tuningVars(tuning);
+
   if (name === 'neutral') {
-    setTheme(null);
+    // NSH's built-in neutral palette, plus the success/warning roles the
+    // app's badges and swatches name (the built-in theme has neither).
+    setTheme({
+      cssVars: {
+        theme: { ...tune },
+        light: { ...tune, success: '#16a34a', warning: '#d97706' },
+        dark: { ...tune, success: '#4ade80', warning: '#fbbf24' },
+      },
+    });
     return;
   }
 
@@ -212,14 +232,9 @@ export function applyTheme(name: ThemeName, tuning: ThemeTuning): void {
 
   setTheme({
     cssVars: {
-      theme: {
-        ...vars.theme,
-        radius: tuning.radius,
-        'nshf-edge-width': tuning.edgeWidth,
-        'nshf-grid-gap': tuning.gridGap,
-      },
-      light: vars.light,
-      dark: vars.dark,
+      theme: { ...vars.theme, ...tune },
+      light: { ...vars.light, ...tune },
+      dark: { ...vars.dark, ...tune },
     },
   });
 }
