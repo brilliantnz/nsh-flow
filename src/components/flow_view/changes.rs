@@ -7,7 +7,7 @@ use super::{
     BTreeSet, ControllerEdge, ControllerNode, Edge, EdgeChangeset, EdgePatch, EdgeRender,
     JsonValue, Node, NodeChangeset, NodePatch, NodeRender, node_bounds,
 };
-use crate::core::viewport::Point;
+use crate::core::viewport::{FlowPosition, Point};
 
 /// Whether a field that was set is now absent, which only a whole-item
 /// change can express.
@@ -133,10 +133,10 @@ pub(super) fn node_changes_between(
             patch.z_index = node.z_index;
         }
         if previous.source_position != node.source_position {
-            patch.source_position = node.source_position.map(crate::bridge::flow_side);
+            patch.source_position = node.source_position.map(FlowPosition::from);
         }
         if previous.target_position != node.target_position {
-            patch.target_position = node.target_position.map(crate::bridge::flow_side);
+            patch.target_position = node.target_position.map(FlowPosition::from);
         }
         if previous.aria_label != node.aria_label {
             patch.aria_label.clone_from(&node.aria_label);

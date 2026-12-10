@@ -17,6 +17,7 @@ use super::{
     RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal,
     Styled, color, handle_anchor, marker_triangle, theme, tokens, view,
 };
+use crate::bridge::HandleType;
 use crate::components::connect::pan_activation;
 use crate::components::geom::px;
 
@@ -240,7 +241,7 @@ pub(super) fn reconnect_endpoint_view(
     let start_hub = hub.clone();
     let start_fixed = fixed.clone();
     let start_edge = edge.clone();
-    let start_side = crate::components::connect::bridge_kind(moved.kind);
+    let start_side = HandleType::from(moved.kind);
     let end_hub = hub.clone();
     let pan_hub = hub.clone();
     let label = format!(

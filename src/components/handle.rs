@@ -12,12 +12,13 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{ConnectionRule, HandleSide, HandleType};
 use crate::components::connect::{
-    ConnectionContext, HANDLE_DOT, RegisteredEntry, core_kind, core_side, handle_key, handle_rect,
-    kind_tag, pan_activation,
+    ConnectionContext, HANDLE_DOT, RegisteredEntry, handle_key, handle_rect, kind_tag,
+    pan_activation,
 };
 use crate::components::geom::px;
 use crate::components::tokens;
 use crate::core::hit::{HandleKind, RegisteredHandle, same_handle};
+use crate::core::viewport::FlowPosition;
 use crate::core::viewport::Point;
 
 /// The props of [`NshFlowHandle`].
@@ -78,8 +79,8 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let hub = use_context::<ConnectionContext>();
 
     let node = props.node.get();
-    let kind = core_kind(props.kind.get());
-    let side = core_side(props.position.get());
+    let kind = HandleKind::from(props.kind.get());
+    let side = FlowPosition::from(props.position.get());
     let offset = props.offset.get();
     let id = props.id.get();
     let connectable = props.connectable.get();

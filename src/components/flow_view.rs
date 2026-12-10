@@ -29,7 +29,7 @@ use crate::bridge::{
     ControllerEdge, ControllerNode, DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker,
     EdgeRender, ErrorHandler, ErrorHandlerInner, FALLBACK_NODE_SIZE, FlowError, MarkerType,
     MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent,
-    SelectionEvent, ZIndexMode, flow_side, node_bounds,
+    SelectionEvent, ZIndexMode, node_bounds,
 };
 use crate::components::background::BackgroundSpec;
 use crate::components::connect::{
