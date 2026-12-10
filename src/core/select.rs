@@ -18,7 +18,7 @@ use super::viewport::{Point, Rect};
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum SelectionMode {
-    /// Any overlap between the box and the node's box counts.
+    /// Any positive-area overlap between the box and the node's box counts.
     #[default]
     Partial,
 

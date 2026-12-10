@@ -9,7 +9,7 @@ use rustc_hash::FxHashSet;
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntersectionMode {
-    /// Any overlap counts (reference `partially = true`).
+    /// Any positive-area overlap counts (reference `partially = true`).
     Partial,
 
     /// One rectangle must fully contain the other.
