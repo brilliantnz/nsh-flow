@@ -1,6 +1,6 @@
 # nsh-flow public surface: one item per line, sorted.
 # While the crate is 0.1.x this list only grows: append items, never remove them.
-# The reviewed `feat/alignment` renames are the only removals, listed in `ALIGNMENT_REMOVALS`.
+# Removals are limited to the reviewed list in `ALIGNMENT_REMOVALS`.
 # Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
 component NshFlowAttribution
 component NshFlowBackground
@@ -51,7 +51,6 @@ enum ResizeControlVariant
 enum ResizeDirection
 enum ResizePosition
 enum SelectionMode
-enum ToolbarAlign
 enum ToolbarPosition
 enum ZIndexMode
 fn bezier_control_points
@@ -191,3 +190,4 @@ struct Viewport
 struct ZoomRange
 trait ElementData
 type DeleteRequest
+type ToolbarAlign
