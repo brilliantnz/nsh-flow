@@ -13,7 +13,7 @@ use std::rc::Rc;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::bridge::{EdgeRender, InitEvent, MoveEvent, ZIndexMode};
+use crate::bridge::{EdgeRender, InitEvent, ZIndexMode};
 use crate::components::geom::px;
 use crate::components::tokens;
 use crate::core::viewport::{Point, fit_padding, fit_zoom_range, get_viewport_for_bounds};
@@ -451,6 +451,15 @@ pub(super) fn pinch(state: &State) -> impl Fn(&PinchEvent) + 'static {
             return;
         }
 
+        // Only a running pinch reports moves: without a `MoveStart` the
+        // burst has no pair, as when the start landed while locked.
+        if !matches!(
+            state.gestures.gesture.get_untracked(),
+            super::gestures::Gesture::Pinch { .. }
+        ) {
+            return;
+        }
+
         let current = state.viewport.viewport.get_untracked();
         let next_zoom = state
             .core
@@ -467,9 +476,7 @@ pub(super) fn pinch(state: &State) -> impl Fn(&PinchEvent) + 'static {
         };
         let final_viewport =
             (state.wiring.apply)(current.zoomed_around(anchor, next_zoom, &state.core.limits));
-        state.core.cx.emit(NshFlowViewEvent::Move(MoveEvent {
-            viewport: final_viewport,
-        }));
+        super::gestures::pairing(&state).report(final_viewport);
     }
 }
 
@@ -484,14 +491,11 @@ pub(super) fn pinch_start(state: &State) -> impl Fn(&GestureEvent) + 'static {
             return;
         }
 
-        state
-            .viewport
-            .pinch_start
-            .set(state.viewport.viewport.get_untracked());
-        state.gestures.pinch_open.replace(true);
-        state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
-            viewport: state.viewport.viewport.get_untracked(),
-        }));
+        // Settle first: a folded auto-pan changes the committed viewport,
+        // so the pinch must start from the post-fold state.
+        super::gestures::settle_running_gesture(&state, None);
+        let current = state.viewport.viewport.get_untracked();
+        super::gestures::pairing(&state).open_pinch(current, current);
     }
 }
 
@@ -505,32 +509,25 @@ pub(super) fn pinch_end(state: &State) -> impl Fn(&GestureEvent) + 'static {
         {
             // A pinch that started before the lock still reports its end,
             // so the pair stays balanced.
-            if state.gestures.pinch_open.replace(false) {
-                state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-                    viewport: state.viewport.viewport.get_untracked(),
-                }));
-            }
+            super::gestures::pairing(&state).cancel_pinch(state.viewport.viewport.get_untracked());
             return;
         }
 
-        if !state.gestures.pinch_open.replace(false) {
+        let super::gestures::Gesture::Pinch { start } = state.gestures.gesture.get_untracked()
+        else {
             // The pinch began while the canvas was locked: it never
             // announced a start, so it reports nothing.
             return;
-        }
+        };
 
         let final_viewport = (state.wiring.apply)(pinch_end_viewport(
-            state.viewport.pinch_start.get_untracked(),
+            start,
             f64::from(event.value),
             state.core.size.get_untracked(),
             &state.core.limits,
         ));
 
-        let event = MoveEvent {
-            viewport: final_viewport,
-        };
-        state.core.cx.emit(NshFlowViewEvent::Move(event.clone()));
-        state.core.cx.emit(NshFlowViewEvent::MoveEnd(event));
+        super::gestures::pairing(&state).finish_pinch(final_viewport);
     }
 }
 

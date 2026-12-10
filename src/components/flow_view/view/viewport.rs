@@ -33,8 +33,6 @@ pub(super) struct ViewportState {
     /// The live zoom the layers bind to.
     pub(super) zoom: AnimatedValue,
 
-    /// The viewport a pinch started from.
-    pub(super) pinch_start: Signal<Viewport>,
     /// The root's pan gesture offset, live while a background pan runs.
     pub(super) gesture_x: AnimatedValue,
     /// The root's vertical pan gesture offset.
@@ -69,8 +67,6 @@ impl ViewportState {
         let pan_x = animated_value(px(initial.x));
         let pan_y = animated_value(px(initial.y));
         let zoom = animated_value(px(initial.zoom));
-        let pinch_start = signal(initial);
-
         let gesture_x = animated_value(0.0);
         let gesture_y = animated_value(0.0);
         let gesture_gate = animated_value(1.0);
@@ -88,7 +84,6 @@ impl ViewportState {
             pan_x,
             pan_y,
             zoom,
-            pinch_start,
             gesture_x,
             gesture_y,
             gesture_gate,

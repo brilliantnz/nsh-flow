@@ -32,8 +32,8 @@ use super::super::selection::{
     apply_selection, box_selection, render_core_nodes, selected_payloads,
 };
 use super::super::{
-    AutoPanFold, AutoPanStart, BoxGesture, DEFAULT_RECONNECT_RADIUS, DragItem, DragState,
-    NshFlowViewEvent, input_allowed,
+    AutoPanFold, AutoPanStart, DEFAULT_RECONNECT_RADIUS, DragItem, DragState, NshFlowViewEvent,
+    input_allowed,
 };
 
 /// The position change that counts as the extent clamping an axis, rather
@@ -66,38 +66,455 @@ pub(super) struct RightPan {
     pub(super) started: bool,
 }
 
+/// The gesture lifecycle one view owns.
+///
+/// Every independent open flag collapsed here, so nonsense combinations are
+/// unrepresentable: at most one gesture runs. Generations come from a single
+/// monotonic clock, so a stale timer or a superseded gesture stays a no-op.
+/// Reactive painting handles stay in [`ViewportState`](super::ViewportState);
+/// this enum holds plain lifecycle data, read untracked except for the
+/// marquee's tracked Box read.
+#[derive(Debug, Clone)]
+pub(super) enum Gesture {
+    /// No gesture runs.
+    Idle,
+
+    /// A background viewport pan; the live translation lives in
+    /// `ViewportState` handles, the generation ends stale follow loops.
+    Pan {
+        /// The clock value when the pan opened; a superseded pan keeps its
+        /// old value, so its end stays a no-op.
+        generation: u64,
+    },
+
+    /// A selection box with its press-time selection, live mode, preview
+    /// and pointer. The marquee tracks this variant; every other read is
+    /// untracked, as the replaced signals were. Press-time sets ride an
+    /// `Rc`, so per-move preview writes do not clone them.
+    Box {
+        /// The gesture's start in flow coordinates.
+        start: Point,
+
+        /// The pointer the last box mouse move reported, in canvas-local
+        /// screen points. `None` for a touch-driven box, whose free corner
+        /// is the gesture's live translation instead.
+        pointer: Option<Point>,
+
+        /// The press-time node selection the preview restores from.
+        base: Rc<BTreeSet<String>>,
+
+        /// The press-time edge selection the preview restores from.
+        base_edges: Rc<BTreeSet<String>>,
+
+        /// Whether the box adds to the press-time selection.
+        multi: bool,
+
+        /// The set the last preview wrote.
+        preview: BTreeSet<String>,
+    },
+
+    /// A wheel burst; presence is the open flag, the generation ends stale
+    /// timers.
+    Wheel {
+        /// The clock value of the latest wheel event in the burst.
+        generation: u64,
+    },
+
+    /// The secondary-button lifecycle: the running pan if any, the hit-test
+    /// gate, and the deferred pane menu's generation. Menu suppression
+    /// outlives the pan, so it lives apart in
+    /// [`GestureState::menu_suppressed`] instead of in this variant.
+    RightPan {
+        /// The running pan, if a move over empty pane claimed one.
+        pan: Option<RightPan>,
+
+        /// A move over a node, handle or edge claimed the press: further
+        /// moves must not start a pan.
+        blocked: bool,
+
+        /// The deferred pane menu's generation; tracking bumps it so a stale
+        /// timer stays a no-op.
+        menu_generation: u64,
+    },
+
+    /// A pinch zoom from the viewport it started at.
+    Pinch {
+        /// The viewport the pinch started from.
+        start: Viewport,
+    },
+}
+
+impl PartialEq for Gesture {
+    /// Compares press-time sets by identity, everything else by value.
+    ///
+    /// The base sets never mutate in place: a preview write clones the
+    /// `Rc`, so pointer equality implies content equality. Identity
+    /// comparison keeps every per-move preview write from deep-comparing
+    /// the press-time sets when the signal checks for a change, while a
+    /// genuinely new box (a fresh `Rc`) always notifies.
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Gesture::Idle, Gesture::Idle) => true,
+            (Gesture::Pan { generation: a }, Gesture::Pan { generation: b })
+            | (Gesture::Wheel { generation: a }, Gesture::Wheel { generation: b }) => a == b,
+            (
+                Gesture::Box {
+                    start: a_start,
+                    pointer: a_pointer,
+                    base: a_base,
+                    base_edges: a_base_edges,
+                    multi: a_multi,
+                    preview: a_preview,
+                },
+                Gesture::Box {
+                    start: b_start,
+                    pointer: b_pointer,
+                    base: b_base,
+                    base_edges: b_base_edges,
+                    multi: b_multi,
+                    preview: b_preview,
+                },
+            ) => {
+                a_start == b_start
+                    && a_pointer == b_pointer
+                    && Rc::ptr_eq(a_base, b_base)
+                    && Rc::ptr_eq(a_base_edges, b_base_edges)
+                    && a_multi == b_multi
+                    && a_preview == b_preview
+            }
+            (
+                Gesture::RightPan {
+                    pan: a_pan,
+                    blocked: a_blocked,
+                    menu_generation: a_menu,
+                },
+                Gesture::RightPan {
+                    pan: b_pan,
+                    blocked: b_blocked,
+                    menu_generation: b_menu,
+                },
+            ) => a_pan == b_pan && a_blocked == b_blocked && a_menu == b_menu,
+            (Gesture::Pinch { start: a }, Gesture::Pinch { start: b }) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Gesture {
+    /// Whether a pane pan reports moves: a running pan, or a box (whose
+    /// marquee follows the pointer while the view pans under it).
+    fn pans(&self) -> bool {
+        matches!(self, Gesture::Pan { .. } | Gesture::Box { .. })
+    }
+}
+
+/// Pairs `MoveStart`/`Move`/`MoveEnd` for one gesture burst.
+///
+/// A path that begins a burst opens it once (pan and pinch supersede with a
+/// fresh generation, wheel extends its burst, right-pan marks `started`
+/// once), every move reports through [`MovePairing::report`], and one end
+/// closes it; a stale timer or a superseded gesture finds a different variant
+/// or generation and stays a no-op, as today.
+///
+/// Overlapping begins never stack: callers run
+/// [`settle_running_gesture`] first, so the running gesture reports its end
+/// (a box commits, a pan ends with lock semantics) before the new `MoveStart`.
+/// Every announced start therefore meets exactly one end.
+///
+/// Ends are attributed by variant to the running burst: the platform pairs
+/// each begin with exactly one in-order end, and settling consumes the
+/// superseded gesture synchronously, so an end arriving for a variant
+/// belongs to the burst it closes. Only the paths that outlive the
+/// synchronous event flow carry generations — the wheel's idle timer, the
+/// follow loop, the deferred menu timer, and the suppression timer.
+#[derive(Clone)]
+pub(super) struct MovePairing {
+    emit: Rc<dyn Fn(NshFlowViewEvent)>,
+    gesture: Signal<Gesture>,
+    clock: Rc<Cell<u64>>,
+}
+
+impl MovePairing {
+    /// Creates the pairing over the gesture signal and its monotonic clock.
+    pub(super) fn new(
+        emit: Rc<dyn Fn(NshFlowViewEvent)>,
+        gesture: Signal<Gesture>,
+        clock: Rc<Cell<u64>>,
+    ) -> Self {
+        Self {
+            emit,
+            gesture,
+            clock,
+        }
+    }
+
+    /// Bumps the monotonic clock past every outstanding generation.
+    fn fresh(&self) -> u64 {
+        let next = self.clock.get().wrapping_add(1);
+        self.clock.set(next);
+        next
+    }
+
+    /// Emits one `Move` for the viewport the gesture reached.
+    pub(super) fn report(&self, viewport: Viewport) {
+        (self.emit)(NshFlowViewEvent::Move(MoveEvent { viewport }));
+    }
+
+    /// Defers one `Move`, for the touch mirror that already defers its
+    /// samples; the burst still reports through the pairing.
+    pub(super) fn report_deferred(&self, viewport: Viewport) {
+        deferred(&self.emit, NshFlowViewEvent::Move(MoveEvent { viewport }));
+    }
+
+    /// Opens a pan, superseding whatever ran; returns its generation for the
+    /// follow loop.
+    pub(super) fn open_pan(&self, viewport: Viewport) -> u64 {
+        let generation = self.fresh();
+        self.gesture.set(Gesture::Pan { generation });
+        (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
+        generation
+    }
+
+    /// Closes a pan with its final `Move` and `MoveEnd`; a superseded or
+    /// absent pan stays a no-op.
+    pub(super) fn finish_pan(&self, viewport: Viewport) -> bool {
+        if !matches!(self.gesture.get_untracked(), Gesture::Pan { .. }) {
+            return false;
+        }
+
+        self.gesture.set(Gesture::Idle);
+        self.report(viewport);
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        true
+    }
+
+    /// Closes a pan with only its `MoveEnd`, for a lock that lands
+    /// mid-gesture; a superseded or absent pan stays a no-op.
+    pub(super) fn cancel_pan(&self, viewport: Viewport) -> bool {
+        if !matches!(self.gesture.get_untracked(), Gesture::Pan { .. }) {
+            return false;
+        }
+
+        self.gesture.set(Gesture::Idle);
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        true
+    }
+
+    /// Opens a pinch from the viewport it started at, superseding whatever ran.
+    pub(super) fn open_pinch(&self, start: Viewport, viewport: Viewport) {
+        self.gesture.set(Gesture::Pinch { start });
+        (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
+    }
+
+    /// Closes a pinch with its final `Move` and `MoveEnd`; any other gesture
+    /// stays a no-op.
+    pub(super) fn finish_pinch(&self, viewport: Viewport) -> bool {
+        if !matches!(self.gesture.get_untracked(), Gesture::Pinch { .. }) {
+            return false;
+        }
+
+        self.gesture.set(Gesture::Idle);
+        self.report(viewport);
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        true
+    }
+
+    /// Closes a pinch with only its `MoveEnd`, for a lock that lands
+    /// mid-gesture; any other gesture stays a no-op.
+    pub(super) fn cancel_pinch(&self, viewport: Viewport) -> bool {
+        if !matches!(self.gesture.get_untracked(), Gesture::Pinch { .. }) {
+            return false;
+        }
+
+        self.gesture.set(Gesture::Idle);
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        true
+    }
+
+    /// Reports one wheel event, opening the burst with a `MoveStart` when no
+    /// burst runs; returns the burst's generation for the idle timer.
+    pub(super) fn wheel_move(&self, viewport: Viewport) -> u64 {
+        let already = matches!(self.gesture.get_untracked(), Gesture::Wheel { .. });
+
+        let generation = self.fresh();
+        self.gesture.set(Gesture::Wheel { generation });
+
+        if !already {
+            (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
+        }
+
+        self.report(viewport);
+        generation
+    }
+
+    /// Closes the wheel burst whose generation matches, after its idle
+    /// debounce; a stale timer stays a no-op.
+    pub(super) fn wheel_end(&self, generation: u64, viewport: Viewport) -> bool {
+        if self.gesture.get_untracked() != (Gesture::Wheel { generation }) {
+            return false;
+        }
+
+        self.gesture.set(Gesture::Idle);
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        true
+    }
+
+    /// Marks a right pan started once it passes the drag threshold.
+    pub(super) fn right_begin(&self, viewport: Viewport) -> bool {
+        let started = self.gesture.with_untracked(|current| {
+            if let Gesture::RightPan {
+                pan: Some(pan),
+                blocked,
+                menu_generation,
+            } = current
+                && !pan.started
+            {
+                let mut pan = *pan;
+                pan.tracking = true;
+                pan.started = true;
+                self.gesture.set(Gesture::RightPan {
+                    pan: Some(pan),
+                    blocked: *blocked,
+                    menu_generation: *menu_generation,
+                });
+                true
+            } else {
+                false
+            }
+        });
+
+        if !started {
+            return false;
+        }
+
+        (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
+        true
+    }
+
+    /// Closes a started right pan with its `MoveEnd`, leaving the variant
+    /// for the caller to replace; an unstarted or absent pan stays a
+    /// no-op. Menu suppression is armed separately and outlives the pan.
+    pub(super) fn right_end(&self, viewport: Viewport) -> bool {
+        let started = self.gesture.with_untracked(
+            |current| matches!(current, Gesture::RightPan { pan: Some(pan), .. } if pan.started),
+        );
+
+        if !started {
+            return false;
+        }
+
+        self.gesture.with_untracked(|current| {
+            if let Gesture::RightPan {
+                blocked,
+                menu_generation,
+                ..
+            } = current
+            {
+                self.gesture.set(Gesture::RightPan {
+                    pan: None,
+                    blocked: *blocked,
+                    menu_generation: *menu_generation,
+                });
+            }
+        });
+
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        true
+    }
+}
+
+/// Collapses a quiet right lifecycle back to idle.
+///
+/// A pan-less, unblocked right variant holds no gesture and no gate; it is
+/// only waiting out the suppression timer or lingering after a claim, so
+/// returning to `Idle` loses nothing. Callers collapse after they settle
+/// the pan another way, keeping one canonical at-rest state.
+pub(super) fn collapse_quiet_right_pan(gesture: Signal<Gesture>) {
+    let quiet = gesture.with_untracked(|current| {
+        matches!(
+            current,
+            Gesture::RightPan {
+                pan: None,
+                blocked: false,
+                ..
+            }
+        )
+    });
+
+    if quiet {
+        gesture.set(Gesture::Idle);
+    }
+}
+
+/// How long a finished right drag suppresses a context menu some platforms
+/// report on release.
+const RIGHT_MENU_SUPPRESS: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// Arms the one-shot suppression of a pointer context menu after a right
+/// gesture.
+///
+/// The suppression lives apart from the gesture in `menu_suppressed`,
+/// keyed by a fresh clock value, so a superseding gesture cannot drop it
+/// and a stale timer clears only its own arming. A quiet right lifecycle
+/// collapses back to idle with it: the collapse needs no generation
+/// check, since a quiet variant carries no gesture the timer could
+/// clobber.
+pub(super) fn arm_suppression(state: &State) {
+    let clock = Rc::clone(&state.gestures.generation);
+    let generation = clock.get().wrapping_add(1);
+    clock.set(generation);
+    state.gestures.menu_suppressed.replace(Some(generation));
+
+    let gesture = state.gestures.gesture;
+    let suppressed = state.gestures.menu_suppressed;
+
+    set_timeout(RIGHT_MENU_SUPPRESS, move || {
+        if suppressed.with(|current| *current == Some(generation)) {
+            suppressed.replace(None);
+        }
+
+        gesture.with_untracked(|current| {
+            if matches!(
+                current,
+                Gesture::RightPan {
+                    pan: None,
+                    blocked: false,
+                    ..
+                }
+            ) {
+                gesture.set(Gesture::Idle);
+            }
+        });
+    });
+}
+
 /// The gesture, drag and connection state.
 ///
 /// Built once during setup by [`GestureState::init`]; the builders read it
 /// through [`State`].
 #[derive(Clone)]
 pub(super) struct GestureState {
-    /// Ends the pan's per-frame follow loop when a newer pan starts.
-    pub(super) pan_generation: Rc<Cell<u64>>,
+    /// The gesture lifecycle one view owns; at most one gesture runs, so
+    /// nonsense combinations are unrepresentable.
+    pub(super) gesture: Signal<Gesture>,
 
-    /// The selection marquee's start in flow coordinates, and the running box, if any.
+    /// The monotonic clock every burst generation comes from; a stale timer
+    /// or a superseded gesture holds an older value and stays a no-op.
+    pub(super) generation: Rc<Cell<u64>>,
+
+    /// The armed one-shot suppression of a pointer context menu after a
+    /// right gesture: `Some(generation)` suppresses the next pointer menu.
+    /// Unlike the gesture signal it survives superseding gestures, so a
+    /// wheel that settles a right drag still suppresses the release's
+    /// menu; timers clear only their own arming, and a quiet right
+    /// lifecycle collapses back to idle separately.
+    pub(super) menu_suppressed: Stored<Option<u64>>,
+
+    /// The selection marquee's start in flow coordinates. The marquee binds
+    /// it natively per frame, so it stays a painting handle while the
+    /// lifecycle and its data live in the variant.
     pub(super) box_start_x: AnimatedValue,
     pub(super) box_start_y: AnimatedValue,
-    pub(super) box_gesture: Signal<Option<BoxGesture>>,
-    /// The pointer the last box mouse move reported, in canvas-local screen
-    /// points. The marquee paints its free corner here, so it follows the
-    /// cursor even while the auto-pan moves the content.
-    pub(super) box_pointer: Signal<Option<Point>>,
-    /// The running box's press-time selection (nodes and edges), its live
-    /// multi mode, and the set the last preview wrote.
-    pub(super) box_base: Stored<BTreeSet<String>>,
-    pub(super) box_base_edges: Stored<BTreeSet<String>>,
-    pub(super) box_multi: Stored<bool>,
-    pub(super) box_preview: Stored<BTreeSet<String>>,
-    /// The manual secondary-button pan, whether a right press on a node or
-    /// edge claimed the gesture, and the deferred menu's generation.
-    pub(super) right_pan: Stored<Option<RightPan>>,
-    pub(super) right_blocked: Stored<bool>,
-    pub(super) right_consumed: Stored<bool>,
-    pub(super) right_menu_generation: Stored<u64>,
-    /// Whether a pan or pinch announced its start.
-    pub(super) pan_open: Stored<bool>,
-    pub(super) pinch_open: Stored<bool>,
 
     /// The root's element ref, for focus and page-origin measurement.
     pub(super) root_ref: ElementRef,
@@ -198,9 +615,14 @@ fn extent_limited_movement(movement: Point, raw: Point, clamped: Point) -> Point
     }
 }
 
-/// Whether a finished follow loop still owns the live viewport it would clear.
-fn owns_live_viewport(current: u64, generation: u64) -> bool {
-    current == generation
+/// Whether a finished follow loop still owns the live viewport.
+///
+/// Only the loop whose pan generation still runs may clear it: a stale loop
+/// that wakes after a newer pan started, or after the pan ended into another
+/// gesture, must not wipe the value the newer gesture just wrote. Idle and
+/// non-pan gestures own nothing, so ending into them clears.
+fn owns_live_viewport(current: Option<u64>, generation: u64) -> bool {
+    current.is_none_or(|running| running == generation)
 }
 
 impl GestureState {
@@ -210,30 +632,18 @@ impl GestureState {
         reason = "setup order mirrors the reference: one block per signal group"
     )]
     pub(super) fn init(core: &CoreState, viewport: &ViewportState) -> Self {
-        let pan_generation = Rc::new(Cell::new(0_u64));
+        // The gesture lifecycle: one signal, so at most one gesture runs.
+        // The clock hands every burst a fresh generation, so a stale timer
+        // or a superseded gesture stays a no-op.
+        let gesture = signal(Gesture::Idle);
+        let generation = Rc::new(Cell::new(0_u64));
+        // No pointer menu is suppressed until a right gesture arms one.
+        let menu_suppressed = stored(Option::<u64>::None);
 
-        // The selection marquee: its start in flow coordinates, its gesture, and
-        // the corners derived from the live gesture offset divided by the zoom.
+        // The marquee's anchor, bound natively per frame; the variant holds
+        // the same start for the commit path.
         let box_start_x = animated_value(0.0);
         let box_start_y = animated_value(0.0);
-        let box_gesture = signal(None::<BoxGesture>);
-        let box_pointer = signal(None::<Point>);
-        // The box's press-time selection and live mode, so a modifier that
-        // changes mid-box previews and commits the same set.
-        let box_base = stored(BTreeSet::<String>::new());
-        let box_base_edges = stored(BTreeSet::<String>::new());
-        let box_multi = stored(false);
-        let box_preview = stored(BTreeSet::<String>::new());
-        // The secondary-button pan: its press, whether a hit node or edge
-        // claimed it, and the generation of the menu it deferred.
-        let right_pan = stored(Option::<RightPan>::None);
-        let right_blocked = stored(false);
-        let right_consumed = stored(false);
-        let right_menu_generation = stored(0_u64);
-        // The gestures that announce a start, so a lock that lands mid-gesture
-        // still reports the matching end.
-        let pan_open = stored(false);
-        let pinch_open = stored(false);
 
         // The root's page origin, measured once laid out: a pan reports where the
         // pointer went down in the surface's points, and the flow point of the
@@ -502,21 +912,11 @@ impl GestureState {
             &auto_pan_fold,
         );
         Self {
-            pan_generation,
+            gesture,
+            generation,
+            menu_suppressed,
             box_start_x,
             box_start_y,
-            box_gesture,
-            box_pointer,
-            box_base,
-            box_base_edges,
-            box_multi,
-            box_preview,
-            right_pan,
-            right_blocked,
-            right_consumed,
-            right_menu_generation,
-            pan_open,
-            pinch_open,
             root_ref,
             page_origin,
             press_modifiers,
@@ -557,14 +957,177 @@ impl GestureState {
     }
 }
 
-/// Clears the running box and its preview state.
+/// Builds the [`MovePairing`] for a gesture burst on this view.
+pub(super) fn pairing(state: &State) -> MovePairing {
+    MovePairing::new(
+        Rc::clone(&state.core.emit),
+        state.gestures.gesture,
+        Rc::clone(&state.gestures.generation),
+    )
+}
+
+/// Updates the right-button lifecycle in place.
+///
+/// Reads the variant once and writes it back once, preserving every field
+/// the update leaves alone; any other gesture stays untouched, and an
+/// update that would change the variant is dropped. Callers bump the
+/// monotonic clock themselves when the update must invalidate the deferred
+/// menu timer.
+pub(super) fn update_right_pan(gesture: Signal<Gesture>, update: impl FnOnce(&mut Gesture)) {
+    let current = gesture.get_untracked();
+
+    if !matches!(current, Gesture::RightPan { .. }) {
+        return;
+    }
+
+    let mut next = current;
+    update(&mut next);
+
+    if matches!(next, Gesture::RightPan { .. }) {
+        gesture.set(next);
+    }
+}
+
+/// Commits a running selection box as its normal end does.
+///
+/// Clears the box, reports its `SelectionEnd`, and writes the coverage of
+/// the rect from its start to `end`. A box selects nodes only, so the end
+/// path passes an empty edge set and an edge selection always clears — the
+/// same commit [`pan_end`] performs. Callers settle on this path; the
+/// cancelled and locked paths keep their own restore logic in [`pan_end`].
+fn commit_settled_box(
+    state: &State,
+    start: Point,
+    base: &BTreeSet<String>,
+    multi: bool,
+    end: Point,
+) {
+    batch(|| clear_box(state));
+
+    deferred_scope(
+        state.core.cx,
+        NshFlowViewEvent::SelectionEnd(PaneEvent { position: end }),
+    );
+
+    let rect = rect_from_points(start, end);
+    let core = render_core_nodes(
+        &state.core.placed.get_untracked(),
+        state.core.elements_selectable.get_untracked(),
+    );
+    let mode: CoreSelectionMode = state.core.selection_mode.get_untracked().into();
+    let covered: BTreeSet<String> = nodes_in_box(&core, rect, Point::default(), mode)
+        .into_iter()
+        .map(|node| node.id.clone())
+        .collect();
+    let next_nodes = box_selection(base, covered, multi);
+
+    apply_selection(
+        state.core.controller.as_ref(),
+        state.core.nodes,
+        state.core.edges,
+        state.core.selected_ids,
+        next_nodes,
+        &BTreeSet::new(),
+    );
+}
+
+/// Ends the running gesture before a new one claims the pointer.
+///
+/// A begin always settles first, so every announced `MoveStart` meets its
+/// `MoveEnd` and the auto-pan loop never outlives its gesture. A running
+/// box commits as its normal end does, ending where the new gesture begins
+/// (`anchor`, in canvas-local screen points) — or, without one (a pinch
+/// carries no position), at the last preview pointer. A moved touch box has
+/// no pointer — the live translation is only available async — so settling
+/// it restores the press-time selection instead of committing a zero-size
+/// rect, exactly as a cancelled box end does; it still reports its
+/// `SelectionEnd`, so every `SelectionStart` meets exactly one end. A running pan ends with lock
+/// semantics: its auto-pan offset is reclaimed and folded, its live
+/// translation is discarded, and it reports `MoveEnd` at the committed
+/// viewport, exactly as a lock landing mid-pan does. A pinch, a wheel burst,
+/// or a started right pan reports its `MoveEnd` at the committed viewport.
+/// An unstarted, blocked, or suppressed right gesture never announced a
+/// start, so it is simply replaced; `Idle` is a no-op.
+pub(super) fn settle_running_gesture(state: &State, anchor: Option<Point>) {
+    let moves = pairing(state);
+
+    match state.gestures.gesture.get_untracked() {
+        Gesture::Idle => {}
+        Gesture::Box {
+            start,
+            pointer,
+            base,
+            base_edges,
+            multi,
+            ..
+        } => {
+            let viewport = state.viewport.viewport.get_untracked();
+            let auto_offset = (state.wiring.end_auto_pan)();
+            state.viewport.live_viewport.set(None);
+
+            let Some(screen) = anchor.or(pointer) else {
+                // No position to place the marquee: restore the press-time
+                // selection instead of committing a zero-size rect.
+                batch(|| clear_box(state));
+
+                deferred_scope(
+                    state.core.cx,
+                    NshFlowViewEvent::SelectionEnd(PaneEvent { position: start }),
+                );
+                apply_selection(
+                    state.core.controller.as_ref(),
+                    state.core.nodes,
+                    state.core.edges,
+                    state.core.selected_ids,
+                    (*base).clone(),
+                    &base_edges,
+                );
+                return;
+            };
+
+            let zoom = viewport.zoom;
+            let scale = if zoom > 0.0 { zoom } else { 1.0 };
+            let flow = viewport.screen_to_flow(screen);
+            let end = Point {
+                x: flow.x - auto_offset.x / scale,
+                y: flow.y - auto_offset.y / scale,
+            };
+            commit_settled_box(state, start, &base, multi, end);
+        }
+        Gesture::Pan { .. } => {
+            let _reclaimed = (state.wiring.end_auto_pan)();
+            state.viewport.live_viewport.set(None);
+            state.viewport.gesture_x.set(0.0);
+            state.viewport.gesture_y.set(0.0);
+            state.viewport.gesture_gate.set(1.0);
+            moves.cancel_pan(state.viewport.viewport.get_untracked());
+        }
+        Gesture::Pinch { .. } => {
+            moves.cancel_pinch(state.viewport.viewport.get_untracked());
+        }
+        Gesture::Wheel { generation } => {
+            moves.wheel_end(generation, state.viewport.viewport.get_untracked());
+        }
+        Gesture::RightPan { .. } => {
+            // A superseded drag still suppresses the release's menu, as if
+            // the release itself had ended the pan: the platform reports the
+            // menu on release either way.
+            if moves.right_end(state.viewport.viewport.get_untracked()) {
+                arm_suppression(state);
+            }
+        }
+    }
+}
+
+/// Clears a running box to idle and returns its gesture values to rest.
+///
+/// Only a box is cleared: a pan shares the same gesture signal, and the
+/// locked pan end still reports its own `MoveEnd` after this runs.
 fn clear_box(state: &State) {
-    state.gestures.box_gesture.set(None);
-    state.gestures.box_pointer.set(None);
-    state.gestures.box_base.replace(BTreeSet::new());
-    state.gestures.box_base_edges.replace(BTreeSet::new());
-    state.gestures.box_multi.replace(false);
-    state.gestures.box_preview.replace(BTreeSet::new());
+    if matches!(state.gestures.gesture.get_untracked(), Gesture::Box { .. }) {
+        state.gestures.gesture.set(Gesture::Idle);
+    }
+
     state.viewport.gesture_x.set(0.0);
     state.viewport.gesture_y.set(0.0);
     state.viewport.gesture_gate.set(1.0);
@@ -579,16 +1142,24 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
     let state = state.clone();
 
     move |event: &PanEvent| {
-        let started = state.gestures.pan_open.replace(false);
+        let moves = pairing(&state);
         // End the per-frame follow loop; the commit below is the last word.
-        state
-            .gestures
-            .pan_generation
-            .set(state.gestures.pan_generation.get().wrapping_add(1));
+        // Setting idle ends it: the loop only writes while its generation
+        // still runs.
         state.viewport.live_viewport.set(None);
-        let had_box = state.gestures.box_gesture.get_untracked().is_some();
-        let base = state.gestures.box_base.with(|base| base.clone());
-        let base_edges = state.gestures.box_base_edges.with(|edges| edges.clone());
+        let current = state.gestures.gesture.get_untracked();
+        let started = matches!(current, Gesture::Pan { .. });
+        let boxed = match current {
+            Gesture::Box {
+                start,
+                base,
+                base_edges,
+                multi,
+                ..
+            } => Some((start, base, base_edges, multi)),
+            _ => None,
+        };
+        let had_box = boxed.is_some();
 
         // Only a gesture this view claimed owns the auto-pan offset: a
         // handle's connection gesture ends on its own view.
@@ -599,6 +1170,12 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         };
 
         if !input_allowed(state.core.interactive, state.core.interactive_prop) {
+            let base = boxed
+                .as_ref()
+                .map_or_default(|(_, base, _, _)| (**base).clone());
+            let base_edges = boxed
+                .as_ref()
+                .map_or_default(|(_, _, edges, _)| (**edges).clone());
             batch(|| clear_box(&state));
 
             if had_box {
@@ -633,32 +1210,28 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
             // The pan announced its start before the lock landed, so it
             // still reports its end at the viewport it reached.
             if started {
-                state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-                    viewport: state.viewport.viewport.get_untracked(),
-                }));
+                moves.cancel_pan(state.viewport.viewport.get_untracked());
             }
+
             return;
         }
 
-        if let Some(boxed) = state.gestures.box_gesture.get_untracked() {
+        if let Some((start, base, base_edges, multi)) = boxed {
             let zoom = state.viewport.viewport.get_untracked().zoom;
             let scale = if zoom > 0.0 { zoom } else { 1.0 };
             let end = Point {
-                x: boxed.start.x
-                    + (f64::from(event.value_x.unwrap_or(0.0)) - auto_offset.x) / scale,
-                y: boxed.start.y
-                    + (f64::from(event.value_y.unwrap_or(0.0)) - auto_offset.y) / scale,
+                x: start.x + (f64::from(event.value_x.unwrap_or(0.0)) - auto_offset.x) / scale,
+                y: start.y + (f64::from(event.value_y.unwrap_or(0.0)) - auto_offset.y) / scale,
             };
-            let multi = state.gestures.box_multi.with(|multi| *multi);
-
-            batch(|| clear_box(&state));
-
-            deferred_scope(
-                state.core.cx,
-                NshFlowViewEvent::SelectionEnd(PaneEvent { position: end }),
-            );
 
             if event.cancelled {
+                batch(|| clear_box(&state));
+
+                deferred_scope(
+                    state.core.cx,
+                    NshFlowViewEvent::SelectionEnd(PaneEvent { position: end }),
+                );
+
                 // The box did not commit: restore the selection its preview
                 // replaced.
                 apply_selection(
@@ -666,36 +1239,24 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                     state.core.nodes,
                     state.core.edges,
                     state.core.selected_ids,
-                    base,
+                    (*base).clone(),
                     &base_edges,
                 );
                 return;
             }
 
-            let rect = rect_from_points(boxed.start, end);
-            let core = render_core_nodes(
-                &state.core.placed.get_untracked(),
-                state.core.elements_selectable.get_untracked(),
-            );
-            let mode: CoreSelectionMode = state.core.selection_mode.get_untracked().into();
-            let covered: BTreeSet<String> = nodes_in_box(&core, rect, Point::default(), mode)
-                .into_iter()
-                .map(|node| node.id.clone())
-                .collect();
-            let next_nodes = box_selection(&base, covered, multi);
-
-            apply_selection(
-                state.core.controller.as_ref(),
-                state.core.nodes,
-                state.core.edges,
-                state.core.selected_ids,
-                next_nodes,
-                &BTreeSet::new(),
-            );
+            commit_settled_box(&state, start, &base, multi, end);
             return;
         }
 
         if !state.core.pan_on_drag.get_untracked() {
+            // The prop flipped mid-gesture: end the running pan with lock
+            // semantics, as a lock landing mid-pan would, and leave any
+            // other gesture alone.
+            if started {
+                moves.cancel_pan(state.viewport.viewport.get_untracked());
+            }
+
             state.viewport.gesture_x.set(0.0);
             state.viewport.gesture_y.set(0.0);
             state.viewport.gesture_gate.set(1.0);
@@ -726,11 +1287,7 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         state.viewport.gesture_y.set(0.0);
         state.viewport.gesture_gate.set(1.0);
 
-        let event = MoveEvent {
-            viewport: final_viewport,
-        };
-        state.core.cx.emit(NshFlowViewEvent::Move(event.clone()));
-        state.core.cx.emit(NshFlowViewEvent::MoveEnd(event));
+        moves.finish_pan(final_viewport);
     }
 }
 
@@ -1003,8 +1560,9 @@ pub(super) fn live_touch_handler(
         // The gesture is only classifiable once the platform recognized it:
         // a node drag when drag_state is set, a pane pan or box otherwise.
         let dragging = state.gestures.drag_state.get_untracked().is_some();
-        let in_box = state.gestures.box_gesture.get_untracked().is_some();
-        let panning = state.gestures.pan_open.with(|open| *open) || in_box;
+        let current = state.gestures.gesture.get_untracked();
+        let in_box = matches!(current, Gesture::Box { .. });
+        let panning = current.pans();
         match source {
             LiveSource::Node if !dragging => return,
             LiveSource::Pane if dragging || !panning => return,
@@ -1042,10 +1600,7 @@ pub(super) fn live_touch_handler(
                 .with(|previous| previous.as_ref() != Some(&next))
             {
                 state.viewport.live_viewport.set(Some(next));
-                deferred(
-                    &state.core.emit,
-                    NshFlowViewEvent::Move(MoveEvent { viewport: next }),
-                );
+                pairing(&state).report_deferred(next);
             }
         }
 
@@ -1082,32 +1637,44 @@ impl LiveDrag {
 /// calling back, so nothing else sees it until the commit. This loop reads the
 /// same values each frame and writes the viewport they add up to, so the
 /// minimap, culling and the app's moves follow a drag instead of jumping when
-/// it ends. The loop ends when the pan closes or a newer one starts.
-pub(super) fn follow_pan(state: &State) {
+/// it ends. The loop ends when the pan closes or a newer one starts; only the
+/// loop whose generation still runs may clear the live viewport, so a stale
+/// loop never wipes the value a newer pan just wrote. `live_viewport` stays a
+/// separate signal rather than moving into the variant: it is rewritten every
+/// frame, and folding it into the gesture would notify every gesture reader
+/// per frame instead of only the viewport readers.
+pub(super) fn follow_pan(state: &State, generation: u64) {
     let gesture_x = state.viewport.gesture_x;
     let gesture_y = state.viewport.gesture_y;
     let auto_x = state.viewport.auto_x;
     let auto_y = state.viewport.auto_y;
-    let pan_open = state.gestures.pan_open;
+    let gesture = state.gestures.gesture;
     let viewport = state.viewport.viewport;
     let live = state.viewport.live_viewport;
-    let emit = Rc::clone(&state.core.emit);
-    let generation = state.gestures.pan_generation.get().wrapping_add(1);
-    state.gestures.pan_generation.set(generation);
-    let current = Rc::clone(&state.gestures.pan_generation);
+    let moves = pairing(state);
 
     state.gestures.follow_owner.run(move || {
         spawn(async move {
             loop {
                 next_frame().await;
 
-                if current.get() != generation || !pan_open.with(|open| *open) {
+                let running =
+                    gesture.with_untracked(|current| *current == Gesture::Pan { generation });
+
+                if !running {
                     // Only the owning generation may clear the live viewport:
                     // a stale loop that wakes after a newer pan started must
-                    // not wipe the value that pan just wrote.
-                    if owns_live_viewport(current.get(), generation) {
+                    // not wipe the value that pan just wrote. Ending into
+                    // idle or another gesture clears the stale value.
+                    let current = gesture.with_untracked(|current| match current {
+                        Gesture::Pan { generation } => Some(*generation),
+                        _ => None,
+                    });
+
+                    if owns_live_viewport(current, generation) {
                         live.set(None);
                     }
+
                     break;
                 }
 
@@ -1118,6 +1685,16 @@ pub(super) fn follow_pan(state: &State) {
                     x: f64::from(gesture_x.value().await) + f64::from(auto_x.value().await),
                     y: f64::from(gesture_y.value().await) + f64::from(auto_y.value().await),
                 };
+
+                // The pan may have ended while the values were read: a
+                // superseded loop must not write the live viewport or report
+                // after its MoveEnd, mirroring follow_drag's re-check above.
+                // Its own end already cleared a stale viewport, and a newer
+                // gesture owns the value now, so the loop just stops.
+                if gesture.with_untracked(|current| *current != Gesture::Pan { generation }) {
+                    break;
+                }
+
                 let next = Viewport {
                     x: base.x + offset.x,
                     y: base.y + offset.y,
@@ -1126,7 +1703,7 @@ pub(super) fn follow_pan(state: &State) {
 
                 if live.with(|previous| previous.as_ref() != Some(&next)) {
                     live.set(Some(next));
-                    emit(NshFlowViewEvent::Move(MoveEvent { viewport: next }));
+                    moves.report(next);
                 }
             }
         });
@@ -1344,6 +1921,7 @@ fn emit_live_drag(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nsh_core::element::reactive::{Entered, Runtime};
 
     #[test]
     fn an_axis_the_extent_pins_stops_only_that_axis() {
@@ -1404,12 +1982,381 @@ mod tests {
     #[test]
     fn only_the_owning_pan_clears_the_live_viewport() {
         assert!(
-            owns_live_viewport(7, 7),
+            owns_live_viewport(Some(7), 7),
             "the owning generation clears its own value"
         );
         assert!(
-            !owns_live_viewport(8, 7),
+            owns_live_viewport(None, 7),
+            "ending into idle clears the stale value"
+        );
+        assert!(
+            !owns_live_viewport(Some(8), 7),
             "a stale loop leaves the newer pan's viewport alone"
+        );
+    }
+
+    /// Records the pairing's `MoveStart`/`Move`/`MoveEnd` sequence.
+    ///
+    /// The runtime and its guard keep the thread's graph entered while the
+    /// test owns the signal; callers hold both for the test's duration.
+    fn recording_pairing(
+        log: &Rc<RefCell<Vec<(char, Viewport)>>>,
+    ) -> (MovePairing, Signal<Gesture>, Runtime, Entered) {
+        let runtime = Runtime::default();
+        let entered = runtime.enter();
+        let logged = Rc::clone(log);
+        let emit: Rc<dyn Fn(NshFlowViewEvent)> = Rc::new(move |event| {
+            let (kind, viewport) = match event {
+                NshFlowViewEvent::MoveStart(MoveEvent { viewport }) => ('S', viewport),
+                NshFlowViewEvent::Move(MoveEvent { viewport }) => ('M', viewport),
+                NshFlowViewEvent::MoveEnd(MoveEvent { viewport }) => ('E', viewport),
+                other => panic!("only move events are recorded, got {other:?}"),
+            };
+            logged.borrow_mut().push((kind, viewport));
+        });
+        let gesture = signal(Gesture::Idle);
+        let clock = Rc::new(Cell::new(0_u64));
+        (
+            MovePairing::new(emit, gesture, clock),
+            gesture,
+            runtime,
+            entered,
+        )
+    }
+
+    fn viewport_at(x: f64, y: f64, zoom: f64) -> Viewport {
+        Viewport { x, y, zoom }
+    }
+
+    #[test]
+    fn a_wheel_burst_brackets_exactly_one_start_and_end() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let first = viewport_at(0.0, 0.0, 1.0);
+        let second = viewport_at(-10.0, -6.0, 1.02);
+
+        let stale = moves.wheel_move(first);
+        let generation = moves.wheel_move(second);
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', first), ('M', first), ('M', second)],
+            "extending a burst reports moves without another start",
+        );
+
+        // A superseded timer generation ends quietly.
+        assert!(
+            !moves.wheel_end(stale, first),
+            "a stale wheel timer stays a no-op",
+        );
+        assert!(log.borrow().len() == 3, "a stale end reports nothing");
+
+        assert!(
+            moves.wheel_end(generation, second),
+            "the owning burst reports its end",
+        );
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', first), ('M', first), ('M', second), ('E', second),],
+            "one burst brackets exactly one start and one end",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "the ended burst leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn a_pan_yields_to_a_pinch_with_balanced_pairs() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let pan_at = viewport_at(10.0, 20.0, 1.0);
+        let settled_at = viewport_at(12.0, 22.0, 1.0);
+        let pinch_from = viewport_at(12.0, 22.0, 1.0);
+        let pinched_to = viewport_at(12.0, 22.0, 1.5);
+
+        // Settle-before-open, as `settle_running_gesture` does for a pan: a
+        // lock-style cancel first, then the new gesture opens.
+        let _pan = moves.open_pan(pan_at);
+        moves.cancel_pan(settled_at);
+        moves.open_pinch(pinch_from, pinch_from);
+        moves.finish_pinch(pinched_to);
+
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                ('S', pan_at),
+                ('E', settled_at),
+                ('S', pinch_from),
+                ('M', pinched_to),
+                ('E', pinched_to),
+            ],
+            "a superseded pan ends before the pinch starts",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "the finished pinch leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn ends_without_a_matching_start_stay_silent() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let viewport = viewport_at(0.0, 0.0, 1.0);
+
+        assert!(
+            !moves.finish_pan(viewport),
+            "a pan end with no pan reports nothing",
+        );
+        assert!(
+            !moves.cancel_pinch(viewport),
+            "a pinch cancel with no pinch reports nothing",
+        );
+        assert!(
+            !moves.wheel_end(7, viewport),
+            "a wheel end with no burst reports nothing",
+        );
+        assert!(
+            !moves.right_end(viewport),
+            "a right end with no pan reports nothing",
+        );
+        assert!(
+            !moves.right_begin(viewport),
+            "a right begin with no armed pan reports nothing",
+        );
+        assert!(
+            log.borrow().is_empty(),
+            "no end without a start reports anything",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "silent ends leave the gesture alone",
+        );
+    }
+
+    #[test]
+    fn a_right_pan_starts_once_and_ends_once() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let start = viewport_at(5.0, 5.0, 1.0);
+        let end = viewport_at(30.0, 40.0, 1.0);
+        gesture.set(Gesture::RightPan {
+            pan: Some(RightPan {
+                start: Point { x: 0.0, y: 0.0 },
+                viewport: start,
+                flow: Point { x: 0.0, y: 0.0 },
+                tracking: false,
+                moved: false,
+                started: false,
+            }),
+            blocked: false,
+            menu_generation: 1,
+        });
+
+        assert!(
+            moves.right_begin(start),
+            "the threshold crossing starts once"
+        );
+        assert!(!moves.right_begin(start), "a started pan starts only once");
+        assert!(moves.right_end(end), "the release ends the started pan");
+        assert!(!moves.right_end(end), "a second end stays a no-op");
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', start), ('E', end)],
+            "one threshold start meets exactly one end",
+        );
+    }
+
+    #[test]
+    fn a_wheel_yields_to_a_pan_with_balanced_pairs() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let first = viewport_at(0.0, 0.0, 1.0);
+        let second = viewport_at(-10.0, -6.0, 1.02);
+        let settled_at = viewport_at(-10.0, -6.0, 1.02);
+        let panned_to = viewport_at(110.0, 74.0, 1.02);
+
+        // Settle-before-open, as `settle_running_gesture` does for a wheel:
+        // the burst ends at its generation before the pan starts.
+        moves.wheel_move(first);
+        let generation = moves.wheel_move(second);
+        moves.wheel_end(generation, settled_at);
+        moves.open_pan(settled_at);
+        moves.finish_pan(panned_to);
+
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                ('S', first),
+                ('M', first),
+                ('M', second),
+                ('E', settled_at),
+                ('S', settled_at),
+                ('M', panned_to),
+                ('E', panned_to),
+            ],
+            "a superseded wheel ends before the pan starts",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "the finished pan leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn a_started_right_drag_yields_to_a_pinch_with_balanced_pairs() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let start = viewport_at(5.0, 5.0, 1.0);
+        let settled_at = viewport_at(30.0, 40.0, 1.0);
+        let pinched_to = viewport_at(30.0, 40.0, 1.5);
+        gesture.set(Gesture::RightPan {
+            pan: Some(RightPan {
+                start: Point { x: 0.0, y: 0.0 },
+                viewport: start,
+                flow: Point { x: 0.0, y: 0.0 },
+                tracking: true,
+                moved: true,
+                started: true,
+            }),
+            blocked: false,
+            menu_generation: 1,
+        });
+
+        // Settle-before-open, as `settle_running_gesture` does for a started
+        // right drag: its end precedes the pinch's start.
+        moves.right_end(settled_at);
+        moves.open_pinch(settled_at, settled_at);
+        moves.finish_pinch(pinched_to);
+
+        assert_eq!(
+            *log.borrow(),
+            vec![
+                ('E', settled_at),
+                ('S', settled_at),
+                ('M', pinched_to),
+                ('E', pinched_to),
+            ],
+            "a superseded right drag ends before the pinch starts",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "the finished pinch leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn cloned_press_time_sets_do_not_notify() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+        let base = Rc::new(BTreeSet::from(["a".to_owned()]));
+        let edges = Rc::new(BTreeSet::<String>::new());
+        let gesture = signal(Gesture::Box {
+            start: Point { x: 0.0, y: 0.0 },
+            pointer: None,
+            base: Rc::clone(&base),
+            base_edges: Rc::clone(&edges),
+            multi: false,
+            preview: BTreeSet::new(),
+        });
+        let runs = Rc::new(Cell::new(0_u32));
+        let probe = {
+            let runs = Rc::clone(&runs);
+            computed(move || {
+                runs.set(runs.get() + 1);
+                gesture.get()
+            })
+        };
+        probe.get_untracked();
+        let baseline = runs.get();
+
+        // An identical write compares equal by identity and notifies no one.
+        gesture.set(Gesture::Box {
+            start: Point { x: 0.0, y: 0.0 },
+            pointer: None,
+            base: Rc::clone(&base),
+            base_edges: Rc::clone(&edges),
+            multi: false,
+            preview: BTreeSet::new(),
+        });
+        probe.get_untracked();
+        assert_eq!(
+            runs.get(),
+            baseline,
+            "a no-change box write notifies no subscribers",
+        );
+
+        // A changed preview still notifies: only the press-time sets compare
+        // by identity.
+        gesture.set(Gesture::Box {
+            start: Point { x: 0.0, y: 0.0 },
+            pointer: None,
+            base: Rc::clone(&base),
+            base_edges: Rc::clone(&edges),
+            multi: false,
+            preview: BTreeSet::from(["a".to_owned()]),
+        });
+        probe.get_untracked();
+        assert_eq!(
+            runs.get(),
+            baseline + 1,
+            "a preview write notifies its subscribers",
+        );
+
+        // A fresh allocation notifies even with equal contents, so a
+        // genuinely new box never goes unseen.
+        gesture.set(Gesture::Box {
+            start: Point { x: 0.0, y: 0.0 },
+            pointer: None,
+            base: Rc::new(base.as_ref().clone()),
+            base_edges: Rc::clone(&edges),
+            multi: false,
+            preview: BTreeSet::from(["a".to_owned()]),
+        });
+        probe.get_untracked();
+        assert_eq!(
+            runs.get(),
+            baseline + 2,
+            "a fresh press-time set always notifies",
+        );
+    }
+
+    #[test]
+    fn press_time_sets_compare_by_identity() {
+        let base = Rc::new(BTreeSet::from(["a".to_owned()]));
+        let edges = Rc::new(BTreeSet::<String>::new());
+        let boxed = || Gesture::Box {
+            start: Point { x: 0.0, y: 0.0 },
+            pointer: None,
+            base: Rc::clone(&base),
+            base_edges: Rc::clone(&edges),
+            multi: false,
+            preview: BTreeSet::new(),
+        };
+
+        assert_eq!(
+            boxed(),
+            boxed(),
+            "cloned handles compare equal, so a no-change write notifies no one",
+        );
+        assert_ne!(
+            boxed(),
+            Gesture::Box {
+                start: Point { x: 0.0, y: 0.0 },
+                pointer: None,
+                base: Rc::new(base.as_ref().clone()),
+                base_edges: Rc::clone(&edges),
+                multi: false,
+                preview: BTreeSet::new(),
+            },
+            "a fresh set always notifies, even with equal contents",
         );
     }
 }

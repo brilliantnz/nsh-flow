@@ -15,7 +15,7 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     ControllerEdge, ControllerNode, EdgeRender, ErrorHandler, Extent, FlowError, FlowErrorCode,
-    MoveEvent, SelectionEvent,
+    SelectionEvent,
 };
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, HandleRegistry,
@@ -32,7 +32,10 @@ use super::super::placement::{built_in_edge_type_name, built_in_kind_name, repor
 use super::super::selection::{selected_edge_ids, selected_payloads};
 use super::super::viewport_ops::{clamp_viewport, stored_controller_value};
 use super::super::{AutoPanFold, AutoPanStart, NshFlowViewEvent, Wake, input_allowed};
-use super::{CoreState, ViewportState, gestures::GestureState};
+use super::{
+    CoreState, ViewportState,
+    gestures::{Gesture, GestureState, MovePairing, collapse_quiet_right_pan, update_right_pan},
+};
 
 /// The viewport write fold the gestures commit through.
 ///
@@ -60,26 +63,36 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState, viewport: &Vie
     let interactive_prop = core.interactive_prop;
     // A lock ends a manual right pan, so its `MoveStart` always gets a
     // `MoveEnd` even when no further move or leave arrives.
-    let right_pan = gestures.right_pan;
-    let right_menu_generation = gestures.right_menu_generation;
-    let right_blocked = gestures.right_blocked;
+    let gesture = gestures.gesture;
+    let clock = Rc::clone(&gestures.generation);
     let viewport_signal = viewport.viewport;
-    let cx = core.cx;
+    let emit = Rc::clone(&core.emit);
 
     effect(move || {
         if !interactive.get() || !interactive_prop.get() {
             armed_hub.cancel_armed();
 
-            if let Some(pan) = right_pan.replace(None) {
-                right_menu_generation.replace(right_menu_generation.get().wrapping_add(1));
-                right_blocked.replace(false);
+            let armed = gesture.with_untracked(|current| {
+                matches!(current, Gesture::RightPan { pan: Some(_), .. })
+            });
 
-                if pan.started {
-                    cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-                        viewport: viewport_signal.get_untracked(),
-                    }));
-                }
+            if !armed {
+                return;
             }
+
+            let moves = MovePairing::new(Rc::clone(&emit), gesture, Rc::clone(&clock));
+            moves.right_end(viewport_signal.get_untracked());
+
+            // The gate reopens with the pan; a quiet lifecycle collapses
+            // back to idle while suppression, which lives apart, rides out
+            // the lock.
+            update_right_pan(gesture, |current| {
+                if let Gesture::RightPan { pan, blocked, .. } = current {
+                    *pan = None;
+                    *blocked = false;
+                }
+            });
+            collapse_quiet_right_pan(gesture);
         }
     });
 }
