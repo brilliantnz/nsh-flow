@@ -196,7 +196,7 @@ pub(crate) struct EdgePaint<'a> {
 pub(crate) fn edge_in_layer(
     layer: EdgeLayer,
     edge: &EdgeRender,
-    nodes: &[NodeRender],
+    parented: &BTreeSet<&str>,
     mode: ZIndexMode,
 ) -> bool {
     // `manual` has no above layer: every edge paints below, ordered by its
@@ -205,7 +205,7 @@ pub(crate) fn edge_in_layer(
         return layer == EdgeLayer::BelowNodes;
     }
 
-    let in_subflow = edge_in_subflow(edge, nodes);
+    let in_subflow = edge_in_subflow(edge, parented);
 
     match layer {
         EdgeLayer::AboveNodes => in_subflow,
@@ -224,15 +224,23 @@ pub(crate) fn container_ids(nodes: &[NodeRender]) -> BTreeSet<&str> {
         .collect()
 }
 
-/// Whether one endpoint of `edge` lives inside a group.
-pub(super) fn edge_in_subflow(edge: &EdgeRender, nodes: &[NodeRender]) -> bool {
-    [edge.source.as_str(), edge.target.as_str()]
+/// The ids of the nodes that have a parent: the sub-flow children.
+///
+/// Unlike [`container_ids`], which holds the parent ids themselves, this set
+/// holds the child ids, so a logarithmic lookup answers whether an edge
+/// endpoint lives inside a group.
+pub(crate) fn parented_ids(nodes: &[NodeRender]) -> BTreeSet<&str> {
+    nodes
         .iter()
-        .any(|id| {
-            nodes
-                .iter()
-                .any(|node| node.id == *id && node.parent_id.is_some())
-        })
+        .filter(|node| node.parent_id.is_some())
+        .map(|node| node.id.as_str())
+        .collect()
+}
+
+/// Whether one endpoint of `edge` lives inside a group, per the set of
+/// parented node ids from [`parented_ids`].
+pub(super) fn edge_in_subflow(edge: &EdgeRender, parented: &BTreeSet<&str>) -> bool {
+    parented.contains(edge.source.as_str()) || parented.contains(edge.target.as_str())
 }
 
 #[cfg(test)]
@@ -387,6 +395,7 @@ mod tests {
         let mut child = NodeRender::new("c", 20.0, 20.0, "C");
         child.parent_id = Some("p".to_owned());
         let nodes = vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")];
+        let parented = parented_ids(&nodes);
 
         let child_edge = EdgeRender {
             id: "e1".to_owned(),
@@ -404,25 +413,25 @@ mod tests {
         assert!(edge_in_layer(
             EdgeLayer::AboveNodes,
             &child_edge,
-            &nodes,
+            &parented,
             ZIndexMode::Basic
         ));
         assert!(!edge_in_layer(
             EdgeLayer::BelowNodes,
             &child_edge,
-            &nodes,
+            &parented,
             ZIndexMode::Basic
         ));
         assert!(edge_in_layer(
             EdgeLayer::BelowNodes,
             &root_edge,
-            &nodes,
+            &parented,
             ZIndexMode::Basic
         ));
         assert!(!edge_in_layer(
             EdgeLayer::AboveNodes,
             &root_edge,
-            &nodes,
+            &parented,
             ZIndexMode::Basic
         ));
 
@@ -431,13 +440,13 @@ mod tests {
             assert!(edge_in_layer(
                 EdgeLayer::BelowNodes,
                 edge,
-                &nodes,
+                &parented,
                 ZIndexMode::Manual
             ));
             assert!(!edge_in_layer(
                 EdgeLayer::AboveNodes,
                 edge,
-                &nodes,
+                &parented,
                 ZIndexMode::Manual
             ));
         }
@@ -519,6 +528,7 @@ mod tests {
         let mut child = NodeRender::new("c", 20.0, 20.0, "C");
         child.parent_id = Some("p".to_owned());
         let nodes = vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")];
+        let parented = parented_ids(&nodes);
 
         let child_edge = EdgeRender {
             id: "e1".to_owned(),
@@ -533,10 +543,105 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        assert!(edge_in_subflow(&child_edge, &nodes), "a child's edge");
+        assert!(edge_in_subflow(&child_edge, &parented), "a child's edge");
         assert!(
-            !edge_in_subflow(&root_edge, &nodes),
+            !edge_in_subflow(&root_edge, &parented),
             "an edge between roots stays under the nodes"
         );
+    }
+
+    #[test]
+    fn parented_ids_matches_the_scan_semantics_for_duplicate_ids() {
+        // `x` appears twice: once as a root, once parented. The old scan
+        // answered true for `x` because any parented match counts, and the
+        // set keeps that: `x` is in it because one of its copies is parented.
+        let nodes = vec![
+            ordered_node("p", None, None),
+            ordered_node("c", None, Some("p")),
+            ordered_node("d", None, None),
+            ordered_node("x", None, None),
+            ordered_node("x", None, Some("p")),
+            ordered_node("y", None, None),
+            ordered_node("y", None, None),
+        ];
+        let parented = parented_ids(&nodes);
+
+        assert_eq!(
+            parented,
+            BTreeSet::from(["c", "x"]),
+            "only ids with a parented copy are parented"
+        );
+
+        let scanned = |edge: &EdgeRender| {
+            [edge.source.as_str(), edge.target.as_str()]
+                .iter()
+                .any(|id| {
+                    nodes
+                        .iter()
+                        .any(|node| node.id == *id && node.parent_id.is_some())
+                })
+        };
+
+        let edges = [
+            // A child endpoint.
+            EdgeRender {
+                id: "e1".to_owned(),
+                source: "c".to_owned(),
+                target: "d".to_owned(),
+                ..EdgeRender::default()
+            },
+            // A root endpoint only.
+            EdgeRender {
+                id: "e2".to_owned(),
+                source: "d".to_owned(),
+                target: "p".to_owned(),
+                ..EdgeRender::default()
+            },
+            // A duplicate id with one parented copy.
+            EdgeRender {
+                id: "e3".to_owned(),
+                source: "x".to_owned(),
+                target: "d".to_owned(),
+                ..EdgeRender::default()
+            },
+            // A duplicate id with no parented copy on the source side (the
+            // target `x` is parented, so both implementations agree `true`).
+            EdgeRender {
+                id: "e4".to_owned(),
+                source: "y".to_owned(),
+                target: "x".to_owned(),
+                ..EdgeRender::default()
+            },
+            // An unknown endpoint.
+            EdgeRender {
+                id: "e5".to_owned(),
+                source: "missing".to_owned(),
+                target: "d".to_owned(),
+                ..EdgeRender::default()
+            },
+        ];
+
+        for edge in &edges {
+            assert_eq!(
+                edge_in_subflow(edge, &parented),
+                scanned(edge),
+                "the set check agrees with the scan for edge {} ({} -> {})",
+                edge.id,
+                edge.source,
+                edge.target
+            );
+        }
+
+        // An empty graph parents nothing.
+        assert!(!edge_in_subflow(&edges[0], &parented_ids(&[])));
+
+        // Both endpoints parented still paints above, through the `||`.
+        let both = EdgeRender {
+            id: "e6".to_owned(),
+            source: "c".to_owned(),
+            target: "x".to_owned(),
+            ..EdgeRender::default()
+        };
+        assert!(edge_in_subflow(&both, &parented));
     }
 }

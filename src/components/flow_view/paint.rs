@@ -5,7 +5,7 @@
 
 use super::payload::edge_hidden;
 use super::placement::{
-    NodeIndex, PaintZ, PlacedNodes, edge_in_layer, edge_overlaps, rect_has_area,
+    NodeIndex, PaintZ, PlacedNodes, edge_in_layer, edge_overlaps, parented_ids, rect_has_area,
     resolved_edge_options, route_edge,
 };
 use super::{
@@ -40,6 +40,10 @@ pub(super) fn paint_edge_set(
     // One node index for the whole pass: endpoint lookups were a linear node
     // scan per edge.
     let index = NodeIndex::new(placed);
+
+    // The parented ids, once for the pass: the layer check is then one set
+    // lookup per endpoint instead of a node scan.
+    let parented = parented_ids(placed.payloads());
     // The stroke width and the selected ink are the same for every edge in
     // this pass; read them once, not per edge.
     let width = px(tokens::number(tokens::EDGE_WIDTH, 1.0));
@@ -51,7 +55,7 @@ pub(super) fn paint_edge_set(
     ordered.sort_by_key(|edge| z.edge_z(edge));
 
     for edge in ordered {
-        if !edge_in_layer(paint.layer, edge, placed.payloads(), paint.mode) {
+        if !edge_in_layer(paint.layer, edge, &parented, paint.mode) {
             continue;
         }
 

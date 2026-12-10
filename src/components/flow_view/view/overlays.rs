@@ -31,7 +31,8 @@ use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::paint::{paint_marquee, reconnect_endpoint_view, resolved_connection_line};
 use super::super::payload::{edge_hidden, edge_label, edge_reconnectable};
 use super::super::placement::{
-    BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, rect_has_area, route_edge,
+    BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, parented_ids, rect_has_area,
+    route_edge,
 };
 use super::super::{
     BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
@@ -542,12 +543,13 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                         let index = NodeIndex::new(node_list);
 
                         let mode = label_mode.get();
+                        let parented = parented_ids(node_list.payloads());
 
                         for edge in edge_list.iter() {
                             // Each edge has one label, in the band its layer
                             // paints: below the nodes for a regular edge, over
                             // the container for one that reaches a child.
-                            if !edge_in_layer(layer, edge, node_list.payloads(), mode) {
+                            if !edge_in_layer(layer, edge, &parented, mode) {
                                 continue;
                             }
 
