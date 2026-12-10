@@ -152,6 +152,74 @@ test('reversing a trigger edge is unavailable in strict mode', async () => {
   expect(app.texts()).not.toContain('filter → start');
 });
 
+test('compact tuning restyles the studio live', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('Theme');
+  await app.waitFor('Tokens');
+  const before = await app.screenshot().catch(() => null);
+  await app.press('label:Corner radius');
+  await app.waitFor('Round');
+  await app.press('Round');
+  await app.waitUntil(() => app.texts().includes('Round'));
+  expect(app.viewStyle('id:swatch-primary')?.backgroundColor).toBeDefined();
+  // A real target draws, so the corner change is visible in the pixels;
+  // headless runs draw nothing and skip the comparison.
+  const after = await app.screenshot().catch(() => null);
+  if (before && after) expect(after).not.toEqual(before);
+});
+
+test('the neutral preset keeps the success and warning swatches', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('Theme');
+  await app.waitFor('Tokens');
+  await app.press('label:Neutral');
+  await app.waitUntil(() => app.viewStyle('id:swatch-success')?.backgroundColor !== undefined);
+  expect(app.viewStyle('id:swatch-success')?.backgroundColor).toBe('#16a34aff');
+  expect(app.viewStyle('id:swatch-warning')?.backgroundColor).toBe('#d97706ff');
+  expect(app.viewStyle('id:swatch-primary')?.backgroundColor).toBeDefined();
+});
+
+test('the topbar toggle switches the appearance', async () => {
+  const app = await open('./App.tsx', {
+    width: 1360,
+    height: 860,
+    clock: {},
+    colorScheme: 'light',
+  });
+
+  await app.waitFor('Webhook');
+  await app.press('Theme');
+  await app.waitFor('Tokens');
+  const light = app.viewStyle('id:swatch-primary')?.backgroundColor;
+  await app.press('label:Toggle dark mode');
+  await app.waitUntil(() => app.viewStyle('id:swatch-primary')?.backgroundColor !== light);
+  expect(app.viewStyle('id:swatch-primary')?.backgroundColor).toBeDefined();
+  await app.press('label:Toggle dark mode');
+  await app.waitUntil(() => app.viewStyle('id:swatch-primary')?.backgroundColor === light);
+});
+
+test('the appearance control forces light and dark', async () => {
+  const app = await open('./App.tsx', {
+    width: 1360,
+    height: 860,
+    clock: {},
+    colorScheme: 'light',
+  });
+
+  await app.waitFor('Webhook');
+  await app.press('Theme');
+  await app.waitFor('Tokens');
+  const light = app.viewStyle('id:swatch-primary')?.backgroundColor;
+  await app.press('label:Dark');
+  await app.waitUntil(() => app.viewStyle('id:swatch-primary')?.backgroundColor !== light);
+  await app.press('label:Light');
+  await app.waitUntil(() => app.viewStyle('id:swatch-primary')?.backgroundColor === light);
+});
+
 test('the edges list selects an edge from the nothing-selected pane', async () => {
   const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 

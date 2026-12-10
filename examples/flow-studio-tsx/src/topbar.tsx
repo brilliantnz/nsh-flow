@@ -1,16 +1,18 @@
 // The window's own title bar and the studio's command strip.
-import { Text, View } from 'nsh';
+import { colorScheme, setColorScheme, Text, View } from 'nsh';
 import { titleBar } from 'nsh/desktop';
 import {
   Boxes,
   CornerDownRight,
   Maximize2,
+  Moon,
   Palette as PaletteIcon,
   Play,
   RotateCcw,
   Save,
   Sparkles,
   Square,
+  Sun,
   Workflow,
 } from 'nsh-icon-lucide';
 import { runOrder, runStatus, runStep, startRun, stepRun, stopRun } from './run';
@@ -68,6 +70,11 @@ export function TopBar() {
         <IconButton icon={Maximize2} label="Fit graph" onPress={fitGraph} />
         <IconButton icon={Save} label="Capture snapshot" onPress={captureSnapshot} />
         <IconButton icon={RotateCcw} label="Reset graph" onPress={resetGraph} />
+        <IconButton
+          icon={colorScheme() === 'dark' ? Sun : Moon}
+          label="Toggle dark mode"
+          onPress={() => setColorScheme(colorScheme() === 'dark' ? 'light' : 'dark')}
+        />
         <IconButton
           icon={PaletteIcon}
           label="Theme lab"

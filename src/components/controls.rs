@@ -118,22 +118,23 @@ pub fn NshFlowControlButton(props: NshFlowControlButtonProps) -> impl IntoElemen
         .child(props.children.get())
 }
 
-/// The icons the buttons draw.
+/// The icons the buttons draw: Lucide designs on a 24x24 viewBox, scaled by
+/// [`paint_icon`] into the 14-point box.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ControlIcon {
-    /// A plus.
+    /// A plus (Lucide `zoom-in`).
     ZoomIn,
 
-    /// A minus.
+    /// A minus (Lucide `zoom-out`).
     ZoomOut,
 
-    /// Four corner brackets.
+    /// Four rounded corner brackets (Lucide `scan`).
     Fit,
 
-    /// A closed padlock.
+    /// A closed padlock (Lucide `lock`).
     Lock,
 
-    /// An open padlock.
+    /// An open padlock (Lucide `lock-open`).
     Unlock,
 }
 
@@ -221,10 +222,11 @@ pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
             }
 
             if show_interactive.get() {
-                // One toggle: its name and icon follow the effective gate (the
-                // lock and the app's `interactive` prop), so an app that mounts
-                // a locked canvas shows "Unlock canvas" even though the lock
-                // itself is on.
+                // One toggle: its name follows the action it takes ("Lock
+                // canvas" while interactive), while its icon follows the
+                // effective state (open padlock while interactive, closed
+                // while locked), so an app that mounts a locked canvas shows
+                // "Unlock canvas" under a closed padlock.
                 let toggle_enabled = scope.interactive;
                 let toggle_effective = scope.input_enabled;
                 let toggle_app = scope.input_prop;
@@ -251,9 +253,9 @@ pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
                         .child(
                             canvas(move || {
                                 paint_icon(if toggle_effective.get() {
-                                    ControlIcon::Lock
-                                } else {
                                     ControlIcon::Unlock
+                                } else {
+                                    ControlIcon::Lock
                                 })
                             })
                             .w(px(14.0))
@@ -386,68 +388,123 @@ fn zoomed_by(
 }
 
 /// Paints one icon in the button's foreground color, in a 14-point box.
+///
+/// The geometry is Lucide's, drawn on its 24x24 viewBox and scaled to the
+/// box by 14/24 (see `u` in [`paint_icon_path`]): every coordinate and
+/// radius goes through `u`.
 fn paint_icon(icon: ControlIcon) -> Painter {
     let ink = color(theme().foreground);
 
-    let mut painter = Painter::new()
+    let painter = Painter::new()
         .stroke_color(ink)
         .line_width(1.5)
         .line_cap(nsh_core::canvas::LineCap::Round);
+
+    paint_icon_path(icon, painter)
+}
+
+/// The strokes of one icon on a painter already set to its ink, width, and
+/// cap. Split so tests can inspect the path without the theme ambient.
+fn paint_icon_path(icon: ControlIcon, mut painter: Painter) -> Painter {
+    use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+    // Lucide's 24x24 viewBox scaled into the 14-point box.
+    let u = |v: f32| px(v * 14.0 / 24.0);
 
     match icon {
         ControlIcon::ZoomIn => {
             painter = painter
                 .begin_path()
-                .move_to(px(7.0), px(3.0))
-                .line_to(px(7.0), px(11.0))
-                .move_to(px(3.0), px(7.0))
-                .line_to(px(11.0), px(7.0))
+                .move_to(u(5.0), u(12.0))
+                .line_to(u(19.0), u(12.0))
+                .move_to(u(12.0), u(5.0))
+                .line_to(u(12.0), u(19.0))
                 .stroke();
         }
         ControlIcon::ZoomOut => {
             painter = painter
                 .begin_path()
-                .move_to(px(3.0), px(7.0))
-                .line_to(px(11.0), px(7.0))
+                .move_to(u(5.0), u(12.0))
+                .line_to(u(19.0), u(12.0))
                 .stroke();
         }
         ControlIcon::Fit => {
             painter = painter
                 .begin_path()
-                .move_to(px(3.0), px(5.0))
-                .line_to(px(3.0), px(3.0))
-                .line_to(px(5.0), px(3.0))
-                .move_to(px(9.0), px(3.0))
-                .line_to(px(11.0), px(3.0))
-                .line_to(px(11.0), px(5.0))
-                .move_to(px(11.0), px(9.0))
-                .line_to(px(11.0), px(11.0))
-                .line_to(px(9.0), px(11.0))
-                .move_to(px(5.0), px(11.0))
-                .line_to(px(3.0), px(11.0))
-                .line_to(px(3.0), px(9.0))
+                .move_to(u(3.0), u(7.0))
+                .line_to(u(3.0), u(5.0))
+                .arc(u(5.0), u(5.0), u(2.0), Radians(PI), Radians(3.0 * PI / 2.0))
+                .line_to(u(7.0), u(3.0));
+
+            painter = painter
+                .move_to(u(17.0), u(3.0))
+                .line_to(u(19.0), u(3.0))
+                .arc(
+                    u(19.0),
+                    u(5.0),
+                    u(2.0),
+                    Radians(3.0 * PI / 2.0),
+                    Radians(TAU),
+                )
+                .line_to(u(21.0), u(7.0));
+
+            painter = painter
+                .move_to(u(21.0), u(17.0))
+                .line_to(u(21.0), u(19.0))
+                .arc(u(19.0), u(19.0), u(2.0), Radians(0.0), Radians(FRAC_PI_2))
+                .line_to(u(17.0), u(21.0));
+
+            painter = painter
+                .move_to(u(7.0), u(21.0))
+                .line_to(u(5.0), u(21.0))
+                .arc(u(5.0), u(19.0), u(2.0), Radians(FRAC_PI_2), Radians(PI))
+                .line_to(u(3.0), u(17.0))
                 .stroke();
         }
         ControlIcon::Lock | ControlIcon::Unlock => {
-            let shackle_x = if icon == ControlIcon::Lock { 7.0 } else { 9.0 };
+            painter = painter
+                .begin_path()
+                .move_to(u(3.0), u(13.0))
+                .arc(
+                    u(5.0),
+                    u(13.0),
+                    u(2.0),
+                    Radians(PI),
+                    Radians(3.0 * PI / 2.0),
+                )
+                .line_to(u(19.0), u(11.0))
+                .arc(
+                    u(19.0),
+                    u(13.0),
+                    u(2.0),
+                    Radians(3.0 * PI / 2.0),
+                    Radians(TAU),
+                )
+                .line_to(u(21.0), u(20.0))
+                .arc(u(19.0), u(20.0), u(2.0), Radians(0.0), Radians(FRAC_PI_2))
+                .line_to(u(5.0), u(22.0))
+                .arc(u(5.0), u(20.0), u(2.0), Radians(FRAC_PI_2), Radians(PI))
+                .close_path()
+                .stroke();
+
+            // Unlock: TAU - 0.2 approximates Lucide's (16.9, 6) arc end; subpixel at 14pt.
+            let shackle_end = if icon == ControlIcon::Lock {
+                TAU
+            } else {
+                TAU - 0.2
+            };
 
             painter = painter
                 .begin_path()
-                .move_to(px(4.0), px(7.0))
-                .line_to(px(10.0), px(7.0))
-                .line_to(px(10.0), px(12.0))
-                .line_to(px(4.0), px(12.0))
-                .close_path()
-                .stroke()
-                .begin_path()
-                .arc(
-                    px(shackle_x),
-                    px(7.0),
-                    px(3.0),
-                    Radians(std::f32::consts::PI),
-                    Radians(std::f32::consts::TAU),
-                )
-                .stroke();
+                .move_to(u(7.0), u(11.0))
+                .line_to(u(7.0), u(7.0))
+                .arc(u(12.0), u(7.0), u(5.0), Radians(PI), Radians(shackle_end));
+
+            if icon == ControlIcon::Lock {
+                painter = painter.line_to(u(17.0), u(11.0));
+            }
+
+            painter = painter.stroke();
         }
     }
 
@@ -508,6 +565,88 @@ mod tests {
         assert!(
             (next.zoom - 0.5).abs() < 1e-9,
             "the step must not pass the min"
+        );
+    }
+
+    #[test]
+    fn zoom_in_paints_the_scaled_lucide_plus() {
+        use nsh_core::canvas::{CanvasOp, Num, PathOp};
+
+        let drawing = paint_icon_path(ControlIcon::ZoomIn, Painter::new()).finish();
+        let points: Vec<(f32, f32)> = drawing
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                CanvasOp::Path(
+                    PathOp::MoveTo(Num::Const(x), Num::Const(y))
+                    | PathOp::LineTo(Num::Const(x), Num::Const(y)),
+                ) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+
+        let scale: f32 = 14.0 / 24.0;
+        let expected = [(5.0, 12.0), (19.0, 12.0), (12.0, 5.0), (12.0, 19.0)];
+
+        assert_eq!(points.len(), expected.len(), "the plus has two segments");
+        for (point, (x, y)) in points.iter().zip(expected) {
+            assert!(
+                (point.0 - x * scale).abs() < 1e-6 && (point.1 - y * scale).abs() < 1e-6,
+                "endpoint {point:?} is the scaled ({x}, {y})",
+            );
+        }
+    }
+
+    #[test]
+    fn lock_and_unlock_differ_only_in_the_shackle_end() {
+        use nsh_core::canvas::{CanvasOp, Num, PathOp};
+        use std::f32::consts::TAU;
+
+        fn points_and_shackle_end(icon: ControlIcon) -> (Vec<(f32, f32)>, f32) {
+            let drawing = paint_icon_path(icon, Painter::new()).finish();
+            let scale: f32 = 14.0 / 24.0;
+            let mut points = Vec::new();
+            let mut shackle_end = None;
+
+            for op in &drawing.ops {
+                match op {
+                    CanvasOp::Path(
+                        PathOp::MoveTo(Num::Const(x), Num::Const(y))
+                        | PathOp::LineTo(Num::Const(x), Num::Const(y)),
+                    ) => points.push((*x, *y)),
+                    CanvasOp::Path(PathOp::Arc {
+                        radius: Num::Const(radius),
+                        end: Num::Const(end),
+                        ..
+                    }) if (*radius - 5.0 * scale).abs() < 1e-6 => {
+                        shackle_end = Some(*end);
+                    }
+                    _ => {}
+                }
+            }
+
+            (points, shackle_end.expect("the shackle arc is painted"))
+        }
+
+        let (lock_points, lock_end) = points_and_shackle_end(ControlIcon::Lock);
+        let (unlock_points, unlock_end) = points_and_shackle_end(ControlIcon::Unlock);
+        let scale: f32 = 14.0 / 24.0;
+
+        assert!(
+            (lock_end - TAU).abs() < 1e-6,
+            "the closed shackle sweeps the full semicircle to TAU, got {lock_end}",
+        );
+        assert!(
+            (unlock_end - (TAU - 0.2)).abs() < 1e-6,
+            "the open shackle stops short at TAU - 0.2, got {unlock_end}",
+        );
+
+        let (last, body) = lock_points.split_last().expect("the lock paints points");
+
+        assert_eq!(body, unlock_points.as_slice(), "the bodies are identical");
+        assert!(
+            (last.0 - 17.0 * scale).abs() < 1e-6 && (last.1 - 11.0 * scale).abs() < 1e-6,
+            "only the closed lock drops the shackle's right side to (17, 11), got {last:?}",
         );
     }
 

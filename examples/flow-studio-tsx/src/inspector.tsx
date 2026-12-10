@@ -1,6 +1,6 @@
 // The inspector: selection details, canvas options, the theme lab, and the
 // capability demos. It is the product's control surface for the whole library.
-import { Scroll, Text, View, type JSX } from 'nsh';
+import { colorScheme, Scroll, setColorScheme, Text, View, type JSX } from 'nsh';
 import type { HandleSide } from 'nsh-flow';
 import { EDGE_ROUTE_OPTIONS, NODE_KINDS, kindSpec, nodeKind, type EdgeRoute } from './catalog';
 import { clearEvents } from './events';
@@ -146,7 +146,7 @@ const EDGE_TYPE_OPTIONS = [
 
 const SWATCHES = [
   { label: 'primary', class: 'bg-primary' },
-  { label: 'background', class: 'bg-background' },
+  { label: 'bg', class: 'bg-background' },
   { label: 'card', class: 'bg-card' },
   { label: 'muted', class: 'bg-muted' },
   { label: 'accent', class: 'bg-accent' },
@@ -903,6 +903,18 @@ function ThemePane() {
           ]}
           onChange={chooseTheme}
           accessibilityLabel="Theme preset"
+        />
+      </Block>
+
+      <Block title="Appearance" hint="overrides the system">
+        <Segmented
+          value={colorScheme()}
+          options={[
+            { value: 'light', label: 'Light' },
+            { value: 'dark', label: 'Dark' },
+          ]}
+          onChange={(value) => setColorScheme(value)}
+          accessibilityLabel="Appearance"
         />
       </Block>
 

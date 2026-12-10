@@ -4378,8 +4378,9 @@ mod tests {
         guard: Option<BeforeDelete>,
         /// Whether presses may change the selection.
         selectable: bool,
-        /// How a box counts a node.
-        mode: SelectionMode,
+        /// How a box counts a node; `None` leaves the prop unset, so the
+        /// canvas's own default applies.
+        mode: Option<SelectionMode>,
         /// Whether the delete key is configured.
         delete_key: bool,
         /// The delete shortcuts, when the host lists several.
@@ -4408,7 +4409,7 @@ mod tests {
             Self {
                 guard: None,
                 selectable: true,
-                mode: SelectionMode::Partial,
+                mode: Some(SelectionMode::Partial),
                 delete_key: true,
                 delete_keys: None,
                 drag: true,
@@ -4575,7 +4576,7 @@ mod tests {
         selection_host_inner(
             selection_controller(),
             SelectionHostOptions {
-                mode: SelectionMode::Full,
+                mode: Some(SelectionMode::Full),
                 drag: true,
                 auto_pan: true,
                 ..SelectionHostOptions::default()
@@ -4643,7 +4644,20 @@ mod tests {
         selection_host_inner(
             selection_controller(),
             SelectionHostOptions {
-                mode: SelectionMode::Full,
+                mode: Some(SelectionMode::Full),
+                ..SelectionHostOptions::default()
+            },
+        )
+    }
+
+    /// The same host with the selection mode left unset, so the canvas's
+    /// own default applies.
+    #[component]
+    fn SelectionDefaultHost() -> impl IntoElement {
+        selection_host_inner(
+            selection_controller(),
+            SelectionHostOptions {
+                mode: None,
                 ..SelectionHostOptions::default()
             },
         )
@@ -5231,6 +5245,63 @@ mod tests {
         // The stops live with the owner, so the binding only records intent.
         let _stops = watch_selection(&flow, nodes_view, edges_view);
 
+        let mode = options.mode;
+
+        let mut canvas = nsh_flow_view()
+            .controller(Some(ControllerHandle::new(flow)))
+            // These hosts assert box geometry; auto-pan has its own
+            // tests, and panning during a full-canvas box would change
+            // which nodes the box covers.
+            .auto_pan_on_selection(options.auto_pan)
+            .selection_on_drag(options.drag)
+            .elements_selectable(options.selectable)
+            .delete_key_code(
+                options
+                    .delete_keys
+                    .clone()
+                    .or_else(|| options.delete_key.then(|| KeySpec::single("Backspace"))),
+            )
+            .multi_selection_key_code(options.multi_key.clone().map(KeySpec::from))
+            .zoom_activation_key_code(options.zoom_key.clone().map(KeySpec::from))
+            .pan_activation_key_code(options.pan_key.clone().map(KeySpec::from))
+            .pan_on_scroll(options.pan_key.is_some())
+            .zoom_on_scroll(options.pan_key.is_none())
+            .aria_label_config(options.aria.clone())
+            .disable_keyboard_a11y(!options.a11y)
+            .interactive(options.interactive)
+            .before_delete(options.guard)
+            .render_node(|node: &NodeRender| text(node.label.clone()))
+            .on_selection_change(move |_event: &SelectionEvent| {
+                changes_text.update(|text| {
+                    let count = text
+                        .strip_prefix("changes ")
+                        .and_then(|count| count.parse::<u32>().ok())
+                        .unwrap_or(0);
+                    *text = format!("changes {}", count + 1);
+                });
+            })
+            .on_move_start(move |_event: &MoveEvent| {
+                starts_text.update(|text| *text = count_up(text, "starts"));
+            })
+            .on_move_end(move |_event: &MoveEvent| {
+                ends_text.update(|text| *text = count_up(text, "ends"));
+            })
+            .on_viewport_change(move |viewport: &Viewport| {
+                zoom_text.set(format!("zoom {:.2}", viewport.zoom));
+                pan_text.set(format!("pan {:.0},{:.0}", viewport.x, viewport.y));
+            })
+            .on_delete(move |event: &DeleteEvent| {
+                let mut ids: Vec<&str> = event.nodes.iter().map(|node| node.id.as_str()).collect();
+                ids.extend(event.edges.iter().map(|edge| edge.id.as_str()));
+                deleted_text.set(format!("deleted {}", ids.join(",")));
+            });
+
+        // An unset mode omits the prop entirely, so the canvas's own
+        // default selection mode applies.
+        if let Some(mode) = mode {
+            canvas = canvas.selection_mode(mode);
+        }
+
         view()
             .flex_1()
             .bg(move || theme().background)
@@ -5253,66 +5324,16 @@ mod tests {
             .child(text(move || starts_text.get()).text_color(move || theme().foreground))
             .child(text(move || ends_text.get()).text_color(move || theme().foreground))
             .child(
-                nsh_flow_view()
-                    .controller(Some(ControllerHandle::new(flow)))
-                    // These hosts assert box geometry; auto-pan has its own
-                    // tests, and panning during a full-canvas box would change
-                    // which nodes the box covers.
-                    .auto_pan_on_selection(options.auto_pan)
-                    .selection_on_drag(options.drag)
-                    .selection_mode(options.mode)
-                    .elements_selectable(options.selectable)
-                    .delete_key_code(
-                        options
-                            .delete_keys
-                            .clone()
-                            .or_else(|| options.delete_key.then(|| KeySpec::single("Backspace"))),
-                    )
-                    .multi_selection_key_code(options.multi_key.clone().map(KeySpec::from))
-                    .zoom_activation_key_code(options.zoom_key.clone().map(KeySpec::from))
-                    .pan_activation_key_code(options.pan_key.clone().map(KeySpec::from))
-                    .pan_on_scroll(options.pan_key.is_some())
-                    .zoom_on_scroll(options.pan_key.is_none())
-                    .aria_label_config(options.aria.clone())
-                    .disable_keyboard_a11y(!options.a11y)
-                    .interactive(options.interactive)
-                    .before_delete(options.guard)
-                    .render_node(|node: &NodeRender| text(node.label.clone()))
-                    .on_selection_change(move |_event: &SelectionEvent| {
-                        changes_text.update(|text| {
-                            let count = text
-                                .strip_prefix("changes ")
-                                .and_then(|count| count.parse::<u32>().ok())
-                                .unwrap_or(0);
-                            *text = format!("changes {}", count + 1);
-                        });
-                    })
-                    .on_move_start(move |_event: &MoveEvent| {
-                        starts_text.update(|text| *text = count_up(text, "starts"));
-                    })
-                    .on_move_end(move |_event: &MoveEvent| {
-                        ends_text.update(|text| *text = count_up(text, "ends"));
-                    })
-                    .on_viewport_change(move |viewport: &Viewport| {
-                        zoom_text.set(format!("zoom {:.2}", viewport.zoom));
-                        pan_text.set(format!("pan {:.0},{:.0}", viewport.x, viewport.y));
-                    })
-                    .on_delete(move |event: &DeleteEvent| {
-                        let mut ids: Vec<&str> =
-                            event.nodes.iter().map(|node| node.id.as_str()).collect();
-                        ids.extend(event.edges.iter().map(|edge| edge.id.as_str()));
-                        deleted_text.set(format!("deleted {}", ids.join(",")));
-                    })
-                    // A drag target at the canvas's top-left corner, so a box
-                    // can start where a test needs it.
-                    .child(
-                        view()
-                            .absolute()
-                            .left(px(0.0))
-                            .top(px(0.0))
-                            .size(px(2.0))
-                            .test_id("anchor"),
-                    ),
+                // A drag target at the canvas's top-left corner, so a box
+                // can start where a test needs it.
+                canvas.child(
+                    view()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .size(px(2.0))
+                        .test_id("anchor"),
+                ),
             )
     }
 
@@ -5399,7 +5420,7 @@ mod tests {
     }
 
     #[test]
-    fn a_partial_box_selects_every_node_it_touches() -> Result<(), String> {
+    fn a_partial_box_selects_every_node_it_overlaps() -> Result<(), String> {
         let mut app = start_selection(Root::of::<SelectionHost>())?;
 
         // A box (0,0)-(150,100) clips node a only.
@@ -5422,6 +5443,23 @@ mod tests {
             DragOptions::default(),
         )?;
         app.wait_for("sel a,b,c / -")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_default_box_selects_a_node_it_only_clips() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionDefaultHost>())?;
+
+        // The host omits the selection mode, so this clipping box
+        // (0,0)-(150,100) selects node a only under the default mode.
+        app.drag(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel a / -")?;
+        app.wait_for("a* 40,60; b 300,60; c 40,240")?;
 
         Ok(())
     }
