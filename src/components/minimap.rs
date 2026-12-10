@@ -9,8 +9,8 @@ use nsh_core::element::{
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
-use crate::bridge::{EdgeRender, NodeRender, PanelPosition, node_bounds};
-use crate::components::flow_view::placement::NodeIndex;
+use crate::bridge::{EdgeRender, NodeRender, PanelPosition};
+use crate::components::flow_view::placement::{NodeIndex, PlacedNode, PlacedNodes};
 use crate::components::flow_view::{
     LiveDrag, NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
@@ -250,11 +250,10 @@ impl Projection {
 
 /// A node box the picture can fit and paint: finite, with a positive size.
 ///
-/// The bridge's node boxes come from the app, so a size can be negative or
-/// non-finite; such a node is skipped rather than shifting the whole fit or
-/// painting a meaningless rectangle.
-fn usable_box(node: &crate::bridge::NodeRender) -> Option<Rect> {
-    let node_box = node_bounds(node);
+/// The box comes from placement, so a size can be negative or non-finite;
+/// such a node is skipped rather than shifting the whole fit or painting a
+/// meaningless rectangle.
+fn usable_box(node_box: Rect) -> Option<Rect> {
     if !node_box.x.is_finite()
         || !node_box.y.is_finite()
         || !node_box.width.is_finite()
@@ -270,11 +269,11 @@ fn usable_box(node: &crate::bridge::NodeRender) -> Option<Rect> {
 
 /// The box a node paints at: its usable box, moved by a live drag when the
 /// gesture carries it.
-fn live_box(node: &crate::bridge::NodeRender, live: Option<&LiveDrag>) -> Option<Rect> {
-    let mut painted = usable_box(node)?;
+fn live_box(entry: PlacedNode<'_>, live: Option<&LiveDrag>) -> Option<Rect> {
+    let mut painted = usable_box(entry.rect)?;
 
     if let Some(live) = live
-        && live.ids.contains(&node.id)
+        && live.ids.contains(&entry.payload.id)
     {
         painted.x += live.offset.x;
         painted.y += live.offset.y;
@@ -284,15 +283,11 @@ fn live_box(node: &crate::bridge::NodeRender, live: Option<&LiveDrag>) -> Option
 }
 
 /// The union of every painted node box, with `padding` flow points of margin.
-fn graph_bounds_of(
-    nodes: &[crate::bridge::NodeRender],
-    padding: f64,
-    live: Option<&LiveDrag>,
-) -> Option<Rect> {
+fn graph_bounds_of(placed: &PlacedNodes, padding: f64, live: Option<&LiveDrag>) -> Option<Rect> {
     let mut bounds: Option<Rect> = None;
 
-    for node in nodes {
-        let Some(node_box) = live_box(node, live) else {
+    for entry in placed.iter() {
+        let Some(node_box) = live_box(entry, live) else {
             continue;
         };
         bounds = Some(match bounds {
@@ -424,8 +419,8 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             }
         }
 
-        for node in &nodes {
-            let Some(node_box) = live_box(node, live.as_ref()) else {
+        for entry in nodes.iter() {
+            let Some(node_box) = live_box(entry, live.as_ref()) else {
                 continue;
             };
             let top_left = projection.to_picture(Point {
@@ -688,18 +683,18 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
 
 /// The picture lines one per edge, between the two node centers.
 fn edge_lines(
-    nodes: &[NodeRender],
+    placed: &PlacedNodes,
     edges: &[EdgeRender],
     projection: Projection,
 ) -> Vec<(Point, Point)> {
-    let index = NodeIndex::new(nodes);
+    let index = NodeIndex::new(placed);
 
     edges
         .iter()
         .filter_map(|edge| {
             let (source, target) = index.pair(edge)?;
-            let source = usable_box(source)?;
-            let target = usable_box(target)?;
+            let source = usable_box(source.rect)?;
+            let target = usable_box(target.rect)?;
 
             Some((
                 projection.to_picture(Point {
@@ -716,13 +711,16 @@ fn edge_lines(
 }
 
 /// The node whose painted box holds `picture`, topmost first.
+///
+/// Returns the payload with its absolute box stamped, like the placed entry
+/// the press hit-tested against.
 fn node_at_picture(
-    nodes: &[NodeRender],
+    placed: &PlacedNodes,
     projection: Projection,
     picture: Point,
 ) -> Option<NodeRender> {
-    nodes.iter().rev().find_map(|node| {
-        let node_box = usable_box(node)?;
+    placed.iter().rev().find_map(|entry| {
+        let node_box = usable_box(entry.rect)?;
         let top_left = projection.to_picture(Point {
             x: node_box.x,
             y: node_box.y,
@@ -734,7 +732,13 @@ fn node_at_picture(
             && picture.y >= top_left.y
             && picture.y <= top_left.y + height;
 
-        inside.then(|| node.clone())
+        inside.then(|| NodeRender {
+            x: node_box.x,
+            y: node_box.y,
+            width: Some(node_box.width),
+            height: Some(node_box.height),
+            ..entry.payload.clone()
+        })
     })
 }
 
@@ -812,6 +816,14 @@ mod tests {
     use super::*;
     use crate::bridge::{EdgeRender, NodeRender};
 
+    /// The placed form of parentless payloads: their painted boxes are the
+    /// absolute boxes, so the helper stamps them without the resolver.
+    fn placed_of(nodes: Vec<NodeRender>) -> PlacedNodes {
+        let boxes: Vec<Rect> = nodes.iter().map(crate::bridge::node_bounds).collect();
+
+        PlacedNodes::new(std::rc::Rc::new(nodes), boxes)
+    }
+
     #[test]
     fn a_named_color_wins_and_an_unreadable_one_falls_back() {
         let fallback = Hsla::default;
@@ -860,7 +872,7 @@ mod tests {
 
     #[test]
     fn a_press_finds_the_node_under_the_picture_point() {
-        let nodes = [NodeRender::new("a", 0.0, 0.0, "A")];
+        let placed = placed_of(vec![NodeRender::new("a", 0.0, 0.0, "A")]);
         let projection = Projection::fit(
             Rect {
                 x: 0.0,
@@ -875,11 +887,11 @@ mod tests {
         let center = projection.to_picture(Point { x: 75.0, y: 28.0 });
 
         assert_eq!(
-            node_at_picture(&nodes, projection, center).map(|node| node.id),
+            node_at_picture(&placed, projection, center).map(|node| node.id),
             Some("a".to_owned()),
         );
         assert_eq!(
-            node_at_picture(&nodes, projection, Point { x: 0.0, y: 0.0 }),
+            node_at_picture(&placed, projection, Point { x: 0.0, y: 0.0 }),
             None,
             "a point outside the box reports nothing",
         );
@@ -904,10 +916,10 @@ mod tests {
 
     #[test]
     fn a_press_finds_the_topmost_node_under_it() {
-        let nodes = [
+        let placed = placed_of(vec![
             NodeRender::new("a", 0.0, 0.0, "A"),
             NodeRender::new("b", 200.0, 0.0, "B"),
-        ];
+        ]);
         let projection = Projection::fit_with_offset(
             Rect {
                 x: 0.0,
@@ -925,25 +937,25 @@ mod tests {
         let on_b = projection.to_picture(Point { x: 275.0, y: 28.0 });
 
         assert_eq!(
-            node_at_picture(&nodes, projection, on_a).map(|node| node.id),
+            node_at_picture(&placed, projection, on_a).map(|node| node.id),
             Some("a".to_owned()),
         );
         assert_eq!(
-            node_at_picture(&nodes, projection, on_b).map(|node| node.id),
+            node_at_picture(&placed, projection, on_b).map(|node| node.id),
             Some("b".to_owned()),
         );
         assert_eq!(
-            node_at_picture(&nodes, projection, Point { x: -1.0, y: -1.0 }),
+            node_at_picture(&placed, projection, Point { x: -1.0, y: -1.0 }),
             None,
         );
     }
 
     #[test]
     fn edge_lines_join_node_centers_and_skip_missing_nodes() {
-        let nodes = [
+        let placed = placed_of(vec![
             NodeRender::new("a", 0.0, 0.0, "A"),
             NodeRender::new("b", 200.0, 0.0, "B"),
-        ];
+        ]);
         let edges = [
             EdgeRender {
                 id: "e1".to_owned(),
@@ -970,7 +982,7 @@ mod tests {
         )
         .expect("a valid fit");
 
-        let lines = edge_lines(&nodes, &edges, projection);
+        let lines = edge_lines(&placed, &edges, projection);
         assert_eq!(lines.len(), 1, "a dangling edge draws nothing");
         assert_eq!(
             lines[0].0,
@@ -987,25 +999,27 @@ mod tests {
         use std::collections::BTreeSet;
         use std::rc::Rc;
 
-        let nodes = [
+        let placed = placed_of(vec![
             NodeRender::new("a", 0.0, 0.0, "A"),
             NodeRender::new("b", 200.0, 0.0, "B"),
-        ];
+        ]);
         let live = LiveDrag {
             ids: Rc::new(BTreeSet::from(["a".to_owned()])),
             offset: Point { x: 20.0, y: 10.0 },
         };
 
-        let carried = live_box(&nodes[0], Some(&live)).expect("a has a box");
+        let carried =
+            live_box(placed.get("a").expect("a is placed"), Some(&live)).expect("a has a box");
         assert_eq!((carried.x, carried.y), (20.0, 10.0));
-        let untouched = live_box(&nodes[1], Some(&live)).expect("b has a box");
+        let untouched =
+            live_box(placed.get("b").expect("b is placed"), Some(&live)).expect("b has a box");
         assert_eq!((untouched.x, untouched.y), (200.0, 0.0));
 
-        let bounds = graph_bounds_of(&nodes, 0.0, Some(&live)).expect("two nodes have bounds");
+        let bounds = graph_bounds_of(&placed, 0.0, Some(&live)).expect("two nodes have bounds");
         assert_eq!(bounds.x, 20.0);
         assert_eq!(bounds.width, 330.0, "the carried box moves the union");
 
-        let committed = graph_bounds_of(&nodes, 0.0, None).expect("two nodes have bounds");
+        let committed = graph_bounds_of(&placed, 0.0, None).expect("two nodes have bounds");
         assert_eq!(committed.x, 0.0);
         assert_eq!(committed.width, 350.0);
     }
@@ -1079,11 +1093,11 @@ mod tests {
 
     #[test]
     fn the_graph_bounds_union_is_padded_symmetrically() {
-        let nodes = [
+        let placed = placed_of(vec![
             NodeRender::new("a", 60.0, 80.0, "A"),
             NodeRender::new("b", 300.0, 200.0, "B"),
-        ];
-        let bounds = graph_bounds_of(&nodes, 24.0, None).expect("two nodes have bounds");
+        ]);
+        let bounds = graph_bounds_of(&placed, 24.0, None).expect("two nodes have bounds");
 
         assert_eq!(bounds.x, 60.0 - 24.0);
         assert_eq!(bounds.y, 80.0 - 24.0);
@@ -1093,7 +1107,7 @@ mod tests {
 
     #[test]
     fn an_empty_graph_has_no_bounds() {
-        assert_eq!(graph_bounds_of(&[], 24.0, None), None);
+        assert_eq!(graph_bounds_of(&PlacedNodes::default(), 24.0, None), None);
     }
 
     #[test]
@@ -1121,14 +1135,44 @@ mod tests {
             ..NodeRender::new("f", 0.0, 0.0, "F")
         };
 
-        assert_eq!(usable_box(&good), Some(node_bounds(&good)));
-        assert_eq!(usable_box(&negative), None);
-        assert_eq!(usable_box(&nan), None);
-        assert_eq!(usable_box(&zero), None);
-        assert_eq!(usable_box(&infinite), None);
-        assert_eq!(usable_box(&far), None);
+        assert_eq!(
+            usable_box(
+                placed_of(vec![good.clone()])
+                    .box_of("a")
+                    .expect("a is placed")
+            ),
+            Some(crate::bridge::node_bounds(&good))
+        );
+        assert_eq!(
+            usable_box(
+                placed_of(vec![negative.clone()])
+                    .box_of("b")
+                    .expect("b is placed")
+            ),
+            None
+        );
+        assert_eq!(
+            usable_box(
+                placed_of(vec![nan.clone()])
+                    .box_of("c")
+                    .expect("c is placed")
+            ),
+            None
+        );
+        assert_eq!(
+            usable_box(placed_of(vec![zero]).box_of("d").expect("d is placed")),
+            None
+        );
+        assert_eq!(
+            usable_box(placed_of(vec![infinite]).box_of("e").expect("e is placed")),
+            None
+        );
+        assert_eq!(
+            usable_box(placed_of(vec![far]).box_of("f").expect("f is placed")),
+            None
+        );
 
-        let bounds = graph_bounds_of(&[good, negative, nan], 24.0, None)
+        let bounds = graph_bounds_of(&placed_of(vec![good, negative, nan]), 24.0, None)
             .expect("one usable node has bounds");
         assert_eq!(bounds.x, 60.0 - 24.0);
         assert_eq!(bounds.width, 150.0 + 48.0);

@@ -103,7 +103,7 @@ fn follows_drag(state: &State, id: &str) -> bool {
     let placed = state.core.placed.get_untracked();
     let mut current = id;
 
-    while let Some(node) = placed.iter().find(|node| node.id == current) {
+    while let Some(node) = placed.payloads().iter().find(|node| node.id == current) {
         let Some(parent) = node.parent_id.as_deref() else {
             return false;
         };
@@ -215,18 +215,19 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         // ordering; a hidden node draws nothing either way.
         let mut visible_ids: BTreeSet<String> = current_placed
             .iter()
-            .filter(|node| {
-                !node.hidden
-                    && visible.is_none_or(|rect| rect_has_area(rect) && node_visible(node, rect))
+            .filter(|entry| {
+                !entry.payload.hidden
+                    && visible.is_none_or(|rect| {
+                        rect_has_area(rect) && node_visible(entry.payload, entry.rect, rect)
+                    })
             })
-            .map(|node| node.id.clone())
+            .map(|entry| entry.payload.id.clone())
             .collect();
         let mut frontier: Vec<String> = visible_ids.iter().cloned().collect();
 
         while let Some(id) = frontier.pop() {
             let parent = current_placed
-                .iter()
-                .find(|node| node.id == id)
+                .payload_of(&id)
                 .and_then(|node| node.parent_id.clone());
 
             if let Some(parent) = parent
@@ -244,23 +245,25 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         // An ancestor may be in the set only to keep the depth order; a
         // hidden one still draws nothing, as the reference's hidden node
         // renders nothing.
-        let mut visible_nodes: Vec<&NodeRender> = current_placed
+        let mut visible_nodes: Vec<super::super::placement::PlacedNode<'_>> = current_placed
             .iter()
-            .filter(|node| visible_ids.contains(&node.id) && !node.hidden)
+            .filter(|entry| visible_ids.contains(&entry.payload.id) && !entry.payload.hidden)
             .collect();
 
         // Both islands run this builder, so the focus handles are retained
         // against every mounted node before this island filters its layer.
-        let mounted_ids: BTreeSet<&str> =
-            visible_nodes.iter().map(|node| node.id.as_str()).collect();
+        let mounted_ids: BTreeSet<&str> = visible_nodes
+            .iter()
+            .map(|entry| entry.payload.id.as_str())
+            .collect();
         keyboard_node_refs
             .borrow_mut()
             .retain(|id, _| mounted_ids.contains(id.as_str()));
 
         // A container is a node some mounted node names as its parent.
-        let container_ids = super::super::placement::container_ids(&current_placed);
-        visible_nodes.retain(|node| {
-            let container = container_ids.contains(node.id.as_str());
+        let container_ids = super::super::placement::container_ids(current_placed.payloads());
+        visible_nodes.retain(|entry| {
+            let container = container_ids.contains(entry.payload.id.as_str());
             match layer {
                 NodeLayer::Containers => container,
                 NodeLayer::Others => !container,
@@ -277,8 +280,9 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             &current_placed,
         );
 
-        for node in visible_nodes {
-            let bounds = crate::bridge::node_bounds(node);
+        for entry in visible_nodes {
+            let node = entry.payload;
+            let bounds = entry.rect;
             let node_id = node.id.clone();
             let handle_node = node.id.clone();
             let ref_node_id = node.id.clone();
@@ -321,9 +325,15 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             } else {
                 drag_flow_y.mul(&gate)
             };
-            let event_node = node.clone();
+            let event_node = NodeRender {
+                x: bounds.x,
+                y: bounds.y,
+                width: Some(bounds.width),
+                height: Some(bounds.height),
+                ..node.clone()
+            };
             let hover_emit = Rc::clone(&owned.core.emit);
-            let hover_node = Rc::new(node.clone());
+            let hover_node = Rc::new(event_node.clone());
             let press_emit = Rc::clone(&owned.core.emit);
             let node_armed_hub = owned.gestures.hub.clone();
             let node_armed_viewport = viewport;
@@ -346,7 +356,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
             let content = match node_renderer.as_ref() {
                 Some(renderer) => renderer
-                    .render(node.id.clone(), node.clone())
+                    .render(node.id.clone(), event_node.clone())
                     .into_element(),
                 None => text(node.label.clone())
                     .text_size(move || {

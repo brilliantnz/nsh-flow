@@ -9,7 +9,8 @@ use nsh_core::keymap::Modifiers;
 
 use super::input::multi_modifier;
 use super::payload::{node_deletable, node_selectable};
-use super::{BTreeSet, ControllerHandle, EdgeRender, Node, NodeRender, Signal, batch, node_bounds};
+use super::placement::PlacedNodes;
+use super::{BTreeSet, ControllerHandle, EdgeRender, Node, NodeRender, Signal, batch};
 use crate::bridge::KeySpec;
 use crate::core::subflows::children_index;
 use crate::core::viewport::Point;
@@ -43,18 +44,18 @@ pub(super) fn selected_payloads(
 
 /// The core node boxes a selection box tests.
 ///
-/// Render nodes carry their own boxes; the core's box tests take
-/// [`Node`] values, so the boxes are rebuilt around the same positions and
-/// sizes the layers draw.
-pub(super) fn render_core_nodes(nodes: &[NodeRender], global_selectable: bool) -> Vec<Node<()>> {
-    nodes
+/// Render payloads keep parent-relative positions; the core's box tests take
+/// [`Node`] values, so the absolute boxes are rebuilt around the same sizes
+/// the layers draw.
+pub(super) fn render_core_nodes(placed: &PlacedNodes, global_selectable: bool) -> Vec<Node<()>> {
+    placed
         .iter()
-        .filter(|node| node_selectable(node, global_selectable))
-        .map(|node| {
-            let bounds = node_bounds(node);
+        .filter(|entry| node_selectable(entry.payload, global_selectable))
+        .map(|entry| {
+            let bounds = entry.rect;
 
             Node {
-                id: node.id.clone(),
+                id: entry.payload.id.clone(),
                 position: Point {
                     x: bounds.x,
                     y: bounds.y,
@@ -259,7 +260,11 @@ mod tests {
         unselectable.selectable = Some(false);
         selected.selectable = Some(true);
 
-        let ids: Vec<String> = render_core_nodes(&[selected, hidden, unselectable], true)
+        let placed = super::super::placement::place_nodes(
+            std::rc::Rc::new(vec![selected, hidden, unselectable]),
+            crate::core::viewport::Point::default(),
+        );
+        let ids: Vec<String> = render_core_nodes(&placed, true)
             .into_iter()
             .map(|node| node.id)
             .collect();

@@ -1311,7 +1311,7 @@ fn emit_live_drag(
     items: &[DragItem],
     pressed: Option<&str>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
-    placed: Memo<Vec<NodeRender>>,
+    placed: Memo<crate::components::flow_view::placement::PlacedNodes>,
     selected: Signal<BTreeSet<String>>,
     node_origin: Point,
     screen: Point,

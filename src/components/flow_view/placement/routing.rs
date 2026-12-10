@@ -237,6 +237,7 @@ mod tests {
             NodeRender::new("a", 0.0, 0.0, "A"),
             NodeRender::new("b", 200.0, 0.0, "B"),
         ];
+        let placed = super::super::place_nodes(std::rc::Rc::new(nodes), Point::default());
         let edge = EdgeRender {
             id: "e".to_owned(),
             source: "a".to_owned(),
@@ -246,7 +247,7 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) = edge_endpoints(&edge, &NodeIndex::new(&nodes), &registry, None)
+        let (source, target) = edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, None)
             .expect("both nodes exist");
 
         assert_eq!(
@@ -274,6 +275,7 @@ mod tests {
             NodeRender::new("a", 0.0, 0.0, "A"),
             NodeRender::new("b", 200.0, 0.0, "B"),
         ];
+        let placed = super::super::place_nodes(std::rc::Rc::new(nodes), Point::default());
         let edge = EdgeRender {
             id: "e".to_owned(),
             source: "a".to_owned(),
@@ -283,7 +285,7 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, _) = edge_endpoints(&edge, &NodeIndex::new(&nodes), &registry, None)
+        let (source, _) = edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, None)
             .expect("both nodes exist");
 
         assert_eq!(
@@ -304,6 +306,7 @@ mod tests {
         target_node.target_position = Some(HandleSide::Bottom);
 
         let nodes = vec![source_node, target_node];
+        let placed = super::super::place_nodes(std::rc::Rc::new(nodes), Point::default());
         let edge = EdgeRender {
             id: "e".to_owned(),
             source: "a".to_owned(),
@@ -311,7 +314,7 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) = edge_endpoints(&edge, &NodeIndex::new(&nodes), &registry, None)
+        let (source, target) = edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, None)
             .expect("both nodes exist");
 
         assert_eq!(

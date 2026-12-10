@@ -17,6 +17,7 @@ use crate::bridge::{
     NodeRender, ReconnectEndEvent, ReconnectEvent, ReconnectStartEvent,
 };
 use crate::components::flow_view::NshFlowViewEvent;
+use crate::components::flow_view::placement::PlacedNodes;
 use crate::core::edges::FlowPosition;
 use crate::core::hit::{
     ConnectionRule as CoreConnectionRule, EdgeGraph, HandleKind, RegisteredHandle,
@@ -269,7 +270,7 @@ struct ConnectionInner {
         reason = "shared list needs Rc::make_mut for copy-on-write commits"
     )]
     nodes: Signal<Rc<Vec<NodeRender>>>,
-    placed: Memo<Vec<NodeRender>>,
+    placed: Memo<PlacedNodes>,
     #[expect(
         clippy::rc_buffer,
         reason = "shared list needs Rc::make_mut for copy-on-write commits"
@@ -321,7 +322,7 @@ pub(crate) struct ConnectionParts<'a> {
         reason = "shared list needs Rc::make_mut for copy-on-write commits"
     )]
     pub nodes: Signal<Rc<Vec<NodeRender>>>,
-    pub placed: Memo<Vec<NodeRender>>,
+    pub placed: Memo<PlacedNodes>,
     #[expect(
         clippy::rc_buffer,
         reason = "shared list needs Rc::make_mut for copy-on-write commits"
@@ -421,22 +422,12 @@ impl ConnectionContext {
 
     /// The flow-space bounds of a node, when the view knows it.
     pub(crate) fn node_bounds(&self, node: &str) -> Option<Rect> {
-        self.0
-            .placed
-            .get()
-            .iter()
-            .find(|candidate| candidate.id == node)
-            .map(crate::bridge::node_bounds)
+        self.0.placed.get().box_of(node)
     }
 
     /// The flow-space bounds of a node, without tracking the node list.
     pub(crate) fn node_bounds_untracked(&self, node: &str) -> Option<Rect> {
-        self.0
-            .placed
-            .get_untracked()
-            .iter()
-            .find(|candidate| candidate.id == node)
-            .map(crate::bridge::node_bounds)
+        self.0.placed.get_untracked().box_of(node)
     }
 
     /// The current zoom.
@@ -650,12 +641,12 @@ impl ConnectionContext {
 
     /// Whether `flow` lies inside any node's drawn box.
     pub(crate) fn point_on_node(&self, flow: Point) -> bool {
-        self.0.placed.get_untracked().iter().any(|node| {
-            if node.hidden {
+        self.0.placed.get_untracked().iter().any(|entry| {
+            if entry.payload.hidden {
                 return false;
             }
 
-            let rect = crate::bridge::node_bounds(node);
+            let rect = entry.rect;
             flow.x >= rect.x
                 && flow.x <= rect.x + rect.width
                 && flow.y >= rect.y

@@ -81,7 +81,7 @@ use drag::payload_position;
 use emit::deferred_seq;
 use input::input_gate;
 use payload::{render_controller_node, selected_node_ids};
-use placement::{EdgePaint, NodeIndex, placed_size};
+use placement::{EdgePaint, NodeIndex, PayloadIndex, PlacedNodes, placed_size};
 
 /// How long a controller-originated viewport change animates, in ms.
 const VIEWPORT_ANIMATION_MS: f32 = 180.0;
@@ -176,7 +176,7 @@ pub(crate) struct NshFlowViewScope {
     /// The same nodes placed in flow coordinates: parent positions resolved,
     /// origins applied, expanding parents grown. Painting, routing, hit
     /// testing and culling read this.
-    pub(crate) placed: Memo<Vec<NodeRender>>,
+    pub(crate) placed: Memo<PlacedNodes>,
 
     /// The edges the canvas draws, shared by refcount like the node list.
     #[expect(
@@ -605,7 +605,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 pub(crate) fn extent_box(
     node: &NodeRender,
     placed: &NodeIndex<'_>,
-    payload: &NodeIndex<'_>,
+    payload: &PayloadIndex<'_>,
 ) -> Option<Rect> {
     match node.extent? {
         NodeExtent::Rect(rect) => Some(rect),
@@ -616,8 +616,8 @@ pub(crate) fn extent_box(
             let size = placed_size(declared);
 
             Some(Rect {
-                x: corner.x,
-                y: corner.y,
+                x: corner.rect.x,
+                y: corner.rect.y,
                 width: size.width,
                 height: size.height,
             })
@@ -641,7 +641,7 @@ pub(crate) fn commit_boxes(
     controller: Option<&ControllerHandle>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
     commits: &[NodeBoxCommit],
-    placed: &[NodeRender],
+    placed: &PlacedNodes,
     node_origin: Point,
 ) {
     let mut commit_by_id: HashMap<&str, &NodeBoxCommit> = HashMap::with_capacity(commits.len());
@@ -906,6 +906,10 @@ mod tests {
 
     #[test]
     fn a_commit_clamps_into_the_parents_declared_box() {
+        use std::rc::Rc;
+
+        use crate::core::viewport::Point;
+
         let mut parent_payload = NodeRender::new("p", 100.0, 60.0, "P");
         parent_payload.width = Some(100.0);
         parent_payload.height = Some(100.0);
@@ -915,6 +919,10 @@ mod tests {
         // into the declared box, exactly as the placement resolver does.
         let mut parent_placed = parent_payload.clone();
         parent_placed.width = Some(400.0);
+        let placed = crate::components::flow_view::placement::place_nodes(
+            Rc::new(vec![parent_placed]),
+            Point::default(),
+        );
 
         let mut child = NodeRender::new("c", 10.0, 10.0, "C");
         child.parent_id = Some("p".to_owned());
@@ -923,8 +931,8 @@ mod tests {
         assert_eq!(
             extent_box(
                 &child,
-                &NodeIndex::new(&[parent_placed]),
-                &NodeIndex::new(&[parent_payload]),
+                &NodeIndex::new(&placed),
+                &PayloadIndex::new(std::slice::from_ref(&parent_payload)),
             ),
             Some(Rect {
                 x: 100.0,
@@ -938,6 +946,10 @@ mod tests {
 
     #[test]
     fn a_commit_clamps_to_the_nodes_own_extent() {
+        use std::rc::Rc;
+
+        use crate::core::viewport::Point;
+
         let mut parent = NodeRender::new("p", 100.0, 60.0, "P");
         parent.width = Some(200.0);
         parent.height = Some(100.0);
@@ -945,9 +957,14 @@ mod tests {
         child.parent_id = Some("p".to_owned());
         child.extent = Some(NodeExtent::Parent);
         let nodes = vec![parent, child];
-        let index = NodeIndex::new(&nodes);
+        let placed = crate::components::flow_view::placement::place_nodes(
+            Rc::new(nodes.clone()),
+            Point::default(),
+        );
+        let index = NodeIndex::new(&placed);
+        let payload_index = PayloadIndex::new(&nodes);
 
-        let by_parent = extent_box(&nodes[1], &index, &index);
+        let by_parent = extent_box(&nodes[1], &index, &payload_index);
         assert_eq!(
             by_parent,
             Some(Rect {
@@ -967,7 +984,7 @@ mod tests {
             height: 50.0,
         }));
         assert_eq!(
-            extent_box(&rect_child, &index, &index),
+            extent_box(&rect_child, &index, &payload_index),
             Some(Rect {
                 x: 0.0,
                 y: 0.0,
@@ -980,7 +997,7 @@ mod tests {
         let mut expanding = nodes[1].clone();
         expanding.expand_parent = true;
         assert_eq!(
-            extent_box(&expanding, &index, &index),
+            extent_box(&expanding, &index, &payload_index),
             None,
             "a node that expands its parent is not clamped"
         );

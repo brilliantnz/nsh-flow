@@ -301,7 +301,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
 
         // Borrow the payloads and the selection; see `paint_canvas`.
         placed.with(|nodes| {
-            if !nodes.iter().any(|node| node.parent_id.is_some()) {
+            if !nodes.payloads().iter().any(|node| node.parent_id.is_some()) {
                 return Painter::new();
             }
 
@@ -574,7 +574,10 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                     continue;
                 };
 
-                if !edge_focusable(edge, edges_focusable.get()) || source.hidden || target.hidden {
+                if !edge_focusable(edge, edges_focusable.get())
+                    || source.payload.hidden
+                    || target.payload.hidden
+                {
                     continue;
                 }
 
@@ -583,7 +586,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 // A culled edge has no painted line to focus, so it keeps no
                 // stop either.
                 if let Some(rect) = visible
-                    && (!rect_has_area(rect) || !edge_overlaps(source, target, rect))
+                    && (!rect_has_area(rect) || !edge_overlaps(source.rect, target.rect, rect))
                 {
                     continue;
                 }
@@ -762,7 +765,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
             let mode = mode.get();
 
             for edge in edge_list.iter() {
-                if !edge_in_layer(layer, edge, &node_list, mode) {
+                if !edge_in_layer(layer, edge, node_list.payloads(), mode) {
                     continue;
                 }
 
@@ -777,12 +780,12 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                     continue;
                 };
 
-                if edge_hidden(edge, source, target) {
+                if edge_hidden(edge, source.payload, target.payload) {
                     continue;
                 }
 
                 if let Some(rect) = visible
-                    && (!rect_has_area(rect) || !edge_overlaps(source, target, rect))
+                    && (!rect_has_area(rect) || !edge_overlaps(source.rect, target.rect, rect))
                 {
                     continue;
                 }

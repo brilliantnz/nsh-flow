@@ -19,9 +19,9 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizePosition,
-    ShouldResize, node_bounds,
+    ShouldResize,
 };
-use crate::components::flow_view::placement::{NodeIndex, container_ids};
+use crate::components::flow_view::placement::{NodeIndex, PlacedNodes, container_ids};
 use crate::components::flow_view::{NshFlowViewEvent, NshFlowViewScope, extent_box, input_allowed};
 use crate::components::geom::px;
 use crate::controller::ControllerHandle;
@@ -260,7 +260,7 @@ pub(crate) struct ResizeLayerParts {
     pub(crate) nodes: Signal<Rc<Vec<NodeRender>>>,
 
     /// The same nodes placed in flow coordinates.
-    pub(crate) placed: Memo<Vec<NodeRender>>,
+    pub(crate) placed: Memo<PlacedNodes>,
 
     /// The running node drag's carried ids and flow offset, so the controls
     /// follow their node while it is dragged.
@@ -374,11 +374,11 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
         let placed = parts.placed;
 
         move || {
-            let bounds = placed
-                .get()
-                .iter()
-                .map(|node| (node.id.clone(), node_bounds(node)))
-                .collect();
+            let bounds = placed.with(|list| {
+                list.iter()
+                    .map(|entry| (entry.payload.id.clone(), entry.rect))
+                    .collect::<HashMap<String, Rect>>()
+            });
 
             Rc::new(bounds)
         }
@@ -389,19 +389,19 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
         let selected = parts.selection.get();
         let registrations = parts.registrations.get_untracked();
         let node_list = parts.placed.get_untracked();
-        let containers = container_ids(&node_list);
+        let containers = container_ids(node_list.payloads());
         let mut items: Vec<AnyElement> = Vec::new();
 
         for spec in &registrations {
-            let Some(node) = resolve_target(spec, &node_list, &selected) else {
+            let Some(entry) = resolve_target(spec, &node_list, &selected) else {
                 continue;
             };
 
-            if containers.contains(node.id.as_str()) != parts.containers {
+            if containers.contains(entry.payload.id.as_str()) != parts.containers {
                 continue;
             }
 
-            let bounds = node_bounds(node);
+            let bounds = entry.rect;
             if !usable_box(bounds) {
                 continue;
             }
@@ -411,7 +411,7 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
                     &parts,
                     spec,
                     *control,
-                    node,
+                    entry,
                     bounds,
                     placed_bounds,
                 ));
@@ -432,11 +432,11 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
 /// one when it names none.
 fn resolve_target<'a>(
     spec: &ResizeSpec,
-    nodes: &'a [NodeRender],
+    placed: &'a PlacedNodes,
     selected: &BTreeSet<String>,
-) -> Option<&'a NodeRender> {
+) -> Option<super::flow_view::placement::PlacedNode<'a>> {
     if let Some(id) = &spec.node {
-        return nodes.iter().find(|node| &node.id == id);
+        return placed.get(id);
     }
 
     if selected.len() != 1 {
@@ -445,7 +445,7 @@ fn resolve_target<'a>(
 
     let id = selected.iter().next()?;
 
-    nodes.iter().find(|node| &node.id == id)
+    placed.get(id)
 }
 
 /// The cursor a control shows: its side or corner, narrowed to its axis when
@@ -472,7 +472,7 @@ fn resize_cursor(position: ResizePosition, direction: Option<ResizeDirection>) -
 /// keeps its built rect and the pan moves it.
 fn control_geometry(
     parts: &ResizeLayerParts,
-    node: &NodeRender,
+    node: super::flow_view::placement::PlacedNode<'_>,
     control: ResizeControlSpec,
     rect: Rect,
     follow_x: &AnimatedNode,
@@ -480,7 +480,7 @@ fn control_geometry(
     placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
 ) -> View {
     let live_rect = {
-        let node_id = node.id.clone();
+        let node_id = node.payload.id.clone();
         let live_drag = parts.live_drag;
         computed(move || {
             let offset = live_drag
@@ -531,7 +531,7 @@ fn control_view(
     parts: &ResizeLayerParts,
     spec: &Rc<ResizeSpec>,
     control: ResizeControlSpec,
-    node: &NodeRender,
+    node: super::flow_view::placement::PlacedNode<'_>,
     bounds: Rect,
     placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
 ) -> AnyElement {
@@ -566,7 +566,7 @@ fn control_view(
             }
         });
     }
-    let test_id = control_test_id(&node.id, control);
+    let test_id = control_test_id(&node.payload.id, control);
     let pan_parts = parts.clone();
 
     let control_view = control_geometry(
@@ -682,14 +682,18 @@ fn resize_start_handler(
             return;
         };
 
-        let start = node_bounds(target);
+        let start = target.rect;
         if !usable_box(start) {
             return;
         }
 
         // The gesture's render is the payload node: an event carries the
-        // position the app writes, not the placed one.
-        let Some(node) = node_list.iter().find(|node| node.id == target.id).cloned() else {
+        // position the app writes, which is relative to its parent.
+        let Some(node) = node_list
+            .iter()
+            .find(|node| node.id == target.payload.id)
+            .cloned()
+        else {
             return;
         };
 
@@ -957,12 +961,7 @@ fn start_live_resize(
 
                 let (next, _) =
                     resize_box(&parts, &spec, start, &loop_node, control, x, y, zoom_now);
-                let drawn = parts
-                    .placed
-                    .get_untracked()
-                    .iter()
-                    .find(|node| node.id == loop_node)
-                    .map(node_bounds);
+                let drawn = parts.placed.get_untracked().box_of(&loop_node);
 
                 if drawn == Some(next) {
                     continue;
@@ -1025,9 +1024,11 @@ fn snapped_resize_delta(
 
 /// The box a resize keeps the node inside: its own extent, else the view's.
 fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
+    use crate::components::flow_view::placement::PayloadIndex;
+
     let placed = parts.placed.get_untracked();
     let placed_index = NodeIndex::new(&placed);
-    let Some(node) = placed_index.get(id) else {
+    let Some(entry) = placed_index.get(id) else {
         return parts
             .extent
             .get_untracked()
@@ -1036,7 +1037,7 @@ fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
 
     // A node that names its own extent is clamped by that extent alone; only
     // a node without one follows the view's rectangle.
-    if node.extent.is_none() {
+    if entry.payload.extent.is_none() {
         return parts
             .extent
             .get_untracked()
@@ -1045,7 +1046,7 @@ fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
 
     let payload = parts.nodes.get_untracked();
 
-    extent_box(node, &placed_index, &NodeIndex::new(&payload))
+    extent_box(entry.payload, &placed_index, &PayloadIndex::new(&payload))
 }
 
 /// Clamps a resized box into `extent` while the opposite edge stays fixed.

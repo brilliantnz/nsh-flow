@@ -4,21 +4,21 @@
 //! edge within its interaction width.
 
 use super::payload::edge_hit_width;
-use super::placement::{NodeIndex, edge_endpoints, resolved_edge_options};
-use super::{
-    DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, NodeRender, distance_to_edge,
-    node_bounds,
-};
+use super::placement::{NodeIndex, PlacedNodes, edge_endpoints, resolved_edge_options};
+use super::{DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, distance_to_edge};
 use crate::core::viewport::Point;
 
-/// The topmost visible node containing `flow`, if any.
-pub(super) fn node_at_flow_point(nodes: &[NodeRender], flow: Point) -> Option<&NodeRender> {
-    nodes.iter().rev().find(|node| {
-        if node.hidden {
+/// The topmost visible node, if any, at `flow`: its payload with its box.
+pub(super) fn node_at_flow_point(
+    placed: &PlacedNodes,
+    flow: Point,
+) -> Option<super::placement::PlacedNode<'_>> {
+    placed.iter().rev().find(|entry| {
+        if entry.payload.hidden {
             return false;
         }
 
-        let rect = node_bounds(node);
+        let rect = entry.rect;
         flow.x >= rect.x
             && flow.x <= rect.x + rect.width
             && flow.y >= rect.y
@@ -42,7 +42,7 @@ pub(super) enum EdgeHitGate {
 /// Hit testing reads the committed boxes, not a live drag's offsets: a node
 /// drag owns the pointer, so an edge hit cannot arrive while it runs.
 pub(super) fn edge_at_flow_point(
-    nodes: &[NodeRender],
+    placed: &PlacedNodes,
     edges: &[EdgeRender],
     registry: &HandleRegistry,
     defaults: Option<&DefaultEdgeOptions>,
@@ -54,7 +54,7 @@ pub(super) fn edge_at_flow_point(
 
     // One node index for the whole pass: the endpoint pre-check was a linear
     // node scan per edge, on every pointer move.
-    let index = NodeIndex::new(nodes);
+    let index = NodeIndex::new(placed);
 
     for edge in edges {
         let resolved = resolved_edge_options(edge, defaults);
@@ -73,7 +73,7 @@ pub(super) fn edge_at_flow_point(
             continue;
         };
 
-        if source_node.hidden || target_node.hidden {
+        if source_node.payload.hidden || target_node.payload.hidden {
             continue;
         }
 

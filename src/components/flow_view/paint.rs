@@ -5,15 +5,15 @@
 
 use super::payload::edge_hidden;
 use super::placement::{
-    NodeIndex, PaintZ, edge_in_layer, edge_overlaps, rect_has_area, resolved_edge_options,
-    route_edge,
+    NodeIndex, PaintZ, PlacedNodes, edge_in_layer, edge_overlaps, rect_has_area,
+    resolved_edge_options, route_edge,
 };
 use super::{
     ANIMATED_DASH, ANIMATED_DASH_GAP, AccessibilityRole, Accessible, ActiveConnection,
     AnimatedNode, AnimatedValue, AnyElement, BoxGesture, CONNECTION_CURVATURE_FRACTION,
     CONNECTION_DASH, CONNECTION_GAP, CanvasArg, ConnectionContext, ConnectionLineKind,
     ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
-    Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, NodeRender, Painter, PanEvent, Rect,
+    Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, Painter, PanEvent, Rect,
     RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal,
     Styled, color, handle_anchor, marker_triangle, theme, tokens, view,
 };
@@ -28,7 +28,7 @@ use crate::core::viewport::Point;
 pub(super) fn paint_edge_set(
     mut painter: Painter,
     edges: &[EdgeRender],
-    nodes: &[NodeRender],
+    placed: &PlacedNodes,
     visible: Option<Rect>,
     paint: EdgePaint<'_>,
 ) -> Painter {
@@ -36,10 +36,10 @@ pub(super) fn paint_edge_set(
     // 1000 when elevation is on and the mode is not manual, and an edge
     // touching a parented or elevated-selected endpoint rides that node's z,
     // so a selection is never buried under another edge at a crossing.
-    let z = PaintZ::new(nodes, paint.mode, paint.elevate, paint.selected);
+    let z = PaintZ::new(placed.payloads(), paint.mode, paint.elevate, paint.selected);
     // One node index for the whole pass: endpoint lookups were a linear node
     // scan per edge.
-    let index = NodeIndex::new(nodes);
+    let index = NodeIndex::new(placed);
     // The stroke width and the selected ink are the same for every edge in
     // this pass; read them once, not per edge.
     let width = px(tokens::number(tokens::EDGE_WIDTH, 1.0));
@@ -51,7 +51,7 @@ pub(super) fn paint_edge_set(
     ordered.sort_by_key(|edge| z.edge_z(edge));
 
     for edge in ordered {
-        if !edge_in_layer(paint.layer, edge, nodes, paint.mode) {
+        if !edge_in_layer(paint.layer, edge, placed.payloads(), paint.mode) {
             continue;
         }
 
@@ -59,12 +59,13 @@ pub(super) fn paint_edge_set(
             continue;
         };
 
-        if edge_hidden(edge, source_node, target_node) {
+        if edge_hidden(edge, source_node.payload, target_node.payload) {
             continue;
         }
 
         if let Some(visible) = visible
-            && (!rect_has_area(visible) || !edge_overlaps(source_node, target_node, visible))
+            && (!rect_has_area(visible)
+                || !edge_overlaps(source_node.rect, target_node.rect, visible))
         {
             continue;
         }
