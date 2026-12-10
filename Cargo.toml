@@ -83,6 +83,10 @@ harness = false
 name = "mount_islands"
 harness = false
 
+[[bench]]
+name = "controller"
+harness = false
+
 [lints.rust]
 future_incompatible = { level = "warn", priority = -1 }
 nonstandard_style = { level = "deny", priority = -1 }
