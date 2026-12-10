@@ -3,6 +3,8 @@
 //! Selected ids, box-selection targets, committed selection writes, set
 //! toggles and the subtree expansion a delete seeds from.
 
+use std::rc::Rc;
+
 use nsh_core::keymap::Modifiers;
 
 use super::input::multi_modifier;
@@ -18,6 +20,24 @@ pub(super) fn selected_edge_ids(edges: &[EdgeRender]) -> BTreeSet<String> {
         .iter()
         .filter(|edge| edge.selected)
         .map(|edge| edge.id.clone())
+        .collect()
+}
+
+/// Clones the nodes `keep` accepts, in list order (not `keep` order), with
+/// `selected` decided by `selected`.
+pub(super) fn selected_payloads(
+    nodes: &[NodeRender],
+    keep: impl Fn(&NodeRender) -> bool,
+    selected: impl Fn(&NodeRender) -> bool,
+) -> Vec<NodeRender> {
+    nodes
+        .iter()
+        .filter(|node| keep(node))
+        .cloned()
+        .map(|node| NodeRender {
+            selected: selected(&node),
+            ..node
+        })
         .collect()
 }
 
@@ -54,10 +74,14 @@ pub(super) fn render_core_nodes(nodes: &[NodeRender], global_selectable: bool) -
 /// current at once; the controller's own notification confirms the same
 /// flags a turn later. The box preview calls this mid-gesture; the end,
 /// cancel and lock paths then commit or restore the press-time set.
+#[expect(
+    clippy::rc_buffer,
+    reason = "shared list needs Rc::make_mut for copy-on-write commits"
+)]
 pub(super) fn apply_selection(
     controller: Option<&ControllerHandle>,
-    nodes: Signal<Vec<NodeRender>>,
-    edges: Signal<Vec<EdgeRender>>,
+    nodes: Signal<Rc<Vec<NodeRender>>>,
+    edges: Signal<Rc<Vec<EdgeRender>>>,
     selection: Signal<BTreeSet<String>>,
     next_nodes: BTreeSet<String>,
     next_edges: &BTreeSet<String>,
@@ -92,12 +116,12 @@ pub(super) fn apply_selection(
 
     batch(|| {
         nodes.update(|list| {
-            for node in list {
+            for node in Rc::make_mut(list) {
                 node.selected = next_nodes.contains(&node.id);
             }
         });
         edges.update(|list| {
-            for edge in list {
+            for edge in Rc::make_mut(list) {
                 edge.selected = next_edges.contains(&edge.id);
             }
         });
@@ -240,5 +264,29 @@ mod tests {
             .map(|node| node.id)
             .collect();
         assert_eq!(ids, ["a"]);
+    }
+
+    #[test]
+    fn selected_payloads_filters_in_list_order_and_sets_the_flag() {
+        let mut a = NodeRender::new("a", 0.0, 0.0, "A");
+        a.selected = true;
+        let b = NodeRender::new("b", 10.0, 10.0, "B");
+        let c = NodeRender::new("c", 20.0, 20.0, "C");
+        let nodes = [a, b, c];
+        let kept = ["c", "a"];
+
+        let payload = selected_payloads(
+            &nodes,
+            |node| kept.contains(&node.id.as_str()),
+            |node| node.id == "c",
+        );
+
+        let ids: Vec<&str> = payload.iter().map(|node| node.id.as_str()).collect();
+        assert_eq!(ids, ["a", "c"], "list order wins over the kept order");
+        assert_eq!(
+            payload.iter().map(|node| node.selected).collect::<Vec<_>>(),
+            [false, true],
+            "the flag comes from the predicate, not the input",
+        );
     }
 }

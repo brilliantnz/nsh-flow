@@ -107,9 +107,18 @@ pub(super) struct CoreState {
     /// The edge the pointer is over, so a move reports enter and leave once.
     pub(super) hovered_edge: Stored<Option<String>>,
 
-    /// The render payloads both layers draw.
-    pub(super) nodes: Signal<Vec<NodeRender>>,
-    pub(super) edges: Signal<Vec<EdgeRender>>,
+    /// The render payloads both layers draw, shared by refcount: every
+    /// read clones the `Rc`, never the list.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    pub(super) nodes: Signal<Rc<Vec<NodeRender>>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    pub(super) edges: Signal<Rc<Vec<EdgeRender>>>,
     /// The flow-space origin the node boxes resolve against, read once.
     pub(super) node_origin: Point,
     /// The nodes placed in flow coordinates.
@@ -353,11 +362,11 @@ impl CoreState {
         let wheel_active = stored(false);
         let hovered_edge = stored(Option::<String>::None);
 
-        // The render payloads both layers draw. A controller fills them through
+        // The render payloads both layers draw, shared by refcount. A controller fills them through
         // its listeners; without one, the props are mirrored into them so a
         // committed drag can update the nodes locally.
-        let nodes = signal(Vec::<NodeRender>::new());
-        let edges = signal(Vec::<EdgeRender>::new());
+        let nodes = signal(Rc::new(Vec::<NodeRender>::new()));
+        let edges = signal(Rc::new(Vec::<EdgeRender>::new()));
 
         // The nodes placed in flow coordinates: parent positions resolved, origins
         // applied, expanding parents grown. Painting, routing, hit testing and

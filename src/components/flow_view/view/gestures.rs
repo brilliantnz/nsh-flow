@@ -28,7 +28,9 @@ use super::super::drag::{
 };
 use super::super::emit::{deferred, deferred_scope};
 use super::super::placement::{NodeIndex, NodeOffsets};
-use super::super::selection::{apply_selection, box_selection, render_core_nodes};
+use super::super::selection::{
+    apply_selection, box_selection, render_core_nodes, selected_payloads,
+};
 use super::super::{
     AutoPanFold, AutoPanStart, BoxGesture, DEFAULT_RECONNECT_RADIUS, DragItem, DragState,
     NshFlowViewEvent, input_allowed,
@@ -799,19 +801,11 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
     let emit_stop = move |items: &[DragItem]| {
         let current = stop_nodes.get_untracked();
         let selected = stop_selection.get_untracked();
-        let payload_nodes: Vec<NodeRender> = items
-            .iter()
-            .filter_map(|item| {
-                current
-                    .iter()
-                    .find(|node| node.id == item.id)
-                    .cloned()
-                    .map(|node| NodeRender {
-                        selected: selected.contains(&node.id),
-                        ..node
-                    })
-            })
-            .collect();
+        let payload_nodes = selected_payloads(
+            &current,
+            |node| items.iter().any(|item| item.id == node.id),
+            |node| selected.contains(&node.id),
+        );
 
         let Some(node) = payload_nodes
             .iter()
@@ -1309,13 +1303,14 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
 /// reported when the drag set is empty or the pressed node left the list.
 #[expect(
     clippy::too_many_arguments,
-    reason = "a live report mirrors the commit's inputs plus the emitter"
+    clippy::rc_buffer,
+    reason = "a live report mirrors the commit's inputs plus the emitter; shared list needs Rc::make_mut"
 )]
 fn emit_live_drag(
     emit: &Rc<dyn Fn(NshFlowViewEvent)>,
     items: &[DragItem],
     pressed: Option<&str>,
-    nodes: Signal<Vec<NodeRender>>,
+    nodes: Signal<Rc<Vec<NodeRender>>>,
     placed: Memo<Vec<NodeRender>>,
     selected: Signal<BTreeSet<String>>,
     node_origin: Point,

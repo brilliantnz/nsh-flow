@@ -252,8 +252,12 @@ pub(crate) struct ResizeLayerParts {
     /// Registrations, oldest first.
     pub(crate) registrations: Signal<Vec<Rc<ResizeSpec>>>,
 
-    /// The nodes the canvas draws, as the app writes them.
-    pub(crate) nodes: Signal<Vec<NodeRender>>,
+    /// The nodes the canvas draws, shared by refcount with the view.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    pub(crate) nodes: Signal<Rc<Vec<NodeRender>>>,
 
     /// The same nodes placed in flow coordinates.
     pub(crate) placed: Memo<Vec<NodeRender>>,

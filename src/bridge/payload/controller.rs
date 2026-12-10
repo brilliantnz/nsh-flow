@@ -200,6 +200,49 @@ impl From<NodeRender> for ControllerNode {
     }
 }
 
+impl From<&NodeRender> for Node<JsonValue> {
+    fn from(node: &NodeRender) -> Self {
+        let data = if !node.label.is_empty() && data_label(&node.data).is_none() {
+            with_data_label(node.data.clone(), &node.label)
+        } else {
+            node.data.clone()
+        };
+
+        Self {
+            id: node.id.clone(),
+            position: Point {
+                x: node.x,
+                y: node.y,
+            },
+            data,
+            selected: node.selected,
+            dragging: node.dragging,
+            resizing: node.resizing,
+            measured: None,
+            width: node.width,
+            height: node.height,
+            hidden: node.hidden,
+            connectable: node.connectable,
+            selectable: node.selectable,
+            deletable: node.deletable,
+            focusable: node.focusable,
+            z_index: node.z_index,
+            source_position: node.source_position.map(FlowPosition::from),
+            target_position: node.target_position.map(FlowPosition::from),
+            aria_label: node.aria_label.clone(),
+            aria_role: node.aria_role.clone(),
+            kind: node.kind.clone(),
+            draggable: node.draggable,
+            parent_id: node.parent_id.clone(),
+            extent: node.extent,
+            expand_parent: node.expand_parent,
+            origin: node.origin,
+            initial_width: node.initial_width,
+            initial_height: node.initial_height,
+        }
+    }
+}
+
 impl From<Node<JsonValue>> for ControllerNode {
     fn from(node: Node<JsonValue>) -> Self {
         let label = data_label(&node.data);
@@ -423,6 +466,64 @@ impl From<EdgeRender> for ControllerEdge {
             aria_label: edge.aria_label,
             aria_role: edge.aria_role,
             edge_type: edge.edge_type,
+        }
+    }
+}
+
+impl From<&EdgeRender> for Edge<JsonValue> {
+    fn from(edge: &EdgeRender) -> Self {
+        let path_options = edge
+            .path_options
+            .as_ref()
+            .map_or_default(|options| PathOptions {
+                curvature: options.curvature,
+                border_radius: options.border_radius,
+                offset: options.offset,
+                step_position: options.step_position,
+                center: options.center,
+            });
+
+        let marker_start = edge.marker_start.as_ref().map(|marker| MarkerSpec {
+            kind: marker.kind.into(),
+            color: marker.color.clone(),
+            width: marker.width,
+            height: marker.height,
+        });
+
+        let marker_end = edge.marker_end.as_ref().map(|marker| MarkerSpec {
+            kind: marker.kind.into(),
+            color: marker.color.clone(),
+            width: marker.width,
+            height: marker.height,
+        });
+
+        Self {
+            id: edge.id.clone(),
+            source: edge.source.clone(),
+            target: edge.target.clone(),
+            source_handle: edge.source_handle.clone(),
+            target_handle: edge.target_handle.clone(),
+            data: edge.data.clone(),
+            selected: edge.selected,
+            kind: edge.kind.map(Into::into),
+            path_options,
+            marker_start,
+            marker_end,
+            hidden: edge.hidden,
+            selectable: edge.selectable,
+            deletable: edge.deletable,
+            focusable: edge.focusable,
+            reconnectable: edge.reconnectable,
+            interaction_width: edge.interaction_width,
+            z_index: edge.z_index,
+            animated: edge.animated,
+            aria_label: edge.aria_label.clone(),
+            aria_role: edge.aria_role.clone(),
+            edge_type: edge.edge_type.clone(),
+            label: edge.label.clone(),
+            label_show_bg: edge.label_show_bg,
+            label_bg_padding: edge.label_bg_padding,
+            label_bg_radius: edge.label_bg_radius,
         }
     }
 }

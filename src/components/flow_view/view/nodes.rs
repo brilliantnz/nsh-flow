@@ -44,13 +44,13 @@ pub(super) fn register_changes(state: &State) {
     // Nodes and edges diff in separate effects: a node commit must not clone
     // and compare the edge list, and the borrowed read avoids cloning the
     // current list twice per run.
-    let previous_nodes = stored(Vec::<NodeRender>::new());
+    let previous_nodes = stored(Rc::new(Vec::<NodeRender>::new()));
     let nodes_ready = stored(false);
     let node_emit = Rc::clone(&state.core.emit);
     effect(move || {
         let changes = nodes.with(|current| {
             let had_previous = nodes_ready.replace(true);
-            let previous = previous_nodes.replace(current.clone());
+            let previous = previous_nodes.replace(Rc::clone(current));
 
             if had_previous {
                 node_changes_between(&previous, current)
@@ -64,13 +64,13 @@ pub(super) fn register_changes(state: &State) {
         }
     });
 
-    let previous_edges = stored(Vec::<crate::bridge::EdgeRender>::new());
+    let previous_edges = stored(Rc::new(Vec::<crate::bridge::EdgeRender>::new()));
     let edges_ready = stored(false);
     let edge_emit = Rc::clone(&state.core.emit);
     effect(move || {
         let changes = edges.with(|current| {
             let had_previous = edges_ready.replace(true);
-            let previous = previous_edges.replace(current.clone());
+            let previous = previous_edges.replace(Rc::clone(current));
 
             if had_previous {
                 edge_changes_between(&previous, current)
