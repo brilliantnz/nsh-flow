@@ -4,6 +4,8 @@ use nsh_base::theme;
 use nsh_core::element::{AnimatedValue, Color as Ink, Painter, Radians};
 use nsh_core::prelude::*;
 
+use super::registry::{register, unregister};
+
 use crate::components::flow_view::NshFlowViewScope;
 use crate::components::geom::{bounds_of, points};
 use crate::components::tokens;
@@ -232,12 +234,12 @@ pub fn NshFlowBackground(props: NshFlowBackgroundProps) -> impl IntoElement {
                 size: tokens::number_opt(tokens::GRID_SIZE),
             },
         );
-        target.update(|registered| register(registered, spec));
+        target.update(|registered| register(registered, &spec));
 
         // The registration belongs to this effect: a prop change or an unmount
         // takes it back, and a sibling's registration stays untouched.
         cleanup(move || {
-            target.update(|registered| unregister(registered, spec));
+            target.update(|registered| unregister(registered, &spec));
         });
     });
 
@@ -246,18 +248,6 @@ pub fn NshFlowBackground(props: NshFlowBackgroundProps) -> impl IntoElement {
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .into_element()
-}
-
-/// Adds `spec` as the newest registration.
-fn register(registered: &mut Vec<BackgroundSpec>, spec: BackgroundSpec) {
-    registered.push(spec);
-}
-
-/// Removes `spec`'s registration, leaving any other background's in place.
-fn unregister(registered: &mut Vec<BackgroundSpec>, spec: BackgroundSpec) {
-    if let Some(index) = registered.iter().position(|entry| *entry == spec) {
-        registered.remove(index);
-    }
 }
 
 /// Paints the grid in flow coordinates on `painter`, over `visible` (the
@@ -848,18 +838,18 @@ mod tests {
         let lines = spec(BackgroundVariant::Lines, None, None, None);
         let mut registered = Vec::new();
 
-        register(&mut registered, dots);
-        register(&mut registered, lines);
+        register(&mut registered, &dots);
+        register(&mut registered, &lines);
         assert_eq!(registered.last().copied(), Some(lines), "the newest wins");
 
-        unregister(&mut registered, dots);
+        unregister(&mut registered, &dots);
         assert_eq!(
             registered.last().copied(),
             Some(lines),
             "removing a background must not clear a sibling's registration",
         );
 
-        unregister(&mut registered, lines);
+        unregister(&mut registered, &lines);
         assert_eq!(registered.len(), 0);
     }
 
