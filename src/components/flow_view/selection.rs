@@ -9,6 +9,7 @@ use super::input::multi_modifier;
 use super::payload::{node_deletable, node_selectable};
 use super::{BTreeSet, ControllerHandle, EdgeRender, Node, NodeRender, Signal, batch, node_bounds};
 use crate::bridge::KeySpec;
+use crate::core::subflows::children_index;
 use crate::core::viewport::Point;
 
 /// The ids of the selected render edges.
@@ -154,6 +155,7 @@ pub(super) fn with_descendants<'a>(
     nodes: &[NodeRender],
     seed: impl Iterator<Item = &'a str>,
 ) -> BTreeSet<String> {
+    let index = children_index(nodes, |node| node.parent_id.as_deref());
     let known: BTreeSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
     let mut included: BTreeSet<String> = seed
         .filter(|id| known.contains(id))
@@ -162,12 +164,11 @@ pub(super) fn with_descendants<'a>(
     let mut frontier: Vec<String> = included.iter().cloned().collect();
 
     while let Some(parent) = frontier.pop() {
-        for node in nodes {
-            if node.parent_id.as_deref() == Some(parent.as_str())
-                && node_deletable(node)
-                && included.insert(node.id.clone())
-            {
-                frontier.push(node.id.clone());
+        if let Some(children) = index.get(parent.as_str()) {
+            for node in children {
+                if node_deletable(node) && included.insert(node.id.clone()) {
+                    frontier.push(node.id.clone());
+                }
             }
         }
     }

@@ -14,7 +14,7 @@ use crate::core::viewport::Point;
 use super::super::drag::select_pressed_node;
 use super::super::emit::deferred_scope;
 use super::super::payload::node_draggable;
-use super::super::placement::descendant_ids;
+use super::super::placement::descendant_ids_many;
 use super::super::{AutoPanStart, DragItem, DragState, NshFlowViewEvent, input_allowed};
 use super::State;
 
@@ -146,9 +146,10 @@ pub(super) fn node_drag_start(
         // is derived from its moved parent.
         let mut carried: BTreeSet<String> = items.iter().map(|item| item.id.clone()).collect();
 
-        for item in &items {
-            carried.extend(descendant_ids(&item.id, &current_placed));
-        }
+        carried.extend(descendant_ids_many(
+            items.iter().map(|item| item.id.as_str()),
+            &current_placed,
+        ));
 
         start_gates.with(|gates| {
             for (id, gate) in gates {

@@ -21,7 +21,7 @@ use crate::bridge::{
     NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizePosition,
     ShouldResize, node_bounds,
 };
-use crate::components::flow_view::placement::container_ids;
+use crate::components::flow_view::placement::{NodeIndex, container_ids};
 use crate::components::flow_view::{NshFlowViewEvent, NshFlowViewScope, extent_box, input_allowed};
 use crate::components::geom::px;
 use crate::controller::ControllerHandle;
@@ -1022,8 +1022,8 @@ fn snapped_resize_delta(
 /// The box a resize keeps the node inside: its own extent, else the view's.
 fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
     let placed = parts.placed.get_untracked();
-    let payload = parts.nodes.get_untracked();
-    let Some(node) = placed.iter().find(|node| node.id == id) else {
+    let placed_index = NodeIndex::new(&placed);
+    let Some(node) = placed_index.get(id) else {
         return parts
             .extent
             .get_untracked()
@@ -1032,13 +1032,16 @@ fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
 
     // A node that names its own extent is clamped by that extent alone; only
     // a node without one follows the view's rectangle.
-    match node.extent {
-        None => parts
+    if node.extent.is_none() {
+        return parts
             .extent
             .get_untracked()
-            .and_then(crate::bridge::Extent::rect),
-        Some(_) => extent_box(node, &placed, &payload),
+            .and_then(crate::bridge::Extent::rect);
     }
+
+    let payload = parts.nodes.get_untracked();
+
+    extent_box(node, &placed_index, &NodeIndex::new(&payload))
 }
 
 /// Clamps a resized box into `extent` while the opposite edge stays fixed.

@@ -31,7 +31,7 @@ use crate::core::graph::{
     rects_intersect,
 };
 use crate::core::hit::normalized_handle;
-use crate::core::subflows::absolute_box_of;
+use crate::core::subflows::{absolute_box_of, children_index};
 use crate::core::viewport::{
     DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZOOM_STEP, ZoomRange,
     constrain_viewport, fit_padding, fit_zoom_range, get_viewport_for_bounds,
@@ -848,14 +848,14 @@ impl Controller {
             .map(|node| node.id.as_str())
             .collect();
         let mut frontier: Vec<&str> = included.iter().copied().collect();
+        let index = children_index(&self.nodes, |node| node.parent_id.as_deref());
 
         while let Some(parent) = frontier.pop() {
-            for node in &self.nodes {
-                if node.parent_id.as_deref() == Some(parent)
-                    && node.deletable != Some(false)
-                    && included.insert(node.id.as_str())
-                {
-                    frontier.push(node.id.as_str());
+            if let Some(children) = index.get(parent) {
+                for node in children {
+                    if node.deletable != Some(false) && included.insert(node.id.as_str()) {
+                        frontier.push(node.id.as_str());
+                    }
                 }
             }
         }

@@ -103,6 +103,28 @@ pub fn node_size<T>(node: &Node<T>) -> Size {
     })
 }
 
+/// Builds a parent-to-children index over `items` in one pass.
+///
+/// Items without a parent are skipped. An item whose parent id names no
+/// item in the list is still indexed under that id, so a walk from that id
+/// reaches it just as a scan for children would. Children keep their
+/// input order under each parent.
+#[must_use]
+pub(crate) fn children_index<'a, T>(
+    items: &'a [T],
+    parent: impl Fn(&'a T) -> Option<&'a str>,
+) -> HashMap<&'a str, Vec<&'a T>> {
+    let mut index: HashMap<&'a str, Vec<&'a T>> = HashMap::with_capacity(items.len());
+
+    for item in items {
+        if let Some(parent) = parent(item) {
+            index.entry(parent).or_default().push(item);
+        }
+    }
+
+    index
+}
+
 /// One node while the resolver walks it.
 struct Resolver<'a> {
     nodes: &'a [Placement<'a>],
@@ -533,6 +555,49 @@ mod tests {
             found.map(|rect| (rect.x, rect.y)),
             Some((15.0, 15.0)),
             "the single-node lookup resolves the parent"
+        );
+    }
+
+    #[test]
+    fn children_index_groups_by_parent_and_skips_parentless_items() {
+        let nodes = [
+            placement("root", 0.0, 0.0, None),
+            placement("child", 0.0, 0.0, Some("root")),
+            placement("sibling", 0.0, 0.0, Some("root")),
+            placement("grandchild", 0.0, 0.0, Some("child")),
+            placement("orphan", 0.0, 0.0, Some("gone")),
+        ];
+
+        let index = children_index(&nodes, |node| node.parent_id);
+        let child_ids = |parent: &str| -> Vec<&str> {
+            index
+                .get(parent)
+                .map_or_default(|children| children.iter().map(|node| node.id).collect())
+        };
+
+        assert_eq!(
+            child_ids("root"),
+            ["child", "sibling"],
+            "two children sharing one parent group together in input order"
+        );
+        assert_eq!(
+            child_ids("child"),
+            ["grandchild"],
+            "a grandchild groups under its own parent"
+        );
+        assert_eq!(
+            child_ids("gone"),
+            ["orphan"],
+            "a child naming a missing parent is indexed under that id"
+        );
+        assert!(
+            !index.values().flatten().any(|node| node.id == "root"),
+            "a parentless root is skipped"
+        );
+        assert_eq!(
+            index.get("root").map(Vec::len),
+            Some(2),
+            "the shared parent entry holds both children"
         );
     }
 }

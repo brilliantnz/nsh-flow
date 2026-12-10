@@ -4,7 +4,7 @@
 //! so the controller converges and a removed key disappears.
 
 use super::{
-    BTreeSet, ControllerEdge, ControllerNode, Edge, EdgeChangeset, EdgePatch, EdgeRender,
+    BTreeSet, ControllerEdge, ControllerNode, Edge, EdgeChangeset, EdgePatch, EdgeRender, HashMap,
     JsonValue, Node, NodeChangeset, NodePatch, NodeRender, node_bounds,
 };
 use crate::core::viewport::{FlowPosition, Point};
@@ -30,7 +30,13 @@ pub(super) fn node_changes_between(
     new: &[NodeRender],
 ) -> NodeChangeset<JsonValue> {
     let mut changes = NodeChangeset::new();
-    let old_ids: BTreeSet<&str> = old.iter().map(|node| node.id.as_str()).collect();
+
+    let mut old_by_id: HashMap<&str, &NodeRender> = HashMap::with_capacity(old.len());
+
+    for previous in old {
+        old_by_id.entry(previous.id.as_str()).or_insert(previous);
+    }
+
     let new_ids: BTreeSet<&str> = new.iter().map(|node| node.id.as_str()).collect();
 
     for node in old {
@@ -40,13 +46,13 @@ pub(super) fn node_changes_between(
     }
 
     for node in new {
-        if !old_ids.contains(node.id.as_str()) {
+        if !old_by_id.contains_key(node.id.as_str()) {
             changes.add_change(Node::from(ControllerNode::from(node.clone())));
         }
     }
 
     for node in new {
-        let Some(previous) = old.iter().find(|previous| previous.id == node.id) else {
+        let Some(previous) = old_by_id.get(node.id.as_str()).copied() else {
             continue;
         };
 
@@ -181,7 +187,13 @@ pub(super) fn edge_changes_between(
     new: &[EdgeRender],
 ) -> EdgeChangeset<JsonValue> {
     let mut changes = EdgeChangeset::new();
-    let old_ids: BTreeSet<&str> = old.iter().map(|edge| edge.id.as_str()).collect();
+
+    let mut old_by_id: HashMap<&str, &EdgeRender> = HashMap::with_capacity(old.len());
+
+    for previous in old {
+        old_by_id.entry(previous.id.as_str()).or_insert(previous);
+    }
+
     let new_ids: BTreeSet<&str> = new.iter().map(|edge| edge.id.as_str()).collect();
 
     for edge in old {
@@ -191,13 +203,13 @@ pub(super) fn edge_changes_between(
     }
 
     for edge in new {
-        if !old_ids.contains(edge.id.as_str()) {
+        if !old_by_id.contains_key(edge.id.as_str()) {
             changes.add_change(Edge::from(ControllerEdge::from(edge.clone())));
         }
     }
 
     for edge in new {
-        let Some(previous) = old.iter().find(|previous| previous.id == edge.id) else {
+        let Some(previous) = old_by_id.get(edge.id.as_str()).copied() else {
             continue;
         };
 
@@ -537,6 +549,46 @@ mod tests {
             applied[0].edge_type.as_deref(),
             Some("fancy"),
             "the applied patch carries the edge type",
+        );
+    }
+
+    #[test]
+    fn duplicate_node_ids_resolve_to_the_first_old_node() {
+        let first = NodeRender::new("a", 0.0, 0.0, "A");
+
+        let mut second = NodeRender::new("a", 100.0, 0.0, "A");
+        second.selected = true;
+        second.hidden = true;
+
+        let old = vec![first.clone(), second];
+        let changes = node_changes_between(&old, &[first]);
+
+        assert!(
+            changes.to_changes().is_empty(),
+            "the new node matches the first old node, so nothing changes",
+        );
+    }
+
+    #[test]
+    fn duplicate_edge_ids_resolve_to_the_first_old_edge() {
+        let first = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+        let second = EdgeRender {
+            source: "x".to_owned(),
+            target: "y".to_owned(),
+            ..first.clone()
+        };
+
+        let old = vec![first.clone(), second];
+        let changes = edge_changes_between(&old, &[first]);
+
+        assert!(
+            changes.to_changes().is_empty(),
+            "the new edge matches the first old edge, so nothing changes",
         );
     }
 }

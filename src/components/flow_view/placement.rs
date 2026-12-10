@@ -7,9 +7,11 @@
 
 use super::{
     BTreeSet, EdgeEndpoint, FlowPosition, HandleKind, HandleRegistry, IntersectionMode, Node,
-    NodeRender, Placement, Rect, Size, absolute_boxes, get_bounds_of_rects, get_overlapping_area,
-    handle_anchor, is_node_intersecting, node_bounds,
+    NodeRender, Rect, absolute_boxes, get_bounds_of_rects, get_overlapping_area, handle_anchor,
+    is_node_intersecting, node_bounds,
 };
+use crate::core::elements::Size;
+use crate::core::subflows::{Placement, children_index};
 use crate::core::viewport::Point;
 use std::collections::HashMap;
 
@@ -214,17 +216,21 @@ fn edge_endpoint(
     Some(endpoint)
 }
 
-/// The ids below `id`: every node whose parent chain reaches it.
-pub(super) fn descendant_ids(id: &str, nodes: &[NodeRender]) -> BTreeSet<String> {
+/// The ids below any of `ids`: every node whose parent chain reaches one.
+pub(super) fn descendant_ids_many<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    nodes: &[NodeRender],
+) -> BTreeSet<String> {
+    let index = children_index(nodes, |node| node.parent_id.as_deref());
     let mut descendants = BTreeSet::new();
-    let mut frontier = vec![id.to_owned()];
+    let mut frontier: Vec<String> = ids.map(str::to_owned).collect();
 
     while let Some(current) = frontier.pop() {
-        for node in nodes {
-            if node.parent_id.as_deref() == Some(current.as_str())
-                && descendants.insert(node.id.clone())
-            {
-                frontier.push(node.id.clone());
+        if let Some(children) = index.get(current.as_str()) {
+            for node in children {
+                if descendants.insert(node.id.clone()) {
+                    frontier.push(node.id.clone());
+                }
             }
         }
     }
