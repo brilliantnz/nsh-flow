@@ -5,7 +5,7 @@
 //! Applying visuals moves the animated layers and records the viewport.
 
 use super::payload::node_draggable;
-use super::placement::place_nodes;
+use super::placement::{NodeIndex, place_nodes};
 use super::{
     AnimatedValue, BTreeMap, BTreeSet, ControllerHandle, DEFAULT_SNAP_GRID, DragItem, DragState,
     NodeBoxCommit, NodeRender, Rect, Signal, Size, Stored, VIEWPORT_ANIMATION_MS, VIEWPORT_EASING,
@@ -13,6 +13,7 @@ use super::{
 };
 use crate::components::geom::px;
 use crate::core::viewport::{Point, clamp_axis, snap_to};
+use std::collections::HashMap;
 
 /// Selects the pressed node and clears every other selection, through the
 /// controller when there is one and through the local selection signal
@@ -139,13 +140,14 @@ pub(super) fn live_drag_offset(
     let Some(reference) = items.first() else {
         return offset;
     };
-    let Some(node) = nodes.iter().find(|node| node.id == reference.id) else {
+    let placed_index = NodeIndex::new(nodes);
+    let Some(node) = placed_index.get(&reference.id) else {
         return offset;
     };
     let bounds = node_bounds(node);
 
     let clamp = match node.extent {
-        Some(_) => extent_box(node, nodes, payload),
+        Some(_) => extent_box(node, &placed_index, &NodeIndex::new(payload)),
         None => extent,
     };
 
@@ -184,11 +186,13 @@ pub(super) fn drag_commits(
     extent: Option<Rect>,
 ) -> Vec<NodeBoxCommit> {
     let offset = drag_offset(items, screen, zoom, snap, grid);
+    let index = NodeIndex::new(nodes);
+    let payload_index = NodeIndex::new(payload);
 
     items
         .iter()
         .filter_map(|item| {
-            let node = nodes.iter().find(|node| node.id == item.id)?;
+            let node = index.get(&item.id)?;
             let bounds = node_bounds(node);
             let mut x = item.x + offset.x;
             let mut y = item.y + offset.y;
@@ -197,7 +201,7 @@ pub(super) fn drag_commits(
             // node without one follows the view's rectangle, as the reference
             // resolves a per-node extent first.
             let clamp = match node.extent {
-                Some(_) => extent_box(node, nodes, payload),
+                Some(_) => extent_box(node, &index, &payload_index),
                 None => extent,
             };
 
@@ -354,11 +358,11 @@ fn snap_move(delta: f64, step: f64) -> f64 {
 /// child keep their relative offset.
 pub(super) fn payload_position(
     commit: &NodeBoxCommit,
-    commits: &[NodeBoxCommit],
-    placed: &[NodeRender],
+    commits: &HashMap<&str, &NodeBoxCommit>,
+    placed: &NodeIndex<'_>,
     node_origin: Point,
 ) -> Point {
-    let Some(node) = placed.iter().find(|node| node.id == commit.id) else {
+    let Some(node) = placed.get(&commit.id) else {
         return Point {
             x: commit.x,
             y: commit.y,
@@ -367,20 +371,16 @@ pub(super) fn payload_position(
 
     let parent_corner = node.parent_id.as_deref().and_then(|parent| {
         commits
-            .iter()
-            .find(|candidate| candidate.id == parent)
+            .get(parent)
             .map(|candidate| Point {
                 x: candidate.x,
                 y: candidate.y,
             })
             .or_else(|| {
-                placed
-                    .iter()
-                    .find(|candidate| candidate.id == parent)
-                    .map(|candidate| Point {
-                        x: candidate.x,
-                        y: candidate.y,
-                    })
+                placed.get(parent).map(|candidate| Point {
+                    x: candidate.x,
+                    y: candidate.y,
+                })
             })
     });
 

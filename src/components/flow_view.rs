@@ -49,7 +49,7 @@ use crate::core::graph::{
 };
 use crate::core::hit::{HandleKind, RegisteredHandle, handle_anchor};
 use crate::core::select::{EdgeHit, distance_to_edge};
-use crate::core::subflows::{Placement, absolute_boxes};
+use crate::core::subflows::absolute_boxes;
 use crate::core::viewport::{
     DEFAULT_AUTO_PAN_SPEED, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, DEFAULT_SNAP_GRID, Point, Rect,
     Viewport, ZoomRange,
@@ -82,7 +82,7 @@ use drag::payload_position;
 use emit::deferred_seq;
 use input::input_gate;
 use payload::{render_controller_node, selected_node_ids};
-use placement::{EdgePaint, placed_size};
+use placement::{EdgePaint, NodeIndex, placed_size};
 
 /// How long a controller-originated viewport change animates, in ms.
 const VIEWPORT_ANIMATION_MS: f32 = 180.0;
@@ -601,15 +601,15 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 /// A parentless node has no box to clamp into.
 pub(crate) fn extent_box(
     node: &NodeRender,
-    placed: &[NodeRender],
-    payload: &[NodeRender],
+    placed: &NodeIndex<'_>,
+    payload: &NodeIndex<'_>,
 ) -> Option<Rect> {
     match node.extent? {
         NodeExtent::Rect(rect) => Some(rect),
         NodeExtent::Parent if !node.expand_parent => {
             let parent = node.parent_id.as_deref()?;
-            let corner = placed.iter().find(|candidate| candidate.id == parent)?;
-            let declared = payload.iter().find(|candidate| candidate.id == parent)?;
+            let corner = placed.get(parent)?;
+            let declared = payload.get(parent)?;
             let size = placed_size(declared);
 
             Some(Rect {
@@ -637,12 +637,19 @@ pub(crate) fn commit_boxes(
     placed: &[NodeRender],
     node_origin: Point,
 ) {
+    let mut commit_by_id: HashMap<&str, &NodeBoxCommit> = HashMap::with_capacity(commits.len());
+
+    for commit in commits {
+        commit_by_id.entry(commit.id.as_str()).or_insert(commit);
+    }
+
+    let placed_index = NodeIndex::new(placed);
     let positions: Vec<(String, Point)> = commits
         .iter()
         .map(|commit| {
             (
                 commit.id.clone(),
-                payload_position(commit, commits, placed, node_origin),
+                payload_position(commit, &commit_by_id, &placed_index, node_origin),
             )
         })
         .collect();
@@ -665,12 +672,18 @@ pub(crate) fn commit_boxes(
         return;
     }
 
+    let mut position_by_id: HashMap<&str, Point> = HashMap::with_capacity(positions.len());
+
+    for (id, position) in &positions {
+        position_by_id.entry(id.as_str()).or_insert(*position);
+    }
+
     nodes.update(|nodes| {
         for node in nodes {
-            let Some((_, position)) = positions.iter().find(|(id, _)| *id == node.id) else {
+            let Some(position) = position_by_id.get(node.id.as_str()) else {
                 continue;
             };
-            let Some(commit) = commits.iter().find(|commit| commit.id == node.id) else {
+            let Some(&commit) = commit_by_id.get(node.id.as_str()) else {
                 continue;
             };
 
@@ -897,7 +910,11 @@ mod tests {
         child.extent = Some(NodeExtent::Parent);
 
         assert_eq!(
-            extent_box(&child, &[parent_placed], &[parent_payload]),
+            extent_box(
+                &child,
+                &NodeIndex::new(&[parent_placed]),
+                &NodeIndex::new(&[parent_payload]),
+            ),
             Some(Rect {
                 x: 100.0,
                 y: 60.0,
@@ -917,8 +934,9 @@ mod tests {
         child.parent_id = Some("p".to_owned());
         child.extent = Some(NodeExtent::Parent);
         let nodes = vec![parent, child];
+        let index = NodeIndex::new(&nodes);
 
-        let by_parent = extent_box(&nodes[1], &nodes, &nodes);
+        let by_parent = extent_box(&nodes[1], &index, &index);
         assert_eq!(
             by_parent,
             Some(Rect {
@@ -938,7 +956,7 @@ mod tests {
             height: 50.0,
         }));
         assert_eq!(
-            extent_box(&rect_child, &nodes, &nodes),
+            extent_box(&rect_child, &index, &index),
             Some(Rect {
                 x: 0.0,
                 y: 0.0,
@@ -951,7 +969,7 @@ mod tests {
         let mut expanding = nodes[1].clone();
         expanding.expand_parent = true;
         assert_eq!(
-            extent_box(&expanding, &nodes, &nodes),
+            extent_box(&expanding, &index, &index),
             None,
             "a node that expands its parent is not clamped"
         );

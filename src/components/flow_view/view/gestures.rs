@@ -7,7 +7,7 @@
 //! viewport here.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use nsh_core::keymap::Modifiers;
@@ -27,7 +27,7 @@ use super::super::drag::{
     drag_commits, drag_offset, live_drag_offset, payload_position, reset_drag,
 };
 use super::super::emit::{deferred, deferred_scope};
-use super::super::placement::NodeOffsets;
+use super::super::placement::{NodeIndex, NodeOffsets};
 use super::super::selection::{apply_selection, box_selection, render_core_nodes};
 use super::super::{
     AutoPanFold, AutoPanStart, BoxGesture, DEFAULT_RECONNECT_RADIUS, DragItem, DragState,
@@ -1342,12 +1342,19 @@ fn emit_live_drag(
         extent.get_untracked().and_then(Extent::rect),
     );
     let selected_now = selected.get_untracked();
+    let placed_index = NodeIndex::new(&placed_now);
+    let mut commit_by_id: HashMap<&str, _> = HashMap::with_capacity(commits.len());
+
+    for commit in &commits {
+        commit_by_id.entry(commit.id.as_str()).or_insert(commit);
+    }
+
     let payload: Vec<NodeRender> = items
         .iter()
         .filter_map(|item| {
             let node = nodes_now.iter().find(|node| node.id == item.id)?;
-            let commit = commits.iter().find(|commit| commit.id == item.id)?;
-            let position = payload_position(commit, &commits, &placed_now, node_origin);
+            let commit = commit_by_id.get(item.id.as_str())?;
+            let position = payload_position(commit, &commit_by_id, &placed_index, node_origin);
 
             Some(NodeRender {
                 x: position.x,
