@@ -22,6 +22,7 @@ import {
   cycleMarker,
   deleteSelected,
   duplicateSelected,
+  edges,
   edgesReconnectable,
   elevateEdges,
   elevateNodes,
@@ -49,6 +50,7 @@ import {
   restoreSnapshot,
   resetGraph,
   reverseEdge,
+  selectEdge,
   selectedEdge,
   selectedNode,
   selectionMode,
@@ -81,6 +83,7 @@ import {
   Divider,
   Empty,
   Icon,
+  ListItem,
   Metric,
   NumberField,
   Segmented,
@@ -676,6 +679,28 @@ function GraphSummary() {
           title="Nothing selected"
           hint="Press a node or an edge; the inspector follows the selection."
         />
+      </Block>
+
+      <Block title="Edges" hint="select to inspect">
+        <Each of={edges()} key={(edge) => edge.id}>
+          {(edge) => (
+            <ListItem
+              onPress={() => selectEdge(edge().id)}
+              accessibilityLabel={`Select edge ${edge().id}`}
+              testID={`graph-edge-${edge().id}`}
+            >
+              <View class="min-w-0 flex-1 flex-col items-start">
+                <Text class="truncate text-xs text-foreground">{edge().id}</Text>
+                <Text class="truncate font-mono text-xs text-muted-foreground">
+                  {edge().source} → {edge().target}
+                </Text>
+              </View>
+            </ListItem>
+          )}
+        </Each>
+        <If when={edges().length === 0}>
+          <Empty title="No edges" hint="Connect two handles to add one." />
+        </If>
       </Block>
 
       <Block title="Danger">

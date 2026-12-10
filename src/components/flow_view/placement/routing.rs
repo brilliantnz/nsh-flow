@@ -4,9 +4,9 @@
 //! the guards that report each case once.
 
 use super::super::{
-    BTreeSet, DefaultEdgeOptions, EdgeEndpoint, EdgeMarker, EdgeRender, ErrorHandler,
-    ErrorHandlerInner, FlowError, HandleKind, HandleRegistry, PathKind, PathOptions, RoutedPath,
-    Stored, routed_path,
+    BTreeSet, ConnectionMode, DefaultEdgeOptions, EdgeEndpoint, EdgeMarker, EdgeRender,
+    ErrorHandler, ErrorHandlerInner, FlowError, HandleKind, HandleRegistry, PathKind, PathOptions,
+    RoutedPath, Stored, routed_path,
 };
 
 use super::{NodeIndex, NodeOffsets, edge_endpoint};
@@ -16,6 +16,7 @@ pub(crate) fn edge_endpoints(
     edge: &EdgeRender,
     index: &NodeIndex<'_>,
     registry: &HandleRegistry,
+    connection_mode: ConnectionMode,
     offsets: Option<NodeOffsets<'_>>,
 ) -> Option<(EdgeEndpoint, EdgeEndpoint)> {
     let source = edge_endpoint(
@@ -24,6 +25,7 @@ pub(crate) fn edge_endpoints(
         edge.source_handle.as_deref(),
         index,
         registry,
+        connection_mode,
         offsets,
     )?;
     let target = edge_endpoint(
@@ -32,6 +34,7 @@ pub(crate) fn edge_endpoints(
         edge.target_handle.as_deref(),
         index,
         registry,
+        connection_mode,
         offsets,
     )?;
 
@@ -90,15 +93,17 @@ pub(crate) fn resolved_edge_options(
     }
 }
 
-/// The routed path of an edge, or `None` when an endpoint node is missing.
+/// The routed path of an edge, or `None` when an endpoint node is missing
+/// or no eligible handle anchors one of its ends.
 pub(crate) fn route_edge(
     edge: &EdgeRender,
     index: &NodeIndex<'_>,
     registry: &HandleRegistry,
     defaults: Option<&DefaultEdgeOptions>,
+    connection_mode: ConnectionMode,
     offsets: Option<NodeOffsets<'_>>,
 ) -> Option<RoutedPath> {
-    let (source, target) = edge_endpoints(edge, index, registry, offsets)?;
+    let (source, target) = edge_endpoints(edge, index, registry, connection_mode, offsets)?;
     let resolved = resolved_edge_options(edge, defaults);
 
     Some(routed_path(
@@ -204,6 +209,63 @@ mod tests {
     use crate::core::hit::RegisteredHandle;
     use crate::core::viewport::{Point, Rect};
 
+    /// Registers one handle on `node` at `side` of `bounds`, moved `offset`
+    /// points along that side, for the anchor-resolution tests.
+    fn register_handle(
+        registry: &HandleRegistry,
+        node: &str,
+        kind: HandleKind,
+        id: Option<&str>,
+        bounds: Rect,
+        side: FlowPosition,
+        offset: f64,
+    ) {
+        use crate::components::connect::{RegisteredEntry, handle_rect, kind_tag};
+
+        registry.insert(
+            format!(
+                "{node}\u{1f}{}\u{1f}{}",
+                kind_tag(kind),
+                id.unwrap_or_default()
+            ),
+            RegisteredEntry {
+                handle: RegisteredHandle {
+                    node_id: node.to_owned(),
+                    id: id.map(str::to_owned),
+                    kind,
+                    position: side,
+                    rect: handle_rect(bounds, side, offset),
+                },
+                rule: None,
+                connectable: true,
+                connectable_start: true,
+                connectable_end: true,
+            },
+        );
+    }
+
+    /// The two-node graph the anchor-resolution tests route over.
+    fn placed_pair() -> super::super::PlacedNodes {
+        let nodes = vec![
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+
+        super::super::place_nodes(std::rc::Rc::new(nodes), Point::default())
+    }
+
+    /// An `a` → `b` edge naming the given handles.
+    fn pair_edge(source_handle: Option<&str>, target_handle: Option<&str>) -> EdgeRender {
+        EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            source_handle: source_handle.map(str::to_owned),
+            target: "b".to_owned(),
+            target_handle: target_handle.map(str::to_owned),
+            ..EdgeRender::default()
+        }
+    }
+
     #[test]
     fn edge_endpoints_use_registered_handles_with_offsets() {
         use crate::components::connect::{RegisteredEntry, handle_rect};
@@ -247,8 +309,14 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) = edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, None)
-            .expect("both nodes exist");
+        let (source, target) = edge_endpoints(
+            &edge,
+            &NodeIndex::new(&placed),
+            &registry,
+            ConnectionMode::Strict,
+            None,
+        )
+        .expect("both nodes exist");
 
         assert_eq!(
             source,
@@ -269,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unregistered_handle_falls_back_to_the_source_midpoint() {
+    fn an_unregistered_handle_on_a_handle_less_node_falls_back_to_the_source_midpoint() {
         let registry = HandleRegistry::default();
         let nodes = vec![
             NodeRender::new("a", 0.0, 0.0, "A"),
@@ -285,8 +353,14 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, _) = edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, None)
-            .expect("both nodes exist");
+        let (source, _) = edge_endpoints(
+            &edge,
+            &NodeIndex::new(&placed),
+            &registry,
+            ConnectionMode::Strict,
+            None,
+        )
+        .expect("both nodes exist");
 
         assert_eq!(
             source.point,
@@ -314,8 +388,14 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) = edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, None)
-            .expect("both nodes exist");
+        let (source, target) = edge_endpoints(
+            &edge,
+            &NodeIndex::new(&placed),
+            &registry,
+            ConnectionMode::Strict,
+            None,
+        )
+        .expect("both nodes exist");
 
         assert_eq!(
             source.side,
@@ -415,6 +495,557 @@ mod tests {
         assert_eq!(no_defaults.kind, PathKind::Bezier);
         assert_eq!(no_defaults.path_options, PathOptions::default());
         assert!(no_defaults.marker_start.is_none());
+    }
+
+    #[test]
+    fn both_ends_resolve_at_their_registered_handles() {
+        let registry = HandleRegistry::default();
+        let bounds_a = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        register_handle(
+            &registry,
+            "a",
+            HandleKind::Source,
+            Some("out"),
+            bounds_a,
+            FlowPosition::Right,
+            20.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds_b,
+            FlowPosition::Left,
+            -10.0,
+        );
+
+        let placed = placed_pair();
+        let edge = pair_edge(Some("out"), Some("in"));
+
+        for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
+            let (source, target) =
+                edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, mode, None)
+                    .expect("both named handles exist");
+
+            assert_eq!(
+                source,
+                EdgeEndpoint {
+                    point: Point { x: 150.0, y: 48.0 },
+                    side: FlowPosition::Right,
+                },
+                "the source end anchors at its source handle in {mode:?} mode",
+            );
+            assert_eq!(
+                target,
+                EdgeEndpoint {
+                    point: Point { x: 200.0, y: 18.0 },
+                    side: FlowPosition::Left,
+                },
+                "the target end anchors at its target handle in {mode:?} mode",
+            );
+        }
+    }
+
+    #[test]
+    fn a_source_handle_naming_a_target_handle_resolves_nowhere() {
+        let registry = HandleRegistry::default();
+        let bounds_a = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        register_handle(
+            &registry,
+            "a",
+            HandleKind::Target,
+            Some("in"),
+            bounds_a,
+            FlowPosition::Left,
+            0.0,
+        );
+        register_handle(
+            &registry,
+            "a",
+            HandleKind::Target,
+            None,
+            bounds_a,
+            FlowPosition::Top,
+            0.0,
+        );
+
+        let placed = placed_pair();
+
+        for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
+            let named = pair_edge(Some("in"), None);
+
+            assert!(
+                edge_endpoints(&named, &NodeIndex::new(&placed), &registry, mode, None).is_none(),
+                "a source end naming a target handle resolves nowhere in {mode:?} mode",
+            );
+
+            let id_less = pair_edge(None, None);
+
+            assert!(
+                edge_endpoints(&id_less, &NodeIndex::new(&placed), &registry, mode, None).is_none(),
+                "an id-less source end on a target-only node resolves nowhere in {mode:?} mode",
+            );
+        }
+    }
+
+    #[test]
+    fn a_target_handle_naming_a_source_handle_is_strict_nowhere_and_loose_there() {
+        let registry = HandleRegistry::default();
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Source,
+            Some("out"),
+            bounds_b,
+            FlowPosition::Right,
+            20.0,
+        );
+
+        let placed = placed_pair();
+        let edge = pair_edge(None, Some("out"));
+
+        assert!(
+            edge_endpoints(
+                &edge,
+                &NodeIndex::new(&placed),
+                &registry,
+                ConnectionMode::Strict,
+                None,
+            )
+            .is_none(),
+            "strict mode never anchors a target end on a source handle",
+        );
+
+        let (_, target) = edge_endpoints(
+            &edge,
+            &NodeIndex::new(&placed),
+            &registry,
+            ConnectionMode::Loose,
+            None,
+        )
+        .expect("loose mode anchors the target end on the named source handle");
+
+        assert_eq!(
+            target,
+            EdgeEndpoint {
+                point: Point { x: 350.0, y: 48.0 },
+                side: FlowPosition::Right,
+            },
+            "loose mode anchors at the source handle itself, not the midpoint",
+        );
+    }
+
+    #[test]
+    fn an_id_less_target_on_a_source_only_node_follows_the_same_rule() {
+        let registry = HandleRegistry::default();
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Source,
+            None,
+            bounds_b,
+            FlowPosition::Bottom,
+            10.0,
+        );
+
+        let placed = placed_pair();
+        let edge = pair_edge(None, None);
+
+        assert!(
+            edge_endpoints(
+                &edge,
+                &NodeIndex::new(&placed),
+                &registry,
+                ConnectionMode::Strict,
+                None,
+            )
+            .is_none(),
+            "strict mode never anchors an id-less target end on a source handle",
+        );
+
+        let (_, target) = edge_endpoints(
+            &edge,
+            &NodeIndex::new(&placed),
+            &registry,
+            ConnectionMode::Loose,
+            None,
+        )
+        .expect("loose mode anchors the id-less target end on the source handle");
+
+        assert_eq!(
+            target,
+            EdgeEndpoint {
+                point: Point { x: 285.0, y: 56.0 },
+                side: FlowPosition::Bottom,
+            },
+            "loose mode anchors at the id-less source handle itself",
+        );
+    }
+
+    #[test]
+    fn a_falsy_handle_id_anchors_on_the_first_registered_eligible_handle() {
+        let registry = HandleRegistry::default();
+        let bounds_a = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        // Registration order is "out" then "in", then the later handles. The
+        // target side discriminates: key order alone would take "aaa"
+        // before "in", registration order takes "in".
+        register_handle(
+            &registry,
+            "a",
+            HandleKind::Source,
+            Some("out"),
+            bounds_a,
+            FlowPosition::Right,
+            20.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds_b,
+            FlowPosition::Left,
+            -10.0,
+        );
+        register_handle(
+            &registry,
+            "a",
+            HandleKind::Source,
+            Some("zzz"),
+            bounds_a,
+            FlowPosition::Bottom,
+            10.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("aaa"),
+            bounds_b,
+            FlowPosition::Top,
+            0.0,
+        );
+
+        let placed = placed_pair();
+        let expected_source = EdgeEndpoint {
+            point: Point { x: 150.0, y: 48.0 },
+            side: FlowPosition::Right,
+        };
+        let expected_target = EdgeEndpoint {
+            point: Point { x: 200.0, y: 18.0 },
+            side: FlowPosition::Left,
+        };
+
+        for (source_handle, target_handle) in [(None, None), (Some(""), Some(""))] {
+            let edge = pair_edge(source_handle, target_handle);
+
+            for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
+                let (source, target) =
+                    edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, mode, None)
+                        .expect("a falsy id anchors on the first eligible handle");
+
+                assert_eq!(
+                    source, expected_source,
+                    "a falsy source id anchors on the first registered source handle in {mode:?} mode, not the midpoint",
+                );
+                assert_eq!(
+                    target, expected_target,
+                    "a falsy target id anchors on the first registered target handle in {mode:?} mode, not the midpoint",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_falsy_id_takes_the_first_registered_handle_not_a_later_id_less_one() {
+        let registry = HandleRegistry::default();
+        let bounds_a = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        // The named handle registers first on each node, the id-less one
+        // later: a falsy edge anchors on the named first handle, never on
+        // an exact id-less match.
+        register_handle(
+            &registry,
+            "a",
+            HandleKind::Source,
+            Some("out"),
+            bounds_a,
+            FlowPosition::Right,
+            20.0,
+        );
+        register_handle(
+            &registry,
+            "a",
+            HandleKind::Source,
+            None,
+            bounds_a,
+            FlowPosition::Bottom,
+            10.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds_b,
+            FlowPosition::Left,
+            -10.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            None,
+            bounds_b,
+            FlowPosition::Top,
+            0.0,
+        );
+
+        let placed = placed_pair();
+        let expected_source = EdgeEndpoint {
+            point: Point { x: 150.0, y: 48.0 },
+            side: FlowPosition::Right,
+        };
+        let expected_target = EdgeEndpoint {
+            point: Point { x: 200.0, y: 18.0 },
+            side: FlowPosition::Left,
+        };
+
+        for (source_handle, target_handle) in [(None, None), (Some(""), Some(""))] {
+            let edge = pair_edge(source_handle, target_handle);
+
+            for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
+                let (source, target) =
+                    edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, mode, None)
+                        .expect("a falsy id anchors on the first registered handle");
+
+                assert_eq!(
+                    source, expected_source,
+                    "a falsy source id anchors on the first registered (named) source handle in {mode:?} mode",
+                );
+                assert_eq!(
+                    target, expected_target,
+                    "a falsy target id anchors on the first registered (named) target handle in {mode:?} mode",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_loose_named_target_colliding_with_a_source_id_anchors_on_the_target() {
+        let registry = HandleRegistry::default();
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        // The source handle registers first, but the eligible lookup tries
+        // the target kind before the source kind in loose mode.
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Source,
+            Some("x"),
+            bounds_b,
+            FlowPosition::Bottom,
+            10.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("x"),
+            bounds_b,
+            FlowPosition::Left,
+            -10.0,
+        );
+
+        let placed = placed_pair();
+        let edge = pair_edge(None, Some("x"));
+
+        for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
+            let (_, target) =
+                edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, mode, None)
+                    .expect("the named target handle exists");
+
+            assert_eq!(
+                target,
+                EdgeEndpoint {
+                    point: Point { x: 200.0, y: 18.0 },
+                    side: FlowPosition::Left,
+                },
+                "the target end anchors on the target handle sharing the id in {mode:?} mode",
+            );
+        }
+    }
+
+    #[test]
+    fn a_falsy_loose_target_orders_by_kind_not_registration() {
+        let registry = HandleRegistry::default();
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        // The source handle registers first on the target node; a falsy
+        // loose target still takes the target-kind handle first.
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Source,
+            Some("out"),
+            bounds_b,
+            FlowPosition::Right,
+            20.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds_b,
+            FlowPosition::Left,
+            -10.0,
+        );
+
+        let placed = placed_pair();
+
+        for (source_handle, target_handle) in [(None, None), (Some(""), Some(""))] {
+            let edge = pair_edge(source_handle, target_handle);
+            let (_, target) = edge_endpoints(
+                &edge,
+                &NodeIndex::new(&placed),
+                &registry,
+                ConnectionMode::Loose,
+                None,
+            )
+            .expect("a falsy loose target anchors on an eligible handle");
+
+            assert_eq!(
+                target,
+                EdgeEndpoint {
+                    point: Point { x: 200.0, y: 18.0 },
+                    side: FlowPosition::Left,
+                },
+                "a falsy loose target takes the target handle before the earlier-registered source handle",
+            );
+        }
+    }
+
+    #[test]
+    fn an_unknown_handle_id_on_a_handled_node_resolves_nowhere() {
+        let registry = HandleRegistry::default();
+        let bounds_a = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        register_handle(
+            &registry,
+            "a",
+            HandleKind::Source,
+            Some("out"),
+            bounds_a,
+            FlowPosition::Right,
+            20.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds_b,
+            FlowPosition::Left,
+            0.0,
+        );
+
+        let placed = placed_pair();
+
+        for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
+            let bad_source = pair_edge(Some("nope"), Some("in"));
+
+            assert!(
+                edge_endpoints(&bad_source, &NodeIndex::new(&placed), &registry, mode, None)
+                    .is_none(),
+                "an unknown source handle id resolves nowhere in {mode:?} mode",
+            );
+
+            let bad_target = pair_edge(Some("out"), Some("nope"));
+
+            assert!(
+                edge_endpoints(&bad_target, &NodeIndex::new(&placed), &registry, mode, None)
+                    .is_none(),
+                "an unknown target handle id resolves nowhere in {mode:?} mode",
+            );
+        }
     }
 
     #[test]

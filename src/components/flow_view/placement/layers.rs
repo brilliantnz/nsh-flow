@@ -6,7 +6,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::super::{
-    BTreeSet, DefaultEdgeOptions, EdgeRender, HandleRegistry, Ink, NodeRender, ZIndexMode,
+    BTreeSet, ConnectionMode, DefaultEdgeOptions, EdgeRender, HandleRegistry, Ink, NodeRender,
+    ZIndexMode,
 };
 use super::{NodeOffsets, PlacedNode, PlacedNodes};
 
@@ -172,8 +173,13 @@ pub(crate) struct EdgePaint<'a> {
     /// The focused edge, if any.
     pub(crate) focused: Option<&'a str>,
 
-    /// The animated dash phase for this commit.
+    /// The animated dash phase for this commit: a forward phase that
+    /// increases each frame. The canvas offset is its negation, so the
+    /// dashes move toward the edge's target.
     pub(crate) dash_offset: f64,
+
+    /// How handles may pair, which decides where an edge may anchor.
+    pub(crate) connection_mode: ConnectionMode,
 
     /// Whether selected edges paint above the others.
     pub(crate) elevate: bool,

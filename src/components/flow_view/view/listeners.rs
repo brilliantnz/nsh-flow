@@ -14,14 +14,15 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    ControllerEdge, ControllerNode, EdgeRender, ErrorHandler, Extent, FlowError, FlowErrorCode,
-    SelectionEvent,
+    ConnectionRule, ControllerEdge, ControllerNode, EdgeRender, ErrorHandler, Extent, FlowError,
+    FlowErrorCode, SelectionEvent,
 };
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, HandleRegistry,
 };
 use crate::controller::Controller;
 use crate::core::elements::NodeExtent;
+use crate::core::hit::ConnectionMode;
 use crate::core::viewport::{Point, Viewport, constrain_viewport};
 
 use super::super::drag::apply_visuals;
@@ -97,6 +98,31 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState, viewport: &Vie
     });
 }
 
+/// The connection mode the current rule selects, read tracked.
+///
+/// Paint and layer closures read it inside their reactive scope, so a mode
+/// change rebuilds them; gesture validation reads the same prop live in
+/// the hub, so rendering and validation never disagree.
+pub(super) fn current_connection_mode(rule: Prop<Option<ConnectionRule>>) -> ConnectionMode {
+    rule.get()
+        .unwrap_or_default()
+        .mode
+        .unwrap_or_default()
+        .into()
+}
+
+/// The untracked variant of [`current_connection_mode`], for event handlers,
+/// which run outside the reactive graph.
+pub(super) fn current_connection_mode_untracked(
+    rule: Prop<Option<ConnectionRule>>,
+) -> ConnectionMode {
+    rule.get_untracked()
+        .unwrap_or_default()
+        .mode
+        .unwrap_or_default()
+        .into()
+}
+
 /// Builds the shared connection hub the handles resolve through.
 ///
 /// Every handle below the canvas owner finds the registry, the shared
@@ -117,7 +143,8 @@ pub(super) fn build_hub(
 ) -> ConnectionContext {
     let handle_version = signal(0_u64);
     let registry = HandleRegistry::with_version(handle_version);
-    let connection_rule = core.props.connection_rule.get().unwrap_or_default();
+    // Mount-time snapshots by intent: radius/click arm gestures at mount,
+    // unlike `connection_rule`, which validation reads live per gesture.
     let connection_radius = core.props.connection_radius.get();
     let connect_on_click = core.props.connect_on_click.get();
 
@@ -130,7 +157,7 @@ pub(super) fn build_hub(
         placed: core.placed,
         edges: core.edges,
         viewport: viewport.viewport,
-        rule: &connection_rule,
+        rule_prop: core.props.connection_rule,
         radius: connection_radius,
         drag_threshold: core.connection_drag_threshold.get_untracked(),
         connect_on_click,

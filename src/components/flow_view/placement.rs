@@ -6,9 +6,9 @@
 //! the view defaults.
 
 use super::{
-    BTreeSet, EdgeEndpoint, FlowPosition, HandleKind, HandleRegistry, IntersectionMode, Node,
-    NodeRender, Rect, absolute_boxes, get_bounds_of_rects, get_overlapping_area, handle_anchor,
-    is_node_intersecting, node_bounds,
+    BTreeSet, ConnectionMode, EdgeEndpoint, FlowPosition, HandleKind, HandleRegistry,
+    IntersectionMode, Node, NodeRender, Rect, absolute_boxes, get_bounds_of_rects,
+    get_overlapping_area, handle_anchor, is_node_intersecting, node_bounds,
 };
 use crate::core::elements::Size;
 use crate::core::subflows::{Placement, children_index};
@@ -300,8 +300,18 @@ impl<'a> PayloadIndex<'a> {
     }
 }
 
-/// The endpoint an edge uses at one node: its registered handle when the view
-/// has one for the edge's handle id, else the node's side midpoint.
+/// The endpoint an edge uses at one node: its registered handle when one is
+/// eligible for the edge's handle id, else the node's side midpoint — but
+/// only when the node has no registered handles at all.
+///
+/// Eligibility follows the reference's handle lookup. The source end reads
+/// source handles only. The target end reads target handles, and in loose
+/// mode also source handles. A falsy handle id (absent or empty) never
+/// exact-matches; it anchors on the first registered eligible handle. When
+/// no eligible handle carries the requested id, the endpoint stays
+/// unresolved and reports `None` so the edge is not rendered. A node with
+/// no registered handles instead falls back to its declared side midpoint,
+/// the local shape for nodes that draw no handles.
 ///
 /// The registered handle carries its side and offset, so a node-declared
 /// handle with an offset paints and hit-tests at the same point. A carried
@@ -313,14 +323,56 @@ fn edge_endpoint(
     handle_id: Option<&str>,
     index: &NodeIndex<'_>,
     registry: &HandleRegistry,
+    connection_mode: ConnectionMode,
     offsets: Option<NodeOffsets<'_>>,
 ) -> Option<EdgeEndpoint> {
-    let mut endpoint = if let Some(handle) = registry.handle(edge_node, kind, handle_id) {
+    // A falsy id never exact-matches: it anchors on the first registered
+    // eligible handle below, as the reference takes the first bound.
+    let falsy_id = handle_id.is_none_or(str::is_empty);
+
+    // The exact-id lookup, in eligible order: the requested kind first,
+    // then — for a target end in loose mode only — the source kind.
+    let mut handle = if falsy_id {
+        None
+    } else {
+        registry.handle(edge_node, kind, handle_id)
+    };
+
+    if handle.is_none()
+        && !falsy_id
+        && matches!(
+            (kind, connection_mode),
+            (HandleKind::Target, ConnectionMode::Loose)
+        )
+    {
+        handle = registry.handle(edge_node, HandleKind::Source, handle_id);
+    }
+
+    // A falsy id takes the first registered eligible handle, targets
+    // before sources in loose mode.
+    if handle.is_none() && falsy_id {
+        handle = match (kind, connection_mode) {
+            (HandleKind::Target, ConnectionMode::Loose) => registry
+                .first_handle(edge_node, HandleKind::Target)
+                .or_else(|| registry.first_handle(edge_node, HandleKind::Source)),
+            _ => registry.first_handle(edge_node, kind),
+        };
+    }
+
+    let mut endpoint = if let Some(handle) = handle {
         EdgeEndpoint {
             point: handle_anchor(&handle),
             side: handle.position,
         }
     } else {
+        // Handles are registered on this node, but none is eligible for
+        // this id, kind and mode: the requested id sits under the other
+        // kind, or no handle carries it at all. The scan is over nothing,
+        // and so free, when no handle has ever registered.
+        if registry.has_any_handle(edge_node) {
+            return None;
+        }
+
         let entry = index.get(edge_node)?;
         let bounds = entry.rect;
 
@@ -531,18 +583,23 @@ mod tests {
         let mut node = NodeRender::new("a", bounds.x, bounds.y, "A");
         node.width = Some(bounds.width);
         node.height = Some(bounds.height);
-        let placed = place_nodes(Rc::new(vec![node]), Point::default());
-        let ids = BTreeSet::from(["a".to_owned()]);
+        // The midpoint checks run on a handle-less node: a node with
+        // registered handles no longer falls back when the requested handle
+        // is absent.
+        let plain = NodeRender::new("b", bounds.x, bounds.y, "B");
+        let placed = place_nodes(Rc::new(vec![node, plain]), Point::default());
+        let ids = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
         let offset = Point { x: 10.0, y: -5.0 };
         let offsets = NodeOffsets { ids: &ids, offset };
 
-        let shifted = |kind, handle_id, offsets| {
+        let shifted = |node_id, kind, handle_id, offsets| {
             edge_endpoint(
-                "a",
+                node_id,
                 kind,
                 handle_id,
                 &NodeIndex::new(&placed),
                 &registry,
+                ConnectionMode::Strict,
                 offsets,
             )
             .expect("the node exists")
@@ -551,9 +608,9 @@ mod tests {
 
         // A registered handle's anchor is measured at the committed box, so
         // the live offset applies on top of it.
-        let anchor = shifted(HandleKind::Source, Some("out"), None);
+        let anchor = shifted("a", HandleKind::Source, Some("out"), None);
         assert_eq!(
-            shifted(HandleKind::Source, Some("out"), Some(offsets)),
+            shifted("a", HandleKind::Source, Some("out"), Some(offsets)),
             Point {
                 x: anchor.x + offset.x,
                 y: anchor.y + offset.y,
@@ -563,9 +620,9 @@ mod tests {
 
         // The side midpoint reads the committed node box; the same offset
         // moves it.
-        let midpoint = shifted(HandleKind::Target, None, None);
+        let midpoint = shifted("b", HandleKind::Target, None, None);
         assert_eq!(
-            shifted(HandleKind::Target, None, Some(offsets)),
+            shifted("b", HandleKind::Target, None, Some(offsets)),
             Point {
                 x: midpoint.x + offset.x,
                 y: midpoint.y + offset.y,
@@ -579,7 +636,7 @@ mod tests {
             offset,
         };
         assert_eq!(
-            shifted(HandleKind::Target, None, Some(other)),
+            shifted("b", HandleKind::Target, None, Some(other)),
             midpoint,
             "an uncarried node does not move",
         );

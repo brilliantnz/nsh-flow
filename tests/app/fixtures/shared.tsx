@@ -65,9 +65,11 @@ export const UNCONTROLLED_EDGES: EdgeRender[] = [
   {
     id: 'u1-u2',
     source: 'u1',
-    sourceHandle: 'out',
+    // The built-in node box registers id-less handles, so the edge leaves
+    // both handle ids unset and anchors on the first eligible handle.
+    sourceHandle: null,
     target: 'u2',
-    targetHandle: 'in',
+    targetHandle: null,
     selected: false,
     kind: 'bezier',
     label: 'Free edge',

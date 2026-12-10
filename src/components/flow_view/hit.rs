@@ -5,7 +5,9 @@
 
 use super::payload::edge_hit_width;
 use super::placement::{NodeIndex, PlacedNodes, edge_endpoints, resolved_edge_options};
-use super::{DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, distance_to_edge};
+use super::{
+    ConnectionMode, DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, distance_to_edge,
+};
 use crate::core::viewport::Point;
 
 /// The topmost visible node, if any, at `flow`: its payload with its box.
@@ -41,11 +43,16 @@ pub(super) enum EdgeHitGate {
 ///
 /// Hit testing reads the committed boxes, not a live drag's offsets: a node
 /// drag owns the pointer, so an edge hit cannot arrive while it runs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the hit test reads the placed graph, the registry, the view options and the gate together"
+)]
 pub(super) fn edge_at_flow_point(
     placed: &PlacedNodes,
     edges: &[EdgeRender],
     registry: &HandleRegistry,
     defaults: Option<&DefaultEdgeOptions>,
+    connection_mode: ConnectionMode,
     point: Point,
     width: f64,
     gate: EdgeHitGate,
@@ -77,7 +84,8 @@ pub(super) fn edge_at_flow_point(
             continue;
         }
 
-        let Some((source, target)) = edge_endpoints(edge, &index, registry, None) else {
+        let Some((source, target)) = edge_endpoints(edge, &index, registry, connection_mode, None)
+        else {
             continue;
         };
         let distance = distance_to_edge(

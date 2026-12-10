@@ -279,6 +279,24 @@ export function selectEdgeById(id: string): void {
   flow.updateEdge(id, { selected: true });
 }
 
+/**
+ * Selects one edge from the data, clearing every other selection.
+ *
+ * The data-driven path to an edge the canvas does not paint (and so cannot
+ * be clicked), so it can still be inspected, reversed or deleted.
+ */
+export function selectEdge(id: string): void {
+  const currentNodes = flow.getNodes();
+
+  if (currentNodes.some((node) => node.selected)) {
+    flow.setNodes(
+      currentNodes.map((node) => (node.selected ? { ...node, selected: false } : node)),
+    );
+  }
+
+  flow.setEdges(flow.getEdges().map((edge) => ({ ...edge, selected: edge.id === id })));
+}
+
 /** Adds a node of `kind`, centered on `at` or the canvas center. */
 export function addNode(kind: NodeKind, at?: Point): string {
   const spec = kindSpec(kind);
@@ -691,17 +709,28 @@ export function replaceEdge(id: string, changes: Partial<ControllerEdge>): void 
   flow.setEdges(flow.getEdges().map((edge) => (edge.id === id ? { ...edge, ...changes } : edge)));
 }
 
-/** Reverses an edge's endpoints and handles. */
+/** Reverses an edge's endpoints, clearing its handles. */
 export function reverseEdge(id: string): void {
   const edge = flow.getEdge(id);
 
   if (!edge) return;
 
+  // Handles are not swapped: the old target handle names a target-kind
+  // handle, which the library will not resolve on the new source end (and
+  // vice versa), so the reversed edge would not render. Null anchors each
+  // end on its first eligible handle instead.
+  const oldSource = nodeById(edge.source);
+
+  if (oldSource && nodeKind(oldSource) === 'trigger' && connectionMode() === 'strict') {
+    recordEvent('app', 'reverse edge unavailable', id);
+    return;
+  }
+
   flow.updateEdge(id, {
     source: edge.target,
     target: edge.source,
-    sourceHandle: edge.targetHandle ?? null,
-    targetHandle: edge.sourceHandle ?? null,
+    sourceHandle: null,
+    targetHandle: null,
   });
   recordEvent('app', 'reverse edge', id);
 }

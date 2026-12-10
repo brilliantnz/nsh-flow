@@ -38,6 +38,7 @@ use super::gestures::{
     Gesture, RightPan, arm_suppression, collapse_quiet_right_pan, follow_pan, pairing,
     rest_pan_values, settle_pan_at_leave, settle_running_gesture, update_right_pan,
 };
+use super::listeners::current_connection_mode_untracked;
 
 /// Whether the platform may start a background gesture.
 ///
@@ -716,6 +717,7 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
                     edges,
                     state.gestures.hub.registry(),
                     state.gestures.default_edge_options.as_ref(),
+                    current_connection_mode_untracked(state.core.props.connection_rule),
                     flow,
                     width,
                     EdgeHitGate::Press {
@@ -838,6 +840,7 @@ fn edge_hit(
         edges,
         state.gestures.hub.registry(),
         state.gestures.default_edge_options.as_ref(),
+        current_connection_mode_untracked(state.core.props.connection_rule),
         flow,
         width,
         EdgeHitGate::Hover,
@@ -941,6 +944,7 @@ fn right_button_move(state: &State, event: &MouseEvent) {
                     edges,
                     state.gestures.hub.registry(),
                     state.gestures.default_edge_options.as_ref(),
+                    current_connection_mode_untracked(state.core.props.connection_rule),
                     flow,
                     edge_width(state),
                     EdgeHitGate::Press {

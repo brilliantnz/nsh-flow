@@ -59,6 +59,12 @@ pub(crate) struct RegisteredEntry {
 pub(crate) struct HandleRegistry {
     handles: Rc<RefCell<BTreeMap<String, RegisteredEntry>>>,
 
+    /// Every key in first-registration order, so an id-less lookup can take
+    /// the first registered handle the way the reference takes the first
+    /// handle in a node's bounds. The map alone is key-ordered, not
+    /// registration-ordered.
+    order: Rc<RefCell<Vec<String>>>,
+
     /// Bumped when a handle box changes, so a canvas paint that reads the
     /// registry re-runs after the handles measure.
     version: Option<Signal<u64>>,
@@ -77,6 +83,7 @@ impl HandleRegistry {
     pub(crate) fn with_version(version: Signal<u64>) -> Self {
         Self {
             handles: Rc::new(RefCell::new(BTreeMap::new())),
+            order: Rc::new(RefCell::new(Vec::new())),
             version: Some(version),
         }
     }
@@ -87,15 +94,26 @@ impl HandleRegistry {
     }
 
     /// Registers or replaces one handle, waking the version when it changed.
+    ///
+    /// A first registration appends the key to the registration order; a
+    /// replacement keeps its place, so the first-registered handle stays
+    /// first until it unregisters.
     pub(crate) fn insert(&self, key: String, entry: RegisteredEntry) {
-        {
+        let first_registration = {
             let mut handles = self.handles.borrow_mut();
 
             if handles.get(&key) == Some(&entry) {
                 return;
             }
 
-            handles.insert(key, entry);
+            let first = !handles.contains_key(&key);
+
+            handles.insert(key.clone(), entry);
+            first
+        };
+
+        if first_registration {
+            self.order.borrow_mut().push(key);
         }
 
         if let Some(version) = self.version {
@@ -106,6 +124,12 @@ impl HandleRegistry {
     /// Removes one handle, waking the version when one was present.
     pub(crate) fn remove(&self, key: &str) {
         let removed = self.handles.borrow_mut().remove(key).is_some();
+
+        if removed {
+            self.order
+                .borrow_mut()
+                .retain(|candidate| candidate.as_str() != key);
+        }
 
         if removed && let Some(version) = self.version {
             version.update(|value| *value += 1);
@@ -185,6 +209,32 @@ impl HandleRegistry {
         id: Option<&str>,
     ) -> Option<RegisteredHandle> {
         self.find(node, kind, id).map(|entry| entry.handle)
+    }
+
+    /// Whether any handle is registered on `node`, under either kind and any
+    /// id.
+    ///
+    /// This scans the registry values; the scan is over nothing — and so
+    /// free — while no handle is registered.
+    pub(crate) fn has_any_handle(&self, node: &str) -> bool {
+        self.handles
+            .borrow()
+            .values()
+            .any(|entry| entry.handle.node_id == node)
+    }
+
+    /// The first registered handle for `node` and `kind`, in registration
+    /// order, when one exists.
+    pub(crate) fn first_handle(&self, node: &str, kind: HandleKind) -> Option<RegisteredHandle> {
+        let order = self.order.borrow();
+        let handles = self.handles.borrow();
+
+        order
+            .iter()
+            .filter_map(|key| handles.get(key))
+            .map(|entry| &entry.handle)
+            .find(|handle| handle.node_id == node && handle.kind == kind)
+            .cloned()
     }
 }
 
@@ -277,7 +327,10 @@ struct ConnectionInner {
     )]
     edges: Signal<Rc<Vec<EdgeRender>>>,
     viewport: Signal<Viewport>,
-    rule: CoreConnectionRule,
+
+    /// The view's connection rule prop, read live at each validation so a
+    /// runtime rule change reaches gestures as it reaches rendering.
+    rule_prop: Prop<Option<ConnectionRule>>,
     radius: f64,
     drag_threshold: f64,
     connect_on_click: bool,
@@ -312,7 +365,7 @@ pub(crate) struct LiveConnection {
     pub snap: Option<Point>,
 }
 
-pub(crate) struct ConnectionParts<'a> {
+pub(crate) struct ConnectionParts {
     pub registry: HandleRegistry,
     pub conn_x: AnimatedValue,
     pub conn_y: AnimatedValue,
@@ -329,7 +382,8 @@ pub(crate) struct ConnectionParts<'a> {
     )]
     pub edges: Signal<Rc<Vec<EdgeRender>>>,
     pub viewport: Signal<Viewport>,
-    pub rule: &'a ConnectionRule,
+    /// The view's connection-rule prop, read live at each validation.
+    pub rule_prop: Prop<Option<ConnectionRule>>,
     pub radius: Option<f64>,
     pub drag_threshold: f64,
     pub connect_on_click: bool,
@@ -348,7 +402,7 @@ pub(crate) struct ConnectionParts<'a> {
 
 impl ConnectionContext {
     /// Builds the context the view provides.
-    pub(crate) fn new(parts: ConnectionParts<'_>) -> Self {
+    pub(crate) fn new(parts: ConnectionParts) -> Self {
         Self(Rc::new(ConnectionInner {
             registry: parts.registry,
             conn_x: parts.conn_x,
@@ -358,7 +412,7 @@ impl ConnectionContext {
             placed: parts.placed,
             edges: parts.edges,
             viewport: parts.viewport,
-            rule: parts.rule.to_core(),
+            rule_prop: parts.rule_prop,
             radius: parts.radius.unwrap_or(DEFAULT_CONNECTION_RADIUS),
             drag_threshold: parts.drag_threshold,
             connect_on_click: parts.connect_on_click,
@@ -710,9 +764,18 @@ impl ConnectionContext {
 
         let validation = &active.validation;
 
+        // The rule reads live at validation time, as rendering reads it, so
+        // a runtime change applies to the gesture in flight.
+        let rule = self
+            .0
+            .rule_prop
+            .get_untracked()
+            .unwrap_or_default()
+            .to_core();
+
         connection_valid_in(
             &validation.graph,
-            &self.0.rule,
+            &rule,
             entry.rule.as_ref(),
             &active.from,
             &entry.handle,
@@ -1027,6 +1090,75 @@ mod tests {
         assert!(
             !registry.any_in_slop(Point { x: 100.0, y: 100.0 }, |_| false),
             "a rejected handle never matches",
+        );
+    }
+
+    #[test]
+    fn registration_order_survives_replacement_and_tracks_reregistration() {
+        let registry = HandleRegistry::default();
+        let first = RegisteredHandle {
+            id: Some("first".to_owned()),
+            ..handle("a", HandleKind::Source, 0.0, 0.0)
+        };
+        let second = RegisteredHandle {
+            id: Some("second".to_owned()),
+            ..handle("a", HandleKind::Source, 10.0, 0.0)
+        };
+        let first_key = handle_key("a", HandleKind::Source, Some("first"));
+        let second_key = handle_key("a", HandleKind::Source, Some("second"));
+
+        registry.insert(first_key.clone(), entry(&first));
+        registry.insert(second_key, entry(&second));
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(first.clone()),
+            "the first registered handle is first",
+        );
+
+        // Replacing the first handle's box keeps its place in the order.
+        let moved = RegisteredHandle {
+            rect: Rect {
+                x: 5.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+            ..first.clone()
+        };
+        registry.insert(first_key.clone(), entry(&moved));
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(moved.clone()),
+            "a replacement stays first, at its new box",
+        );
+
+        // Re-inserting the identical entry changes nothing.
+        registry.insert(first_key.clone(), entry(&moved));
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(moved),
+            "an identical re-insert leaves the order unchanged",
+        );
+
+        // Removing the first handle promotes the second; re-registering
+        // the first appends it behind.
+        registry.remove(&first_key);
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(second.clone()),
+            "the second handle becomes first once the first unregisters",
+        );
+
+        registry.insert(first_key, entry(&first));
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(second),
+            "a re-registered handle joins the back of the order",
         );
     }
 
