@@ -14,7 +14,7 @@ use nsh_core::keymap::Keystroke;
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
-use crate::bridge::{EdgePointerEvent, Extent, MoveEvent, PaneEvent, PaneScrollEvent};
+use crate::bridge::{EdgePointerEvent, Extent, PaneEvent, PaneScrollEvent};
 use crate::components::geom::px;
 use crate::core::select::{nodes_in_box, rect_from_points};
 use crate::core::viewport::{Point, Viewport};
@@ -30,11 +30,14 @@ use super::super::selection::{
 };
 use super::super::viewport_ops::wheel_pan_delta;
 use super::super::{
-    AutoPanStart, BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, WHEEL_END_DEBOUNCE,
+    AutoPanStart, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, WHEEL_END_DEBOUNCE,
     input_allowed, viewport_changed, wheel_zoom_target,
 };
 use super::State;
-use super::gestures::RightPan;
+use super::gestures::{
+    Gesture, RightPan, arm_suppression, collapse_quiet_right_pan, follow_pan, pairing,
+    settle_running_gesture, update_right_pan,
+};
 
 /// Whether the platform may start a background gesture.
 ///
@@ -219,7 +222,7 @@ pub(super) fn register_arrows(state: &State) {
     let nodes = state.core.nodes;
     let selected_ids = state.core.selected_ids;
     let drag_state = state.gestures.drag_state;
-    let box_gesture = state.gestures.box_gesture;
+    let gesture = state.gestures.gesture;
     let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
 
     for (key, dx, dy, direction) in arrows {
@@ -241,7 +244,8 @@ pub(super) fn register_arrows(state: &State) {
                 },
                 move |_keys: &str| {
                     // A gesture's own commit owns the positions while it runs.
-                    if drag_state.get_untracked().is_some() || box_gesture.get_untracked().is_some()
+                    if drag_state.get_untracked().is_some()
+                        || matches!(gesture.get_untracked(), Gesture::Box { .. })
                     {
                         return;
                     }
@@ -285,18 +289,19 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
         return;
     }
 
-    let Some(boxed) = state.gestures.box_gesture.get_untracked() else {
+    if !matches!(state.gestures.gesture.get_untracked(), Gesture::Box { .. }) {
         return;
-    };
+    }
 
     let multi = resolve_box_multi(
         state.gestures.press_multi.with(|multi| *multi),
         Some(event.modifiers),
         state.core.multi_selection_key_code.get_untracked().as_ref(),
     );
-    if state.gestures.box_multi.with(|current| *current) != multi {
-        state.gestures.box_multi.replace(multi);
-    }
+    let pointer = Point {
+        x: f64::from(event.position.x.0),
+        y: f64::from(event.position.y.0),
+    };
 
     // The live viewport includes the auto-pan a box folds in at its end, so
     // the free corner stays under the pointer while the start follows the
@@ -316,11 +321,15 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
         x: flow.x - auto.x / zoom,
         y: flow.y - auto.y / zoom,
     };
-    let rect = rect_from_points(boxed.start, flow);
-    state.gestures.box_pointer.set(Some(Point {
-        x: f64::from(event.position.x.0),
-        y: f64::from(event.position.y.0),
-    }));
+
+    let gesture = state.gestures.gesture;
+    let Some((start, base)) = gesture.with_untracked(|current| match current {
+        Gesture::Box { start, base, .. } => Some((*start, Rc::clone(base))),
+        _ => None,
+    }) else {
+        return;
+    };
+    let rect = rect_from_points(start, flow);
     let core = render_core_nodes(
         &state.core.placed.get_untracked(),
         state.core.elements_selectable.get_untracked(),
@@ -330,14 +339,45 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
         .into_iter()
         .map(|node| node.id.clone())
         .collect();
-    let base = state.gestures.box_base.with(|base| base.clone());
     let next = box_selection(&base, covered, multi);
 
-    if state.gestures.box_preview.with(|preview| *preview == next) {
+    let unchanged = gesture.with_untracked(|current| match current {
+        Gesture::Box {
+            multi: current_multi,
+            pointer: current_pointer,
+            preview: current_preview,
+            ..
+        } => {
+            *current_multi == multi && *current_pointer == Some(pointer) && *current_preview == next
+        }
+        _ => false,
+    });
+
+    if unchanged {
         return;
     }
 
-    state.gestures.box_preview.replace(next.clone());
+    let updated = gesture.with_untracked(|current| match current {
+        Gesture::Box {
+            start,
+            base,
+            base_edges,
+            ..
+        } => Some(Gesture::Box {
+            start: *start,
+            pointer: Some(pointer),
+            base: Rc::clone(base),
+            base_edges: Rc::clone(base_edges),
+            multi,
+            preview: next.clone(),
+        }),
+        _ => None,
+    });
+
+    if let Some(updated) = updated {
+        gesture.set(updated);
+    }
+
     if state.core.selected_ids.get_untracked() == next {
         return;
     }
@@ -381,7 +421,7 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
             .screen_to_flow(origin);
 
         // A second pointer while a box runs must not start a pan.
-        if state.gestures.box_gesture.get_untracked().is_some() {
+        if matches!(state.gestures.gesture.get_untracked(), Gesture::Box { .. }) {
             return;
         }
 
@@ -394,28 +434,30 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
             && state.core.elements_selectable.get_untracked()
             && (state.core.selection_on_drag.get_untracked()
                 || selection_modifier(held, selection_key.as_ref()))
-            && state.gestures.box_gesture.get_untracked().is_none()
             && !state.gestures.hub.point_on_node(flow)
             && !state.gestures.hub.point_on_handle(flow);
 
         if boxed {
+            // A new box supersedes the running gesture: settle it first so
+            // an announced pair stays balanced and no stale translation
+            // feeds the box's auto-pan start, then recompute the flow in
+            // the folded viewport.
+            settle_running_gesture(&state, Some(origin));
+
+            let viewport = state.viewport.viewport.get_untracked();
+            let flow = viewport.screen_to_flow(origin);
+
             let press_multi = state.gestures.press_multi.with(|multi| *multi);
             state.gestures.box_start_x.set(px(flow.x));
             state.gestures.box_start_y.set(px(flow.y));
-            state
-                .gestures
-                .box_base
-                .replace(state.core.selected_ids.get_untracked());
-            state
-                .gestures
-                .box_base_edges
-                .replace(selected_edge_ids(&state.core.edges.get_untracked()));
-            state.gestures.box_multi.replace(press_multi);
-            state.gestures.box_preview.replace(BTreeSet::new());
-            state
-                .gestures
-                .box_gesture
-                .set(Some(BoxGesture { start: flow }));
+            state.gestures.gesture.set(Gesture::Box {
+                start: flow,
+                pointer: None,
+                base: Rc::new(state.core.selected_ids.get_untracked()),
+                base_edges: Rc::new(selected_edge_ids(&state.core.edges.get_untracked())),
+                multi: press_multi,
+                preview: BTreeSet::new(),
+            });
             deferred_scope(
                 state.core.cx,
                 NshFlowViewEvent::SelectionStart(PaneEvent { position: flow }),
@@ -438,13 +480,14 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
             return;
         }
 
+        // A new gesture supersedes the running one: close it first so every
+        // announced pair stays balanced.
+        settle_running_gesture(&state, Some(origin));
+
         state.viewport.gesture_gate.set(1.0);
-        state.gestures.pan_open.replace(true);
-        state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
-            viewport: state.viewport.viewport.get_untracked(),
-        }));
         // Report the drag per frame, not only when it ends.
-        super::gestures::follow_pan(&state);
+        let generation = pairing(&state).open_pan(state.viewport.viewport.get_untracked());
+        follow_pan(&state, generation);
     }
 }
 
@@ -462,23 +505,10 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
             return;
         }
 
-        let current = state.viewport.viewport.get_untracked();
         let anchor = Point {
             x: f64::from(event.position.x.0),
             y: f64::from(event.position.y.0),
         };
-        let wheel_points = event.delta.points(Points(16.0));
-
-        deferred(
-            &state.core.emit,
-            NshFlowViewEvent::PaneScroll(PaneScrollEvent {
-                position: current.screen_to_flow(anchor),
-                delta: Point {
-                    x: f64::from(wheel_points.x.0),
-                    y: f64::from(wheel_points.y.0),
-                },
-            }),
-        );
 
         // An activation key gates the wheel: unset leaves the gesture
         // always available, set requires the named modifier on the event.
@@ -495,29 +525,87 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
             .as_ref()
             .is_none_or(|spec| spec_matches(event.modifiers, spec));
 
-        // A Control-wheel is a trackpad pinch on some platforms, so it
-        // zooms even when the wheel otherwise pans.
-        let next = if event.modifiers.ctrl {
-            if !state.core.zoom_on_pinch.get_untracked() || !zooming {
-                return;
-            }
+        // The wheel's effect depends only on props, modifiers, and gates —
+        // not on the viewport — so the no-op check below can run before
+        // anything is disturbed.
+        let compute = |current: Viewport| -> Option<Viewport> {
+            // A Control-wheel is a trackpad pinch on some platforms, so it
+            // zooms even when the wheel otherwise pans.
+            if event.modifiers.ctrl {
+                if !state.core.zoom_on_pinch.get_untracked() || !zooming {
+                    return None;
+                }
 
-            let target = wheel_zoom_target(current.zoom, event.delta, true, os() == Os::MacOs);
-            current.zoomed_around(anchor, target, &state.core.limits)
-        } else if state.core.pan_on_scroll.get_untracked() && panning {
-            let (delta_x, delta_y) =
-                wheel_pan_delta(event.delta, state.core.pan_on_scroll_mode.get_untracked());
-            let speed = state.core.pan_on_scroll_speed.get_untracked();
+                let target = wheel_zoom_target(current.zoom, event.delta, true, os() == Os::MacOs);
+                Some(current.zoomed_around(anchor, target, &state.core.limits))
+            } else if state.core.pan_on_scroll.get_untracked() && panning {
+                let (delta_x, delta_y) =
+                    wheel_pan_delta(event.delta, state.core.pan_on_scroll_mode.get_untracked());
+                let speed = state.core.pan_on_scroll_speed.get_untracked();
 
-            Viewport {
-                x: current.x - (delta_x / current.zoom) * speed,
-                y: current.y - (delta_y / current.zoom) * speed,
-                zoom: current.zoom,
+                Some(Viewport {
+                    x: current.x - (delta_x / current.zoom) * speed,
+                    y: current.y - (delta_y / current.zoom) * speed,
+                    zoom: current.zoom,
+                })
+            } else if state.core.zoom_on_scroll.get_untracked() && zooming {
+                let target = wheel_zoom_target(current.zoom, event.delta, false, os() == Os::MacOs);
+                Some(current.zoomed_around(anchor, target, &state.core.limits))
+            } else {
+                None
             }
-        } else if state.core.zoom_on_scroll.get_untracked() && zooming {
-            let target = wheel_zoom_target(current.zoom, event.delta, false, os() == Os::MacOs);
-            current.zoomed_around(anchor, target, &state.core.limits)
-        } else {
+        };
+
+        let scrolled = state.viewport.viewport.get_untracked();
+
+        if compute(scrolled).is_none_or(|next| !viewport_changed(scrolled, next)) {
+            // The wheel cannot move the viewport, but it still scrolled over
+            // the pane: report it, as every accepted wheel does, without
+            // disturbing the running gesture.
+            let wheel_points = event.delta.points(Points(16.0));
+            deferred(
+                &state.core.emit,
+                NshFlowViewEvent::PaneScroll(PaneScrollEvent {
+                    position: scrolled.screen_to_flow(anchor),
+                    delta: Point {
+                        x: f64::from(wheel_points.x.0),
+                        y: f64::from(wheel_points.y.0),
+                    },
+                }),
+            );
+            return;
+        }
+
+        // Settle first: a folded auto-pan changes the committed viewport,
+        // so the applied value below is computed from the post-fold state —
+        // applying a pre-fold value would undo the fold and the content
+        // would jump back. A wheel extends its own burst, so a running
+        // wheel is left alone: settling it would end the burst the wheel
+        // below is about to extend.
+        if !matches!(
+            state.gestures.gesture.get_untracked(),
+            Gesture::Wheel { .. }
+        ) {
+            settle_running_gesture(&state, Some(anchor));
+        }
+
+        let current = state.viewport.viewport.get_untracked();
+        let wheel_points = event.delta.points(Points(16.0));
+
+        deferred(
+            &state.core.emit,
+            NshFlowViewEvent::PaneScroll(PaneScrollEvent {
+                position: current.screen_to_flow(anchor),
+                delta: Point {
+                    x: f64::from(wheel_points.x.0),
+                    y: f64::from(wheel_points.y.0),
+                },
+            }),
+        );
+
+        let Some(next) = compute(current) else {
+            // The gates cannot change mid-handler; the pre-settle check
+            // above already selected an effect.
             return;
         };
 
@@ -526,37 +614,15 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
         }
 
         let final_viewport = (state.wiring.apply)(next);
-        let event = MoveEvent {
-            viewport: final_viewport,
-        };
-
-        if !state.core.wheel_active.replace(true) {
-            state
-                .core
-                .cx
-                .emit(NshFlowViewEvent::MoveStart(event.clone()));
-        }
-
-        state.core.cx.emit(NshFlowViewEvent::Move(event));
 
         // One timer per wheel; only the newest generation reports the
         // end, so a stale timer ends quietly and its task ends with it.
-        let generation = state.core.wheel_burst.get() + 1;
-        state.core.wheel_burst.replace(generation);
-        let burst = state.core.wheel_burst;
-        let active = state.core.wheel_active;
+        let moves = pairing(&state);
+        let generation = moves.wheel_move(final_viewport);
         let target = state.viewport.viewport;
-        let emit = Rc::clone(&state.core.emit);
 
         set_timeout(WHEEL_END_DEBOUNCE, move || {
-            if burst.get() != generation {
-                return;
-            }
-
-            active.replace(false);
-            emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-                viewport: target.get_untracked(),
-            }));
+            moves.wheel_end(generation, target.get_untracked());
         });
     }
 }
@@ -671,7 +737,7 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
                 BTreeSet::from([edge_id])
             };
 
-            if state.gestures.box_gesture.get_untracked().is_none() {
+            if !matches!(state.gestures.gesture.get_untracked(), Gesture::Box { .. }) {
                 apply_selection(
                     state.core.controller.as_ref(),
                     state.core.nodes,
@@ -704,7 +770,7 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
         // On empty pane, a press clears the selection; a box gesture
         // keeps its own committed result.
         if state.core.elements_selectable.get_untracked()
-            && state.gestures.box_gesture.get_untracked().is_none()
+            && !matches!(state.gestures.gesture.get_untracked(), Gesture::Box { .. })
         {
             apply_selection(
                 state.core.controller.as_ref(),
@@ -777,10 +843,6 @@ fn edge_payload(
     edges.iter().find(|edge| edge.id == id).cloned()
 }
 
-/// How long a finished right drag suppresses a context menu some platforms
-/// report on release.
-const RIGHT_MENU_SUPPRESS: std::time::Duration = std::time::Duration::from_millis(250);
-
 /// The viewport a secondary-button pan shows for a pointer `delta`.
 fn right_pan_viewport(start: Viewport, delta: Point) -> Viewport {
     Viewport {
@@ -794,6 +856,10 @@ fn right_pan_viewport(start: Viewport, delta: Point) -> Viewport {
 ///
 /// There is no mouse capture, so the pan follows the pointer only while it
 /// stays over the canvas; moves past its edge stop arriving, the known limit.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one block per right-pan stage: arm, gate, track, threshold, report"
+)]
 fn right_button_move(state: &State, event: &MouseEvent) {
     if event.pressed_button != Some(MouseButton::Right) {
         return;
@@ -809,19 +875,44 @@ fn right_button_move(state: &State, event: &MouseEvent) {
         return;
     }
 
-    if state.gestures.right_blocked.with(|blocked| *blocked) {
-        return;
-    }
-
     let point = Point {
         x: f64::from(event.position.x.0),
         y: f64::from(event.position.y.0),
     };
+    let gesture = state.gestures.gesture;
+    let clock = Rc::clone(&state.gestures.generation);
+
+    // A right press claims the pointer: settle whatever runs first — a
+    // marquee commits where the press lands instead of leaking its
+    // auto-pan loop — then arm the right lifecycle, preserving nothing
+    // but a fresh menu generation. The viewport and flow below are read
+    // after the settle, so a folded auto-pan cannot leave them describing
+    // the pre-fold state.
+    if !matches!(gesture.get_untracked(), Gesture::RightPan { .. }) {
+        settle_running_gesture(state, Some(point));
+        let next = clock.get().wrapping_add(1);
+        clock.set(next);
+        gesture.set(Gesture::RightPan {
+            pan: None,
+            blocked: false,
+            menu_generation: next,
+        });
+    }
+
     let viewport = state.viewport.viewport.get_untracked();
     let flow = viewport.screen_to_flow(point);
-    let pan = if let Some(pan) = state.gestures.right_pan.with(|pan| *pan) {
-        pan
-    } else {
+
+    if gesture.with_untracked(|current| matches!(current, Gesture::RightPan { blocked: true, .. }))
+    {
+        return;
+    }
+
+    let armed = gesture.with_untracked(|current| match current {
+        Gesture::RightPan { pan, .. } => pan.as_ref().copied(),
+        _ => None,
+    });
+
+    if armed.is_none() {
         // The platform has no press event for the secondary button, so a
         // move over a node, a handle or an edge must not start the pan.
         let on_edge = state.core.placed.with(|placed| {
@@ -845,23 +936,52 @@ fn right_button_move(state: &State, event: &MouseEvent) {
             || state.gestures.hub.point_on_handle(flow)
             || on_edge
         {
-            state.gestures.right_blocked.replace(true);
+            update_right_pan(gesture, |current| {
+                if let Gesture::RightPan { blocked, .. } = current {
+                    *blocked = true;
+                }
+            });
+
             return;
         }
 
-        RightPan {
-            start: point,
-            viewport,
-            flow,
-            tracking: false,
-            moved: false,
-            started: false,
-        }
-    };
+        update_right_pan(gesture, |current| {
+            if let Gesture::RightPan { pan, .. } = current {
+                *pan = Some(RightPan {
+                    start: point,
+                    viewport,
+                    flow,
+                    tracking: false,
+                    moved: false,
+                    started: false,
+                });
+            }
+        });
+    }
+
+    let pan = gesture
+        .with_untracked(|current| match current {
+            Gesture::RightPan { pan, .. } => pan.as_ref().copied(),
+            _ => None,
+        })
+        .expect("a right pan is armed over empty pane");
 
     if !pan.tracking {
-        let generation = state.gestures.right_menu_generation.get().wrapping_add(1);
-        state.gestures.right_menu_generation.replace(generation);
+        let next = clock.get().wrapping_add(1);
+        clock.set(next);
+        update_right_pan(gesture, |current| {
+            if let Gesture::RightPan {
+                pan,
+                menu_generation,
+                ..
+            } = current
+            {
+                if let Some(pan) = pan.as_mut() {
+                    pan.tracking = true;
+                }
+                *menu_generation = next;
+            }
+        });
     }
 
     let delta = Point {
@@ -871,30 +991,28 @@ fn right_button_move(state: &State, event: &MouseEvent) {
     let threshold = state.core.pane_drag_threshold.get_untracked().max(0.0);
     let distance = delta.x.hypot(delta.y);
     let moved = pan.moved || (distance > 0.0 && distance >= threshold);
-    let started = pan.started || moved;
 
-    if started && !pan.started {
-        state.core.cx.emit(NshFlowViewEvent::MoveStart(MoveEvent {
-            viewport: state.viewport.viewport.get_untracked(),
-        }));
+    if moved && !pan.moved {
+        update_right_pan(gesture, |current| {
+            if let Gesture::RightPan { pan: Some(pan), .. } = current {
+                pan.tracking = true;
+                pan.moved = true;
+            }
+        });
     }
 
-    state.gestures.right_pan.replace(Some(RightPan {
-        tracking: true,
-        moved,
-        started,
-        ..pan
-    }));
+    let pair = pairing(state);
+
+    if moved && !pan.started {
+        pair.right_begin(state.viewport.viewport.get_untracked());
+    }
 
     if !moved {
         return;
     }
 
     let next = (state.wiring.apply)(right_pan_viewport(pan.viewport, delta));
-    state
-        .core
-        .cx
-        .emit(NshFlowViewEvent::Move(MoveEvent { viewport: next }));
+    pair.report(next);
 }
 
 /// Ends a manual right pan without a release (a lock or a leave).
@@ -903,22 +1021,24 @@ fn end_right_pan(state: &State) {
 }
 
 /// Ends a right pan held by a lock or a leave, answering its start.
+///
+/// The pan ends if it started, then the lifecycle collapses straight to
+/// idle: the hit-test gate is released with it, and a pending deferred
+/// menu dies on the variant mismatch. Menu suppression lives apart in
+/// `menu_suppressed`, so it rides out the collapse. An absent right
+/// gesture stays a no-op.
 pub(super) fn cancel_right_pan(state: &State) {
-    let gestures = &state.gestures;
-    let Some(pan) = gestures.right_pan.replace(None) else {
+    let armed = state
+        .gestures
+        .gesture
+        .with_untracked(|current| matches!(current, Gesture::RightPan { pan: Some(_), .. }));
+
+    if !armed {
         return;
-    };
-
-    gestures
-        .right_menu_generation
-        .replace(gestures.right_menu_generation.get().wrapping_add(1));
-    gestures.right_blocked.replace(false);
-
-    if pan.started {
-        state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-            viewport: state.viewport.viewport.get_untracked(),
-        }));
     }
+
+    pairing(state).right_end(state.viewport.viewport.get_untracked());
+    state.gestures.gesture.set(Gesture::Idle);
 }
 
 /// Ends the secondary gesture on release, or reports its deferred menu.
@@ -930,40 +1050,60 @@ pub(super) fn right_button_up(state: &State) -> impl Fn(&MouseEvent) + 'static {
             return;
         }
 
-        state.gestures.right_blocked.replace(false);
-        let Some(pan) = state.gestures.right_pan.replace(None) else {
-            return;
-        };
+        let gesture = state.gestures.gesture;
 
-        if pan.started {
-            state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-                viewport: state.viewport.viewport.get_untracked(),
-            }));
-
-            // Some platforms report the context menu on release: a drag must
-            // not open one.
-            state.gestures.right_consumed.replace(true);
-            let consumed = state.gestures.right_consumed;
-            set_timeout(RIGHT_MENU_SUPPRESS, move || {
-                consumed.replace(false);
-            });
+        if !matches!(gesture.get_untracked(), Gesture::RightPan { .. }) {
             return;
         }
+
+        // The release reopens the hit-test gate; the pan itself is answered
+        // below.
+        update_right_pan(gesture, |current| {
+            if let Gesture::RightPan { blocked, .. } = current {
+                *blocked = false;
+            }
+        });
+
+        let started = gesture.with_untracked(|current| {
+            matches!(
+                current,
+                Gesture::RightPan { pan: Some(pan), .. } if pan.started
+            )
+        });
+        let flow = gesture.with_untracked(|current| match current {
+            Gesture::RightPan { pan, .. } => pan.as_ref().map(|pan| pan.flow),
+            _ => None,
+        });
+
+        if started {
+            pairing(&state).right_end(state.viewport.viewport.get_untracked());
+
+            // Some platforms report the context menu on release: a drag must
+            // not open one. The suppression lives apart from the gesture, and
+            // a timer clears it once it lapses.
+            arm_suppression(&state);
+            return;
+        }
+
+        let Some(flow) = flow else {
+            // Nothing was ever armed: collapse a quiet claim back to idle.
+            collapse_quiet_right_pan(gesture);
+            return;
+        };
 
         // A press that never became a drag is a context menu; release is the
         // point it can no longer become one, and a platform that repeats the
         // release as its own menu event must not open a second one.
-        state
-            .gestures
-            .right_menu_generation
-            .replace(state.gestures.right_menu_generation.get().wrapping_add(1));
-        super::overlays::emit_pane_context_menu(&state, pan.flow);
-
-        state.gestures.right_consumed.replace(true);
-        let consumed = state.gestures.right_consumed;
-        set_timeout(RIGHT_MENU_SUPPRESS, move || {
-            consumed.replace(false);
+        update_right_pan(gesture, |current| {
+            if let Gesture::RightPan { pan, blocked, .. } = current {
+                *pan = None;
+                *blocked = false;
+            }
         });
+
+        super::overlays::emit_pane_context_menu(&state, flow);
+
+        arm_suppression(&state);
     }
 }
 
@@ -988,7 +1128,12 @@ pub(super) fn pane_mouse_leave(state: &State) -> impl Fn(&MouseEvent) + 'static 
     move |event: &MouseEvent| {
         // No capture: a drag that leaves the canvas ends at its edge instead
         // of waiting for a release the view will not hear.
-        if state.gestures.right_pan.with(|pan| pan.is_some()) {
+        let right_panning = state
+            .gestures
+            .gesture
+            .with_untracked(|current| matches!(current, Gesture::RightPan { pan: Some(_), .. }));
+
+        if right_panning {
             end_right_pan(&state);
         }
 

@@ -3272,6 +3272,9 @@ mod tests {
                         event.position.x, event.position.y
                     ));
                 })
+                .on_pane_scroll(move |event: &PaneScrollEvent| {
+                    pane_text.set(format!("scroll {:.0}", event.delta.y));
+                })
                 .on_pane_context_menu(move |event: &PaneEvent| {
                     menu_text.set(format!(
                         "menu {:.0},{:.0}",
@@ -3286,6 +3289,47 @@ mod tests {
     #[component]
     fn WheelZoomHost() -> impl IntoElement {
         viewport_host(ViewportHostConfig::default())
+    }
+
+    /// A canvas whose background-drag pan switch flips at runtime, so a
+    /// test can turn it off mid-gesture.
+    #[component]
+    fn PanOnDragFlipHost() -> impl IntoElement {
+        let pan_on = signal(true);
+        let move_text = signal("moves:".to_owned());
+
+        view().flex_1().bg(move || theme().background).child(
+            nsh_flow_view()
+                .pan_on_drag(move || pan_on.get())
+                .on_move_start(move |event: &MoveEvent| {
+                    move_text.update(|text| {
+                        let _ = write!(text, " start {}", precise_viewport(event.viewport));
+                    });
+                })
+                .on_move(move |event: &MoveEvent| {
+                    move_text.update(|text| {
+                        let _ = write!(text, " move {}", precise_viewport(event.viewport));
+                    });
+                })
+                .on_move_end(move |event: &MoveEvent| {
+                    move_text.update(|text| {
+                        let _ = write!(text, " end {}", precise_viewport(event.viewport));
+                    });
+                })
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .top(px(8.0))
+                        .child(
+                            button()
+                                .test_id("pan-toggle")
+                                .on_press(move || pan_on.set(!pan_on.get()))
+                                .child(text("toggle pan")),
+                        )
+                        .child(text(move || move_text.get()).test_id("moves")),
+                ),
+        )
     }
 
     #[component]
@@ -3530,6 +3574,291 @@ mod tests {
     }
 
     #[test]
+    fn a_wheel_during_a_box_commits_the_box_then_zooms() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        // Hold a box over node a without lifting: the headless mouse reports
+        // pan events only, so nothing commits while the gesture runs.
+        app.drag_and_hold(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel - / -")?;
+
+        // A wheel during the marquee settles the box where the wheel lands,
+        // then zooms in the same turn: the box commits its selection and
+        // the wheel burst still brackets exactly one start and one end.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("zoom 1.02")?;
+        app.wait_for("sel a,b / -")?;
+        app.wait_until(
+            "the settled wheel burst",
+            Duration::from_secs(2),
+            |screen| screen.texts().contains(&"ends 1"),
+        )?;
+        app.wait_for("starts 1")?;
+
+        // Lifting the settled box ends quietly: the drop starts no pair.
+        app.drop_held()?;
+        app.wait_for("starts 1")?;
+        app.wait_for("ends 1")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_wheel_during_an_auto_pan_box_freezes_the_totals() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionPanHost>())?;
+        app.wait_for("pan 0,0")?;
+
+        // Hold a box out past the canvas edge: the auto-pan loop keeps
+        // totalling while the gesture runs, but nothing commits yet, so the
+        // committed pan readout stays put.
+        app.drag_and_hold(
+            "anchor",
+            point(px(900.0), px(600.0)),
+            DragOptions::default(),
+        )?;
+        app.wait(Duration::from_secs(1))?;
+        app.wait_for("pan 0,0")?;
+
+        // A wheel settles the box: the loop stops, its totals fold into the
+        // committed viewport once, and the new burst zooms. The zoom factor
+        // is deterministic; the folded totals are not (they depend on frame
+        // timing), so the freeze below asserts stability, not a value.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("zoom 1.02")?;
+        app.wait_until("the settled wheel end", Duration::from_secs(2), |screen| {
+            screen.texts().contains(&"ends 1")
+        })?;
+
+        // The fold must have applied a real total: otherwise the loop never
+        // ran and the freeze below would prove nothing.
+        let frozen = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("pan "))
+            .expect("the folded pan total must be on screen")
+            .to_owned();
+
+        if frozen == "pan 0,0" {
+            return Err("settling must fold the running auto-pan total".to_owned());
+        }
+
+        app.wait(Duration::from_millis(700))?;
+
+        let later = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("pan "))
+            .expect("the folded pan total must still be on screen")
+            .to_owned();
+
+        if frozen != later {
+            return Err(format!(
+                "settling the box stops its auto-pan loop: {frozen} against {later}",
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_wheel_during_a_pan_settles_the_pan_first() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<WheelZoomHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // Hold a pan: the live translation is uncommitted.
+        app.drag_and_hold("flow", point(px(120.0), px(80.0)), DragOptions::default())?;
+
+        // A wheel settles the running pan before zooming: the discarded
+        // translation keeps the committed viewport clean for the zoom.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("vp -10.09,-6.73,1.0224")?;
+        app.wait_until(
+            "the settled burst to end",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .texts()
+                    .iter()
+                    .find(|text| text.starts_with("moves: "))
+                    .is_some_and(|moves| moves.matches(" end ").count() == 2)
+            },
+        )?;
+
+        let moves = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("moves: "))
+            .expect("the move log's text must be on screen")
+            .to_owned();
+        let pan_end = moves
+            .find("end 0.00,0.00,1.0000")
+            .ok_or_else(|| format!("the settled pan must report its end: {moves}"))?;
+        let wheel_start = moves
+            .rfind("start -10.09,-6.73,1.0224")
+            .ok_or_else(|| format!("the wheel burst must start after the settle: {moves}"))?;
+
+        if pan_end > wheel_start {
+            return Err(format!(
+                "the pan's end must precede the wheel's start: {moves}",
+            ));
+        }
+
+        if moves.matches(" start ").count() != 2 || moves.matches(" end ").count() != 2 {
+            return Err(format!("settle plus burst must stay balanced: {moves}"));
+        }
+
+        // Lifting the settled pan ends quietly: the drop starts no pair.
+        app.drop_held()?;
+        app.wait(Duration::from_millis(300))?;
+
+        let moves = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("moves: "))
+            .expect("the move log's text must still be on screen")
+            .to_owned();
+
+        if moves.matches(" start ").count() != 2 || moves.matches(" end ").count() != 2 {
+            return Err(format!("the settled drop must add no pair: {moves}"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_pan_during_a_wheel_burst_settles_the_burst_first() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<WheelZoomHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // Open a wheel burst, then pan before its idle timer fires: the pan
+        // settles the burst, then commits its own translation on top.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.drag_and_hold("flow", point(px(120.0), px(80.0)), DragOptions::default())?;
+        app.drop_held()?;
+        app.wait_for("vp 109.91,73.27,1.0224")?;
+
+        let moves = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("moves: "))
+            .expect("the move log's text must be on screen")
+            .to_owned();
+        let wheel_end = moves
+            .find("end -10.09,-6.73,1.0224")
+            .ok_or_else(|| format!("the settled burst must report its end: {moves}"))?;
+        let pan_start = moves
+            .rfind("start -10.09,-6.73,1.0224")
+            .ok_or_else(|| format!("the pan must start after the settle: {moves}"))?;
+
+        if wheel_end > pan_start {
+            return Err(format!(
+                "the burst's end must precede the pan's start: {moves}",
+            ));
+        }
+
+        if moves.matches(" start ").count() != 2 || moves.matches(" end ").count() != 2 {
+            return Err(format!("settle plus gesture must stay balanced: {moves}"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn consecutive_wheels_extend_one_burst() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<WheelZoomHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // Two wheels inside one debounce window extend the same burst: the
+        // second reports only its move, and the idle timer ends the burst
+        // once.
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_until(
+            "the extended burst's end",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .texts()
+                    .iter()
+                    .find(|text| text.starts_with("moves: "))
+                    .is_some_and(|moves| moves.contains(" end "))
+            },
+        )?;
+
+        let moves = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("moves: "))
+            .expect("the move log's text must be on screen")
+            .to_owned();
+
+        if moves.matches(" start ").count() != 1 {
+            return Err(format!("an extended burst starts once: {moves}"));
+        }
+
+        if moves.matches(" move ").count() != 2 {
+            return Err(format!("each wheel in the burst reports its move: {moves}"));
+        }
+
+        if moves.matches(" end ").count() != 1 {
+            return Err(format!("an extended burst ends once: {moves}"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn flipping_pan_on_drag_mid_pan_ends_with_lock_semantics() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<PanOnDragFlipHost>())?;
+        app.wait_for("text:moves:")?;
+
+        // Hold a pan so its start is announced, then flip the prop off
+        // mid-gesture: the drop ends the running pan with lock semantics
+        // instead of committing its translation.
+        app.drag_and_hold("flow", point(px(120.0), px(80.0)), DragOptions::default())?;
+        app.wait_until(
+            "the announced pan start",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .texts()
+                    .iter()
+                    .find(|text| text.starts_with("moves:"))
+                    .is_some_and(|moves| moves.contains("start"))
+            },
+        )?;
+        app.press("pan-toggle")?;
+        app.drop_held()?;
+        app.wait(Duration::from_millis(300))?;
+
+        let moves = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("moves:"))
+            .expect("the move log's text must be on screen")
+            .to_owned();
+
+        if moves.matches("start").count() != 1 || moves.matches("end").count() != 1 {
+            return Err(format!(
+                "a flipped pan still meets exactly one end: {moves}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
     fn double_press_zooms_twice_around_the_pointer() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<InteractionHost>())?;
         app.wait_for("vp 0.00,0.00,1.0000")?;
@@ -3597,7 +3926,10 @@ mod tests {
         let mut app = start_desktop(Root::of::<WheelOffHost>())?;
         app.wait_for("vp 0.00,0.00,1.0000")?;
 
+        // The viewport cannot move, but the wheel still scrolled the pane,
+        // so the event is reported.
         app.wheel("flow", point(px(0.0), px(-16.0)))?;
+        app.wait_for("scroll -16")?;
         app.wait_for("vp 0.00,0.00,1.0000")?;
 
         Ok(())

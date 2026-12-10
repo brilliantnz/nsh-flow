@@ -95,9 +95,6 @@ pub(super) struct CoreState {
 
     /// A gesture wrote its viewport through the controller just now; the mirror task must not animate that write a second time.
     pub(super) self_write: Stored<bool>,
-    /// A wheel burst's generation and whether one is open; a stale timer is a no-op.
-    pub(super) wheel_burst: Stored<u64>,
-    pub(super) wheel_active: Stored<bool>,
     /// The edge the pointer is over, so a move reports enter and leave once.
     pub(super) hovered_edge: Stored<Option<String>>,
 
@@ -346,11 +343,6 @@ impl CoreState {
         // set just before a direct write and consumed by the task.
         let self_write = stored(false);
 
-        // A wheel burst reports one MoveStart, a Move per event, and a MoveEnd
-        // once it has been idle for WHEEL_END_DEBOUNCE. The generation makes a
-        // stale timer a no-op; each timer task ends after its check.
-        let wheel_burst = stored(0_u64);
-        let wheel_active = stored(false);
         let hovered_edge = stored(Option::<String>::None);
 
         // The render payloads both layers draw, shared by refcount. A controller fills them through
@@ -379,8 +371,6 @@ impl CoreState {
             fitted,
             init_done,
             self_write,
-            wheel_burst,
-            wheel_active,
             hovered_edge,
             nodes,
             edges,

@@ -34,10 +34,12 @@ use super::super::placement::{
     BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, rect_has_area, route_edge,
 };
 use super::super::{
-    DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
+    BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
 };
 use super::State;
-use super::gestures::RightPan;
+use super::gestures::{
+    Gesture, RightPan, collapse_quiet_right_pan, settle_running_gesture, update_right_pan,
+};
 
 /// The grid behind the graph.
 ///
@@ -459,10 +461,19 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
 /// the root, outside the pan and zoom layer, with the corners following the
 /// gesture natively.
 pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
-    let box_gesture = state.gestures.box_gesture;
+    // The marquee's active flag and pointer derive from the gesture: the
+    // anchor above stays bound natively per frame, as before.
+    let gesture = state.gestures.gesture;
+    let box_gesture = computed(move || match gesture.get() {
+        Gesture::Box { start, .. } => Some(BoxGesture { start }),
+        _ => None,
+    });
+    let pointer = computed(move || match gesture.get() {
+        Gesture::Box { pointer, .. } => pointer,
+        _ => None,
+    });
     let start_x = state.gestures.box_start_x;
     let start_y = state.gestures.box_start_y;
-    let pointer = state.gestures.box_pointer;
     let pan_x = state.viewport.pan_x;
     let pan_y = state.viewport.pan_y;
     let auto = state.viewport.auto_shift;
@@ -750,13 +761,39 @@ pub(super) fn emit_pane_context_menu(state: &State, flow: Point) {
 
 /// Marks a secondary press as claimed by a node or edge menu, so its
 /// releases do not start a pane pan.
-fn claim_secondary_press(state: &State) {
-    state.gestures.right_blocked.replace(true);
-    state.gestures.right_pan.replace(None);
-    state
-        .gestures
-        .right_menu_generation
-        .replace(state.gestures.right_menu_generation.get().wrapping_add(1));
+///
+/// Settles whatever runs first — a marquee commits where the press lands
+/// instead of leaking its auto-pan loop, and an announced burst reports
+/// its end before the menus.
+fn claim_secondary_press(state: &State, screen: Point) {
+    settle_running_gesture(state, Some(screen));
+
+    let gesture = state.gestures.gesture;
+    let clock = Rc::clone(&state.gestures.generation);
+    let next = clock.get().wrapping_add(1);
+    clock.set(next);
+
+    if matches!(gesture.get_untracked(), Gesture::RightPan { .. }) {
+        update_right_pan(gesture, |current| {
+            if let Gesture::RightPan {
+                pan,
+                blocked,
+                menu_generation,
+                ..
+            } = current
+            {
+                *pan = None;
+                *blocked = true;
+                *menu_generation = next;
+            }
+        });
+    } else {
+        gesture.set(Gesture::RightPan {
+            pan: None,
+            blocked: true,
+            menu_generation: next,
+        });
+    }
 }
 
 /// A node under the pointer reports first, then an edge, then the pane. A
@@ -772,18 +809,36 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
 
         // A pointer menu reported right after a right drag must not open;
         // a keyboard or assistive menu is never gated by pointer state.
-        if event.pointer_type.is_some() && state.gestures.right_consumed.replace(false) {
+        // The suppression lives apart from the gesture so a superseding
+        // gesture cannot drop it; consuming it collapses a quiet
+        // suppression back to idle.
+        if event.pointer_type.is_some() && state.gestures.menu_suppressed.replace(None).is_some() {
+            collapse_quiet_right_pan(state.gestures.gesture);
             return;
         }
+
+        // Settle first: a folded auto-pan changes the committed viewport,
+        // so the hit tests, the selection and the reported position below
+        // must read post-fold state. Keyboard menus carry no pointer, so
+        // they settle without an anchor.
+        let screen = Point {
+            x: f64::from(event.position.x.0),
+            y: f64::from(event.position.y.0),
+        };
+        settle_running_gesture(
+            &state,
+            if event.pointer_type.is_some() {
+                Some(screen)
+            } else {
+                None
+            },
+        );
 
         let flow = state
             .viewport
             .viewport
             .get_untracked()
-            .screen_to_flow(Point {
-                x: f64::from(event.position.x.0),
-                y: f64::from(event.position.y.0),
-            });
+            .screen_to_flow(screen);
         let current_nodes = state.core.nodes.get_untracked();
         let placed_nodes = state.core.placed.get_untracked();
         let selected = state.core.selected_ids.get_untracked();
@@ -806,7 +861,13 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 return;
             };
 
-            claim_secondary_press(&state);
+            claim_secondary_press(
+                &state,
+                Point {
+                    x: f64::from(event.position.x.0),
+                    y: f64::from(event.position.y.0),
+                },
+            );
             let mut events = vec![NshFlowViewEvent::NodeContextMenu(NodeContextMenuEvent {
                 node: node.clone(),
                 position: flow,
@@ -846,7 +907,13 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 .edges
                 .with_untracked(|edges| edges.iter().find(|edge| edge.id == id).cloned())
         }) {
-            claim_secondary_press(&state);
+            claim_secondary_press(
+                &state,
+                Point {
+                    x: f64::from(event.position.x.0),
+                    y: f64::from(event.position.y.0),
+                },
+            );
             deferred(
                 &state.core.emit,
                 NshFlowViewEvent::EdgeContextMenu(EdgeContextMenuEvent {
@@ -860,37 +927,87 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
         // A keyboard or assistive menu opens now; a secondary press waits to
         // see whether a drag claims it, unless dragging pans are off.
         if event.pointer_type.is_none() || !state.core.pan_on_drag.get_untracked() {
+            // Invalidate any deferred pane menu first: a press that armed
+            // one must not emit a second `PaneContextMenu` when its timer
+            // fires after this immediate menu.
+            let clock = Rc::clone(&state.gestures.generation);
+            let next = clock.get().wrapping_add(1);
+            clock.set(next);
+            update_right_pan(state.gestures.gesture, |current| {
+                if let Gesture::RightPan {
+                    menu_generation, ..
+                } = current
+                {
+                    *menu_generation = next;
+                }
+            });
             emit_pane_context_menu(&state, flow);
             return;
         }
 
-        let generation = state.gestures.right_menu_generation.get().wrapping_add(1);
-        state.gestures.right_menu_generation.replace(generation);
-        state.gestures.right_blocked.replace(false);
-        state.gestures.right_pan.replace(Some(RightPan {
-            start: Point {
-                x: f64::from(event.position.x.0),
-                y: f64::from(event.position.y.0),
-            },
-            viewport: state.viewport.viewport.get_untracked(),
-            flow,
-            tracking: false,
-            moved: false,
-            started: false,
-        }));
+        let clock = Rc::clone(&state.gestures.generation);
+        let gesture = state.gestures.gesture;
+
+        // A press claims the pointer: settle whatever runs first — a
+        // marquee commits where the press lands — then arm the deferred
+        // menu from the post-fold viewport. Menu suppression lives apart
+        // in `menu_suppressed`, so there is nothing to carry over.
+        let screen = Point {
+            x: f64::from(event.position.x.0),
+            y: f64::from(event.position.y.0),
+        };
+        settle_running_gesture(&state, Some(screen));
+
+        let generation = clock.get().wrapping_add(1);
+        clock.set(generation);
+        let viewport = state.viewport.viewport.get_untracked();
+        let flow = viewport.screen_to_flow(screen);
+        gesture.set(Gesture::RightPan {
+            pan: Some(RightPan {
+                start: screen,
+                viewport,
+                flow,
+                tracking: false,
+                moved: false,
+                started: false,
+            }),
+            blocked: false,
+            menu_generation: generation,
+        });
 
         let delayed = state.clone();
         set_timeout(RIGHT_CONTEXT_DELAY, move || {
-            if delayed.gestures.right_menu_generation.get() != generation {
+            let current = delayed.gestures.gesture.get_untracked();
+
+            if !matches!(
+                current,
+                Gesture::RightPan {
+                    menu_generation,
+                    ..
+                } if menu_generation == generation
+            ) {
                 return;
             }
 
             if !input_allowed(delayed.core.interactive, delayed.core.interactive_prop) {
-                delayed.gestures.right_pan.replace(None);
+                update_right_pan(delayed.gestures.gesture, |current| {
+                    if let Gesture::RightPan { pan, .. } = current {
+                        *pan = None;
+                    }
+                });
+                collapse_quiet_right_pan(delayed.gestures.gesture);
                 return;
             }
 
-            let Some(pan) = delayed.gestures.right_pan.with(|pan| *pan) else {
+            let pan = delayed
+                .gestures
+                .gesture
+                .with_untracked(|current| match current {
+                    Gesture::RightPan { pan, .. } => pan.as_ref().copied(),
+                    _ => None,
+                });
+
+            let Some(pan) = pan else {
                 return;
             };
 
@@ -898,7 +1015,12 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 return;
             }
 
-            delayed.gestures.right_pan.replace(None);
+            update_right_pan(delayed.gestures.gesture, |current| {
+                if let Gesture::RightPan { pan, .. } = current {
+                    *pan = None;
+                }
+            });
+            collapse_quiet_right_pan(delayed.gestures.gesture);
             emit_pane_context_menu(&delayed, pan.flow);
         });
     }

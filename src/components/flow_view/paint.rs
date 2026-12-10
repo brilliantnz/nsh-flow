@@ -13,7 +13,7 @@ use super::{
     AnimatedNode, AnimatedValue, AnyElement, BoxGesture, CONNECTION_CURVATURE_FRACTION,
     CONNECTION_DASH, CONNECTION_GAP, CanvasArg, ConnectionContext, ConnectionLineKind,
     ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
-    Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, Painter, PanEvent, Rect,
+    Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, Memo, Painter, PanEvent, Rect,
     RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal,
     Styled, color, handle_anchor, marker_triangle, theme, tokens, view,
 };
@@ -418,10 +418,10 @@ pub(super) fn paint_connection(
 )]
 pub(super) fn paint_marquee(
     painter: Painter,
-    box_gesture: Signal<Option<BoxGesture>>,
+    box_gesture: Memo<Option<BoxGesture>>,
     start_x: AnimatedValue,
     start_y: AnimatedValue,
-    cursor: Signal<Option<Point>>,
+    cursor: Memo<Option<Point>>,
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
     auto: Signal<Point>,
