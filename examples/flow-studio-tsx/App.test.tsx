@@ -2,7 +2,7 @@
 import { expect, open, test } from 'nsh/test';
 
 test('the studio opens with its regions and the seeded graph', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Flow Studio');
   expect(app.texts()).toContain('Nodes');
@@ -13,7 +13,7 @@ test('the studio opens with its regions and the seeded graph', async () => {
 });
 
 test('a palette press adds a node and selects it', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.press('label:Add Branch node');
@@ -21,7 +21,7 @@ test('a palette press adds a node and selects it', async () => {
 });
 
 test('dragging a palette kind onto the canvas places it at the drop point', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.drag('id:palette-branch', { x: 220, y: -20 }, { hold: 300 });
@@ -29,7 +29,7 @@ test('dragging a palette kind onto the canvas places it at the drop point', asyn
 });
 
 test('the wiretap records app and canvas events', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.press('label:Add Filter node');
@@ -37,7 +37,7 @@ test('the wiretap records app and canvas events', async () => {
 });
 
 test('stepping the run marks one node and stops cleanly', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.press('label:Step simulation');
@@ -48,7 +48,7 @@ test('stepping the run marks one node and stops cleanly', async () => {
 });
 
 test('the canvas tab exposes the view options', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.press('Canvas');
@@ -57,7 +57,7 @@ test('the canvas tab exposes the view options', async () => {
 });
 
 test('a theme preset restyles the swatches', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.press('Theme');
@@ -69,7 +69,7 @@ test('a theme preset restyles the swatches', async () => {
 });
 
 test('the inspector follows a controller selection', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.press('Demos');
@@ -78,7 +78,7 @@ test('the inspector follows a controller selection', async () => {
 });
 
 test('dropping a connection on empty canvas adds and connects a node', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.drag('label:handle filter source out', { x: 100, y: 150 });
@@ -87,7 +87,7 @@ test('dropping a connection on empty canvas adds and connects a node', async () 
 });
 
 test('pressing a seeded node selects it and fills the inspector', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.press('label:node branch');
@@ -95,7 +95,7 @@ test('pressing a seeded node selects it and fills the inspector', async () => {
 });
 
 test('the studio theme is the one applied at launch', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.press('Theme');
@@ -111,6 +111,7 @@ test('an icon button shows its tooltip on hover', async () => {
     width: 1360,
     height: 860,
     platform: 'macos',
+    clock: {},
   });
 
   await app.waitFor('Webhook');
@@ -119,7 +120,7 @@ test('an icon button shows its tooltip on hover', async () => {
 });
 
 test('the demos tab adds a subflow group', async () => {
-  const app = await open('./App.tsx', { width: 1360, height: 860 });
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
   await app.waitFor('Webhook');
   await app.press('Demos');
