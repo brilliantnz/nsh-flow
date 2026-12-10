@@ -157,43 +157,11 @@ impl From<CoreSelectionMode> for SelectionMode {
 
 /// How the in-progress connection line is drawn.
 ///
-/// Mirrors [`EdgeKind`] variant for variant, but stays a distinct type: it is
-/// the TSX wire type for `connectionLineKind`, and the generated declarations
-/// do not carry Rust type aliases.
-///
-/// Conversion is one-way into [`PathKind`]; nothing constructs a wire kind back
-/// from a painted route.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
-pub enum ConnectionLineKind {
-    /// A cubic Bézier curve.
-    #[default]
-    Bezier,
-
-    /// A straight line.
-    Straight,
-
-    /// Right-angled segments.
-    Step,
-
-    /// Right-angled segments with rounded corners.
-    SmoothStep,
-
-    /// A cubic Bézier curve with midpoint controls.
-    SimpleBezier,
-}
-
-impl From<ConnectionLineKind> for PathKind {
-    fn from(kind: ConnectionLineKind) -> Self {
-        match kind {
-            ConnectionLineKind::Bezier => Self::Bezier,
-            ConnectionLineKind::Straight => Self::Straight,
-            ConnectionLineKind::Step => Self::Step,
-            ConnectionLineKind::SmoothStep => Self::SmoothStep,
-            ConnectionLineKind::SimpleBezier => Self::SimpleBezier,
-        }
-    }
-}
+/// The TSX wire type for `connectionLineKind`, deliberately the same type as
+/// [`EdgeKind`] (upstream keeps a separate `ConnectionLineType`): the values
+/// and the `bezier` default are unchanged. The generated declarations erase
+/// Rust type aliases, so the TSX type name is `EdgeKind`.
+pub type ConnectionLineKind = EdgeKind;
 
 /// How an edge is routed.
 #[non_exhaustive]
@@ -492,35 +460,30 @@ mod tests {
             ConnectionLineKind::Bezier,
             "the connection line keeps the bezier default",
         );
+        assert_eq!(
+            PathKind::from(ConnectionLineKind::default()),
+            PathKind::default(),
+            "the connection line default routes as bezier",
+        );
     }
 
     #[test]
-    fn the_connection_line_kind_mirrors_the_edge_kinds() {
-        let pairs = [
-            (ConnectionLineKind::Bezier, EdgeKind::Bezier),
-            (ConnectionLineKind::Straight, EdgeKind::Straight),
-            (ConnectionLineKind::Step, EdgeKind::Step),
-            (ConnectionLineKind::SmoothStep, EdgeKind::SmoothStep),
-            (ConnectionLineKind::SimpleBezier, EdgeKind::SimpleBezier),
+    fn every_edge_kind_routes_and_round_trips() {
+        let kinds = [
+            EdgeKind::Bezier,
+            EdgeKind::Straight,
+            EdgeKind::Step,
+            EdgeKind::SmoothStep,
+            EdgeKind::SimpleBezier,
         ];
 
-        for (line, edge) in pairs {
+        for kind in kinds {
             assert_eq!(
-                PathKind::from(line),
-                PathKind::from(edge),
-                "{line:?} must route like {edge:?}",
-            );
-            assert_eq!(
-                EdgeKind::from(PathKind::from(edge)),
-                edge,
-                "{edge:?} must round-trip through its path kind",
+                EdgeKind::from(PathKind::from(kind)),
+                kind,
+                "{kind:?} must round-trip through its path kind",
             );
         }
-
-        assert_eq!(
-            PathKind::from(ConnectionLineKind::default()),
-            PathKind::default()
-        );
     }
 
     #[test]
