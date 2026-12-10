@@ -42,6 +42,8 @@ env:
   # One target directory for cargo and the NSH builds, so the rust-cache
   # entry covers both instead of a separate nested build tree.
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
+  # mold speeds up linking the large runner/test binaries vs GNU ld.
+  RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
 
 jobs:
   # Single decision point: a skipped gate skips the whole run (drafts).
