@@ -18,6 +18,7 @@ use crate::bridge::{
     SelectionContextMenuEvent,
 };
 use crate::components::background::{BackgroundSpec, paint_background};
+use crate::components::geom::px;
 use crate::components::handle::nsh_flow_handle;
 use crate::components::overlays::{default_attribution, nsh_flow_edge_text};
 use crate::components::resizer::{ResizeLayerParts, resize_layer};
@@ -27,9 +28,7 @@ use crate::core::viewport::{Point, Rect, Viewport};
 
 use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
-use super::super::paint::{
-    paint_marquee, points, reconnect_endpoint_view, resolved_connection_line,
-};
+use super::super::paint::{paint_marquee, reconnect_endpoint_view, resolved_connection_line};
 use super::super::payload::{edge_hidden, edge_label, edge_reconnectable};
 use super::super::placement::{
     BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, rect_has_area, route_edge,
@@ -329,7 +328,7 @@ pub(super) fn end_dot(state: &State) -> impl IntoElement {
 
     view()
         .absolute()
-        .size(px(points(dot_size)))
+        .size(nsh_core::element::px(px(dot_size)))
         .rounded_full()
         .bg(move || {
             let valid = live_pointer
@@ -342,13 +341,13 @@ pub(super) fn end_dot(state: &State) -> impl IntoElement {
             }
         })
         .left(move || {
-            px(connection_state.get().map_or(0.0, |active| {
-                points(crate::core::hit::handle_anchor(&active.from).x - dot_size * 0.5)
+            nsh_core::element::px(connection_state.get().map_or(0.0, |active| {
+                px(crate::core::hit::handle_anchor(&active.from).x - dot_size * 0.5)
             }))
         })
         .top(move || {
-            px(connection_state.get().map_or(0.0, |active| {
-                points(crate::core::hit::handle_anchor(&active.from).y - dot_size * 0.5)
+            nsh_core::element::px(connection_state.get().map_or(0.0, |active| {
+                px(crate::core::hit::handle_anchor(&active.from).y - dot_size * 0.5)
             }))
         })
         .bind_translate_x(&end_offset_x)
@@ -385,8 +384,8 @@ pub(super) fn end_dot_layer(state: &State) -> impl IntoElement {
 
     view()
         .absolute()
-        .left(px(0.0))
-        .top(px(0.0))
+        .left(nsh_core::element::px(0.0))
+        .top(nsh_core::element::px(0.0))
         .origin_top_left()
         .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
         .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
@@ -614,16 +613,18 @@ pub(super) fn node_halo(state: &State, halo_group: bool, halo_selected: String) 
 
     view()
         .absolute()
-        .inset(px(points(-crate::components::tokens::DEFAULT_HALO_WIDTH)))
+        .inset(nsh_core::element::px(px(
+            -crate::components::tokens::DEFAULT_HALO_WIDTH,
+        )))
         .rounded(move || {
-            px(points(
-                crate::components::tokens::number(
-                    crate::components::tokens::CHROME_RADIUS,
-                    f64::from(theme().radius.0),
-                ) + crate::components::tokens::DEFAULT_HALO_WIDTH,
-            ))
+            nsh_core::element::px(px(crate::components::tokens::number(
+                crate::components::tokens::CHROME_RADIUS,
+                f64::from(theme().radius.0),
+            ) + crate::components::tokens::DEFAULT_HALO_WIDTH))
         })
-        .border(px(points(crate::components::tokens::DEFAULT_HALO_WIDTH)))
+        .border(nsh_core::element::px(px(
+            crate::components::tokens::DEFAULT_HALO_WIDTH,
+        )))
         .border_color(move || {
             crate::components::tokens::color(crate::components::tokens::NODE_HALO, || theme().ring)
         })
@@ -652,10 +653,10 @@ pub(super) fn fallback_handles(
         dots.push(
             view()
                 .absolute()
-                .right(px(points(-3.0)))
-                .top(px(points(bounds.height * 0.5 - 3.0)))
-                .w(px(points(6.0)))
-                .h(px(points(6.0)))
+                .right(nsh_core::element::px(px(-3.0)))
+                .top(nsh_core::element::px(px(bounds.height * 0.5 - 3.0)))
+                .w(nsh_core::element::px(px(6.0)))
+                .h(nsh_core::element::px(px(6.0)))
                 .child(
                     nsh_flow_handle()
                         .node(handle_node.clone())
@@ -670,10 +671,10 @@ pub(super) fn fallback_handles(
         dots.push(
             view()
                 .absolute()
-                .left(px(points(-3.0)))
-                .top(px(points(bounds.height * 0.5 - 3.0)))
-                .w(px(points(6.0)))
-                .h(px(points(6.0)))
+                .left(nsh_core::element::px(px(-3.0)))
+                .top(nsh_core::element::px(px(bounds.height * 0.5 - 3.0)))
+                .w(nsh_core::element::px(px(6.0)))
+                .h(nsh_core::element::px(px(6.0)))
                 .child(
                     nsh_flow_handle()
                         .node(handle_node)

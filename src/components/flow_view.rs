@@ -51,7 +51,8 @@ use crate::core::hit::{HandleKind, RegisteredHandle, handle_anchor};
 use crate::core::select::{EdgeHit, distance_to_edge};
 use crate::core::subflows::{Placement, absolute_boxes};
 use crate::core::viewport::{
-    DEFAULT_AUTO_PAN_SPEED, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
+    DEFAULT_AUTO_PAN_SPEED, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, DEFAULT_SNAP_GRID, Point, Rect,
+    Viewport, ZoomRange,
 };
 
 mod a11y;
@@ -82,9 +83,6 @@ use emit::deferred_seq;
 use input::input_gate;
 use payload::{render_controller_node, selected_node_ids};
 use placement::{EdgePaint, placed_size};
-
-/// The reference implementation's default snap grid, in flow points.
-const DEFAULT_SNAP_GRID: Point = Point { x: 15.0, y: 15.0 };
 
 /// How long a controller-originated viewport change animates, in ms.
 const VIEWPORT_ANIMATION_MS: f32 = 180.0;

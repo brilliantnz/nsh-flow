@@ -204,7 +204,7 @@ fn edge_endpoint(
         };
 
         EdgeEndpoint {
-            point: side_midpoint(bounds, side),
+            point: bounds.side_midpoint(side),
             side,
         }
     };
@@ -235,28 +235,6 @@ pub(super) fn descendant_ids(id: &str, nodes: &[NodeRender]) -> BTreeSet<String>
     }
 
     descendants
-}
-
-/// The midpoint of one node side, in flow coordinates.
-fn side_midpoint(bounds: Rect, side: FlowPosition) -> Point {
-    match side {
-        FlowPosition::Left => Point {
-            x: bounds.x,
-            y: bounds.y + bounds.height * 0.5,
-        },
-        FlowPosition::Right => Point {
-            x: bounds.x + bounds.width,
-            y: bounds.y + bounds.height * 0.5,
-        },
-        FlowPosition::Top => Point {
-            x: bounds.x + bounds.width * 0.5,
-            y: bounds.y,
-        },
-        FlowPosition::Bottom => Point {
-            x: bounds.x + bounds.width * 0.5,
-            y: bounds.y + bounds.height,
-        },
-    }
 }
 
 #[cfg(test)]
@@ -323,12 +301,12 @@ mod tests {
         };
 
         assert_eq!(
-            side_midpoint(bounds, FlowPosition::Right),
+            bounds.side_midpoint(FlowPosition::Right),
             Point { x: 160.0, y: 48.0 },
             "the source handle must be the right edge midpoint",
         );
         assert_eq!(
-            side_midpoint(bounds, FlowPosition::Left),
+            bounds.side_midpoint(FlowPosition::Left),
             Point { x: 10.0, y: 48.0 },
             "the target handle must be the left edge midpoint",
         );

@@ -10,7 +10,7 @@ use crate::bridge::{
 use crate::components::flow_view::NshFlowViewScope;
 use crate::components::overlays::panel_slot;
 use crate::controller::Controller;
-use crate::core::viewport::{Point, Viewport, ZoomRange};
+use crate::core::viewport::{Point, Viewport, ZOOM_STEP, ZoomRange};
 
 /// How the controls stack.
 #[non_exhaustive]
@@ -138,8 +138,6 @@ enum ControlIcon {
 }
 
 /// The zoom one press applies around the viewport center.
-const ZOOM_STEP: f64 = 1.2;
-
 /// A small toolbar that zooms, fits the graph, and locks the canvas.
 ///
 /// It is a child of [`NshFlowView`](crate::NshFlowView) and reads the canvas

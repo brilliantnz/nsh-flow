@@ -13,10 +13,11 @@ use nsh_core::prelude::*;
 use crate::bridge::{ConnectionRule, HandleSide, HandleType};
 use crate::components::connect::{
     ConnectionContext, HANDLE_DOT, RegisteredEntry, core_kind, core_side, handle_key, handle_rect,
-    kind_tag, pan_activation, same_handle,
+    kind_tag, pan_activation,
 };
+use crate::components::geom::px;
 use crate::components::tokens;
-use crate::core::hit::{HandleKind, RegisteredHandle};
+use crate::core::hit::{HandleKind, RegisteredHandle, same_handle};
 use crate::core::viewport::Point;
 
 /// The props of [`NshFlowHandle`].
@@ -175,12 +176,12 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     };
 
     let mut dot = view()
-        .size(px(points(HANDLE_DOT)))
+        .size(nsh_core::element::px(px(HANDLE_DOT)))
         .rounded_full()
         .border_2()
         .bg(tint)
         .border_color(border)
-        .hit_slop(EdgeInsets::all(px(19.0)))
+        .hit_slop(EdgeInsets::all(nsh_core::element::px(19.0)))
         .role(AccessibilityRole::Button)
         .label(label.clone())
         .test_id(label.as_str());
@@ -274,15 +275,4 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     }
 
     dot
-}
-
-/// The renderer's transforms are `f32`; flow values in their range draw at
-/// that precision.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "the renderer transforms are f32; flow values in that range draw with f32 precision"
-)]
-fn points(value: f64) -> f32 {
-    value as f32
 }

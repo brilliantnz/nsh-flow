@@ -4,7 +4,6 @@
 //! clamped; a keyboard move builds the same commits through its target.
 //! Applying visuals moves the animated layers and records the viewport.
 
-use super::paint::points;
 use super::payload::node_draggable;
 use super::placement::place_nodes;
 use super::{
@@ -12,7 +11,8 @@ use super::{
     NodeBoxCommit, NodeRender, Rect, Signal, Size, Stored, VIEWPORT_ANIMATION_MS, VIEWPORT_EASING,
     Viewport, batch, commit_boxes, extent_box, node_bounds,
 };
-use crate::core::viewport::Point;
+use crate::components::geom::px;
+use crate::core::viewport::{Point, clamp_axis, snap_to};
 
 /// Selects the pressed node and clears every other selection, through the
 /// controller when there is one and through the local selection signal
@@ -108,8 +108,8 @@ pub(super) fn drag_offset(
 
     if snap {
         offset = Point {
-            x: snap_value(reference.x + offset.x, grid.x) - reference.x,
-            y: snap_value(reference.y + offset.y, grid.y) - reference.y,
+            x: snap_to(reference.x + offset.x, grid.x) - reference.x,
+            y: snap_to(reference.y + offset.y, grid.y) - reference.y,
         };
     }
 
@@ -397,20 +397,6 @@ pub(super) fn payload_position(
     }
 }
 
-/// Snaps one coordinate to `step` flow points.
-fn snap_value(value: f64, step: f64) -> f64 {
-    if step > 0.0 {
-        step * (value / step).round()
-    } else {
-        value
-    }
-}
-
-/// Clamps `value` the reference's way: a reversed range settles at the max.
-fn clamp_axis(value: f64, min: f64, max: f64) -> f64 {
-    value.max(min).min(max)
-}
-
 /// Clears the drag set, closes every node's gate, and puts both shared
 /// offsets — the platform-written one and the snapped live one — back at
 /// zero.
@@ -453,13 +439,13 @@ pub(super) fn apply_visuals(
     animate: bool,
 ) {
     if animate {
-        pan_x.timing(points(next.x), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
-        pan_y.timing(points(next.y), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
-        zoom.timing(points(next.zoom), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
+        pan_x.timing(px(next.x), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
+        pan_y.timing(px(next.y), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
+        zoom.timing(px(next.zoom), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
     } else {
-        pan_x.set(points(next.x));
-        pan_y.set(points(next.y));
-        zoom.set(points(next.zoom));
+        pan_x.set(px(next.x));
+        pan_y.set(px(next.y));
+        zoom.set(px(next.zoom));
     }
 
     viewport.set(next);

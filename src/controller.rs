@@ -30,16 +30,15 @@ use crate::core::graph::{
     IntersectionMode, get_intersecting_nodes, get_nodes_bounds as collect_nodes_bounds,
     rects_intersect,
 };
+use crate::core::hit::normalized_handle;
 use crate::core::subflows::absolute_box_of;
 use crate::core::viewport::{
-    DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange, constrain_viewport,
-    fit_padding, fit_zoom_range, get_viewport_for_bounds,
+    DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZOOM_STEP, ZoomRange,
+    constrain_viewport, fit_padding, fit_zoom_range, get_viewport_for_bounds,
 };
 
 /// The zoom step of `zoom_in` and `zoom_out`, matching the reference's
 /// `scaleBy(1.2)` and `scaleBy(1 / 1.2)`.
-const ZOOM_STEP: f64 = 1.2;
-
 /// A viewport operation queued before the view reported its size.
 ///
 /// Only the last operation is kept: applying every earlier one would be
@@ -1586,11 +1585,6 @@ fn same_edge(a: &ControllerEdge, b: &ControllerEdge) -> bool {
             == normalized_handle(b.source_handle.as_deref())
         && normalized_handle(a.target_handle.as_deref())
             == normalized_handle(b.target_handle.as_deref())
-}
-
-/// Maps an absent or empty handle to the same value, as the reference does.
-fn normalized_handle(handle: Option<&str>) -> Option<&str> {
-    handle.filter(|value| !value.is_empty())
 }
 
 #[cfg(test)]

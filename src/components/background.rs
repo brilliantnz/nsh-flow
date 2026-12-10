@@ -1,11 +1,11 @@
 //! `NshFlowBackground`: the canvas grid behind every edge and node.
 
 use nsh_base::theme;
-use nsh_core::element::{AnimatedValue, Color as Ink, Painter, Points, Radians};
+use nsh_core::element::{AnimatedValue, Color as Ink, Painter, Radians};
 use nsh_core::prelude::*;
-use nsh_core::{Bounds, Size as CoreSize};
 
 use crate::components::flow_view::NshFlowViewScope;
+use crate::components::geom::{bounds_of, points};
 use crate::components::tokens;
 use crate::core::viewport::{Point, Rect};
 
@@ -197,14 +197,6 @@ const MAX_SIZE: f64 = 64.0;
 /// for the commit boundary to land before an edge shows, and keeps the painted
 /// area at four viewports instead of twenty-five.
 const PATTERN_OVERSCAN: f64 = 0.5;
-
-/// A rectangle in flow points, for the painter.
-fn bounds_of(x: f64, y: f64, width: f64, height: f64) -> Bounds<Points> {
-    Bounds {
-        origin: nsh_core::Point::new(points(x), points(y)),
-        size: CoreSize::new(points(width.max(0.0)), points(height.max(0.0))),
-    }
-}
 
 /// The canvas grid as a child of [`NshFlowView`](crate::NshFlowView).
 ///
@@ -570,16 +562,6 @@ fn axis_marks(start: f64, end: f64, spacing: f64) -> u32 {
     }
 
     steps.min(MAX_MARKS) as u32
-}
-
-/// The renderer's canvas coordinates are `f32`.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "canvas coordinates are f32 points"
-)]
-fn points(value: f64) -> Points {
-    Points(value as f32)
 }
 
 #[cfg(test)]

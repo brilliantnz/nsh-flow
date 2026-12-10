@@ -183,9 +183,11 @@ fn bounds_of_rects(rects: impl Iterator<Item = Rect>) -> Rect {
 }
 
 /// Union of two rectangles (reference `getBoundsOfRects`).
+///
+/// The result normalizes negative sizes.
 #[must_use]
 pub fn get_bounds_of_rects(a: Rect, b: Rect) -> Rect {
-    box_to_rect(bounds_of_boxes(rect_to_box(a), rect_to_box(b)))
+    a.union(b)
 }
 
 /// Overlapping area of two rectangles (reference `getOverlappingArea`),

@@ -14,10 +14,9 @@ use nsh_base::theme;
 use nsh_core::prelude::*;
 
 use crate::bridge::{EdgeRender, InitEvent, MoveEvent, ZIndexMode};
+use crate::components::geom::px;
 use crate::components::tokens;
 use crate::core::viewport::{Point, fit_padding, fit_zoom_range, get_viewport_for_bounds};
-
-use super::super::paint::points;
 
 use super::super::emit::deferred;
 use super::super::focus::pointer_focused;
@@ -171,7 +170,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                         let live_x = pan_x.add(&auto_x).add(&gesture_x);
                         let live_y = pan_y.add(&auto_y).add(&gesture_y);
                         let mut painter = Painter::new()
-                            .line_width(points(tokens::number(tokens::EDGE_WIDTH, 1.0)))
+                            .line_width(px(tokens::number(tokens::EDGE_WIDTH, 1.0)))
                             .stroke_color(stroke)
                             .translate(&live_x, &live_y)
                             .scale(&zoom, &zoom);
@@ -619,9 +618,9 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 stops.push(
                     view()
                         .absolute()
-                        .left(px(points(middle.x)))
-                        .top(px(points(middle.y)))
-                        .size(px(2.0))
+                        .left(nsh_core::element::px(px(middle.x)))
+                        .top(nsh_core::element::px(px(middle.y)))
+                        .size(nsh_core::element::px(2.0))
                         .key(edge_id)
                         .element_ref(&stop_ref)
                         .focusable(move || {
@@ -635,9 +634,9 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                         .label(label)
                         .focus_visible(|style| {
                             style
-                                .outline(px(2.0))
+                                .outline(nsh_core::element::px(2.0))
                                 .outline_color(move || theme().ring)
-                                .outline_offset(px(1.0))
+                                .outline_offset(nsh_core::element::px(1.0))
                         })
                         .on_focus(move |_focused: &()| {
                             let from_pointer = pointer_focused(pointer_focus, &focus_id);
@@ -801,8 +800,8 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                 items.push(
                     view()
                         .absolute()
-                        .left(px(points(routed.path.label_x)))
-                        .top(px(points(routed.path.label_y)))
+                        .left(nsh_core::element::px(px(routed.path.label_x)))
+                        .top(nsh_core::element::px(px(routed.path.label_y)))
                         .key(edge.id.clone())
                         .pointer_events(PointerEvents::None)
                         .child(entry.renderer.render(edge.id.clone(), edge.clone()))
@@ -816,8 +815,8 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
 
         view()
             .absolute()
-            .left(px(0.0))
-            .top(px(0.0))
+            .left(nsh_core::element::px(0.0))
+            .top(nsh_core::element::px(0.0))
             .origin_top_left()
             .bind_translate_x(&live_x)
             .bind_translate_y(&live_y)

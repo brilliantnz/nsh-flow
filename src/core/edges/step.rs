@@ -27,11 +27,6 @@ fn get_direction(source: Point, source_position: FlowPosition, target: Point) ->
     }
 }
 
-/// Straight-line distance between two points.
-fn distance(a: Point, b: Point) -> f64 {
-    ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()
-}
-
 /// Builds the points of an orthogonal route, its label data, and its bend center.
 #[expect(
     clippy::float_cmp,
@@ -255,7 +250,7 @@ pub(super) fn points_for_route(
     reason = "the reference branches on exact coordinate equality; a tolerance would round different corners"
 )]
 pub(super) fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
-    let bend_size = (distance(a, b) / 2.0).min(distance(b, c) / 2.0).min(size);
+    let bend_size = (a.distance(b) / 2.0).min(b.distance(c) / 2.0).min(size);
     let Point { x, y } = b;
 
     if (a.x == x && x == c.x) || (a.y == y && y == c.y) {

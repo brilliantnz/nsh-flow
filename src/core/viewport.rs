@@ -30,6 +30,12 @@ pub const DEFAULT_MAX_ZOOM: f64 = 2.0;
 /// the view for the fitted bounds; see [`get_viewport_for_bounds`].
 pub const DEFAULT_FIT_PADDING: f64 = 0.05;
 
+/// The reference implementation's default snap grid, in flow points.
+pub(crate) const DEFAULT_SNAP_GRID: Point = Point { x: 15.0, y: 15.0 };
+
+/// One zoom-in step's factor; zoom-out divides by it.
+pub(crate) const ZOOM_STEP: f64 = 1.2;
+
 /// A point in flow or screen coordinates (interpretation is per call site).
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Point {
@@ -38,6 +44,40 @@ pub struct Point {
 
     /// Vertical coordinate in the chosen space.
     pub y: f64,
+}
+
+impl Point {
+    /// The Euclidean distance between this point and `other`.
+    #[must_use]
+    pub fn distance(self, other: Point) -> f64 {
+        self.distance_squared(other).sqrt()
+    }
+
+    /// The squared Euclidean distance between this point and `other`.
+    #[must_use]
+    pub fn distance_squared(self, other: Point) -> f64 {
+        let dx = self.x - other.x;
+        let dy = self.y - other.y;
+
+        dx * dx + dy * dy
+    }
+}
+
+/// Which side of a node a handle is attached to.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FlowPosition {
+    /// A handle on the left edge of the node, pointing in the negative x direction.
+    Left,
+
+    /// A handle on the right edge of the node, pointing in the positive x direction.
+    Right,
+
+    /// A handle on the top edge of the node, pointing in the negative y direction.
+    Top,
+
+    /// A handle on the bottom edge of the node, pointing in the positive y direction.
+    Bottom,
 }
 
 /// The canvas viewport: translation in screen points plus zoom scale.
@@ -142,6 +182,87 @@ pub struct Rect {
     pub height: f64,
 }
 
+impl Rect {
+    /// The smallest normalized rectangle containing both `self` and `other`.
+    ///
+    /// Each rectangle is first normalized by its corner points, so an input
+    /// with a negative width or height is treated by its corners. The width
+    /// and height of the result are non-negative.
+    #[must_use]
+    pub fn union(self, other: Rect) -> Rect {
+        let this = Self::from_points(
+            Point {
+                x: self.x,
+                y: self.y,
+            },
+            Point {
+                x: self.x + self.width,
+                y: self.y + self.height,
+            },
+        );
+        let that = Self::from_points(
+            Point {
+                x: other.x,
+                y: other.y,
+            },
+            Point {
+                x: other.x + other.width,
+                y: other.y + other.height,
+            },
+        );
+
+        let x = this.x.min(that.x);
+        let y = this.y.min(that.y);
+        let right = (this.x + this.width).max(that.x + that.width);
+        let bottom = (this.y + this.height).max(that.y + that.height);
+
+        Self {
+            x,
+            y,
+            width: right - x,
+            height: bottom - y,
+        }
+    }
+
+    /// The normalized rectangle spanning the points `a` and `b`.
+    ///
+    /// The origin is the component-wise minimum of the two points, and the
+    /// width and height are the absolute differences between them, so the
+    /// result does not depend on the drag direction.
+    #[must_use]
+    pub fn from_points(a: Point, b: Point) -> Rect {
+        Self {
+            x: a.x.min(b.x),
+            y: a.y.min(b.y),
+            width: (a.x - b.x).abs(),
+            height: (a.y - b.y).abs(),
+        }
+    }
+
+    /// The midpoint of the side named by `side`.
+    #[must_use]
+    pub fn side_midpoint(self, side: FlowPosition) -> Point {
+        match side {
+            FlowPosition::Left => Point {
+                x: self.x,
+                y: self.y + self.height / 2.0,
+            },
+            FlowPosition::Right => Point {
+                x: self.x + self.width,
+                y: self.y + self.height / 2.0,
+            },
+            FlowPosition::Top => Point {
+                x: self.x + self.width / 2.0,
+                y: self.y,
+            },
+            FlowPosition::Bottom => Point {
+                x: self.x + self.width / 2.0,
+                y: self.y + self.height,
+            },
+        }
+    }
+}
+
 /// An inclusive zoom range with validated bounds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ZoomRange {
@@ -201,6 +322,27 @@ impl ZoomRange {
 /// Reports whether a value is a usable dimension: finite and positive.
 fn is_positive_finite(value: f64) -> bool {
     value.is_finite() && value > 0.0
+}
+
+/// Clamps `value` by `min` first and then by `max`.
+///
+/// The reference implementation clamps in that order, so a reversed range
+/// settles at `max`.
+#[must_use]
+pub(crate) fn clamp_axis(value: f64, min: f64, max: f64) -> f64 {
+    value.max(min).min(max)
+}
+
+/// Snaps `value` to the nearest multiple of a positive `step`.
+///
+/// A non-positive step returns the value unchanged.
+#[must_use]
+pub(crate) fn snap_to(value: f64, step: f64) -> f64 {
+    if step > 0.0 {
+        step * (value / step).round()
+    } else {
+        value
+    }
 }
 
 /// The distance from a canvas edge where auto-panning starts, in screen
@@ -517,6 +659,189 @@ mod tests {
             viewport.flow_to_screen(flow),
             flow,
             "the identity viewport must map {flow:?} to itself",
+        );
+    }
+
+    #[test]
+    fn point_distance_and_distance_squared_agree() {
+        let cases = [
+            (Point { x: 0.0, y: 0.0 }, Point { x: 3.0, y: 4.0 }, 5.0),
+            (Point { x: -1.0, y: -1.0 }, Point { x: 2.0, y: 3.0 }, 5.0),
+            (Point { x: 7.5, y: -2.5 }, Point { x: 7.5, y: -2.5 }, 0.0),
+        ];
+
+        for (a, b, want) in cases {
+            assert_scalar_close(
+                a.distance_squared(b),
+                want * want,
+                &format!(
+                    "the squared distance between {a:?} and {b:?} must be the square of the distance"
+                ),
+            );
+            assert_scalar_close(
+                a.distance(b),
+                want,
+                &format!("the distance between {a:?} and {b:?} must be {want}"),
+            );
+            assert_scalar_close(
+                a.distance(b),
+                a.distance_squared(b).sqrt(),
+                &format!(
+                    "the distance between {a:?} and {b:?} must be the square root of the squared distance"
+                ),
+            );
+            assert_scalar_close(
+                b.distance(a),
+                want,
+                &format!("the distance must not depend on the argument order for {a:?} and {b:?}"),
+            );
+        }
+    }
+
+    #[test]
+    fn rect_union_normalizes_negative_size_input() {
+        // Corners (10, 20) and (4, 12): normalized to x = 4, y = 12,
+        // width = 6, height = 8.
+        let negative = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: -6.0,
+            height: -8.0,
+        };
+        let other = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 5.0,
+            height: 5.0,
+        };
+        let want = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 10.0,
+            height: 20.0,
+        };
+
+        assert_eq!(
+            negative.union(other),
+            want,
+            "a negative-size input must be normalized by its corners before unioning; got {:?}",
+            negative.union(other),
+        );
+        assert_eq!(
+            other.union(negative),
+            want,
+            "the union must not depend on the argument order; got {:?}",
+            other.union(negative),
+        );
+        assert!(
+            negative.union(other).width >= 0.0 && negative.union(other).height >= 0.0,
+            "the union's width and height must be non-negative",
+        );
+    }
+
+    #[test]
+    fn rect_from_points_spans_both_drag_directions() {
+        let a = Point { x: 30.0, y: 10.0 };
+        let b = Point { x: 10.0, y: 40.0 };
+        let want = Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 20.0,
+            height: 30.0,
+        };
+
+        assert_eq!(
+            Rect::from_points(a, b),
+            want,
+            "from_points must span both points; got {:?}",
+            Rect::from_points(a, b),
+        );
+        assert_eq!(
+            Rect::from_points(b, a),
+            want,
+            "from_points must not depend on the drag direction; got {:?}",
+            Rect::from_points(b, a),
+        );
+    }
+
+    #[test]
+    fn rect_side_midpoint_for_each_side() {
+        let rect = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 40.0,
+            height: 20.0,
+        };
+
+        let cases = [
+            (FlowPosition::Left, Point { x: 10.0, y: 30.0 }),
+            (FlowPosition::Right, Point { x: 50.0, y: 30.0 }),
+            (FlowPosition::Top, Point { x: 30.0, y: 20.0 }),
+            (FlowPosition::Bottom, Point { x: 30.0, y: 40.0 }),
+        ];
+
+        for (side, want) in cases {
+            assert_point_close(
+                rect.side_midpoint(side),
+                want,
+                &format!("the {side:?} side midpoint must be {want:?}"),
+            );
+        }
+    }
+
+    #[test]
+    fn snap_to_handles_positive_and_non_positive_steps() {
+        assert_scalar_close(
+            snap_to(37.0, 15.0),
+            30.0,
+            "a value must snap down to the nearest lower multiple of the step",
+        );
+        assert_scalar_close(
+            snap_to(38.0, 15.0),
+            45.0,
+            "a value must snap up to the nearest upper multiple of the step",
+        );
+        assert_scalar_close(
+            snap_to(-37.0, 15.0),
+            -30.0,
+            "negative values must snap to the nearest multiple of the step",
+        );
+        assert_scalar_close(
+            snap_to(37.0, 0.0),
+            37.0,
+            "a zero step must return the value unchanged",
+        );
+        assert_scalar_close(
+            snap_to(37.0, -15.0),
+            37.0,
+            "a negative step must return the value unchanged",
+        );
+    }
+
+    #[test]
+    fn clamp_axis_reversed_range_settles_at_max() {
+        for value in [-100.0, 5.0, 100.0] {
+            assert_scalar_close(
+                clamp_axis(value, 10.0, 0.0),
+                0.0,
+                &format!("a reversed range must settle at max for the value {value}"),
+            );
+        }
+
+        assert_scalar_close(
+            clamp_axis(5.0, 0.0, 10.0),
+            5.0,
+            "an in-range value must be unchanged",
+        );
+        assert_scalar_close(
+            clamp_axis(-1.0, 0.0, 10.0),
+            0.0,
+            "a value below the range must clamp to min",
+        );
+        assert_scalar_close(
+            clamp_axis(11.0, 0.0, 10.0),
+            10.0,
+            "a value above the range must clamp to max",
         );
     }
 }

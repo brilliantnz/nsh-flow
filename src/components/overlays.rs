@@ -8,6 +8,7 @@ use nsh_core::prelude::*;
 use crate::bridge::{NodeRender, PanelPosition, node_bounds};
 use crate::components::flow_view::LiveDrag;
 use crate::components::flow_view::NshFlowViewScope;
+use crate::components::geom::px;
 use crate::core::edges::{DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points};
 use crate::core::viewport::{Point, Rect};
 
@@ -162,7 +163,7 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
 
     let content = view()
         .rounded(move || {
-            px(points(if show_bg.get() {
+            nsh_core::element::px(px(if show_bg.get() {
                 bg_radius.get().max(0.0)
             } else {
                 0.0
@@ -176,7 +177,7 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
             }
         })
         .p(move || {
-            px(points(if show_bg.get() {
+            nsh_core::element::px(px(if show_bg.get() {
                 bg_padding.get().max(0.0)
             } else {
                 0.0
@@ -202,8 +203,8 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
 
     let positioned = view()
         .absolute()
-        .left(move || px(points(x.get() - size.get().0 * 0.5)))
-        .top(move || px(points(y.get() - size.get().1 * 0.5)))
+        .left(move || nsh_core::element::px(px(x.get() - size.get().0 * 0.5)))
+        .top(move || nsh_core::element::px(px(y.get() - size.get().1 * 0.5)))
         .opacity(move || {
             if label.get().is_empty() {
                 0.0_f32
@@ -216,8 +217,8 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
 
     let mut layer = view()
         .absolute()
-        .left(px(0.0))
-        .top(px(0.0))
+        .left(nsh_core::element::px(0.0))
+        .top(nsh_core::element::px(0.0))
         .origin_top_left()
         .pointer_events(PointerEvents::None);
 
@@ -242,8 +243,8 @@ fn transformed_layer(
     // itself never covers the canvas or takes a press.
     view()
         .absolute()
-        .left(px(0.0))
-        .top(px(0.0))
+        .left(nsh_core::element::px(0.0))
+        .top(nsh_core::element::px(0.0))
         .origin_top_left()
         .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
         .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))
@@ -439,8 +440,8 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
         };
 
         let (from, to, from_side, to_side) = edge_ends(
-            right_handle(node_bounds(source)),
-            left_handle(node_bounds(target)),
+            node_bounds(source).side_midpoint(FlowPosition::Right),
+            node_bounds(target).side_midpoint(FlowPosition::Left),
         );
         let (first, second) = bezier_control_points(
             EdgeEndpoint {
@@ -512,27 +513,27 @@ fn toolbar_layer(
     let bar = match position {
         ToolbarPosition::Top => view()
             .absolute()
-            .left(px(0.0))
-            .bottom(move || px(points(height() + offset)))
-            .w(move || px(points(width())))
+            .left(nsh_core::element::px(0.0))
+            .bottom(move || nsh_core::element::px(px(height() + offset)))
+            .w(move || nsh_core::element::px(px(width())))
             .flex_row(),
         ToolbarPosition::Bottom => view()
             .absolute()
-            .left(px(0.0))
-            .top(move || px(points(height() + offset)))
-            .w(move || px(points(width())))
+            .left(nsh_core::element::px(0.0))
+            .top(move || nsh_core::element::px(px(height() + offset)))
+            .w(move || nsh_core::element::px(px(width())))
             .flex_row(),
         ToolbarPosition::Left => view()
             .absolute()
-            .top(px(0.0))
-            .right(move || px(points(width() + offset)))
-            .h(move || px(points(height())))
+            .top(nsh_core::element::px(0.0))
+            .right(move || nsh_core::element::px(px(width() + offset)))
+            .h(move || nsh_core::element::px(px(height())))
             .flex_col(),
         ToolbarPosition::Right => view()
             .absolute()
-            .top(px(0.0))
-            .left(move || px(points(width() + offset)))
-            .h(move || px(points(height())))
+            .top(nsh_core::element::px(0.0))
+            .left(move || nsh_core::element::px(px(width() + offset)))
+            .h(move || nsh_core::element::px(px(height())))
             .flex_col(),
     };
 
@@ -551,8 +552,8 @@ fn toolbar_layer(
     // only part with a hit area.
     view()
         .absolute()
-        .left(px(0.0))
-        .top(px(0.0))
+        .left(nsh_core::element::px(0.0))
+        .top(nsh_core::element::px(0.0))
         .origin_top_left()
         .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
         .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))
@@ -561,10 +562,10 @@ fn toolbar_layer(
         .child(
             view()
                 .absolute()
-                .left(move || px(points(left())))
-                .top(move || px(points(top())))
-                .w(move || px(points(width())))
-                .h(move || px(points(height())))
+                .left(move || nsh_core::element::px(px(left())))
+                .top(move || nsh_core::element::px(px(top())))
+                .w(move || nsh_core::element::px(px(width())))
+                .h(move || nsh_core::element::px(px(height())))
                 .pointer_events(PointerEvents::BoxNone)
                 .style_when(move || anchor.get().is_none(), Styled::hidden)
                 .child(bar.child(surface)),
@@ -718,35 +719,6 @@ fn edge_ends(from: Point, to: Point) -> (Point, Point, FlowPosition, FlowPositio
             FlowPosition::Top,
         )
     }
-}
-
-/// The endpoint a node's right side midpoint draws to.
-fn right_handle(bounds: Rect) -> Point {
-    Point {
-        x: bounds.x + bounds.width,
-        y: bounds.y + bounds.height * 0.5,
-    }
-}
-
-/// The endpoint a node's left side midpoint draws to.
-fn left_handle(bounds: Rect) -> Point {
-    Point {
-        x: bounds.x,
-        y: bounds.y + bounds.height * 0.5,
-    }
-}
-
-/// The positions an overlay's flow-space content is drawn at.
-///
-/// The canvas transform is `f32`; flow coordinates in its range draw at that
-/// precision.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "the renderer transforms are f32; flow values in that range draw with f32 precision"
-)]
-fn points(value: f64) -> f32 {
-    value as f32
 }
 
 #[cfg(test)]

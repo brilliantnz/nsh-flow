@@ -15,6 +15,7 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{NodePointerEvent, NodeRender};
 use crate::components::connect::pan_activation;
+use crate::components::geom::px;
 use crate::core::viewport::{Point, Viewport};
 use crate::{EdgeChangeset, NodeChangeset};
 
@@ -22,7 +23,6 @@ use super::super::changes::{edge_changes_between, node_changes_between};
 use super::super::emit::{deferred, deferred_seq};
 use super::super::focus::pointer_focused;
 use super::super::input::multi_modifier;
-use super::super::paint::points;
 use super::super::payload::{
     accessible_label, accessible_role, node_draggable, node_focusable, node_selectable,
 };
@@ -350,7 +350,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                     .into_element(),
                 None => text(node.label.clone())
                     .text_size(move || {
-                        px(points(crate::components::tokens::number(
+                        nsh_core::element::px(px(crate::components::tokens::number(
                             crate::components::tokens::CHROME_TEXT_SIZE,
                             12.0,
                         )))
@@ -367,14 +367,9 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             // The box, not its content, is what a drag presses: a native
             // text child would win hit testing on the desktop and keep the
             // pan from starting on the node.
-            let mut inner =
-                view()
-                    .absolute()
-                    .inset_0()
-                    .p(px(points(crate::components::tokens::number(
-                        crate::components::tokens::CHROME_PADDING,
-                        10.0,
-                    ))));
+            let mut inner = view().absolute().inset_0().p(nsh_core::element::px(px(
+                crate::components::tokens::number(crate::components::tokens::CHROME_PADDING, 10.0),
+            )));
 
             if node_renderer.is_none() && built_in != BuiltInKind::Group {
                 inner = inner.items_center().justify_center();
@@ -393,7 +388,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 .absolute()
                 .inset_0()
                 .rounded(move || {
-                    px(points(crate::components::tokens::number(
+                    nsh_core::element::px(px(crate::components::tokens::number(
                         crate::components::tokens::CHROME_RADIUS,
                         f64::from(theme().radius.0),
                     )))
@@ -444,9 +439,9 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 .element_ref(&node_ref)
                 .focus_visible(|style| {
                     style
-                        .outline(px(2.0))
+                        .outline(nsh_core::element::px(2.0))
                         .outline_color(move || theme().ring)
-                        .outline_offset(px(1.0))
+                        .outline_offset(nsh_core::element::px(1.0))
                 })
                 .on_focus(move |_focused: &()| {
                     let from_pointer = pointer_focused(pointer_focus, &ref_node_id);
@@ -607,10 +602,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             // origin on the desktop.
             let mut frame = view()
                 .absolute()
-                .left(px(points(bounds.x)))
-                .top(px(points(bounds.y)))
-                .w(px(points(bounds.width)))
-                .h(px(points(bounds.height)))
+                .left(nsh_core::element::px(px(bounds.x)))
+                .top(nsh_core::element::px(px(bounds.y)))
+                .w(nsh_core::element::px(px(bounds.width)))
+                .h(nsh_core::element::px(px(bounds.height)))
                 .key(node.id.clone());
 
             let drag_select_override = node.selectable;

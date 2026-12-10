@@ -15,9 +15,11 @@ use super::{
     ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
     Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, NodeRender, Painter, PanEvent, Rect,
     RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal,
-    Styled, color, handle_anchor, marker_triangle, px, theme, tokens, view,
+    Styled, color, handle_anchor, marker_triangle, theme, tokens, view,
 };
 use crate::components::connect::pan_activation;
+use crate::components::geom::px;
+
 use crate::core::viewport::Point;
 
 /// Paints the edges `paint.layer` selects onto `painter`.
@@ -38,7 +40,7 @@ pub(super) fn paint_edge_set(
     let index = NodeIndex::new(nodes);
     // The stroke width and the selected ink are the same for every edge in
     // this pass; read them once, not per edge.
-    let width = points(tokens::number(tokens::EDGE_WIDTH, 1.0));
+    let width = px(tokens::number(tokens::EDGE_WIDTH, 1.0));
     let selected_stroke = color(tokens::color(tokens::EDGE_STROKE_SELECTED, || {
         theme().primary
     }));
@@ -82,7 +84,7 @@ pub(super) fn paint_edge_set(
         if resolved.animated {
             painter = painter
                 .line_dash(&[ANIMATED_DASH, ANIMATED_DASH_GAP])
-                .line_dash_offset(points(paint.dash_offset));
+                .line_dash_offset(px(paint.dash_offset));
         } else {
             painter = painter.line_dash(&[]);
         }
@@ -144,17 +146,17 @@ fn paint_marker(
     match marker.kind {
         MarkerType::Arrow => painter
             .begin_path()
-            .move_to(points(left.x), points(left.y))
-            .line_to(points(tip.x), points(tip.y))
-            .line_to(points(right.x), points(right.y))
+            .move_to(px(left.x), px(left.y))
+            .line_to(px(tip.x), px(tip.y))
+            .line_to(px(right.x), px(right.y))
             .stroke_style(ink)
             .line_width(MARKER_ARM_WIDTH)
             .stroke(),
         MarkerType::ArrowClosed => painter
             .begin_path()
-            .move_to(points(tip.x), points(tip.y))
-            .line_to(points(left.x), points(left.y))
-            .line_to(points(right.x), points(right.y))
+            .move_to(px(tip.x), px(tip.y))
+            .line_to(px(left.x), px(left.y))
+            .line_to(px(right.x), px(right.y))
             .close_path()
             .fill_style(ink)
             .fill(),
@@ -250,10 +252,10 @@ pub(super) fn reconnect_endpoint_view(
 
     view()
         .absolute()
-        .left(px(points(center.x - radius)))
-        .top(px(points(center.y - radius)))
-        .size(px(points(diameter)))
-        .hit_slop(EdgeInsets::all(px(points(radius))))
+        .left(nsh_core::element::px(px(center.x - radius)))
+        .top(nsh_core::element::px(px(center.y - radius)))
+        .size(nsh_core::element::px(px(diameter)))
+        .hit_slop(EdgeInsets::all(nsh_core::element::px(px(radius))))
         .pan_values(Some(&conn_x), Some(&conn_y))
         // A locked canvas must not have the dot swallow the gesture.
         .pan_enabled(move || pan_hub.input_allowed())
@@ -319,16 +321,13 @@ pub(super) fn paint_connection(
 ) -> Painter {
     let (ink, width, dashed) = resolved_connection_line(style, color(theme().primary).into());
     let anchor = handle_anchor(&active.from);
-    let ax = points(anchor.x);
-    let ay = points(anchor.y);
+    let ax = px(anchor.x);
+    let ay = px(anchor.y);
 
     let to_x = conn_x.div(&zoom).add(ax);
     let to_y = conn_y.div(&zoom).add(ay);
 
-    painter = painter
-        .stroke_style(ink)
-        .line_width(points(width))
-        .begin_path();
+    painter = painter.stroke_style(ink).line_width(px(width)).begin_path();
 
     if dashed {
         painter = painter.line_dash(&[CONNECTION_DASH, CONNECTION_GAP]);
@@ -405,17 +404,6 @@ pub(super) fn paint_connection(
     painter.stroke()
 }
 
-/// The renderer's transforms are `f32`; viewport values in their range draw
-/// at the precision the canvas can represent.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "the renderer transforms are f32; viewport values in that range draw with f32 precision"
-)]
-pub(super) fn points(value: f64) -> f32 {
-    value as f32
-}
-
 /// Paints the selection marquee in canvas-local screen points.
 ///
 /// The anchored corner follows the content through pan, auto-pan and zoom; the
@@ -443,8 +431,8 @@ pub(super) fn paint_marquee(
     }
 
     let auto = auto.get();
-    let left = start_x.mul(&zoom).add(&pan_x).add(points(auto.x));
-    let top = start_y.mul(&zoom).add(&pan_y).add(points(auto.y));
+    let left = start_x.mul(&zoom).add(&pan_x).add(px(auto.x));
+    let top = start_y.mul(&zoom).add(&pan_y).add(px(auto.y));
 
     // A mouse move reports the pointer in screen points. A box driven by a
     // pan (a touch screen has no mouse moves) has no such sample, so the
@@ -452,10 +440,7 @@ pub(super) fn paint_marquee(
     let free_x = start_x.mul(&zoom).add(&pan_x).add(&gesture_x);
     let free_y = start_y.mul(&zoom).add(&pan_y).add(&gesture_y);
     let (right, bottom) = match cursor.get() {
-        Some(end) => (
-            CanvasArg::from(points(end.x)),
-            CanvasArg::from(points(end.y)),
-        ),
+        Some(end) => (CanvasArg::from(px(end.x)), CanvasArg::from(px(end.y))),
         None => (CanvasArg::from(&free_x), CanvasArg::from(&free_y)),
     };
 

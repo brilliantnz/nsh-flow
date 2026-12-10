@@ -29,6 +29,7 @@ use crate::bridge::{
 };
 use crate::components::background::BackgroundSpec;
 use crate::components::connect::pan_activation;
+use crate::components::geom::px;
 use crate::components::resizer::ResizeSpec;
 use crate::components::types::{EdgeTypeSpec, NodeTypeSpec};
 use crate::controller::{Controller, ControllerHandle};
@@ -37,7 +38,6 @@ use crate::core::viewport::{
 };
 
 use self::domain_placement::EdgeLayer;
-use super::paint::points;
 use super::placement as domain_placement;
 use super::viewport_ops as domain_viewport_ops;
 use super::{
@@ -331,9 +331,9 @@ impl CoreState {
         let initial = seed.initial;
         let limits = seed.limits;
 
-        let pan_x = animated_value(points(initial.x));
-        let pan_y = animated_value(points(initial.y));
-        let zoom = animated_value(points(initial.zoom));
+        let pan_x = animated_value(px(initial.x));
+        let pan_y = animated_value(px(initial.y));
+        let zoom = animated_value(px(initial.zoom));
         let viewport = signal(initial);
         let pinch_start = signal(initial);
         let size = signal((0.0_f64, 0.0_f64));

@@ -19,6 +19,7 @@ use crate::bridge::{
     MoveEvent, NodeDragEvent, NodeRender, PaneEvent,
 };
 use crate::components::connect::{ActiveConnection, ConnectionContext};
+use crate::components::geom::px;
 use crate::core::select::{SelectionMode as CoreSelectionMode, nodes_in_box, rect_from_points};
 use crate::core::viewport::{Point, Viewport, auto_pan_movement, constrain_viewport};
 
@@ -26,7 +27,6 @@ use super::super::drag::{
     drag_commits, drag_offset, live_drag_offset, payload_position, reset_drag,
 };
 use super::super::emit::{deferred, deferred_scope};
-use super::super::paint::points;
 use super::super::placement::NodeOffsets;
 use super::super::selection::{apply_selection, box_selection, render_core_nodes};
 use super::super::{
@@ -454,8 +454,8 @@ impl GestureState {
                             if next != total {
                                 auto_total.replace(next);
                                 auto_shift.set(next);
-                                auto_x.set(points(next.x));
-                                auto_y.set(points(next.y));
+                                auto_x.set(px(next.x));
+                                auto_y.set(px(next.y));
                             }
                         }
                     });
@@ -1276,8 +1276,8 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
                 };
 
                 batch(|| {
-                    drag_live_x.set(points(offset.x));
-                    drag_live_y.set(points(offset.y));
+                    drag_live_x.set(px(offset.x));
+                    drag_live_y.set(px(offset.y));
                     live.set(Some(next));
                 });
 

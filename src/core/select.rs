@@ -32,12 +32,7 @@ pub enum SelectionMode {
 /// the smaller x and its top edge the smaller y, whichever way the drag went.
 #[must_use]
 pub fn rect_from_points(a: Point, b: Point) -> Rect {
-    Rect {
-        x: a.x.min(b.x),
-        y: a.y.min(b.y),
-        width: (a.x - b.x).abs(),
-        height: (a.y - b.y).abs(),
-    }
+    Rect::from_points(a, b)
 }
 
 /// Whether `inner` lies entirely inside `outer`.
@@ -53,37 +48,6 @@ pub fn node_fully_inside(outer: Rect, inner: Rect) -> bool {
         && inner.y + inner.height <= outer.y + outer.height
 }
 
-/// The point of a cubic bezier at `t`.
-fn bezier_point(
-    source: Point,
-    source_control: Point,
-    target_control: Point,
-    target: Point,
-    t: f64,
-) -> Point {
-    let inverse = 1.0 - t;
-    let source_weight = inverse * inverse * inverse;
-    let source_control_weight = 3.0 * inverse * inverse * t;
-    let target_control_weight = 3.0 * inverse * t * t;
-    let target_weight = t * t * t;
-
-    Point {
-        x: source.x * source_weight
-            + source_control.x * source_control_weight
-            + target_control.x * target_control_weight
-            + target.x * target_weight,
-        y: source.y * source_weight
-            + source_control.y * source_control_weight
-            + target_control.y * target_control_weight
-            + target.y * target_weight,
-    }
-}
-
-/// The Euclidean distance between two points.
-fn distance(a: Point, b: Point) -> f64 {
-    ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt()
-}
-
 /// The distance from `point` to the segment `a`–`b`.
 fn distance_to_segment(point: Point, a: Point, b: Point) -> f64 {
     let dx = b.x - a.x;
@@ -91,7 +55,7 @@ fn distance_to_segment(point: Point, a: Point, b: Point) -> f64 {
     let length_squared = dx * dx + dy * dy;
 
     if length_squared <= f64::MIN_POSITIVE {
-        return distance(point, a);
+        return point.distance(a);
     }
 
     let along = (((point.x - a.x) * dx + (point.y - a.y) * dy) / length_squared).clamp(0.0, 1.0);
@@ -100,7 +64,7 @@ fn distance_to_segment(point: Point, a: Point, b: Point) -> f64 {
         y: a.y + dy * along,
     };
 
-    distance(point, nearest)
+    point.distance(nearest)
 }
 
 /// The distance from `point` to the painted bezier, as a sampled polyline.
@@ -130,7 +94,7 @@ pub fn distance_to_bezier(
 
     for index in 1..=samples {
         let t = index as f64 / step;
-        let next = bezier_point(
+        let next = crate::core::edges::cubic_point(
             source.point,
             source_control,
             target_control,
@@ -179,7 +143,7 @@ fn polyline_distance(point: Point, points: &[Point]) -> f64 {
     if points.len() < 2 {
         return points
             .first()
-            .map_or(f64::INFINITY, |only| distance(point, *only));
+            .map_or(f64::INFINITY, |only| point.distance(*only));
     }
 
     points

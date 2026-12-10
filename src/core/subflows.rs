@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use crate::core::elements::{Node, NodeExtent, Size};
-use crate::core::viewport::{Point, Rect};
+use crate::core::viewport::{Point, Rect, clamp_axis};
 
 /// One node's geometry, as the sub-flow resolver reads it.
 ///
@@ -207,7 +207,7 @@ impl<'a> Resolver<'a> {
 
             for child in children {
                 if let Some(child_box) = self.boxes.get(self.nodes[child].id) {
-                    expanded = union(expanded, *child_box);
+                    expanded = expanded.union(*child_box);
                 }
             }
 
@@ -282,26 +282,6 @@ impl<'a> Resolver<'a> {
         self.declared[position] = declared;
         self.boxes.insert(node.id.to_owned(), declared);
         self.state[position] = State::Done;
-    }
-}
-
-/// Clamps `value` the reference's way: a reversed range settles at the max.
-fn clamp_axis(value: f64, min: f64, max: f64) -> f64 {
-    value.max(min).min(max)
-}
-
-/// The union of two rectangles.
-fn union(a: Rect, b: Rect) -> Rect {
-    let x = a.x.min(b.x);
-    let y = a.y.min(b.y);
-    let right = (a.x + a.width).max(b.x + b.width);
-    let bottom = (a.y + a.height).max(b.y + b.height);
-
-    Rect {
-        x,
-        y,
-        width: right - x,
-        height: bottom - y,
     }
 }
 
