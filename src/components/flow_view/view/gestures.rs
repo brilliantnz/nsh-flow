@@ -1130,9 +1130,7 @@ pub(super) fn settle_running_gesture(state: &State, anchor: Option<Point>) {
         Gesture::Pan { .. } => {
             let _reclaimed = (state.wiring.end_auto_pan)();
             state.viewport.live_viewport.set(None);
-            state.viewport.gesture_x.set(0.0);
-            state.viewport.gesture_y.set(0.0);
-            state.viewport.gesture_gate.set(1.0);
+            rest_pan_values(state);
             moves.cancel_pan(state.viewport.viewport.get_untracked());
         }
         Gesture::Pinch { .. } => {
@@ -1162,6 +1160,18 @@ pub(super) fn settle_running_gesture(state: &State, anchor: Option<Point>) {
     }
 }
 
+/// Parks the pan scratch and the mirrored layer offset at rest.
+///
+/// Only a running pan's follow loop writes the mirror; every path that
+/// leaves the pan state calls this so the layers show the committed
+/// viewport exactly, with no leftover translation.
+pub(super) fn rest_pan_values(state: &State) {
+    state.viewport.gesture_x.set(0.0);
+    state.viewport.gesture_y.set(0.0);
+    state.viewport.gesture_offset_x.set(0.0);
+    state.viewport.gesture_offset_y.set(0.0);
+}
+
 /// Clears a running box to idle and returns its gesture values to rest.
 ///
 /// Only a box is cleared: a pan shares the same gesture signal, and the
@@ -1171,9 +1181,38 @@ fn clear_box(state: &State) {
         state.gestures.gesture.set(Gesture::Idle);
     }
 
-    state.viewport.gesture_x.set(0.0);
-    state.viewport.gesture_y.set(0.0);
-    state.viewport.gesture_gate.set(1.0);
+    rest_pan_values(state);
+}
+
+/// Settles a running primary pan where the pointer left the pane.
+///
+/// There is no mouse capture, so a drag that leaves the canvas ends at its
+/// edge instead of waiting for a release the view will not hear. The live
+/// viewport commits through the normal fold, the pair ends exactly once,
+/// and the mirror freezes at rest: a later `pan_end` for the settled
+/// gesture only cleans up and never commits the event's final offset, which
+/// includes post-leave travel over the sidebar.
+pub(super) fn settle_pan_at_leave(state: &State) -> bool {
+    if !matches!(state.gestures.gesture.get_untracked(), Gesture::Pan { .. }) {
+        return false;
+    }
+
+    let live = state
+        .viewport
+        .live_viewport
+        .get_untracked()
+        .unwrap_or_else(|| state.viewport.viewport.get_untracked());
+
+    // The loop ends with the gesture; folding its total keeps the picture
+    // where the live viewport already is, as a pan end folds it.
+    (state.wiring.end_auto_pan)();
+    state.viewport.live_viewport.set(None);
+
+    let committed = (state.wiring.apply)(live);
+
+    rest_pan_values(state);
+
+    pairing(state).finish_pan(committed)
 }
 
 /// The root pan end: commits a background pan or a selection box.
@@ -1291,18 +1330,27 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                 moves.cancel_pan(state.viewport.viewport.get_untracked());
             }
 
-            state.viewport.gesture_x.set(0.0);
-            state.viewport.gesture_y.set(0.0);
-            state.viewport.gesture_gate.set(1.0);
+            rest_pan_values(&state);
             return;
         }
 
         // A gesture that began while the canvas was locked never announced
         // a start, so it reports nothing, not even an end.
         if !started {
-            state.viewport.gesture_x.set(0.0);
-            state.viewport.gesture_y.set(0.0);
-            state.viewport.gesture_gate.set(1.0);
+            rest_pan_values(&state);
+            return;
+        }
+
+        if event.cancelled {
+            // A platform-cancelled pan reverts instead of committing: its
+            // translation is discarded and the gesture reports only its end,
+            // like the box and node-drag paths. Cancellation is
+            // platform-generated: the headless harness only sends uncancelled
+            // `PanEvent`, never `cancelled: true`, so no host test can
+            // fabricate this event (see the cancelled-box note in `src/lib.rs`
+            // ~:6420); the revert is covered by manual native verification.
+            rest_pan_values(&state);
+            moves.cancel_pan(state.viewport.viewport.get_untracked());
             return;
         }
 
@@ -1315,11 +1363,9 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
             zoom: current.zoom,
         });
 
-        // The viewport holds the gesture's translation now; the bound
-        // values return to zero for the next gesture.
-        state.viewport.gesture_x.set(0.0);
-        state.viewport.gesture_y.set(0.0);
-        state.viewport.gesture_gate.set(1.0);
+        // The viewport holds the gesture's translation now; the scratch and
+        // the mirror return to zero for the next gesture.
+        rest_pan_values(&state);
 
         moves.finish_pan(final_viewport);
     }
@@ -1691,6 +1737,8 @@ impl LiveDrag {
 pub(super) fn follow_pan(state: &State, generation: u64) {
     let gesture_x = state.viewport.gesture_x;
     let gesture_y = state.viewport.gesture_y;
+    let mirror_x = state.viewport.gesture_offset_x;
+    let mirror_y = state.viewport.gesture_offset_y;
     let auto_x = state.viewport.auto_x;
     let auto_y = state.viewport.auto_y;
     let gesture = state.gestures.gesture;
@@ -1726,9 +1774,17 @@ pub(super) fn follow_pan(state: &State, generation: u64) {
                 // The committed viewport holds the pan's origin: the offsets
                 // are what the commit adds to it.
                 let base = viewport.get_untracked();
+                let gesture_part = Point {
+                    x: f64::from(gesture_x.value().await),
+                    y: f64::from(gesture_y.value().await),
+                };
+                let auto_part = Point {
+                    x: f64::from(auto_x.value().await),
+                    y: f64::from(auto_y.value().await),
+                };
                 let offset = Point {
-                    x: f64::from(gesture_x.value().await) + f64::from(auto_x.value().await),
-                    y: f64::from(gesture_y.value().await) + f64::from(auto_y.value().await),
+                    x: gesture_part.x + auto_part.x,
+                    y: gesture_part.y + auto_part.y,
                 };
 
                 // The pan may have ended while the values were read: a
@@ -1739,6 +1795,14 @@ pub(super) fn follow_pan(state: &State, generation: u64) {
                 if gesture.with_untracked(|current| *current != Gesture::Pan { generation }) {
                     break;
                 }
+
+                // Mirror the platform's translation into the offset the
+                // layers bind, but only while this pan owns the drag: the
+                // gesture signal gates the write synchronously, so a box, a
+                // locked canvas, or a switched-off pan can never leak a raw
+                // native offset into the picture for a frame.
+                mirror_x.set(px(gesture_part.x));
+                mirror_y.set(px(gesture_part.y));
 
                 let next = Viewport {
                     x: base.x + offset.x,

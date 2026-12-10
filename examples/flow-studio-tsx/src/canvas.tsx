@@ -62,6 +62,7 @@ import {
   reverseEdge,
   selectedEdge,
   selectedGroupId,
+  selectionOnDrag,
   noteViewportGesture,
   selectedNode,
   setCanvasSize,
@@ -240,6 +241,7 @@ export function Canvas() {
         nodesConnectable={nodesConnectable()}
         elementsSelectable={elementsSelectable()}
         panOnDrag={panOnDrag()}
+        selectionOnDrag={selectionOnDrag()}
         panOnScroll={panOnScroll()}
         zoomOnScroll={zoomOnScroll()}
         zoomOnDoubleClick={zoomOnDoubleClick()}

@@ -2181,6 +2181,283 @@ mod tests {
         Ok(())
     }
 
+    /// A controller canvas whose viewport and move readouts sit beside the
+    /// flow view, so a test can hover out of the pane mid-gesture.
+    #[component]
+    fn PanLeaveHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: vec![sized("a", 40.0, 60.0, "A")],
+            initial_edges: Vec::new(),
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_separator: false,
+        }));
+
+        let viewport_text = signal(format!(
+            "vp {}",
+            precise_viewport(flow.with(Controller::get_viewport))
+        ));
+        let move_text = signal("moves:".to_owned());
+        let pan_on = signal(true);
+
+        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let viewport_stop = flow.with(|controller| {
+            let target = viewport_text;
+            controller.on_viewport_change_native(move |next| {
+                target.set(format!("vp {}", precise_viewport(*next)));
+            })
+        });
+        stops.with(|stops| stops.push(viewport_stop));
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(text(move || viewport_text.get()).test_id("leave-vp"))
+            .child(text(move || move_text.get()).test_id("leave-moves"))
+            .child(
+                button()
+                    .test_id("pan-toggle")
+                    .on_press(move || pan_on.set(!pan_on.get()))
+                    .child(text("toggle pan")),
+            )
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .auto_pan_on_selection(false)
+                    .pan_on_drag(move || pan_on.get())
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
+                    .on_move_start(move |event: &MoveEvent| {
+                        move_text.update(|text| {
+                            let _ = write!(text, " start {}", precise_viewport(event.viewport));
+                        });
+                    })
+                    .on_move(move |event: &MoveEvent| {
+                        move_text.update(|text| {
+                            let _ = write!(text, " move {}", precise_viewport(event.viewport));
+                        });
+                    })
+                    .on_move_end(move |event: &MoveEvent| {
+                        move_text.update(|text| {
+                            let _ = write!(text, " end {}", precise_viewport(event.viewport));
+                        });
+                    }),
+            )
+    }
+
+    /// The `moves:` readout of the pane-leave host.
+    fn leave_moves(app: &Headless) -> String {
+        app.screen()
+            .texts()
+            .iter()
+            .find(|text| text.starts_with("moves:"))
+            .map_or_else(String::new, |text| (*text).to_owned())
+    }
+
+    #[test]
+    fn leaving_the_pane_settles_a_primary_pan_once() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<PanLeaveHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // Enter the pane, then hold a pan: the live translation reports
+        // moves while the committed viewport stays put.
+        app.hover("flow")?;
+        app.drag_and_hold("flow", point(px(120.0), px(80.0)), DragOptions::default())?;
+        app.wait_until("the live pan moves", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("moves:") && text.contains(" move "))
+        })?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // Leaving the pane mid-gesture settles it: the live offset commits
+        // once and the pair ends there.
+        app.hover("leave-moves")?;
+        app.wait_for("vp 120.00,80.00,1.0000")?;
+
+        let settled = leave_moves(&app);
+
+        if settled.matches(" start ").count() != 1 {
+            return Err(format!("leaving must settle one started pan: {settled}"));
+        }
+
+        if settled.matches(" end ").count() != 1 {
+            return Err(format!("leaving must end the pan exactly once: {settled}"));
+        }
+
+        // The release after the settle only cleans up: no second end and no
+        // jump past the settled viewport.
+        app.drop_held()?;
+        app.wait(Duration::from_millis(300))?;
+        app.wait_for("vp 120.00,80.00,1.0000")?;
+
+        let after = leave_moves(&app);
+
+        if after.matches(" start ").count() != 1 || after.matches(" end ").count() != 1 {
+            return Err(format!(
+                "the release after a settle must report no new pair: {after}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_resize_at_rest_commits_nothing_and_announces_nothing() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<PanLeaveHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // A window resize at rest runs the layout funnel (whose mirror
+        // reassert is a no-op at rest: the mirror is already 0, so equal
+        // writes propagate nothing) but commits nothing and announces
+        // no pair.
+        app.set_viewport(nsh_core::Size::new(Points(800.0), Points(500.0)))?;
+        app.wait(Duration::from_millis(300))?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        if leave_moves(&app) != "moves:" {
+            return Err(format!(
+                "a resize at rest must report no pair: {}",
+                leave_moves(&app)
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_window_resize_during_a_pan_leaves_the_gesture_alone() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<PanLeaveHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // Hold a pan, then resize the window mid-gesture: the layout funnel
+        // must not park the mirror or the scratch the running pan reads, so
+        // the live viewport never dips and the release commits the drag.
+        app.drag_and_hold("flow", point(px(120.0), px(80.0)), DragOptions::default())?;
+        app.wait_until("the live pan moves", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("moves:") && text.contains(" move "))
+        })?;
+
+        app.set_viewport(nsh_core::Size::new(Points(800.0), Points(500.0)))?;
+        app.wait(Duration::from_millis(300))?;
+
+        app.drop_held()?;
+        app.wait_for("vp 120.00,80.00,1.0000")?;
+
+        let moves = leave_moves(&app);
+
+        if moves.matches(" start ").count() != 1 || moves.matches(" end ").count() != 1 {
+            return Err(format!("one held pan brackets exactly one pair: {moves}"));
+        }
+
+        if moves.contains("move 0.00,0.00,1.0000") {
+            return Err(format!(
+                "a mid-pan resize must not dip the live viewport: {moves}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_committed_pan_matches_its_last_live_move() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<PanLeaveHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+        app.wait_for("A")?;
+
+        // A full drag commits the translation its live moves reported: the
+        // commit neither jumps past them nor falls short of them.
+        app.drag("flow", point(px(120.0), px(80.0)), DragOptions::default())?;
+        app.wait_for("vp 120.00,80.00,1.0000")?;
+
+        let moves = leave_moves(&app);
+
+        if moves.matches(" start ").count() != 1 || moves.matches(" end ").count() != 1 {
+            return Err(format!("one drag brackets exactly one pair: {moves}"));
+        }
+
+        if !moves.contains("move 120.00,80.00,1.0000") {
+            return Err(format!("the live moves must reach the drag: {moves}"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_box_drag_moves_no_viewport_and_reports_no_pan_pair() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+        let before = corner(&app, "label:node a")?;
+
+        // Hold a box over node a without lifting: the headless mouse reports
+        // pan events only, so nothing commits while the gesture runs.
+        app.drag_and_hold(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait(Duration::from_millis(300))?;
+
+        // The live viewport never moves and no pan pair is announced.
+        app.wait_for("pan 0,0")?;
+        app.wait_for("starts 0")?;
+        app.wait_for("ends 0")?;
+
+        // The nodes stay where they are while the box runs: no live offset
+        // leaks into their layer for a frame.
+        let during = corner(&app, "label:node a")?;
+        assert_offset(before, during, (0.0, 0.0), "the nodes during a box")?;
+
+        app.drop_held()?;
+        app.wait_for("sel a / -")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_background_drag_with_pan_on_drag_off_moves_nothing() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<PanLeaveHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // Turn the background pan off, then hold a drag: the gesture is
+        // claimed but moves nothing, commits nothing, and announces no
+        // pair — during the hold and at the release. A node-corner check
+        // would prove nothing here: the headless layout is pre-transform,
+        // so it cannot see the layer mirror either way (a held primary pan
+        // reporting live moves leaves every corner exactly where it was).
+        app.press("pan-toggle")?;
+
+        app.drag_and_hold("flow", point(px(120.0), px(80.0)), DragOptions::default())?;
+        app.wait(Duration::from_millis(300))?;
+
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        if leave_moves(&app) != "moves:" {
+            return Err(format!(
+                "a switched-off pan must report no pair: {}",
+                leave_moves(&app)
+            ));
+        }
+
+        app.drop_held()?;
+        app.wait(Duration::from_millis(300))?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        if leave_moves(&app) != "moves:" {
+            return Err(format!(
+                "the release of a switched-off pan must report no pair: {}",
+                leave_moves(&app)
+            ));
+        }
+
+        Ok(())
+    }
+
     #[test]
     fn controlled_viewport_prop_moves_the_layers() -> Result<(), String> {
         let mut app = start()?;

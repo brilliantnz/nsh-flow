@@ -109,16 +109,27 @@ pub(super) struct ViewportState {
     /// The sink absorbs the native factor invisibly; it is never displayed.
     pub(super) pinch_sink: AnimatedValue,
 
-    /// The root's pan gesture offset, live while a background pan runs.
+    /// The root's pan gesture offset, live while the platform runs a
+    /// background gesture.
+    ///
+    /// This is the platform's scratch: the native pan writes here while one
+    /// runs, and a box also uses it (the touch marquee reads it as its free
+    /// corner). Nothing paints from it directly; the follow loop mirrors it
+    /// into [`ViewportState::gesture_offset_x`] while a pan owns the drag.
     pub(super) gesture_x: AnimatedValue,
-    /// The root's vertical pan gesture offset.
+    /// The root's vertical pan gesture offset: the platform's scratch, as
+    /// above.
     pub(super) gesture_y: AnimatedValue,
-    /// Gates the root offset: 1 for a pan, 0 for a selection box.
-    pub(super) gesture_gate: AnimatedValue,
-    /// The gated root offset both layers follow.
-    pub(super) gesture_offset_x: AnimatedNode,
-    /// The gated vertical root offset both layers follow.
-    pub(super) gesture_offset_y: AnimatedNode,
+    /// The live pan translation the layers follow: a Rust mirror of the
+    /// platform's gesture offset, written only while [`Gesture::Pan`](super::gestures::Gesture::Pan)
+    /// owns the drag.
+    ///
+    /// A box, a switched-off pan, or a locked canvas leaves this at rest,
+    /// so no raw native offset leaks into the picture for a frame while a
+    /// gate value would still be travelling to the platform.
+    pub(super) gesture_offset_x: AnimatedValue,
+    /// The live vertical pan translation the layers follow, as above.
+    pub(super) gesture_offset_y: AnimatedValue,
 
     /// The gesture's auto-pan offset, corrected while the pointer rests in
     /// the canvas edge band.
@@ -152,9 +163,8 @@ impl ViewportState {
         let pinch_sink = animated_value(px(1.0));
         let gesture_x = animated_value(0.0);
         let gesture_y = animated_value(0.0);
-        let gesture_gate = animated_value(1.0);
-        let gesture_offset_x = gesture_x.mul(&gesture_gate);
-        let gesture_offset_y = gesture_y.mul(&gesture_gate);
+        let gesture_offset_x = animated_value(0.0);
+        let gesture_offset_y = animated_value(0.0);
 
         let auto_x = animated_value(0.0);
         let auto_y = animated_value(0.0);
@@ -171,7 +181,6 @@ impl ViewportState {
             pinch_sink,
             gesture_x,
             gesture_y,
-            gesture_gate,
             gesture_offset_x,
             gesture_offset_y,
             auto_x,
