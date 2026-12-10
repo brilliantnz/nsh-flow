@@ -201,7 +201,7 @@ pub fn get_overlapping_area(a: Rect, b: Rect) -> f64 {
 }
 
 /// Nodes whose rect intersects `rect` under the given mode
-/// (reference `getIntersectingNodes`): partial mode counts any overlap,
+/// (reference `getIntersectingNodes`): partial mode counts any positive-area overlap,
 /// contained mode requires the overlap to cover either rectangle fully.
 /// Returns references into `nodes`, preserving input order; the reference
 /// formula is: partial-overlap OR overlap >= node-rect-area OR overlap >= query-area.
@@ -544,7 +544,7 @@ mod tests {
         assert_eq!(
             ids,
             ["n1", "n2", "n4"],
-            "partial mode must count any overlap; got {ids:?}",
+            "partial mode must count any positive-area overlap; got {ids:?}",
         );
     }
 

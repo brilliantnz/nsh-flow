@@ -182,8 +182,8 @@ pub fn closest_edge<'a>(
 
 /// The nodes a selection box covers, in input order.
 ///
-/// [`SelectionMode::Partial`] counts any overlap and delegates to the core's
-/// partial intersection (the reference's `partially = true`).
+/// [`SelectionMode::Partial`] counts any positive-area overlap and delegates
+/// to the core's partial intersection (the reference's `partially = true`).
 /// [`SelectionMode::Full`] requires the node's whole box inside the selection
 /// box. `origin` is the node origin every node's box is measured from, as the
 /// rest of the view measures it.
@@ -454,10 +454,12 @@ mod tests {
     }
 
     #[test]
-    fn nodes_in_box_partial_counts_touches_and_full_requires_containment() {
+    fn nodes_in_box_partial_needs_positive_area_and_full_requires_containment() {
         let nodes = [
             sized_node("inside", 0.0, 0.0, 10.0, 10.0),
             sized_node("edge", 5.0, 5.0, 10.0, 10.0),
+            sized_node("flush", 10.0, 0.0, 10.0, 10.0),
+            sized_node("sliver", 9.9, 0.0, 10.0, 10.0),
             sized_node("outside", 20.0, 20.0, 5.0, 5.0),
         ];
         let rect = Rect {
@@ -471,8 +473,9 @@ mod tests {
         let partial_ids: Vec<&str> = partial.iter().map(|node| node.id.as_str()).collect();
         assert_eq!(
             partial_ids,
-            ["inside", "edge"],
-            "partial mode must count a touching node; got {partial_ids:?}",
+            ["inside", "edge", "sliver"],
+            "partial mode must count positive-area overlap (a 0.1pt sliver counts, \
+             zero-area flush contact does not); got {partial_ids:?}",
         );
 
         let full = nodes_in_box(&nodes, rect, Point::default(), SelectionMode::Full);

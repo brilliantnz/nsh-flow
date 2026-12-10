@@ -35,6 +35,18 @@ test('the events page logs a selection box on the empty canvas', async () => {
   await app.waitUntil(() => app.texts().some((text) => text.includes('selection end')));
 }, 60_000);
 
+test('the events page selects a node a default marquee only clips', async () => {
+  // The fixture passes no selectionMode, so the default applies. From the
+  // canvas middle a drag up-left draws a box that clips node c (560,100,
+  // 150x56) without containing it: under the default it selects c alone.
+  const app = await openFixture('./fixtures/events.tsx', { width: 1400 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('init 1.00')));
+
+  await app.drag('id:flow', { x: -160, y: -300 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('selection change 1/0')));
+  await app.waitUntil(() => app.texts().some((text) => text.includes('selection end')));
+}, 60_000);
+
 test('the events page logs an edge click on the painted path', async () => {
   const app = await openFixture('./fixtures/events.tsx');
   await app.waitUntil(() => app.texts().some((text) => text.includes('init 1.00')));

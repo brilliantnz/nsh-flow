@@ -129,11 +129,11 @@ pub enum PanOnScrollMode {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
 pub enum SelectionMode {
-    /// Any overlap between the selection box and the node counts.
+    /// Any overlap between the selection box and the node counts (the default).
+    #[default]
     Partial,
 
     /// The node's whole box must be inside the selection box.
-    #[default]
     Full,
 }
 
@@ -452,8 +452,8 @@ mod tests {
         );
         assert_eq!(
             SelectionMode::default(),
-            SelectionMode::Full,
-            "box selection defaults to full containment",
+            SelectionMode::Partial,
+            "box selection defaults to partial overlap",
         );
         assert_eq!(
             ConnectionLineKind::default(),
