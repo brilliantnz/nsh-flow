@@ -59,6 +59,12 @@ pub(crate) struct RegisteredEntry {
 pub(crate) struct HandleRegistry {
     handles: Rc<RefCell<BTreeMap<String, RegisteredEntry>>>,
 
+    /// Every key in first-registration order, so an id-less lookup can take
+    /// the first registered handle the way the reference takes the first
+    /// handle in a node's bounds. The map alone is key-ordered, not
+    /// registration-ordered.
+    order: Rc<RefCell<Vec<String>>>,
+
     /// Bumped when a handle box changes, so a canvas paint that reads the
     /// registry re-runs after the handles measure.
     version: Option<Signal<u64>>,
@@ -77,6 +83,7 @@ impl HandleRegistry {
     pub(crate) fn with_version(version: Signal<u64>) -> Self {
         Self {
             handles: Rc::new(RefCell::new(BTreeMap::new())),
+            order: Rc::new(RefCell::new(Vec::new())),
             version: Some(version),
         }
     }
@@ -87,15 +94,26 @@ impl HandleRegistry {
     }
 
     /// Registers or replaces one handle, waking the version when it changed.
+    ///
+    /// A first registration appends the key to the registration order; a
+    /// replacement keeps its place, so the first-registered handle stays
+    /// first until it unregisters.
     pub(crate) fn insert(&self, key: String, entry: RegisteredEntry) {
-        {
+        let first_registration = {
             let mut handles = self.handles.borrow_mut();
 
             if handles.get(&key) == Some(&entry) {
                 return;
             }
 
-            handles.insert(key, entry);
+            let first = !handles.contains_key(&key);
+
+            handles.insert(key.clone(), entry);
+            first
+        };
+
+        if first_registration {
+            self.order.borrow_mut().push(key);
         }
 
         if let Some(version) = self.version {
@@ -106,6 +124,12 @@ impl HandleRegistry {
     /// Removes one handle, waking the version when one was present.
     pub(crate) fn remove(&self, key: &str) {
         let removed = self.handles.borrow_mut().remove(key).is_some();
+
+        if removed {
+            self.order
+                .borrow_mut()
+                .retain(|candidate| candidate.as_str() != key);
+        }
 
         if removed && let Some(version) = self.version {
             version.update(|value| *value += 1);
@@ -185,6 +209,32 @@ impl HandleRegistry {
         id: Option<&str>,
     ) -> Option<RegisteredHandle> {
         self.find(node, kind, id).map(|entry| entry.handle)
+    }
+
+    /// Whether any handle is registered on `node`, under either kind and any
+    /// id.
+    ///
+    /// This scans the registry values; the scan is over nothing — and so
+    /// free — while no handle is registered.
+    pub(crate) fn has_any_handle(&self, node: &str) -> bool {
+        self.handles
+            .borrow()
+            .values()
+            .any(|entry| entry.handle.node_id == node)
+    }
+
+    /// The first registered handle for `node` and `kind`, in registration
+    /// order, when one exists.
+    pub(crate) fn first_handle(&self, node: &str, kind: HandleKind) -> Option<RegisteredHandle> {
+        let order = self.order.borrow();
+        let handles = self.handles.borrow();
+
+        order
+            .iter()
+            .filter_map(|key| handles.get(key))
+            .map(|entry| &entry.handle)
+            .find(|handle| handle.node_id == node && handle.kind == kind)
+            .cloned()
     }
 }
 

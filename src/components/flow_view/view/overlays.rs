@@ -41,6 +41,7 @@ use super::State;
 use super::gestures::{
     Gesture, RightPan, collapse_quiet_right_pan, settle_running_gesture, update_right_pan,
 };
+use super::listeners::{current_connection_mode, current_connection_mode_untracked};
 
 /// The grid behind the graph.
 ///
@@ -550,6 +551,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
     let label_types = state.core.edge_types;
     let label_hub = state.gestures.hub.clone();
     let label_defaults = state.gestures.default_edge_options.clone();
+    let label_connection_rule = state.core.props.connection_rule;
     let label_live = state.gestures.live_drag;
     let label_mode = state.core.z_index_mode;
     let owned = state.clone();
@@ -573,6 +575,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                         let index = NodeIndex::new(node_list);
 
                         let mode = label_mode.get();
+                        let connection_mode = current_connection_mode(label_connection_rule);
                         let parented = parented_ids(node_list.payloads());
 
                         for edge in edge_list.iter() {
@@ -617,6 +620,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                                 &index,
                                 label_hub.registry(),
                                 label_defaults.as_ref(),
+                                connection_mode,
                                 live.as_ref().map(super::gestures::LiveDrag::offsets),
                             ) else {
                                 continue;
@@ -934,6 +938,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 edges,
                 state.gestures.hub.registry(),
                 state.gestures.default_edge_options.as_ref(),
+                current_connection_mode_untracked(state.core.props.connection_rule),
                 flow,
                 width,
                 EdgeHitGate::Press {

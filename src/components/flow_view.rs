@@ -48,7 +48,7 @@ use crate::core::elements::{Edge, Node, NodeExtent, Size};
 use crate::core::graph::{
     IntersectionMode, get_bounds_of_rects, get_overlapping_area, is_node_intersecting,
 };
-use crate::core::hit::{HandleKind, RegisteredHandle, handle_anchor};
+use crate::core::hit::{ConnectionMode, HandleKind, RegisteredHandle, handle_anchor};
 use crate::core::select::{EdgeHit, distance_to_edge};
 use crate::core::subflows::absolute_boxes;
 use crate::core::viewport::{

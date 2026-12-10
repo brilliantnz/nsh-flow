@@ -128,3 +128,35 @@ test('the demos tab adds a subflow group', async () => {
   await app.waitFor('New group');
   expect(app.texts()).toContain('Inside');
 });
+
+test('reversing a normal edge swaps its endpoints', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('label:edge filter-branch');
+  await app.waitFor('filter → branch');
+  await app.press('Reverse');
+  await app.waitFor('branch → filter');
+  await app.waitFor('reverse edge');
+});
+
+test('reversing a trigger edge is unavailable in strict mode', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('label:edge start-filter');
+  await app.waitFor('start → filter');
+  await app.press('Reverse');
+  await app.waitFor('reverse edge unavailable');
+  expect(app.texts()).toContain('start → filter');
+  expect(app.texts()).not.toContain('filter → start');
+});
+
+test('the edges list selects an edge from the nothing-selected pane', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('label:Select edge filter-branch');
+  await app.waitFor('Clear markers');
+  expect(app.texts()).toContain('filter → branch');
+});

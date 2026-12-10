@@ -34,6 +34,7 @@ use super::super::{
     input_allowed,
 };
 use super::State;
+use super::listeners::current_connection_mode;
 use super::viewport::pinch_cancel_viewport;
 
 /// Ticks the dash phase while an animated edge exists.
@@ -145,6 +146,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
     let dash_phase = state.core.dash_phase;
     let elevate_edges_on_select = state.core.elevate_edges_on_select;
     let z_index_mode = state.core.z_index_mode;
+    let connection_rule = state.core.props.connection_rule;
     let live_drag = state.gestures.live_drag;
     let owned = state.clone();
 
@@ -196,6 +198,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                                 } else {
                                     dash_phase.get()
                                 },
+                                connection_mode: current_connection_mode(connection_rule),
                                 elevate: elevate_edges_on_select.get(),
                                 mode: z_index_mode.get(),
                                 selected: &edge_selection.nodes,
@@ -283,6 +286,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
     let focused_edge = state.gestures.focused_edge;
     let dash_phase = state.core.dash_phase;
     let elevate_edges_on_select = state.core.elevate_edges_on_select;
+    let connection_rule = state.core.props.connection_rule;
     let paint_above_marker_color = state.gestures.default_marker_color.clone();
     let live_drag = state.gestures.live_drag;
     let owned = state.clone();
@@ -341,6 +345,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                                 } else {
                                     dash_phase.get()
                                 },
+                                connection_mode: current_connection_mode(connection_rule),
                                 elevate: elevate_edges_on_select.get(),
                                 mode: z_index_mode.get(),
                                 selected: &above_selection.nodes,
@@ -725,6 +730,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
     let interactive_prop = state.core.interactive_prop;
     let hub = state.gestures.hub.clone();
     let focus_defaults = state.gestures.default_edge_options.clone();
+    let connection_rule = state.core.props.connection_rule;
     let elements_selectable = state.core.elements_selectable;
     let multi_selection_key_code = state.core.multi_selection_key_code;
     let edge_controller = state.core.controller.clone();
@@ -740,6 +746,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
 
         if !disable_keyboard_a11y.get() {
             let index = NodeIndex::new(&node_list);
+            let connection_mode = current_connection_mode(connection_rule);
 
             for edge in edge_list.iter() {
                 let Some((source, target)) = index.pair(edge) else {
@@ -766,9 +773,14 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 // The stops stay on the committed boxes: a drag owns the
                 // pointer, so nothing can focus them mid-gesture, and the
                 // commit rebuilds them with the painted edge.
-                let Some(routed) =
-                    route_edge(edge, &index, hub.registry(), focus_defaults.as_ref(), None)
-                else {
+                let Some(routed) = route_edge(
+                    edge,
+                    &index,
+                    hub.registry(),
+                    focus_defaults.as_ref(),
+                    connection_mode,
+                    None,
+                ) else {
                     continue;
                 };
                 let middle = Point {
@@ -910,6 +922,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     let node_list = state.core.placed;
     let hub = state.gestures.hub.clone();
     let type_defaults = state.gestures.default_edge_options.clone();
+    let connection_rule = state.core.props.connection_rule;
     let live_drag = state.gestures.live_drag;
     let mode = state.core.z_index_mode;
     // The content draws at flow coordinates on a root layer, so it carries
@@ -941,6 +954,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
             let live = live_drag.get();
             let visible = owned.visible_rect();
             let mode = mode.get();
+            let connection_mode = current_connection_mode(connection_rule);
             let parented = parented_ids(node_list.payloads());
 
             for edge in edge_list.iter() {
@@ -974,6 +988,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                     &index,
                     hub.registry(),
                     type_defaults.as_ref(),
+                    connection_mode,
                     live.as_ref().map(super::gestures::LiveDrag::offsets),
                 ) else {
                     continue;

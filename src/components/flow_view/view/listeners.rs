@@ -14,14 +14,15 @@ use std::rc::Rc;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    ControllerEdge, ControllerNode, EdgeRender, ErrorHandler, Extent, FlowError, FlowErrorCode,
-    SelectionEvent,
+    ConnectionRule, ControllerEdge, ControllerNode, EdgeRender, ErrorHandler, Extent, FlowError,
+    FlowErrorCode, SelectionEvent,
 };
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, HandleRegistry,
 };
 use crate::controller::Controller;
 use crate::core::elements::NodeExtent;
+use crate::core::hit::ConnectionMode;
 use crate::core::viewport::{Point, Viewport, constrain_viewport};
 
 use super::super::drag::apply_visuals;
@@ -95,6 +96,31 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState, viewport: &Vie
             collapse_quiet_right_pan(gesture);
         }
     });
+}
+
+/// The connection mode the current rule selects, read tracked.
+///
+/// Paint and layer closures read it inside their reactive scope, so a mode
+/// change rebuilds them; the hub's gesture rule is the mount-time snapshot
+/// in [`build_hub`], not this fresh read.
+pub(super) fn current_connection_mode(rule: Prop<Option<ConnectionRule>>) -> ConnectionMode {
+    rule.get()
+        .unwrap_or_default()
+        .mode
+        .unwrap_or_default()
+        .into()
+}
+
+/// The untracked variant of [`current_connection_mode`], for event handlers,
+/// which run outside the reactive graph.
+pub(super) fn current_connection_mode_untracked(
+    rule: Prop<Option<ConnectionRule>>,
+) -> ConnectionMode {
+    rule.get_untracked()
+        .unwrap_or_default()
+        .mode
+        .unwrap_or_default()
+        .into()
 }
 
 /// Builds the shared connection hub the handles resolve through.
