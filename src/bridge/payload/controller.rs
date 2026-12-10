@@ -567,10 +567,12 @@ impl From<Edge<JsonValue>> for ControllerEdge {
 
 /// Partial node update: each set field is written, unset fields stay.
 ///
-/// A patch sets a field; it cannot clear one, because `None` means "no write".
-/// Clearing a node's `parent_id`, `extent`, `origin` or initial size therefore
-/// takes a full write (`set_nodes` or `update_node` with a whole node), not a
-/// patch.
+/// A patch sets a field; it cannot clear one: `None` means "no write", and a
+/// TSX `undefined` or `null` both decode to `None` (`JsValue for Option<T>`
+/// treats nullish as absent). Clearing a node's `parent_id`, `extent`,
+/// `origin` or initial size therefore takes a full write with
+/// [`set_nodes`](crate::Controller::set_nodes), which replaces the list;
+/// `update_node` only patches.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct ControllerNodePatch {
     /// Horizontal position to write, when set.
