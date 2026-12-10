@@ -143,6 +143,8 @@ pub(super) fn build_hub(
 ) -> ConnectionContext {
     let handle_version = signal(0_u64);
     let registry = HandleRegistry::with_version(handle_version);
+    // Mount-time snapshots by intent: radius/click arm gestures at mount,
+    // unlike `connection_rule`, which validation reads live per gesture.
     let connection_radius = core.props.connection_radius.get();
     let connect_on_click = core.props.connect_on_click.get();
 

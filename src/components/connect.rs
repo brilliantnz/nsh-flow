@@ -382,6 +382,7 @@ pub(crate) struct ConnectionParts {
     )]
     pub edges: Signal<Rc<Vec<EdgeRender>>>,
     pub viewport: Signal<Viewport>,
+    /// The view's connection-rule prop, read live at each validation.
     pub rule_prop: Prop<Option<ConnectionRule>>,
     pub radius: Option<f64>,
     pub drag_threshold: f64,
