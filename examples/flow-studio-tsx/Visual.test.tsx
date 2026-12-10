@@ -9,6 +9,7 @@ function capture(name: string, colorScheme: 'light' | 'dark') {
       width: 1360,
       height: 860,
       colorScheme,
+      clock: {},
     });
 
     await app.waitFor('Webhook');
