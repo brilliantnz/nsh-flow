@@ -10,9 +10,14 @@ name: TSX (Test App)
 # leaves its required context pending forever. The `scope` job below decides
 # relevance instead: on a docs-only change the TSX job is skipped, and a
 # skipped job reports success for the required "TSX (Test App)" context.
+# Draft gate: the workflow still triggers for drafts, but the `tsx` job is
+# skipped while the PR is a draft (a job-level skip reports success for the
+# required context; a draft cannot merge anyway). Marking the PR ready
+# triggers a run via ready_for_review.
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -125,7 +130,9 @@ jobs:
   tsx:
     name: TSX (Test App)
     needs: scope
-    if: needs.scope.outputs.relevant == 'true'
+    if: >-
+      needs.scope.outputs.relevant == 'true' &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
