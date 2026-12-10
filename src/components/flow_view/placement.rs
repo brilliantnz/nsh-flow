@@ -117,11 +117,6 @@ impl PlacedNodes {
     pub(crate) fn box_of(&self, id: &str) -> Option<Rect> {
         self.get(id).map(|entry| entry.rect)
     }
-
-    /// The payload of `id`'s first entry, if any.
-    pub(crate) fn payload_of(&self, id: &str) -> Option<&NodeRender> {
-        self.payloads.iter().find(|node| node.id == id)
-    }
 }
 
 /// The nodes placed in flow coordinates: every parent-relative position
