@@ -51,11 +51,11 @@ pub(super) fn background_grid(
     auto_gesture_y: AnimatedNode,
 ) -> impl IntoElement {
     let background = state.core.background;
-    let viewport = state.core.viewport;
+    let viewport = state.viewport.viewport;
     let size = state.core.size;
-    let pan_x = state.core.pan_x;
-    let pan_y = state.core.pan_y;
-    let zoom = state.core.zoom;
+    let pan_x = state.viewport.pan_x;
+    let pan_y = state.viewport.pan_y;
+    let zoom = state.viewport.zoom;
     let program = stored(Option::<Shader>::None);
 
     // Set by the layer's `on_error` when the device refuses the grid
@@ -305,13 +305,13 @@ pub(super) fn end_dot(state: &State) -> impl IntoElement {
     let end_offset_x = state
         .gestures
         .conn_x
-        .sub(&state.gestures.auto_x)
-        .div(&state.core.zoom);
+        .sub(&state.viewport.auto_x)
+        .div(&state.viewport.zoom);
     let end_offset_y = state
         .gestures
         .conn_y
-        .sub(&state.gestures.auto_y)
-        .div(&state.core.zoom);
+        .sub(&state.viewport.auto_y)
+        .div(&state.viewport.zoom);
     let has_custom_line = state.gestures.connection_line_component.is_some();
     let dot_ink = resolved_connection_line(
         state.gestures.connection_line_style.as_ref(),
@@ -374,13 +374,13 @@ const CONNECTION_END_DOT: f64 = 6.0;
 /// same flow transform on its own root layer: it never sits under a container
 /// or a node while the line is above them.
 pub(super) fn end_dot_layer(state: &State) -> impl IntoElement {
-    let pan_x = state.core.pan_x;
-    let pan_y = state.core.pan_y;
-    let auto_x = state.gestures.auto_x;
-    let auto_y = state.gestures.auto_y;
-    let gesture_x = state.gestures.gesture_offset_x;
-    let gesture_y = state.gestures.gesture_offset_y;
-    let zoom = state.core.zoom;
+    let pan_x = state.viewport.pan_x;
+    let pan_y = state.viewport.pan_y;
+    let auto_x = state.viewport.auto_x;
+    let auto_y = state.viewport.auto_y;
+    let gesture_x = state.viewport.gesture_offset_x;
+    let gesture_y = state.viewport.gesture_offset_y;
+    let zoom = state.viewport.zoom;
 
     view()
         .absolute()
@@ -409,13 +409,13 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
             let hub = state.gestures.hub.clone();
             let container = state.gestures.connection_line_container_class.clone();
             let kind = state.gestures.connection_line_kind;
-            let pan_x = state.core.pan_x;
-            let pan_y = state.core.pan_y;
-            let auto_x = state.gestures.auto_x;
-            let auto_y = state.gestures.auto_y;
-            let gesture_x = state.gestures.gesture_offset_x;
-            let gesture_y = state.gestures.gesture_offset_y;
-            let zoom = state.core.zoom;
+            let pan_x = state.viewport.pan_x;
+            let pan_y = state.viewport.pan_y;
+            let auto_x = state.viewport.auto_x;
+            let auto_y = state.viewport.auto_y;
+            let gesture_x = state.viewport.gesture_offset_x;
+            let gesture_y = state.viewport.gesture_offset_y;
+            let zoom = state.viewport.zoom;
             let live_pointer = state.gestures.live_pointer;
 
             view()
@@ -463,12 +463,12 @@ pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
     let start_x = state.gestures.box_start_x;
     let start_y = state.gestures.box_start_y;
     let pointer = state.gestures.box_pointer;
-    let pan_x = state.core.pan_x;
-    let pan_y = state.core.pan_y;
-    let auto = state.gestures.auto_shift;
-    let gesture_x = state.gestures.gesture_x;
-    let gesture_y = state.gestures.gesture_y;
-    let zoom = state.core.zoom;
+    let pan_x = state.viewport.pan_x;
+    let pan_y = state.viewport.pan_y;
+    let auto = state.viewport.auto_shift;
+    let gesture_x = state.viewport.gesture_x;
+    let gesture_y = state.viewport.gesture_y;
+    let zoom = state.viewport.zoom;
 
     canvas(move || {
         paint_marquee(
@@ -705,8 +705,8 @@ pub(super) fn resize_controls(state: &State, containers: bool) -> impl IntoEleme
         grid: state.core.props.snap_grid,
         extent: state.core.props.node_extent,
         selection: state.core.selected_ids,
-        viewport: state.core.viewport,
-        zoom: state.core.zoom,
+        viewport: state.viewport.viewport,
+        zoom: state.viewport.zoom,
         controller: state.core.controller.clone(),
         emit: Rc::clone(&state.core.emit),
         interactive: state.core.interactive,
@@ -776,10 +776,14 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             return;
         }
 
-        let flow = state.core.viewport.get_untracked().screen_to_flow(Point {
-            x: f64::from(event.position.x.0),
-            y: f64::from(event.position.y.0),
-        });
+        let flow = state
+            .viewport
+            .viewport
+            .get_untracked()
+            .screen_to_flow(Point {
+                x: f64::from(event.position.x.0),
+                y: f64::from(event.position.y.0),
+            });
         let current_nodes = state.core.nodes.get_untracked();
         let placed_nodes = state.core.placed.get_untracked();
         let selected = state.core.selected_ids.get_untracked();
@@ -868,7 +872,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 x: f64::from(event.position.x.0),
                 y: f64::from(event.position.y.0),
             },
-            viewport: state.core.viewport.get_untracked(),
+            viewport: state.viewport.viewport.get_untracked(),
             flow,
             tracking: false,
             moved: false,

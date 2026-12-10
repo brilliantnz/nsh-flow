@@ -39,7 +39,7 @@ use super::super::{
 /// The position change that counts as the extent clamping an axis, rather
 /// than rounding noise from the two offset computations.
 const EXTENT_AXIS_EPSILON: f64 = 1e-9;
-use super::{CoreState, State};
+use super::{CoreState, State, ViewportState};
 
 /// A manual secondary-button pan.
 ///
@@ -74,14 +74,6 @@ pub(super) struct RightPan {
 pub(super) struct GestureState {
     /// Ends the pan's per-frame follow loop when a newer pan starts.
     pub(super) pan_generation: Rc<Cell<u64>>,
-    /// The root's pan gesture offset, live while a background pan runs.
-    pub(super) gesture_x: AnimatedValue,
-    pub(super) gesture_y: AnimatedValue,
-    /// Gates the root offset: 1 for a pan, 0 for a selection box.
-    pub(super) gesture_gate: AnimatedValue,
-    /// The gated root offset both layers follow.
-    pub(super) gesture_offset_x: AnimatedNode,
-    pub(super) gesture_offset_y: AnimatedNode,
 
     /// The selection marquee's start in flow coordinates, and the running box, if any.
     pub(super) box_start_x: AnimatedValue,
@@ -126,16 +118,7 @@ pub(super) struct GestureState {
     /// The selection last reported through `SelectionChange`.
     pub(super) last_selection: Stored<(BTreeSet<String>, BTreeSet<String>)>,
 
-    /// The gesture's auto-pan offset, and the total a finished gesture folds in.
-    pub(super) auto_x: AnimatedValue,
-    pub(super) auto_y: AnimatedValue,
-    pub(super) auto_total: Stored<Point>,
-    /// The same accumulated auto-pan as a signal, so the marquee and its
-    /// selection preview read the identical value. It is written next to
-    /// `auto_total` in the auto-pan tick, reset in `listeners::fold_auto_pan`
-    /// and cleared by `clear_box`; keep the three in sync.
-    pub(super) auto_shift: Signal<Point>,
-    /// The connection gesture's live pointer in flow coordinates.
+    /// The gesture's auto-pan loop and the live pointer it reports.
     pub(super) live_pointer: Signal<Option<Point>>,
     /// The late-bound viewport fold a finished gesture applies.
     pub(super) auto_pan_fold: AutoPanFold,
@@ -154,6 +137,9 @@ pub(super) struct GestureState {
     pub(super) drag_state: Signal<Option<DragState>>,
     pub(super) dragging: Stored<bool>,
     /// The per-node drag gates: 1 for carried nodes, 0 for the rest.
+    ///
+    /// Every node box stays bound to the drag offset through its gate, so a
+    /// gesture start changes bindings instead of rebuilding views.
     pub(super) gates: Stored<BTreeMap<String, AnimatedValue>>,
     /// The running drag's flow offset and carried ids, mirrored once per
     /// frame for the layers that paint around the nodes.
@@ -223,17 +209,8 @@ impl GestureState {
         clippy::too_many_lines,
         reason = "setup order mirrors the reference: one block per signal group"
     )]
-    pub(super) fn init(core: &CoreState) -> Self {
-        // The root's pan gesture offset. It moves the layers live while a
-        // background pan runs and stays at zero while a selection box is drawn;
-        // the viewport takes the offset when the gesture commits. Binding it,
-        // rather than the viewport, lets one gesture mean either a pan or a box.
+    pub(super) fn init(core: &CoreState, viewport: &ViewportState) -> Self {
         let pan_generation = Rc::new(Cell::new(0_u64));
-        let gesture_x = animated_value(0.0);
-        let gesture_y = animated_value(0.0);
-        let gesture_gate = animated_value(1.0);
-        let gesture_offset_x = gesture_x.mul(&gesture_gate);
-        let gesture_offset_y = gesture_y.mul(&gesture_gate);
 
         // The selection marquee: its start in flow coordinates, its gesture, and
         // the corners derived from the live gesture offset divided by the zoom.
@@ -290,22 +267,17 @@ impl GestureState {
 
         // The gesture's screen-point offset, shared by every node in the drag
         // set; dividing it by the current zoom gives the flow-space offset the
-        // node boxes follow. Each node's box is always bound to that offset
-        // through its own gate, set to 1 for nodes in the drag set and 0 for the
-        // others when a gesture starts: a binding changes, no view is rebuilt,
-        // and the platform's pan keeps its view.
+        // node boxes follow.
         // Auto-pan: while a gesture's pointer rests in the canvas edge band the
         // view pans under it, and the gesture's own offset is corrected so the
         // dragged node, the connection line or the selection box stays under the
         // pointer. The correction lives in animated values until the gesture
         // ends, when it folds into the committed viewport.
-        let auto_x = animated_value(0.0);
-        let auto_y = animated_value(0.0);
-        let auto_total = stored(Point::default());
-        let auto_shift = signal(Point::default());
         let auto_generation = Rc::new(Cell::new(0_u64));
         let live_pointer = signal(None::<Point>);
         let loop_owner = Owner::current();
+        // The viewport handles the tracking loop pans and corrects.
+        let loop_viewport_state = *viewport;
 
         // Folds a finished gesture's offset into the viewport. It needs `apply`,
         // which is built after the connection hub, so the hub reads it through
@@ -324,7 +296,11 @@ impl GestureState {
         let drag_state = signal(None::<DragState>);
         let start_auto_pan: Rc<dyn Fn(AutoPanStart)> = {
             let loop_size = core.size;
-            let loop_viewport = core.viewport;
+            let loop_viewport = loop_viewport_state.viewport;
+            let loop_auto_total = loop_viewport_state.auto_total;
+            let loop_auto_shift = loop_viewport_state.auto_shift;
+            let loop_auto_x = loop_viewport_state.auto_x;
+            let loop_auto_y = loop_viewport_state.auto_y;
             let loop_extent = core.translate_extent;
             let loop_speed = core.auto_pan_speed;
             let loop_tracking = core.live_tracking;
@@ -380,7 +356,7 @@ impl GestureState {
                                 y: start.origin.y + value_y,
                             };
                             let (width, height) = loop_size.get_untracked();
-                            let total = auto_total.get();
+                            let total = loop_auto_total.get_untracked();
 
                             if let Some(start_flow) = start.connection {
                                 let zoom_now = loop_viewport.get_untracked().zoom;
@@ -454,10 +430,9 @@ impl GestureState {
                             };
 
                             if next != total {
-                                auto_total.replace(next);
-                                auto_shift.set(next);
-                                auto_x.set(px(next.x));
-                                auto_y.set(px(next.y));
+                                loop_auto_shift.set(next);
+                                loop_auto_x.set(px(next.x));
+                                loop_auto_y.set(px(next.y));
                             }
                         }
                     });
@@ -518,6 +493,7 @@ impl GestureState {
             .unwrap_or(DEFAULT_RECONNECT_RADIUS);
         let hub = super::listeners::build_hub(
             core,
+            viewport,
             conn_x,
             conn_y,
             connection_state,
@@ -527,11 +503,6 @@ impl GestureState {
         );
         Self {
             pan_generation,
-            gesture_x,
-            gesture_y,
-            gesture_gate,
-            gesture_offset_x,
-            gesture_offset_y,
             box_start_x,
             box_start_y,
             box_gesture,
@@ -556,10 +527,6 @@ impl GestureState {
             focused_edge,
             node_refs,
             last_selection,
-            auto_x,
-            auto_y,
-            auto_total,
-            auto_shift,
             live_pointer,
             auto_pan_fold,
             start_auto_pan,
@@ -598,9 +565,9 @@ fn clear_box(state: &State) {
     state.gestures.box_base_edges.replace(BTreeSet::new());
     state.gestures.box_multi.replace(false);
     state.gestures.box_preview.replace(BTreeSet::new());
-    state.gestures.gesture_x.set(0.0);
-    state.gestures.gesture_y.set(0.0);
-    state.gestures.gesture_gate.set(1.0);
+    state.viewport.gesture_x.set(0.0);
+    state.viewport.gesture_y.set(0.0);
+    state.viewport.gesture_gate.set(1.0);
 }
 
 /// The root pan end: commits a background pan or a selection box.
@@ -618,7 +585,7 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
             .gestures
             .pan_generation
             .set(state.gestures.pan_generation.get().wrapping_add(1));
-        state.core.live_viewport.set(None);
+        state.viewport.live_viewport.set(None);
         let had_box = state.gestures.box_gesture.get_untracked().is_some();
         let base = state.gestures.box_base.with(|base| base.clone());
         let base_edges = state.gestures.box_base_edges.with(|edges| edges.clone());
@@ -641,7 +608,11 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                     y: f64::from(event.origin.y.0)
                         - state.gestures.page_origin.with(|origin| origin.y),
                 };
-                let flow = state.core.viewport.get_untracked().screen_to_flow(point);
+                let flow = state
+                    .viewport
+                    .viewport
+                    .get_untracked()
+                    .screen_to_flow(point);
                 deferred_scope(
                     state.core.cx,
                     NshFlowViewEvent::SelectionEnd(PaneEvent { position: flow }),
@@ -663,14 +634,14 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
             // still reports its end at the viewport it reached.
             if started {
                 state.core.cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-                    viewport: state.core.viewport.get_untracked(),
+                    viewport: state.viewport.viewport.get_untracked(),
                 }));
             }
             return;
         }
 
         if let Some(boxed) = state.gestures.box_gesture.get_untracked() {
-            let zoom = state.core.viewport.get_untracked().zoom;
+            let zoom = state.viewport.viewport.get_untracked().zoom;
             let scale = if zoom > 0.0 { zoom } else { 1.0 };
             let end = Point {
                 x: boxed.start.x
@@ -725,22 +696,22 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         }
 
         if !state.core.pan_on_drag.get_untracked() {
-            state.gestures.gesture_x.set(0.0);
-            state.gestures.gesture_y.set(0.0);
-            state.gestures.gesture_gate.set(1.0);
+            state.viewport.gesture_x.set(0.0);
+            state.viewport.gesture_y.set(0.0);
+            state.viewport.gesture_gate.set(1.0);
             return;
         }
 
         // A gesture that began while the canvas was locked never announced
         // a start, so it reports nothing, not even an end.
         if !started {
-            state.gestures.gesture_x.set(0.0);
-            state.gestures.gesture_y.set(0.0);
-            state.gestures.gesture_gate.set(1.0);
+            state.viewport.gesture_x.set(0.0);
+            state.viewport.gesture_y.set(0.0);
+            state.viewport.gesture_gate.set(1.0);
             return;
         }
 
-        let current = state.core.viewport.get_untracked();
+        let current = state.viewport.viewport.get_untracked();
         let offset_x = f64::from(event.value_x.unwrap_or(0.0));
         let offset_y = f64::from(event.value_y.unwrap_or(0.0));
         let final_viewport = (state.wiring.apply)(Viewport {
@@ -751,9 +722,9 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
 
         // The viewport holds the gesture's translation now; the bound
         // values return to zero for the next gesture.
-        state.gestures.gesture_x.set(0.0);
-        state.gestures.gesture_y.set(0.0);
-        state.gestures.gesture_gate.set(1.0);
+        state.viewport.gesture_x.set(0.0);
+        state.viewport.gesture_y.set(0.0);
+        state.viewport.gesture_gate.set(1.0);
 
         let event = MoveEvent {
             viewport: final_viewport,
@@ -778,7 +749,7 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
     let end_selection = state.core.selected_ids;
     let end_dragging = state.gestures.dragging;
     let end_gates = state.gestures.gates;
-    let end_viewport = state.core.viewport;
+    let end_viewport = state.viewport.viewport;
     let end_snap_to_grid = state.core.props.snap_to_grid;
     let end_snap_grid = state.core.props.snap_grid;
     let end_extent = state.core.props.node_extent;
@@ -993,7 +964,7 @@ pub(super) fn live_touch_handler(
             return;
         };
 
-        let viewport = state.core.viewport.get_untracked();
+        let viewport = state.viewport.viewport.get_untracked();
         if !viewport.zoom.is_finite() || viewport.zoom <= 0.0 {
             return;
         }
@@ -1066,11 +1037,11 @@ pub(super) fn live_touch_handler(
             };
 
             if state
-                .core
+                .viewport
                 .live_viewport
                 .with(|previous| previous.as_ref() != Some(&next))
             {
-                state.core.live_viewport.set(Some(next));
+                state.viewport.live_viewport.set(Some(next));
                 deferred(
                     &state.core.emit,
                     NshFlowViewEvent::Move(MoveEvent { viewport: next }),
@@ -1113,13 +1084,13 @@ impl LiveDrag {
 /// minimap, culling and the app's moves follow a drag instead of jumping when
 /// it ends. The loop ends when the pan closes or a newer one starts.
 pub(super) fn follow_pan(state: &State) {
-    let gesture_x = state.gestures.gesture_x;
-    let gesture_y = state.gestures.gesture_y;
-    let auto_x = state.gestures.auto_x;
-    let auto_y = state.gestures.auto_y;
+    let gesture_x = state.viewport.gesture_x;
+    let gesture_y = state.viewport.gesture_y;
+    let auto_x = state.viewport.auto_x;
+    let auto_y = state.viewport.auto_y;
     let pan_open = state.gestures.pan_open;
-    let viewport = state.core.viewport;
-    let live = state.core.live_viewport;
+    let viewport = state.viewport.viewport;
+    let live = state.viewport.live_viewport;
     let emit = Rc::clone(&state.core.emit);
     let generation = state.gestures.pan_generation.get().wrapping_add(1);
     state.gestures.pan_generation.set(generation);
@@ -1178,9 +1149,9 @@ pub(super) fn follow_pan(state: &State) {
 pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
     let drag_x = state.gestures.drag_x;
     let drag_y = state.gestures.drag_y;
-    let auto_x = state.gestures.auto_x;
-    let auto_y = state.gestures.auto_y;
-    let zoom = state.core.zoom;
+    let auto_x = state.viewport.auto_x;
+    let auto_y = state.viewport.auto_y;
+    let zoom = state.viewport.zoom;
     let drag_state = state.gestures.drag_state;
     let placed = state.core.placed;
     let nodes = state.core.nodes;

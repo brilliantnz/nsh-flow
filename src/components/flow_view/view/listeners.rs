@@ -32,7 +32,7 @@ use super::super::placement::{built_in_edge_type_name, built_in_kind_name, repor
 use super::super::selection::{selected_edge_ids, selected_payloads};
 use super::super::viewport_ops::{clamp_viewport, stored_controller_value};
 use super::super::{AutoPanFold, AutoPanStart, NshFlowViewEvent, Wake, input_allowed};
-use super::{CoreState, gestures::GestureState};
+use super::{CoreState, ViewportState, gestures::GestureState};
 
 /// The viewport write fold the gestures commit through.
 ///
@@ -54,7 +54,7 @@ pub(super) struct WiringState {
 ///
 /// A lock also drops an armed click connection: the pane press that would
 /// cancel it is gated while the canvas ignores input.
-pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState) {
+pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState, viewport: &ViewportState) {
     let armed_hub = gestures.hub.clone();
     let interactive = core.interactive;
     let interactive_prop = core.interactive_prop;
@@ -63,7 +63,7 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState) {
     let right_pan = gestures.right_pan;
     let right_menu_generation = gestures.right_menu_generation;
     let right_blocked = gestures.right_blocked;
-    let viewport = core.viewport;
+    let viewport_signal = viewport.viewport;
     let cx = core.cx;
 
     effect(move || {
@@ -76,7 +76,7 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState) {
 
                 if pan.started {
                     cx.emit(NshFlowViewEvent::MoveEnd(MoveEvent {
-                        viewport: viewport.get_untracked(),
+                        viewport: viewport_signal.get_untracked(),
                     }));
                 }
             }
@@ -88,8 +88,13 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState) {
 ///
 /// Every handle below the canvas owner finds the registry, the shared
 /// values, and the rules through this one context.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the hub shares one handle per canvas value, like its struct"
+)]
 pub(super) fn build_hub(
     core: &CoreState,
+    viewport: &ViewportState,
     conn_x: AnimatedValue,
     conn_y: AnimatedValue,
     connection_state: Signal<Option<ActiveConnection>>,
@@ -111,7 +116,7 @@ pub(super) fn build_hub(
         nodes: core.nodes,
         placed: core.placed,
         edges: core.edges,
-        viewport: core.viewport,
+        viewport: viewport.viewport,
         rule: &connection_rule,
         radius: connection_radius,
         drag_threshold: core.connection_drag_threshold.get_untracked(),
@@ -177,14 +182,14 @@ pub(super) fn build_hub(
     clippy::too_many_lines,
     reason = "one subscription per controller surface"
 )]
-pub(super) fn mirror(core: &CoreState, gestures: &GestureState) {
+pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &ViewportState) {
     let controller = core.controller.clone();
     let nodes = core.nodes;
     let edges = core.edges;
-    let viewport_target = core.viewport;
-    let pan_x = core.pan_x;
-    let pan_y = core.pan_y;
-    let zoom = core.zoom;
+    let viewport_target = viewport.viewport;
+    let pan_x = viewport.pan_x;
+    let pan_y = viewport.pan_y;
+    let zoom = viewport.zoom;
     let selected_ids = core.selected_ids;
     let dragging = gestures.dragging;
     let animate_viewport = core.animate_viewport;
@@ -451,14 +456,14 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
 /// Mirrors the `viewport` prop when no controller is given.
 ///
 /// Every change it reports moves the layers without waiting for a gesture.
-pub(super) fn mirror_viewport_prop(core: &CoreState) {
+pub(super) fn mirror_viewport_prop(core: &CoreState, viewport_state: &ViewportState) {
     let props_controller = core.controller.clone();
     let viewport_prop = core.props.viewport;
     let limits = core.limits;
-    let pan_x = core.pan_x;
-    let pan_y = core.pan_y;
-    let zoom = core.zoom;
-    let viewport = core.viewport;
+    let pan_x = viewport_state.pan_x;
+    let pan_y = viewport_state.pan_y;
+    let zoom = viewport_state.zoom;
+    let viewport = viewport_state.viewport;
     let animate_viewport = core.animate_viewport;
     effect(move || {
         if props_controller.is_some() {
@@ -485,17 +490,21 @@ pub(super) fn mirror_viewport_prop(core: &CoreState) {
 /// the app. Pan, wheel, pinch, and the initial fit all go through here.
 /// `animate` is used for discrete changes (a double press, a controller
 /// write); a gesture always applies its values directly.
-pub(super) fn init(core: &CoreState, gestures: &GestureState) -> WiringState {
+pub(super) fn init(
+    core: &CoreState,
+    gestures: &GestureState,
+    viewport_state: &ViewportState,
+) -> WiringState {
     let limits = core.limits;
     let controller_store = core.controller_store;
     let self_write = core.self_write;
     let size = core.size;
     let translate_extent = core.translate_extent;
     let cx = core.cx;
-    let pan_x = core.pan_x;
-    let pan_y = core.pan_y;
-    let zoom = core.zoom;
-    let viewport = core.viewport;
+    let pan_x = viewport_state.pan_x;
+    let pan_y = viewport_state.pan_y;
+    let zoom = viewport_state.zoom;
+    let viewport = viewport_state.viewport;
 
     // Writes a viewport into both layers and the internal signal, then tells
     // the app. Pan, wheel, pinch, and the initial fit all go through here.
@@ -553,15 +562,15 @@ pub(super) fn init(core: &CoreState, gestures: &GestureState) -> WiringState {
     // the same value.
     let fold_auto_pan: Rc<dyn Fn() -> Point> = {
         let finish_apply = apply;
-        let auto_total = gestures.auto_total;
-        let auto_x = gestures.auto_x;
-        let auto_y = gestures.auto_y;
-        let auto_shift = gestures.auto_shift;
+        let auto_x = viewport_state.auto_x;
+        let auto_y = viewport_state.auto_y;
+        let auto_total = viewport_state.auto_total;
+        let auto_shift = viewport_state.auto_shift;
         let live_pointer = gestures.live_pointer;
-        let viewport = core.viewport;
+        let viewport = viewport_state.viewport;
 
         Rc::new(move || {
-            let total = auto_total.replace(Point::default());
+            let total = auto_total.get_untracked();
             auto_x.set(0.0);
             auto_y.set(0.0);
             auto_shift.set(Point::default());

@@ -162,14 +162,14 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     let drag_flow_x = state
         .gestures
         .drag_x
-        .sub(&state.gestures.auto_x)
-        .div(&state.core.zoom);
+        .sub(&state.viewport.auto_x)
+        .div(&state.viewport.zoom);
     let drag_flow_y = state
         .gestures
         .drag_y
-        .sub(&state.gestures.auto_y)
-        .div(&state.core.zoom);
-    let viewport = state.core.viewport;
+        .sub(&state.viewport.auto_y)
+        .div(&state.viewport.zoom);
+    let viewport = state.viewport.viewport;
     let size = state.core.size;
     let limits = state.core.limits;
     let aria = state.core.aria;
