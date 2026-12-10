@@ -387,7 +387,7 @@ impl ConnectionContext {
             (self.0.emit)(NshFlowViewEvent::ConnectStart(ConnectStartEvent {
                 node: from.node_id,
                 handle: from.id,
-                kind: bridge_kind(from.kind),
+                kind: HandleType::from(from.kind),
             }));
         }
     }
@@ -468,7 +468,7 @@ impl ConnectionContext {
         self.emit_later(NshFlowViewEvent::ClickConnectStart(ConnectStartEvent {
             node: entry.handle.node_id.clone(),
             handle: entry.handle.id.clone(),
-            kind: bridge_kind(entry.handle.kind),
+            kind: HandleType::from(entry.handle.kind),
         }));
     }
 

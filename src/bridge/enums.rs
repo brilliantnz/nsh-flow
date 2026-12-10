@@ -6,9 +6,9 @@ use nsh_core::prelude::*;
 pub use nsh_core::overlay::Align;
 
 use crate::core::edges::{MarkerKind, PathKind};
-use crate::core::hit::ConnectionMode as CoreConnectionMode;
+use crate::core::hit::{ConnectionMode as CoreConnectionMode, HandleKind};
 use crate::core::select::SelectionMode as CoreSelectionMode;
-use crate::core::viewport::{Point, Rect};
+use crate::core::viewport::{FlowPosition, Point, Rect};
 
 /// Which end of an edge a handle serves.
 #[non_exhaustive]
@@ -38,6 +38,46 @@ pub enum HandleSide {
 
     /// The bottom edge.
     Bottom,
+}
+
+impl From<HandleSide> for FlowPosition {
+    fn from(side: HandleSide) -> Self {
+        match side {
+            HandleSide::Left => Self::Left,
+            HandleSide::Right => Self::Right,
+            HandleSide::Top => Self::Top,
+            HandleSide::Bottom => Self::Bottom,
+        }
+    }
+}
+
+impl From<FlowPosition> for HandleSide {
+    fn from(side: FlowPosition) -> Self {
+        match side {
+            FlowPosition::Left => Self::Left,
+            FlowPosition::Right => Self::Right,
+            FlowPosition::Top => Self::Top,
+            FlowPosition::Bottom => Self::Bottom,
+        }
+    }
+}
+
+impl From<HandleType> for HandleKind {
+    fn from(kind: HandleType) -> Self {
+        match kind {
+            HandleType::Source => Self::Source,
+            HandleType::Target => Self::Target,
+        }
+    }
+}
+
+impl From<HandleKind> for HandleType {
+    fn from(kind: HandleKind) -> Self {
+        match kind {
+            HandleKind::Source => Self::Source,
+            HandleKind::Target => Self::Target,
+        }
+    }
 }
 
 /// How a connection may pair handles.

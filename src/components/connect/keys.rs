@@ -3,7 +3,6 @@
 //! Registry keys, kind tags, side conversions, and the measured box of a
 //! handle on its node's side, shared by `NshFlowView` and `NshFlowHandle`.
 
-use crate::bridge::{HandleSide, HandleType};
 use crate::core::edges::FlowPosition;
 use crate::core::hit::HandleKind;
 use crate::core::viewport::Rect;
@@ -25,32 +24,6 @@ pub(crate) fn kind_tag(kind: HandleKind) -> &'static str {
     match kind {
         HandleKind::Source => "source",
         HandleKind::Target => "target",
-    }
-}
-
-/// The core handle kind of a bridge [`HandleType`].
-pub(crate) fn core_kind(kind: HandleType) -> HandleKind {
-    match kind {
-        HandleType::Source => HandleKind::Source,
-        HandleType::Target => HandleKind::Target,
-    }
-}
-
-/// The bridge handle kind of a core [`HandleKind`].
-pub(crate) fn bridge_kind(kind: HandleKind) -> HandleType {
-    match kind {
-        HandleKind::Source => HandleType::Source,
-        HandleKind::Target => HandleType::Target,
-    }
-}
-
-/// The core node side of a bridge [`HandleSide`].
-pub(crate) fn core_side(side: HandleSide) -> FlowPosition {
-    match side {
-        HandleSide::Left => FlowPosition::Left,
-        HandleSide::Right => FlowPosition::Right,
-        HandleSide::Top => FlowPosition::Top,
-        HandleSide::Bottom => FlowPosition::Bottom,
     }
 }
 

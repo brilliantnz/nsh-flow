@@ -7,8 +7,8 @@
 
 use super::{
     BTreeSet, EdgeEndpoint, FALLBACK_NODE_SIZE, FlowPosition, HandleKind, HandleRegistry,
-    IntersectionMode, Node, NodeRender, Placement, Rect, Size, absolute_boxes, flow_side,
-    get_bounds_of_rects, get_overlapping_area, handle_anchor, is_node_intersecting, node_bounds,
+    IntersectionMode, Node, NodeRender, Placement, Rect, Size, absolute_boxes, get_bounds_of_rects,
+    get_overlapping_area, handle_anchor, is_node_intersecting, node_bounds,
 };
 use crate::core::viewport::Point;
 use std::collections::HashMap;
@@ -199,8 +199,12 @@ fn edge_endpoint(
         // A node's declared fallback side wins over the reference default:
         // source-right / target-left.
         let side = match kind {
-            HandleKind::Source => node.source_position.map_or(FlowPosition::Right, flow_side),
-            HandleKind::Target => node.target_position.map_or(FlowPosition::Left, flow_side),
+            HandleKind::Source => node
+                .source_position
+                .map_or(FlowPosition::Right, FlowPosition::from),
+            HandleKind::Target => node
+                .target_position
+                .map_or(FlowPosition::Left, FlowPosition::from),
         };
 
         EdgeEndpoint {

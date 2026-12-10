@@ -12,7 +12,6 @@ use crate::core::elements::{Edge, Node, NodeExtent};
 use crate::core::viewport::{Point, Viewport};
 
 use super::super::enums::{EdgeKind, HandleSide};
-use super::super::js::handle_side;
 use super::super::options::{EdgeMarker, EdgePathOptions};
 use super::render::{EdgeRender, NodeRender};
 
@@ -150,8 +149,8 @@ impl From<ControllerNode> for Node<JsonValue> {
             deletable: node.deletable,
             focusable: node.focusable,
             z_index: node.z_index,
-            source_position: node.source_position.map(flow_side),
-            target_position: node.target_position.map(flow_side),
+            source_position: node.source_position.map(FlowPosition::from),
+            target_position: node.target_position.map(FlowPosition::from),
             aria_label: node.aria_label,
             aria_role: node.aria_role,
             kind: node.kind,
@@ -224,8 +223,8 @@ impl From<Node<JsonValue>> for ControllerNode {
             dragging: node.dragging,
             resizing: node.resizing,
             z_index: node.z_index,
-            source_position: node.source_position.map(handle_side),
-            target_position: node.target_position.map(handle_side),
+            source_position: node.source_position.map(HandleSide::from),
+            target_position: node.target_position.map(HandleSide::from),
             aria_label: node.aria_label,
             aria_role: node.aria_role,
             parent_id: node.parent_id,
@@ -269,15 +268,6 @@ pub(crate) fn with_data_label(data: JsonValue, label: &str) -> JsonValue {
 }
 
 /// The core side for a TSX handle side.
-pub(crate) fn flow_side(side: HandleSide) -> FlowPosition {
-    match side {
-        HandleSide::Left => FlowPosition::Left,
-        HandleSide::Right => FlowPosition::Right,
-        HandleSide::Top => FlowPosition::Top,
-        HandleSide::Bottom => FlowPosition::Bottom,
-    }
-}
-
 /// An edge as apps author and read it.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct ControllerEdge {
@@ -594,8 +584,8 @@ impl ControllerNodePatch {
             focusable: self.focusable,
             resizing: self.resizing,
             z_index: self.z_index,
-            source_position: self.source_position.map(flow_side),
-            target_position: self.target_position.map(flow_side),
+            source_position: self.source_position.map(FlowPosition::from),
+            target_position: self.target_position.map(FlowPosition::from),
             aria_label: self.aria_label,
             aria_role: self.aria_role,
             parent_id: self.parent_id,

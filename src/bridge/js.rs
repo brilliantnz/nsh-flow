@@ -6,7 +6,6 @@ use nsh_core::element::{JsHost, JsIn, JsOwned, JsRaw, JsValue, PropError, TsType
 use crate::core::changes::{
     EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
 };
-use crate::core::edges::FlowPosition;
 use crate::core::elements::NodeExtent;
 pub use crate::core::viewport::{Point, Rect, Viewport};
 
@@ -138,15 +137,6 @@ impl JsValue for Viewport {
 }
 
 /// The TSX side for a core handle side.
-pub(super) fn handle_side(side: FlowPosition) -> HandleSide {
-    match side {
-        FlowPosition::Left => HandleSide::Left,
-        FlowPosition::Right => HandleSide::Right,
-        FlowPosition::Top => HandleSide::Top,
-        FlowPosition::Bottom => HandleSide::Bottom,
-    }
-}
-
 /// TS: one queued node change, with the fields its variant carries.
 impl JsValue for NodeChangeset<JsonValue> {
     fn ts_type(types: &mut TsTypes) -> String {
@@ -312,13 +302,13 @@ fn node_patch_js(patch: &NodePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRa
     if let Some(source_position) = patch.source_position {
         entries.push((
             "sourcePosition",
-            handle_side(source_position).to_js(host)?.into_raw(),
+            HandleSide::from(source_position).to_js(host)?.into_raw(),
         ));
     }
     if let Some(target_position) = patch.target_position {
         entries.push((
             "targetPosition",
-            handle_side(target_position).to_js(host)?.into_raw(),
+            HandleSide::from(target_position).to_js(host)?.into_raw(),
         ));
     }
     if let Some(aria_label) = &patch.aria_label {
