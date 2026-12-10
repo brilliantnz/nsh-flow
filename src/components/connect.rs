@@ -6,7 +6,7 @@
 //! single pure evaluation at release, never a per-move callback.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -19,8 +19,8 @@ use crate::bridge::{
 use crate::components::flow_view::NshFlowViewEvent;
 use crate::core::edges::FlowPosition;
 use crate::core::hit::{
-    ConnectionRule as CoreConnectionRule, HandleKind, RegisteredHandle, connection_valid,
-    handle_anchor, normalized_handle, same_handle,
+    ConnectionRule as CoreConnectionRule, EdgeGraph, HandleKind, RegisteredHandle,
+    connection_valid_in, handle_anchor, normalized_handle, same_handle,
 };
 use crate::core::viewport::{Point, Rect, Viewport};
 
@@ -178,6 +178,55 @@ pub(crate) struct ActiveConnection {
 
     /// Whether the gesture was armed with a press rather than a drag.
     pub click: bool,
+
+    /// The graph and handle facts, fixed when the gesture began.
+    validation: ConnectionValidation,
+}
+
+/// The gesture-fixed facts a connection validates against.
+///
+/// The graph does not change during one connection gesture, so the edge
+/// adjacency, the node kinds and the start handle's connection count are
+/// built once when the gesture begins and reused for every pointer move.
+#[derive(Debug, Clone, PartialEq)]
+struct ConnectionValidation {
+    graph: EdgeGraph,
+    kinds: HashMap<String, Option<String>>,
+    connections: usize,
+}
+
+impl ConnectionValidation {
+    fn new(
+        nodes: &[NodeRender],
+        edges: &[EdgeRender],
+        from: &RegisteredHandle,
+        reconnect: Option<&EdgeRender>,
+    ) -> Self {
+        let excluded = reconnect.map(|edge| edge.id.as_str());
+        let pairs: Vec<(&str, &str)> = edges
+            .iter()
+            .filter(|edge| excluded != Some(edge.id.as_str()))
+            .map(|edge| (edge.source.as_str(), edge.target.as_str()))
+            .collect();
+        let mut kinds: HashMap<String, Option<String>> = HashMap::with_capacity(nodes.len());
+
+        for node in nodes {
+            kinds
+                .entry(node.id.clone())
+                .or_insert_with(|| node.kind.clone());
+        }
+
+        Self {
+            graph: EdgeGraph::new(&pairs),
+            kinds,
+            connections: connections_from(from, edges, excluded),
+        }
+    }
+
+    /// A node's kind, when the node is known and declares one.
+    fn kind_of(&self, node: &str) -> Option<&str> {
+        self.kinds.get(node)?.as_deref()
+    }
 }
 
 /// The view's connection context.
@@ -374,11 +423,17 @@ impl ConnectionContext {
 
         self.0.conn_x.set(0.0);
         self.0.conn_y.set(0.0);
+
+        let nodes = self.0.nodes.get_untracked();
+        let edges = self.0.edges.get_untracked();
+        let validation = ConnectionValidation::new(&nodes, &edges, &from, reconnect);
+
         self.0.state.set(Some(ActiveConnection {
             from: from.clone(),
             start,
             reconnect: reconnect.cloned(),
             click,
+            validation,
         }));
 
         // A click connection reports its own start; the drag pair only
@@ -633,33 +688,17 @@ impl ConnectionContext {
             return None;
         }
 
-        let nodes = self.0.nodes.get_untracked();
-        let kind_of = |node: &str| {
-            nodes
-                .iter()
-                .find(|candidate| candidate.id == node)
-                .and_then(|candidate| candidate.kind.as_deref())
-        };
-        let edges = self.0.edges.get_untracked();
-        let pairs: Vec<(&str, &str)> = edges
-            .iter()
-            .map(|edge| (edge.source.as_str(), edge.target.as_str()))
-            .collect();
-        let connections = connections_from(
-            &active.from,
-            &edges,
-            active.reconnect.as_ref().map(|edge| edge.id.as_str()),
-        );
+        let validation = &active.validation;
 
-        connection_valid(
+        connection_valid_in(
+            &validation.graph,
             &self.0.rule,
             entry.rule.as_ref(),
             &active.from,
             &entry.handle,
-            kind_of(&active.from.node_id),
-            kind_of(&entry.handle.node_id),
-            &pairs,
-            connections,
+            validation.kind_of(&active.from.node_id),
+            validation.kind_of(&entry.handle.node_id),
+            validation.connections,
         )
         .then_some(entry)
     }
@@ -972,6 +1011,44 @@ mod tests {
             connectable_start: true,
             connectable_end: true,
         }
+    }
+
+    #[test]
+    fn the_validation_context_leaves_out_the_reconnected_edge() {
+        let nodes = [
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 0.0, 0.0, "B"),
+        ];
+        let edge = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+        let edges = [edge.clone()];
+        let from = handle("a", HandleKind::Source, 0.0, 0.0);
+
+        let live = ConnectionValidation::new(&nodes, &edges, &from, None);
+
+        assert!(
+            live.graph.creates_cycle("b", "a"),
+            "the live edge closes a cycle",
+        );
+        assert_eq!(
+            live.connections, 1,
+            "the live edge counts for the start handle",
+        );
+
+        let replacing = ConnectionValidation::new(&nodes, &edges, &from, Some(&edge));
+
+        assert!(
+            !replacing.graph.creates_cycle("b", "a"),
+            "the edge being replaced is not in the graph",
+        );
+        assert_eq!(
+            replacing.connections, 0,
+            "the edge being replaced does not count",
+        );
     }
 
     #[test]
