@@ -1,6 +1,6 @@
 //! Generic change queue backing the node and edge changesets.
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::ElementChange;
 
@@ -25,10 +25,10 @@ pub(super) struct Changeset<C> {
     order: Vec<String>,
 
     /// Non-add changes per element id, in insertion order.
-    by_id: HashMap<String, Vec<C>>,
+    by_id: FxHashMap<String, Vec<C>>,
 
     /// The pending add per element id; a later add replaces an earlier one.
-    adds: HashMap<String, C>,
+    adds: FxHashMap<String, C>,
 
     /// Element ids in the order their first add arrived.
     add_order: Vec<String>,
@@ -38,18 +38,18 @@ pub(super) struct Changeset<C> {
 
     /// Every queued change id, with the element it belongs to and its
     /// position in that element's queue.
-    change_ids: HashMap<u64, (String, usize)>,
+    change_ids: FxHashMap<u64, (String, usize)>,
 }
 
 impl<C: ElementChange> Changeset<C> {
     pub(super) fn new() -> Self {
         Self {
             order: Vec::new(),
-            by_id: HashMap::new(),
-            adds: HashMap::new(),
+            by_id: FxHashMap::default(),
+            adds: FxHashMap::default(),
             add_order: Vec::new(),
             next_change_id: 0,
-            change_ids: HashMap::new(),
+            change_ids: FxHashMap::default(),
         }
     }
 
@@ -202,7 +202,7 @@ impl<C: ElementChange> Changeset<C> {
     pub(super) fn apply_to(&self, elements: &[C::Element]) -> Vec<C::Element> {
         // Borrowed ids: collecting owned strings here allocated once per
         // element on every apply.
-        let existing: HashSet<&str> = elements
+        let existing: FxHashSet<&str> = elements
             .iter()
             .map(|element| C::element_of_id(element))
             .collect();

@@ -1669,6 +1669,7 @@ dependencies = [
  "nsh-engine",
  "nsh-testing",
  "proptest",
+ "rustc-hash 2.1.4",
 ]
 
 [[package]]

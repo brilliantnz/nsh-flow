@@ -6,7 +6,7 @@
 //! [`get_closest_handle`](crate::core::hit::get_closest_handle) and accepts or rejects
 //! the pairing with [`connection_valid`](crate::core::hit::connection_valid).
 
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 
 use super::edges::FlowPosition;
 use super::viewport::{Point, Rect};
@@ -177,14 +177,15 @@ pub fn creates_cycle(edges: &[(&str, &str)], source: &str, target: &str) -> bool
 /// O(V + E) instead of rescanning the edge slice per visited node.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct EdgeGraph {
-    outgoing: HashMap<String, Vec<String>>,
+    outgoing: FxHashMap<String, Vec<String>>,
 }
 
 impl EdgeGraph {
     /// Indexes `edges` by source node.
     #[must_use]
     pub fn new(edges: &[(&str, &str)]) -> Self {
-        let mut outgoing: HashMap<String, Vec<String>> = HashMap::with_capacity(edges.len());
+        let mut outgoing: FxHashMap<String, Vec<String>> =
+            FxHashMap::with_capacity_and_hasher(edges.len(), FxBuildHasher);
 
         for (source, target) in edges {
             outgoing
@@ -207,7 +208,7 @@ impl EdgeGraph {
         }
 
         let mut stack = vec![target];
-        let mut seen: HashSet<&str> = HashSet::new();
+        let mut seen: FxHashSet<&str> = FxHashSet::default();
 
         while let Some(current) = stack.pop() {
             if current == source {
