@@ -103,18 +103,18 @@ pub(super) fn node_drag_start(
         // and converts back to each node's parent.
         let items: Vec<DragItem> = current_placed
             .iter()
-            .filter(|node| {
+            .filter(|entry| {
                 if only_pressed {
-                    node.id == pressed
+                    entry.payload.id == pressed
                 } else {
-                    selected.contains(&node.id)
+                    selected.contains(&entry.payload.id)
                 }
             })
-            .filter(|node| node_draggable(node, global))
-            .map(|node| DragItem {
-                id: node.id.clone(),
-                x: node.x,
-                y: node.y,
+            .filter(|entry| node_draggable(entry.payload, global))
+            .map(|entry| DragItem {
+                id: entry.payload.id.clone(),
+                x: entry.rect.x,
+                y: entry.rect.y,
             })
             .collect();
 
@@ -141,7 +141,7 @@ pub(super) fn node_drag_start(
 
         carried.extend(descendant_ids_many(
             items.iter().map(|item| item.id.as_str()),
-            &current_placed,
+            current_placed.payloads(),
         ));
 
         start_gates.with(|gates| {

@@ -14,6 +14,7 @@ use crate::core::elements::Size;
 use crate::core::subflows::{Placement, children_index};
 use crate::core::viewport::Point;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 mod layers;
 mod routing;
@@ -21,30 +22,134 @@ mod routing;
 pub(crate) use layers::*;
 pub(crate) use routing::*;
 
+/// The nodes placed in flow coordinates: the shared payload list plus the
+/// absolute boxes resolved from it.
+///
+/// Payloads keep their parent-relative `x`/`y`; every reader that used the
+/// placed node's absolute `x`/`y`/`width`/`height` reads [`PlacedNodes::boxes`]
+/// (or [`PlacedNode::rect`]) instead. Cloning this value clones two `Rc`s,
+/// never the payload list, so every `placed.get()` stays cheap.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PlacedNodes {
+    /// The render payloads in graph order, shared with the nodes signal.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared payload list clones by refcount across placed reads, never the list"
+    )]
+    payloads: Rc<Vec<NodeRender>>,
+    /// The absolute box per payload, in the same order and length.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared box list clones by refcount across placed reads, never the list"
+    )]
+    boxes: Rc<Vec<Rect>>,
+}
+
+/// One placed node: its payload plus its absolute box.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PlacedNode<'a> {
+    /// The payload in graph order; `x`/`y` stay parent-relative.
+    pub(crate) payload: &'a NodeRender,
+    /// The absolute box the layers paint, route and hit-test against.
+    pub(crate) rect: Rect,
+}
+
+impl PlacedNodes {
+    /// Builds the value from its two parallel lists.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared payload list clones by refcount across placed reads, never the list"
+    )]
+    pub(crate) fn new(payloads: Rc<Vec<NodeRender>>, boxes: Vec<Rect>) -> Self {
+        debug_assert_eq!(
+            payloads.len(),
+            boxes.len(),
+            "every payload needs exactly one box"
+        );
+
+        Self {
+            payloads,
+            boxes: Rc::new(boxes),
+        }
+    }
+
+    /// The payloads in graph order, with parent-relative positions.
+    pub(crate) fn payloads(&self) -> &[NodeRender] {
+        &self.payloads
+    }
+
+    /// The absolute boxes in graph order, parallel to [`Self::payloads`].
+    ///
+    /// Values are keyed by node id, not by position: duplicate ids share the
+    /// resolver's single box, so a lookup may pair the first payload with a
+    /// box the resolver computed once per id.
+    pub(crate) fn boxes(&self) -> &[Rect] {
+        &self.boxes
+    }
+
+    /// The number of placed nodes.
+    pub(crate) fn len(&self) -> usize {
+        self.payloads.len()
+    }
+
+    /// Whether the graph holds no node.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.payloads.is_empty()
+    }
+
+    /// Every `(payload, absolute box)` pair in graph order.
+    pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = PlacedNode<'_>> {
+        self.payloads
+            .iter()
+            .zip(self.boxes.iter())
+            .map(|(payload, rect)| PlacedNode {
+                payload,
+                rect: *rect,
+            })
+    }
+
+    /// The first pair naming `id`, if any.
+    pub(crate) fn get(&self, id: &str) -> Option<PlacedNode<'_>> {
+        self.iter().find(|entry| entry.payload.id == id)
+    }
+
+    /// The absolute box of `id`'s first entry, if any.
+    pub(crate) fn box_of(&self, id: &str) -> Option<Rect> {
+        self.get(id).map(|entry| entry.rect)
+    }
+
+    /// The payload of `id`'s first entry, if any.
+    pub(crate) fn payload_of(&self, id: &str) -> Option<&NodeRender> {
+        self.payloads.iter().find(|node| node.id == id)
+    }
+}
+
 /// The nodes placed in flow coordinates: every parent-relative position
 /// resolved, origins applied, and expanding parents grown to hold their
 /// children.
 ///
-/// The result carries the same fields as the payload with absolute boxes, so
-/// painting, routing, hit testing and culling all read one geometry. A commit
-/// converts back to the payload's relative position.
-pub(super) fn place_nodes(nodes: &[NodeRender], node_origin: Point) -> Vec<NodeRender> {
-    let placements: Vec<Placement<'_>> = nodes.iter().map(placeable).collect();
+/// The result shares the payload list by refcount and only computes the
+/// absolute boxes, so a node whose box is unchanged costs no payload clone.
+#[expect(
+    clippy::rc_buffer,
+    reason = "shared payload list clones by refcount across placed reads, never the list"
+)]
+pub(super) fn place_nodes(payloads: Rc<Vec<NodeRender>>, node_origin: Point) -> PlacedNodes {
+    let placements: Vec<Placement<'_>> = payloads.iter().map(placeable).collect();
     let boxes = absolute_boxes(&placements, node_origin);
 
-    nodes
+    let rects: Vec<Rect> = payloads
         .iter()
-        .map(|node| match boxes.get(&node.id) {
-            Some(rect) => NodeRender {
-                x: rect.x,
-                y: rect.y,
-                width: Some(rect.width),
-                height: Some(rect.height),
-                ..node.clone()
-            },
-            None => node.clone(),
+        .map(|node| {
+            boxes.get(&node.id).copied().unwrap_or_else(|| {
+                // Every id resolves; a missing one keeps its own painted box,
+                // like the old per-node fallback clone did.
+                node_bounds(node)
+            })
         })
-        .collect()
+        .collect();
+
+    PlacedNodes::new(payloads, rects)
 }
 
 /// One render node as the sub-flow resolver reads it.
@@ -70,11 +175,15 @@ pub(super) fn placed_size(node: &NodeRender) -> Size {
 }
 
 /// The box a fit frames: every node, or only the ones that are not hidden.
-pub(super) fn fit_bounds(nodes: &[NodeRender], include_hidden: bool) -> Option<Rect> {
-    nodes
+pub(super) fn fit_bounds(placed: &PlacedNodes, include_hidden: bool) -> Option<Rect> {
+    if placed.is_empty() {
+        return None;
+    }
+
+    placed
         .iter()
-        .filter(|node| include_hidden || !node.hidden)
-        .map(node_bounds)
+        .filter(|entry| include_hidden || !entry.payload.hidden)
+        .map(|entry| entry.rect)
         .reduce(get_bounds_of_rects)
 }
 
@@ -86,10 +195,9 @@ pub(super) fn rect_has_area(rect: Rect) -> bool {
 }
 
 /// Whether a render node's drawn box intersects `visible` in partial mode.
-pub(super) fn node_visible(node: &NodeRender, visible: Rect) -> bool {
-    let bounds = node_bounds(node);
+pub(super) fn node_visible(payload: &NodeRender, bounds: Rect, visible: Rect) -> bool {
     let core = Node::<()> {
-        id: node.id.clone(),
+        id: payload.id.clone(),
         position: Point {
             x: bounds.x,
             y: bounds.y,
@@ -103,8 +211,8 @@ pub(super) fn node_visible(node: &NodeRender, visible: Rect) -> bool {
 }
 
 /// Whether the union of two endpoint boxes overlaps `visible`.
-pub(super) fn edge_overlaps(source: &NodeRender, target: &NodeRender, visible: Rect) -> bool {
-    let union = get_bounds_of_rects(node_bounds(source), node_bounds(target));
+pub(super) fn edge_overlaps(source: Rect, target: Rect, visible: Rect) -> bool {
+    let union = get_bounds_of_rects(source, target);
 
     get_overlapping_area(union, visible) > 0.0
 }
@@ -136,11 +244,51 @@ impl NodeOffsets<'_> {
 /// scanning the node list per edge. The first node with an id wins, matching
 /// the linear scan it replaces.
 pub(crate) struct NodeIndex<'a> {
-    by_id: HashMap<&'a str, &'a NodeRender>,
+    placed: &'a PlacedNodes,
+    by_id: HashMap<&'a str, usize>,
 }
 
 impl<'a> NodeIndex<'a> {
-    /// Indexes `nodes` by id.
+    /// Indexes `placed` by id.
+    pub(crate) fn new(placed: &'a PlacedNodes) -> Self {
+        let mut by_id = HashMap::with_capacity(placed.len());
+
+        for (index, node) in placed.payloads().iter().enumerate() {
+            by_id.entry(node.id.as_str()).or_insert(index);
+        }
+
+        Self { placed, by_id }
+    }
+
+    /// The node `id` names, first registration wins, with its absolute box.
+    pub(crate) fn get(&self, id: &str) -> Option<PlacedNode<'a>> {
+        let index = *self.by_id.get(id)?;
+
+        Some(PlacedNode {
+            payload: &self.placed.payloads()[index],
+            rect: self.placed.boxes()[index],
+        })
+    }
+
+    /// Both endpoint nodes of `edge`, with their absolute boxes, when both exist.
+    pub(crate) fn pair(
+        &self,
+        edge: &super::EdgeRender,
+    ) -> Option<(PlacedNode<'a>, PlacedNode<'a>)> {
+        Some((self.get(&edge.source)?, self.get(&edge.target)?))
+    }
+}
+
+/// An id index over the payload list.
+///
+/// Extent clamps read the parent's declared size from the payloads while the
+/// corner comes from the placed boxes, so the two indexes stay apart.
+pub(crate) struct PayloadIndex<'a> {
+    by_id: HashMap<&'a str, &'a NodeRender>,
+}
+
+impl<'a> PayloadIndex<'a> {
+    /// Indexes `nodes` by id, first registration wins.
     pub(crate) fn new(nodes: &'a [NodeRender]) -> Self {
         let mut by_id = HashMap::with_capacity(nodes.len());
 
@@ -151,17 +299,9 @@ impl<'a> NodeIndex<'a> {
         Self { by_id }
     }
 
-    /// The node `id` names, first registration wins.
+    /// The payload `id` names, first registration wins.
     pub(crate) fn get(&self, id: &str) -> Option<&'a NodeRender> {
         self.by_id.get(id).copied()
-    }
-
-    /// Both endpoint nodes of `edge`, when both exist.
-    pub(crate) fn pair(
-        &self,
-        edge: &super::EdgeRender,
-    ) -> Option<(&'a NodeRender, &'a NodeRender)> {
-        Some((self.get(&edge.source)?, self.get(&edge.target)?))
     }
 }
 
@@ -186,16 +326,18 @@ fn edge_endpoint(
             side: handle.position,
         }
     } else {
-        let node = index.get(edge_node)?;
-        let bounds = node_bounds(node);
+        let entry = index.get(edge_node)?;
+        let bounds = entry.rect;
 
         // A node's declared fallback side wins over the reference default:
         // source-right / target-left.
         let side = match kind {
-            HandleKind::Source => node
+            HandleKind::Source => entry
+                .payload
                 .source_position
                 .map_or(FlowPosition::Right, FlowPosition::from),
-            HandleKind::Target => node
+            HandleKind::Target => entry
+                .payload
                 .target_position
                 .map_or(FlowPosition::Left, FlowPosition::from),
         };
@@ -286,12 +428,18 @@ mod tests {
             crate::bridge::NodeRender::new("b", 10.0, 0.0, "B"),
             crate::bridge::NodeRender::new("a", 20.0, 0.0, "A2"),
         ];
-        let index = NodeIndex::new(&nodes);
+        let placed = place_nodes(Rc::new(nodes), Point::default());
+        let index = NodeIndex::new(&placed);
 
         assert_eq!(
-            index.get("a").map(|node| node.x),
+            index.get("a").map(|entry| entry.payload.x),
             Some(0.0),
             "duplicate ids keep the first node, like the linear scan",
+        );
+        assert_eq!(
+            index.get("a").map(|entry| entry.rect.x),
+            Some(20.0),
+            "duplicate ids share the resolver's single box for the id, which the last entry wins",
         );
         assert!(index.get("missing").is_none(), "an unknown id has no node");
     }
@@ -305,9 +453,11 @@ mod tests {
             NodeRender::new("b", 300.0, 200.0, "B"),
             hidden,
         ];
+        let placed = place_nodes(Rc::new(nodes.to_vec()), Point::default());
+        let head = place_nodes(Rc::new(nodes[..2].to_vec()), Point::default());
 
         assert_eq!(
-            fit_bounds(&nodes, false),
+            fit_bounds(&placed, false),
             Some(Rect {
                 x: 0.0,
                 y: 0.0,
@@ -317,16 +467,20 @@ mod tests {
             "the union must cover the visible fallback boxes only",
         );
         assert_eq!(
-            fit_bounds(&nodes[..2], true),
-            fit_bounds(&nodes, false),
+            fit_bounds(&head, true),
+            fit_bounds(&placed, false),
             "with no hidden node the two calls agree",
         );
         assert_eq!(
-            fit_bounds(&nodes, true).map(|bounds| (bounds.width, bounds.height)),
+            fit_bounds(&placed, true).map(|bounds| (bounds.width, bounds.height)),
             Some((750.0, 456.0)),
             "a hidden node joins the box when included",
         );
-        assert_eq!(fit_bounds(&[], true), None, "an empty list has no bounds");
+        assert_eq!(
+            fit_bounds(&PlacedNodes::default(), true),
+            None,
+            "an empty list has no bounds"
+        );
     }
 
     #[test]
@@ -382,7 +536,7 @@ mod tests {
         let mut node = NodeRender::new("a", bounds.x, bounds.y, "A");
         node.width = Some(bounds.width);
         node.height = Some(bounds.height);
-        let nodes = vec![node];
+        let placed = place_nodes(Rc::new(vec![node]), Point::default());
         let ids = BTreeSet::from(["a".to_owned()]);
         let offset = Point { x: 10.0, y: -5.0 };
         let offsets = NodeOffsets { ids: &ids, offset };
@@ -392,7 +546,7 @@ mod tests {
                 "a",
                 kind,
                 handle_id,
-                &NodeIndex::new(&nodes),
+                &NodeIndex::new(&placed),
                 &registry,
                 offsets,
             )
@@ -446,21 +600,24 @@ mod tests {
         };
         let inside = NodeRender::new("a", 100.0, 100.0, "A");
         let far = NodeRender::new("b", 2000.0, 2000.0, "B");
+        let placed = place_nodes(Rc::new(vec![inside.clone(), far.clone()]), Point::default());
+        let inside_box = placed.box_of("a").expect("a is placed");
+        let far_box = placed.box_of("b").expect("b is placed");
 
         assert!(
-            node_visible(&inside, visible),
+            node_visible(&inside, inside_box, visible),
             "a node inside the rectangle must render",
         );
         assert!(
-            !node_visible(&far, visible),
+            !node_visible(&far, far_box, visible),
             "a node outside the rectangle must be culled",
         );
         assert!(
-            edge_overlaps(&inside, &inside, visible),
+            edge_overlaps(inside_box, inside_box, visible),
             "an edge inside the rectangle must render",
         );
         assert!(
-            !edge_overlaps(&far, &far, visible),
+            !edge_overlaps(far_box, far_box, visible),
             "an edge whose endpoints are outside the rectangle must be culled",
         );
     }

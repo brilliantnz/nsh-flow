@@ -6,7 +6,7 @@
 use super::super::{
     BTreeSet, DefaultEdgeOptions, EdgeRender, HandleRegistry, HashMap, Ink, NodeRender, ZIndexMode,
 };
-use super::NodeOffsets;
+use super::{NodeOffsets, PlacedNode, PlacedNodes};
 
 /// Orders nodes for painting: their z-index under `mode`, ties in graph
 /// order.
@@ -15,15 +15,15 @@ use super::NodeOffsets;
 /// `manual`. Every other mode also stacks a sub-flow's child above its parent,
 /// so a parent is never buried under its own content.
 pub(crate) fn sort_nodes_for_paint(
-    nodes: &mut [&NodeRender],
+    nodes: &mut [PlacedNode<'_>],
     mode: ZIndexMode,
     elevate: bool,
     selected: &BTreeSet<String>,
-    all: &[NodeRender],
+    all: &PlacedNodes,
 ) {
-    let paint = PaintZ::new(all, mode, elevate, selected);
+    let paint = PaintZ::new(all.payloads(), mode, elevate, selected);
 
-    nodes.sort_by_key(|node| paint.node_z(node));
+    nodes.sort_by_key(|entry| paint.node_z(entry.payload));
 }
 
 /// The paint z-index of nodes and edges under one mode and selection.
@@ -247,17 +247,26 @@ mod tests {
         node
     }
 
+    /// Orders paint tests by the payloads they already hold.
     fn paint_order(
         nodes: &[NodeRender],
         mode: ZIndexMode,
         elevate: bool,
         selected: &[&str],
     ) -> Vec<String> {
-        let selected: BTreeSet<String> = selected.iter().map(|id| (*id).to_owned()).collect();
-        let mut ordered: Vec<&NodeRender> = nodes.iter().collect();
-        sort_nodes_for_paint(&mut ordered, mode, elevate, &selected, nodes);
+        use std::rc::Rc;
 
-        ordered.iter().map(|node| node.id.clone()).collect()
+        use crate::core::viewport::Point;
+
+        let placed = super::super::place_nodes(Rc::new(nodes.to_vec()), Point::default());
+        let selected: BTreeSet<String> = selected.iter().map(|id| (*id).to_owned()).collect();
+        let mut ordered: Vec<PlacedNode<'_>> = placed.iter().collect();
+        sort_nodes_for_paint(&mut ordered, mode, elevate, &selected, &placed);
+
+        ordered
+            .iter()
+            .map(|entry| entry.payload.id.clone())
+            .collect()
     }
 
     #[test]

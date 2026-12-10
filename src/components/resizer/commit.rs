@@ -12,6 +12,7 @@ use crate::bridge::{
     NodeRender, NodeResizeEvent, ResizeHandler, ResizeHandlerInner, ResizeParams,
     ResizeParamsWithDirection, ShouldResize, ShouldResizeInner, node_bounds,
 };
+use crate::components::flow_view::placement::PlacedNodes;
 use crate::components::flow_view::{NodeBoxCommit, NshFlowViewEvent, commit_boxes, refresh_nodes};
 use crate::core::viewport::{Point, Rect};
 
@@ -58,7 +59,7 @@ pub(crate) fn fire_handler(handler: Option<&ResizeHandler>, event: &NodeResizeEv
 /// committed box is the one it already draws at, and the conversion to a
 /// relative position absorbs the parent's move. A resize that leaves the
 /// corner alone needs no child write.
-fn resize_commits(placed: &[NodeRender], node: &str, next: Rect) -> Vec<NodeBoxCommit> {
+fn resize_commits(placed: &PlacedNodes, node: &str, next: Rect) -> Vec<NodeBoxCommit> {
     let mut commits = vec![NodeBoxCommit {
         id: node.to_owned(),
         x: next.x,
@@ -67,23 +68,20 @@ fn resize_commits(placed: &[NodeRender], node: &str, next: Rect) -> Vec<NodeBoxC
         height: Some(next.height),
     }];
 
-    let current = placed
-        .iter()
-        .find(|placed| placed.id == node)
-        .map(node_bounds);
+    let current = placed.box_of(node);
     let corner_moved = current.is_none_or(|current| {
         (next.x - current.x).abs() >= 1e-9 || (next.y - current.y).abs() >= 1e-9
     });
 
     if corner_moved {
-        for child in placed
+        for entry in placed
             .iter()
-            .filter(|placed| placed.parent_id.as_deref() == Some(node))
+            .filter(|entry| entry.payload.parent_id.as_deref() == Some(node))
         {
             commits.push(NodeBoxCommit {
-                id: child.id.clone(),
-                x: child.x,
-                y: child.y,
+                id: entry.payload.id.clone(),
+                x: entry.rect.x,
+                y: entry.rect.y,
                 width: None,
                 height: None,
             });
@@ -110,13 +108,7 @@ pub(crate) fn commit_live_resize(parts: &ResizeLayerParts, node: &str, next: Rec
 
 /// Puts the node back at the box its gesture started from, after previews.
 fn restore_start(parts: &ResizeLayerParts, state: &ResizeGesture) {
-    let Some(drawn) = parts
-        .placed
-        .get_untracked()
-        .iter()
-        .find(|node| node.id == state.node)
-        .map(node_bounds)
-    else {
+    let Some(drawn) = parts.placed.get_untracked().box_of(&state.node) else {
         // The node left the graph: its start is already answered.
         return;
     };

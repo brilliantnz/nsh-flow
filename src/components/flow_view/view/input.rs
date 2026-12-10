@@ -727,17 +727,17 @@ fn mouse_flow(state: &State, event: &MouseEvent) -> Point {
 /// hover skips the selectable gates a press applies.
 fn edge_hit(
     state: &State,
-    nodes: &[crate::bridge::NodeRender],
+    placed: &crate::components::flow_view::placement::PlacedNodes,
     edges: &[crate::bridge::EdgeRender],
     flow: Point,
     width: f64,
 ) -> Option<String> {
-    if node_at_flow_point(nodes, flow).is_some() {
+    if node_at_flow_point(placed, flow).is_some() {
         return None;
     }
 
     edge_at_flow_point(
-        nodes,
+        placed,
         edges,
         state.gestures.hub.registry(),
         state.gestures.default_edge_options.as_ref(),

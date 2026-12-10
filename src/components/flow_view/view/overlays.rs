@@ -530,7 +530,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                             // Each edge has one label, in the band its layer
                             // paints: below the nodes for a regular edge, over
                             // the container for one that reaches a child.
-                            if !edge_in_layer(layer, edge, node_list, mode) {
+                            if !edge_in_layer(layer, edge, node_list.payloads(), mode) {
                                 continue;
                             }
 
@@ -552,12 +552,13 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                                 continue;
                             };
 
-                            if edge_hidden(edge, source, target) {
+                            if edge_hidden(edge, source.payload, target.payload) {
                                 continue;
                             }
 
                             if let Some(rect) = visible
-                                && (!rect_has_area(rect) || !edge_overlaps(source, target, rect))
+                                && (!rect_has_area(rect)
+                                    || !edge_overlaps(source.rect, target.rect, rect))
                             {
                                 continue;
                             }
@@ -793,7 +794,11 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
         };
 
         if let Some(hit) = node_at_flow_point(&placed_nodes, flow) {
-            let Some(node) = current_nodes.iter().find(|node| node.id == hit.id).cloned() else {
+            let Some(node) = current_nodes
+                .iter()
+                .find(|node| node.id == hit.payload.id)
+                .cloned()
+            else {
                 return;
             };
 

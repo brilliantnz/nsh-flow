@@ -39,6 +39,7 @@ use crate::core::viewport::{
 
 use self::domain_placement::EdgeLayer;
 use super::placement as domain_placement;
+use super::placement::PlacedNodes;
 use super::viewport_ops as domain_viewport_ops;
 use super::{
     AriaStrings, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, NshFlowViewEvent, NshFlowViewProps,
@@ -122,7 +123,7 @@ pub(super) struct CoreState {
     /// The flow-space origin the node boxes resolve against, read once.
     pub(super) node_origin: Point,
     /// The nodes placed in flow coordinates.
-    pub(super) placed: Memo<Vec<NodeRender>>,
+    pub(super) placed: Memo<PlacedNodes>,
     /// The selected node ids, kept apart so selecting never rebuilds views.
     pub(super) selected_ids: Signal<BTreeSet<String>>,
 
@@ -373,7 +374,7 @@ impl CoreState {
         // culling read this; a commit still writes the payload's relative
         // position. The origin prop is read once, like the canvas's limits.
         let node_origin = props.node_origin.get().unwrap_or_default();
-        let placed = computed(move || domain_placement::place_nodes(&nodes.get(), node_origin));
+        let placed = computed(move || domain_placement::place_nodes(nodes.get(), node_origin));
 
         // Selection is separate from the node list so selecting on a drag does
         // not rebuild the node views while their native pan is running.
