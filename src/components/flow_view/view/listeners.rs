@@ -29,7 +29,7 @@ use super::super::payload::{
     render_controller_edge, render_controller_node, selected_node_ids, selected_render_ids,
 };
 use super::super::placement::{built_in_edge_type_name, built_in_kind_name, report_once};
-use super::super::selection::{selected_edge_ids, selected_payloads};
+use super::super::selection::{Selection, selected_edge_ids, selected_payloads};
 use super::super::viewport_ops::{clamp_viewport, stored_controller_value};
 use super::super::{AutoPanFold, AutoPanStart, NshFlowViewEvent, Wake, input_allowed};
 use super::{
@@ -203,7 +203,7 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
     let pan_x = viewport.pan_x;
     let pan_y = viewport.pan_y;
     let zoom = viewport.zoom;
-    let selected_ids = core.selected_ids;
+    let selection = core.selection;
     let dragging = gestures.dragging;
     let animate_viewport = core.animate_viewport;
     let self_write_task = core.self_write;
@@ -218,14 +218,13 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
         nodes.set(Rc::new(
             initial_nodes.iter().map(render_controller_node).collect(),
         ));
-        selected_ids.set(selected_node_ids(&initial_nodes));
-        edges.set(Rc::new(
-            handle
-                .with(Controller::get_edges)
-                .iter()
-                .map(render_controller_edge)
-                .collect(),
-        ));
+        let initial_edges = handle.with(Controller::get_edges);
+        let initial_rendered: Vec<_> = initial_edges.iter().map(render_controller_edge).collect();
+        selection.set(Selection {
+            nodes: selected_node_ids(&initial_nodes),
+            edges: selected_edge_ids(&initial_rendered),
+        });
+        edges.set(Rc::new(initial_rendered));
 
         // A controller method called from JavaScript runs where the
         // components' graph is not entered. The listeners store the latest
@@ -262,14 +261,26 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
         let viewport_task = pending_viewport;
         let node_targets = nodes;
         let edge_targets = edges;
-        let selection = selected_ids;
+        let selection_task = selection;
 
         spawn(async move {
             loop {
                 wake_task.wait().await;
 
                 if let Some(next) = nodes_task.borrow_mut().take() {
-                    selection.set(selected_node_ids(&next));
+                    // Each list arrival updates its own half: a node write
+                    // never clears an edge selection the edge list has not
+                    // confirmed yet, and the reverse. The write is gated on
+                    // a real change, like the set it replaces: an unchanged
+                    // echo must not rebuild the layers mid-gesture.
+                    let nodes = selected_node_ids(&next);
+                    let current = selection_task.get_untracked();
+                    if current.nodes != nodes {
+                        selection_task.set(Selection {
+                            nodes,
+                            edges: current.edges,
+                        });
+                    }
 
                     // The native pan belongs to a node view; replacing the
                     // node layer mid-gesture would end it. The commit
@@ -281,7 +292,16 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                 }
 
                 if let Some(next) = edges_task.borrow_mut().take() {
-                    edge_targets.set(Rc::new(next.iter().map(render_controller_edge).collect()));
+                    let rendered: Vec<_> = next.iter().map(render_controller_edge).collect();
+                    let edges = selected_edge_ids(&rendered);
+                    let current = selection_task.get_untracked();
+                    if current.edges != edges {
+                        selection_task.set(Selection {
+                            nodes: current.nodes,
+                            edges,
+                        });
+                    }
+                    edge_targets.set(Rc::new(rendered));
                 }
 
                 if let Some(next) = viewport_task.borrow_mut().take() {
@@ -322,7 +342,10 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
             initial_edges
         };
 
-        selected_ids.set(selected_render_ids(&first_nodes));
+        selection.set(Selection {
+            nodes: selected_render_ids(&first_nodes),
+            edges: selected_edge_ids(&first_edges),
+        });
         nodes.set(Rc::new(first_nodes));
         edges.set(Rc::new(first_edges));
 
@@ -332,7 +355,7 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
         let nodes_taken = Rc::new(Cell::new(false));
         let edges_taken = Rc::new(Cell::new(false));
         let target = nodes;
-        let selection = selected_ids;
+        let nodes_selection = selection;
         effect(move || {
             let next = props_nodes.get();
 
@@ -344,7 +367,16 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                 return;
             }
 
-            selection.set(selected_render_ids(&next));
+            // Gated like the set it replaces: an unchanged echo must not
+            // rebuild the layers mid-gesture.
+            let nodes = selected_render_ids(&next);
+            let current = nodes_selection.get_untracked();
+            if current.nodes != nodes {
+                nodes_selection.set(Selection {
+                    nodes,
+                    edges: current.edges,
+                });
+            }
 
             if !dragging.get() {
                 target.set(Rc::new(next));
@@ -352,6 +384,7 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
         });
 
         let target = edges;
+        let edges_selection = selection;
         effect(move || {
             let next = props_edges.get();
 
@@ -363,6 +396,16 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                 return;
             }
 
+            // Gated like the set it replaces: an unchanged echo must not
+            // rebuild the layers mid-gesture.
+            let edges = selected_edge_ids(&next);
+            let current = edges_selection.get_untracked();
+            if current.edges != edges {
+                edges_selection.set(Selection {
+                    nodes: current.nodes,
+                    edges,
+                });
+            }
             target.set(Rc::new(next));
         });
     }
@@ -373,19 +416,16 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
 /// It covers both the view's own gestures and an app's writes through the
 /// controller: both end as a committed node or edge list.
 pub(super) fn report_selection(core: &CoreState, gestures: &GestureState) {
-    // Reports a committed selection change once, with the selected payloads in
-    // graph order. It covers both the view's own gestures and an app's writes
-    // through the controller: both end as a committed node or edge list.
-    let initial_nodes = core.selected_ids.get_untracked();
-    let initial_edges = selected_edge_ids(&core.edges.get_untracked());
+    // The baseline `SelectionChange` compares against: the mount-time value,
+    // read directly instead of scanning payload flags.
     gestures
         .last_selection
-        .replace((initial_nodes, initial_edges));
+        .replace(core.selection.get_untracked());
 
     let emit_selection = Rc::clone(&core.emit);
     let nodes = core.nodes;
     let edges = core.edges;
-    let selected_ids = core.selected_ids;
+    let selection = core.selection;
     let last_selection = gestures.last_selection;
     let deletion_announced = gestures.deletion_announced;
     let disable_keyboard_a11y = core.disable_keyboard_a11y;
@@ -393,22 +433,23 @@ pub(super) fn report_selection(core: &CoreState, gestures: &GestureState) {
     effect(move || {
         let current_nodes = nodes.get();
         let current_edges = edges.get();
-        let node_ids = selected_ids.get();
-        let edge_ids = selected_edge_ids(&current_edges);
+        let current = selection.get();
 
-        let changed = last_selection
-            .with(|(last_nodes, last_edges)| *last_nodes != node_ids || *last_edges != edge_ids);
+        let changed = last_selection.with(|last| *last != current);
         if !changed {
             return;
         }
 
-        last_selection.replace((node_ids.clone(), edge_ids.clone()));
+        last_selection.replace(current.clone());
 
-        let payload_nodes =
-            selected_payloads(&current_nodes, |node| node_ids.contains(&node.id), |_| true);
+        let payload_nodes = selected_payloads(
+            &current_nodes,
+            |node| current.contains_node(&node.id),
+            |_| true,
+        );
         let payload_edges: Vec<EdgeRender> = current_edges
             .iter()
-            .filter(|edge| edge_ids.contains(&edge.id))
+            .filter(|edge| current.contains_edge(&edge.id))
             .cloned()
             .map(|edge| EdgeRender {
                 selected: true,

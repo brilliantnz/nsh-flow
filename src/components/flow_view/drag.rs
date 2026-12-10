@@ -6,8 +6,9 @@
 
 use super::payload::node_draggable;
 use super::placement::{NodeIndex, PayloadIndex, PlacedNodes, place_nodes};
+use super::selection::{Selection, commit_selection};
 use super::{
-    AnimatedValue, BTreeMap, BTreeSet, ControllerHandle, DEFAULT_SNAP_GRID, DragItem, DragState,
+    AnimatedValue, BTreeMap, ControllerHandle, DEFAULT_SNAP_GRID, DragItem, DragState,
     NodeBoxCommit, NodeRender, Rect, Signal, Size, Stored, VIEWPORT_ANIMATION_MS, VIEWPORT_EASING,
     Viewport, batch, commit_boxes, extent_box,
 };
@@ -16,72 +17,27 @@ use crate::core::viewport::{Point, clamp_axis, snap_to};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-/// Selects the pressed node and clears every other selection, through the
-/// controller when there is one and through the local selection signal
-/// otherwise.
+/// Selects the pressed node and clears every other selection, writing the
+/// value at once and the controller at commit.
 ///
-/// The node list is not rewritten: the selection border is a binding of the
-/// selection signal, so the native pan keeps its view.
+/// The payload flags are deliberately left for the drag end: the node layer
+/// must not change while the native pan is running, and stamping them here
+/// would rebuild the views the pan claimed. The border and accessibility
+/// state are bindings of the value and follow at once; the commit carries
+/// the same flags the end refreshes the layer with.
 pub(super) fn select_pressed_node(
     controller: Option<&ControllerHandle>,
-    selection: Signal<BTreeSet<String>>,
-    current: &[NodeRender],
+    selection: Signal<Selection>,
     pressed: &str,
     select: bool,
 ) {
-    let mut next = BTreeSet::new();
+    let mut next = Selection::default();
     if select {
-        next.insert(pressed.to_owned());
+        next.nodes.insert(pressed.to_owned());
     }
 
-    if let Some(handle) = controller {
-        handle.with_mut(|flow| {
-            let selected = selection.get_untracked();
-
-            for node in current {
-                if node.id != pressed && selected.contains(&node.id) {
-                    flow.update_node(
-                        node.id.clone(),
-                        crate::bridge::ControllerNodePatch {
-                            selected: Some(false),
-                            ..crate::bridge::ControllerNodePatch::default()
-                        },
-                    );
-                }
-            }
-
-            if select && !selected.contains(pressed) {
-                flow.update_node(
-                    pressed.to_owned(),
-                    crate::bridge::ControllerNodePatch {
-                        selected: Some(true),
-                        ..crate::bridge::ControllerNodePatch::default()
-                    },
-                );
-            }
-        });
-    }
-
-    // Edges clear with the node selection, as the press paths do.
-    if let Some(handle) = controller {
-        handle.with_mut(|flow| {
-            for edge in flow.get_edges() {
-                if edge.selected {
-                    flow.update_edge(
-                        edge.id,
-                        crate::bridge::ControllerEdgePatch {
-                            selected: Some(false),
-                            ..crate::bridge::ControllerEdgePatch::default()
-                        },
-                    );
-                }
-            }
-        });
-    }
-
-    // The controller's own listener defers to the task, so the gesture's
-    // selection is recorded here at once.
-    selection.set(next);
+    selection.set(next.clone());
+    commit_selection(controller, &next);
 }
 
 /// The flow-space offset a drag applies to every item: the pointer's screen
@@ -235,7 +191,7 @@ pub(super) struct MoveTarget {
     )]
     pub(super) nodes: Signal<Rc<Vec<NodeRender>>>,
     pub(super) node_origin: Point,
-    pub(super) selection: Signal<BTreeSet<String>>,
+    pub(super) selection: Signal<Selection>,
     pub(super) draggable: bool,
     pub(super) snap: bool,
     pub(super) grid: Option<Point>,
@@ -289,7 +245,7 @@ impl MoveTarget {
 pub(super) fn move_commits(
     placed: &PlacedNodes,
     payload: &[NodeRender],
-    selection: &BTreeSet<String>,
+    selection: &Selection,
     dx: f64,
     dy: f64,
     factor: f64,
@@ -300,7 +256,7 @@ pub(super) fn move_commits(
 ) -> Vec<NodeBoxCommit> {
     let items: Vec<DragItem> = placed
         .iter()
-        .filter(|entry| selection.contains(&entry.payload.id))
+        .filter(|entry| selection.contains_node(&entry.payload.id))
         .filter(|entry| node_draggable(entry.payload, global_draggable))
         .map(|entry| DragItem {
             id: entry.payload.id.clone(),
@@ -459,6 +415,7 @@ pub(super) fn apply_visuals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     fn placed_of(nodes: Vec<NodeRender>) -> (PlacedNodes, Vec<NodeRender>) {
         let placed = place_nodes(
@@ -873,7 +830,10 @@ mod tests {
             NodeRender::new("a", 40.0, 60.0, "A"),
             NodeRender::new("b", 300.0, 60.0, "B"),
         ]);
-        let selection = BTreeSet::from(["a".to_owned()]);
+        let selection = Selection {
+            nodes: BTreeSet::from(["a".to_owned()]),
+            ..Selection::default()
+        };
 
         let commits = move_commits(
             &placed, &nodes, &selection, 5.0, 5.0, 1.0, false, None, None, true,
@@ -887,7 +847,10 @@ mod tests {
     #[test]
     fn a_shifted_snap_move_takes_four_cells() {
         let (placed, nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
-        let selection = BTreeSet::from(["a".to_owned()]);
+        let selection = Selection {
+            nodes: BTreeSet::from(["a".to_owned()]),
+            ..Selection::default()
+        };
         let grid = Point { x: 20.0, y: 20.0 };
 
         let commits = move_commits(
@@ -916,7 +879,10 @@ mod tests {
         locked.draggable = Some(false);
         let open = NodeRender::new("b", 300.0, 60.0, "B");
         let (placed, nodes) = placed_of(vec![locked, open]);
-        let selection = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+        let selection = Selection {
+            nodes: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            ..Selection::default()
+        };
 
         let commits = move_commits(
             &placed, &nodes, &selection, 5.0, 0.0, 1.0, false, None, None, true,
@@ -936,7 +902,10 @@ mod tests {
     #[test]
     fn move_commits_snap_to_whole_cells() {
         let (placed, nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
-        let selection = BTreeSet::from(["a".to_owned()]);
+        let selection = Selection {
+            nodes: BTreeSet::from(["a".to_owned()]),
+            ..Selection::default()
+        };
         let grid = Point { x: 20.0, y: 20.0 };
 
         let commits = move_commits(
@@ -980,7 +949,10 @@ mod tests {
     #[test]
     fn move_commits_clamp_the_whole_box_to_the_extent() {
         let (placed, nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
-        let selection = BTreeSet::from(["a".to_owned()]);
+        let selection = Selection {
+            nodes: BTreeSet::from(["a".to_owned()]),
+            ..Selection::default()
+        };
         let extent = Rect {
             x: 0.0,
             y: 0.0,

@@ -35,7 +35,7 @@ pub(super) fn node_drag_start(
     let start_nodes = state.core.nodes;
     let start_placed = state.core.placed;
     let start_state = state.gestures.drag_state;
-    let start_selection = state.core.selected_ids;
+    let start_selection = state.core.selection;
     let start_dragging = state.gestures.dragging;
     let start_gates = state.gestures.gates;
     let start_controller = state.core.controller.clone();
@@ -76,7 +76,7 @@ pub(super) fn node_drag_start(
         let select_on_drag = start_select.get_untracked() && drag_selectable;
         let current = start_nodes.get_untracked();
         let current_placed = start_placed.get_untracked();
-        let pressed_selected = start_selection.get_untracked().contains(&pressed);
+        let pressed_selected = start_selection.get_untracked().contains_node(&pressed);
 
         // The node layer must not change while the native pan is running:
         // the selection binding updates the border without rebuilding
@@ -87,7 +87,6 @@ pub(super) fn node_drag_start(
             select_pressed_node(
                 start_controller.as_ref(),
                 start_selection,
-                &current,
                 &pressed,
                 select_on_drag,
             );
@@ -107,7 +106,7 @@ pub(super) fn node_drag_start(
                 if only_pressed {
                     entry.payload.id == pressed
                 } else {
-                    selected.contains(&entry.payload.id)
+                    selected.contains_node(&entry.payload.id)
                 }
             })
             .filter(|entry| node_draggable(entry.payload, global))
@@ -131,7 +130,7 @@ pub(super) fn node_drag_start(
         let payload_nodes = selected_payloads(
             &current,
             |node| items.iter().any(|item| item.id == node.id),
-            |node| selected.contains(&node.id),
+            |node| selected.contains_node(&node.id),
         );
 
         // The drag set and everything below it follow the shared offset;

@@ -4,7 +4,7 @@
 //! that removes the set through the controller or the local signals.
 
 use super::payload::{edge_deletable, node_deletable};
-use super::selection::with_descendants;
+use super::selection::{Selection, with_descendants};
 use super::{
     AriaStrings, BTreeSet, BeforeDelete, BeforeDeleteInner, ControllerHandle, DefaultEdgeOptions,
     DeleteEvent, DeleteSet, EdgeRender, NodeRender, NshFlowViewEvent, Rc, Signal, Stored,
@@ -14,14 +14,14 @@ use super::{
 pub(super) fn delete_set(
     nodes: &[NodeRender],
     edges: &[EdgeRender],
-    selection: &BTreeSet<String>,
+    selection: &Selection,
     defaults: Option<&DefaultEdgeOptions>,
 ) -> DeleteSet {
     let included = with_descendants(
         nodes,
         nodes
             .iter()
-            .filter(|node| selection.contains(&node.id) && node_deletable(node))
+            .filter(|node| selection.contains_node(&node.id) && node_deletable(node))
             .map(|node| node.id.as_str()),
     );
 
@@ -40,7 +40,7 @@ pub(super) fn delete_set(
         .iter()
         .filter(|edge| {
             edge_deletable(edge, defaults)
-                && (edge.selected
+                && (selection.contains_edge(&edge.id)
                     || node_ids.contains(edge.source.as_str())
                     || node_ids.contains(edge.target.as_str()))
         })
@@ -63,7 +63,7 @@ pub(super) fn perform_delete(
     controller: Option<ControllerHandle>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
     edges: Signal<Rc<Vec<EdgeRender>>>,
-    selection: Signal<BTreeSet<String>>,
+    selection: Signal<Selection>,
     announce: &DeleteAnnouncement,
     emit: &Rc<dyn Fn(NshFlowViewEvent)>,
     set: DeleteSet,
@@ -90,7 +90,7 @@ pub(super) fn perform_delete(
     batch(|| {
         nodes.update(|list| Rc::make_mut(list).retain(|node| !removed_nodes.contains(&node.id)));
         edges.update(|list| Rc::make_mut(list).retain(|edge| !removed_edges.contains(&edge.id)));
-        selection.set(BTreeSet::new());
+        selection.set(Selection::default());
     });
 
     if let Some(aria) = &announce.text {
@@ -211,7 +211,7 @@ pub(super) fn request_delete(
     controller: Option<ControllerHandle>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
     edges: Signal<Rc<Vec<EdgeRender>>>,
-    selection: Signal<BTreeSet<String>>,
+    selection: Signal<Selection>,
     guard: DeleteGuard,
     emit: &Rc<dyn Fn(NshFlowViewEvent)>,
     set: DeleteSet,
@@ -354,7 +354,10 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let selection = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+        let selection = Selection {
+            nodes: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            edges: BTreeSet::from(["e1".to_owned(), "e2".to_owned()]),
+        };
         let set = delete_set(&[first, second], &[blocked, removable], &selection, None);
 
         assert_eq!(

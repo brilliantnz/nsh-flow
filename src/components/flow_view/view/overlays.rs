@@ -248,13 +248,19 @@ const NO_FILL: Hsla = Hsla {
 /// The reconnect dots of the selected edges.
 ///
 /// Selected edges show one invisible hit view at each end; dragging one
-/// reconnects that end while the other stays fixed.
+/// reconnects that end while the other stays fixed. The dots read the
+/// selection value, so they track the source even while a payload flag is
+/// still converging; the read is untracked like the rest of this island, so
+/// a value write at drag start cannot rebuild the views the native pan
+/// claimed. Paint keeps reading the derived flag by design.
 pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
     let mut dots = Vec::new();
 
     if state.gestures.edges_reconnectable {
+        let selected = state.core.selection.get_untracked();
         for edge in state.core.edges.get().iter().filter(|edge| {
-            edge.selected && edge_reconnectable(edge, state.gestures.edges_reconnectable)
+            selected.contains_edge(&edge.id)
+                && edge_reconnectable(edge, state.gestures.edges_reconnectable)
         }) {
             let source = state.gestures.hub.reconnect_endpoint(
                 &edge.source,
@@ -621,7 +627,7 @@ pub(super) fn attribution(state: &State) -> AnyElement {
 
 /// A selected node's halo outside its border, the reference's 4-point spread.
 pub(super) fn node_halo(state: &State, halo_group: bool, halo_selected: String) -> AnyElement {
-    let selection = state.core.selected_ids;
+    let selection = state.core.selection;
 
     view()
         .absolute()
@@ -642,7 +648,7 @@ pub(super) fn node_halo(state: &State, halo_group: bool, halo_selected: String) 
         })
         .pointer_events(PointerEvents::None)
         .style_when(
-            move || halo_group || !selection.get().contains(&halo_selected),
+            move || halo_group || !selection.get().nodes.contains(&halo_selected),
             Styled::hidden,
         )
         .into_element()
@@ -709,13 +715,14 @@ pub(super) fn resize_controls(state: &State, containers: bool) -> impl IntoEleme
         containers,
         registrations: state.core.resize,
         nodes: state.core.nodes,
+        edges: state.core.edges,
         placed: state.core.placed,
         live_drag: state.gestures.live_drag,
         node_origin: state.core.node_origin,
         snap: state.core.props.snap_to_grid,
         grid: state.core.props.snap_grid,
         extent: state.core.props.node_extent,
-        selection: state.core.selected_ids,
+        selection: state.core.selection,
         viewport: state.viewport.viewport,
         zoom: state.viewport.zoom,
         controller: state.core.controller.clone(),
@@ -737,7 +744,7 @@ const RIGHT_CONTEXT_DELAY: Duration = Duration::from_millis(150);
 /// Reports the pane's context menu, after the selection's when one exists.
 pub(super) fn emit_pane_context_menu(state: &State, flow: Point) {
     let nodes = state.core.nodes.get_untracked();
-    let selected = state.core.selected_ids.get_untracked();
+    let selected = state.core.selection.get_untracked();
     let mut events = Vec::new();
 
     if !selected.is_empty() {
@@ -745,7 +752,7 @@ pub(super) fn emit_pane_context_menu(state: &State, flow: Point) {
             SelectionContextMenuEvent {
                 nodes: nodes
                     .iter()
-                    .filter(|node| selected.contains(&node.id))
+                    .filter(|node| selected.contains_node(&node.id))
                     .cloned()
                     .collect(),
                 position: flow,
@@ -841,12 +848,12 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             .screen_to_flow(screen);
         let current_nodes = state.core.nodes.get_untracked();
         let placed_nodes = state.core.placed.get_untracked();
-        let selected = state.core.selected_ids.get_untracked();
+        let selected = state.core.selection.get_untracked();
 
         let selection_payload = || SelectionContextMenuEvent {
             nodes: current_nodes
                 .iter()
-                .filter(|node| selected.contains(&node.id))
+                .filter(|node| selected.contains_node(&node.id))
                 .cloned()
                 .collect(),
             position: flow,
@@ -873,7 +880,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 position: flow,
             })];
 
-            if selected.contains(&node.id) {
+            if selected.contains_node(&node.id) {
                 events.push(NshFlowViewEvent::SelectionContextMenu(selection_payload()));
             }
 

@@ -10,7 +10,7 @@
 //! from the same math at the end.
 
 use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -18,11 +18,13 @@ use nsh_core::element::{Color, EdgeInsets};
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizePosition,
-    ShouldResize,
+    EdgeRender, NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams,
+    ResizePosition, ShouldResize,
 };
 use crate::components::flow_view::placement::{NodeIndex, PlacedNodes, container_ids};
-use crate::components::flow_view::{NshFlowViewEvent, NshFlowViewScope, extent_box, input_allowed};
+use crate::components::flow_view::{
+    NshFlowViewEvent, NshFlowViewScope, Selection, extent_box, input_allowed,
+};
 use crate::components::geom::px;
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
@@ -259,6 +261,13 @@ pub(crate) struct ResizeLayerParts {
     )]
     pub(crate) nodes: Signal<Rc<Vec<NodeRender>>>,
 
+    /// The edges the canvas draws, shared by refcount like the node list.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    pub(crate) edges: Signal<Rc<Vec<EdgeRender>>>,
+
     /// The same nodes placed in flow coordinates.
     pub(crate) placed: Memo<PlacedNodes>,
 
@@ -279,7 +288,7 @@ pub(crate) struct ResizeLayerParts {
     pub(crate) extent: Prop<Option<crate::bridge::Extent>>,
 
     /// The selected node ids.
-    pub(crate) selection: Signal<BTreeSet<String>>,
+    pub(crate) selection: Signal<Selection>,
 
     /// Whether this layer draws the controls of sub-flow containers. The
     /// containers paint below the edges that reach their children, so their
@@ -433,17 +442,17 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
 fn resolve_target<'a>(
     spec: &ResizeSpec,
     placed: &'a PlacedNodes,
-    selected: &BTreeSet<String>,
+    selected: &Selection,
 ) -> Option<super::flow_view::placement::PlacedNode<'a>> {
     if let Some(id) = &spec.node {
         return placed.get(id);
     }
 
-    if selected.len() != 1 {
+    if selected.nodes.len() != 1 {
         return None;
     }
 
-    let id = selected.iter().next()?;
+    let id = selected.nodes.iter().next()?;
 
     placed.get(id)
 }

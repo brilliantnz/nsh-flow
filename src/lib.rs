@@ -129,14 +129,14 @@ mod tests {
     use crate::bridge::{
         AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
         Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControlHandler,
-        ControllerConfig, ControllerEdge, ControllerNode, ControllerNodePatch, DeleteEvent,
-        DeleteSet, EdgeContextMenuEvent, EdgePointerEvent, EdgeRender, EdgesDeleteEvent,
-        ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode,
-        HandleType, InitEvent, KeySpec, LiveGestureEvent, MoveEvent, NodeContextMenuEvent,
-        NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
-        PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect, ResizeHandler,
-        SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
-        ToggleHandler, Viewport, ZIndexMode,
+        ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch,
+        DeleteEvent, DeleteSet, EdgeContextMenuEvent, EdgePointerEvent, EdgeRender,
+        EdgesDeleteEvent, ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError,
+        FlowErrorCode, HandleType, InitEvent, KeySpec, LiveGestureEvent, MoveEvent,
+        NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent,
+        PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect,
+        ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
+        SelectionMode, ShouldResize, ToggleHandler, Viewport, ZIndexMode,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::core::elements::NodeExtent;
@@ -5122,6 +5122,714 @@ mod tests {
         app.wait_for("sel - / -")?;
         app.wait_for("a 40,60; b 300,60; c 40,240")?;
 
+        Ok(())
+    }
+
+    /// Formats an `on_selection_change` payload with its flags, so a test
+    /// pins that every listed node and edge carries `selected: true`.
+    fn selection_payload_text(event: &SelectionEvent) -> String {
+        let nodes = if event.nodes.is_empty() {
+            "-".to_owned()
+        } else {
+            event
+                .nodes
+                .iter()
+                .map(|node| format!("{}:{}", node.id, node.selected))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+
+        let edges = if event.edges.is_empty() {
+            "-".to_owned()
+        } else {
+            event
+                .edges
+                .iter()
+                .map(|edge| format!("{}:{}", edge.id, edge.selected))
+                .collect::<Vec<_>>()
+                .join(",")
+        };
+
+        format!("payload n:{nodes} e:{edges}")
+    }
+
+    /// Whether the reconnect dot for `id` on `side` is on screen: the dots
+    /// mount only for selected edges, so their presence is the view-side
+    /// proof an edge selection landed.
+    fn reconnect_dot_present(screen: &nsh_testing::Screen, id: &str, side: &str) -> bool {
+        screen
+            .accessibility(Some(&format!("label:reconnect {id} {side} default")))
+            .is_ok_and(|node| node.is_some())
+    }
+
+    /// A controlled host with app-side buttons that rewrite selection while
+    /// mounted, a `SelectionChange` payload readout, and a lock toggle for
+    /// the box-restore test. It draws the fallback boxes (no `render_node`),
+    /// so a selected edge resolves reconnect dots a test can see.
+    #[component]
+    fn SelectionPinHost() -> impl IntoElement {
+        let flow = selection_controller();
+        let interactive = signal(true);
+        let nodes_view = signal(flow.with(Controller::get_nodes));
+        let edges_view = signal(flow.with(Controller::get_edges));
+        let payload_text = signal("payload -".to_owned());
+
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
+
+        let pin_b = flow.clone();
+        let pin_c = flow.clone();
+        let pin_e1 = flow.clone();
+        let pin_e2 = flow.clone();
+        let pin_off = flow.clone();
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(
+                view()
+                    .flex_row()
+                    .gap_2()
+                    .child(
+                        button()
+                            .on_press(move || {
+                                pin_b.with_mut(|controller| {
+                                    controller.set_nodes(vec![
+                                        selection_node("a", 40.0, 60.0, false),
+                                        selection_node("b", 300.0, 60.0, true),
+                                        selection_node("c", 40.0, 240.0, false),
+                                    ]);
+                                });
+                            })
+                            .child(text("pin-node-b")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move || {
+                                pin_c.with_mut(|controller| {
+                                    controller.update_node(
+                                        "c".to_owned(),
+                                        ControllerNodePatch {
+                                            selected: Some(true),
+                                            ..ControllerNodePatch::default()
+                                        },
+                                    );
+                                });
+                            })
+                            .child(text("pin-node-c")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move || {
+                                pin_e1.with_mut(|controller| {
+                                    controller.update_edge(
+                                        "e1".to_owned(),
+                                        ControllerEdgePatch {
+                                            selected: Some(true),
+                                            ..ControllerEdgePatch::default()
+                                        },
+                                    );
+                                });
+                            })
+                            .child(text("pin-edge-e1")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move || {
+                                pin_e2.with_mut(|controller| {
+                                    controller.update_edge(
+                                        "e2".to_owned(),
+                                        ControllerEdgePatch {
+                                            selected: Some(true),
+                                            ..ControllerEdgePatch::default()
+                                        },
+                                    );
+                                });
+                            })
+                            .child(text("pin-edge-e2")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move || {
+                                pin_off.with_mut(|controller| {
+                                    for id in ["e1", "e2"] {
+                                        controller.update_edge(
+                                            id.to_owned(),
+                                            ControllerEdgePatch {
+                                                selected: Some(false),
+                                                ..ControllerEdgePatch::default()
+                                            },
+                                        );
+                                    }
+                                });
+                            })
+                            .child(text("pin-edge-off")),
+                    )
+                    .child(
+                        button()
+                            .on_press(move || interactive.update(|open| *open = !*open))
+                            .child(text("pin-lock")),
+                    ),
+            )
+            .child(
+                text(move || selection_positions(&nodes_view.get()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                text(move || selection_edges(&edges_view.get()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                text(move || selected_ids_of(&nodes_view.get(), &edges_view.get()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(text(move || payload_text.get()).text_color(move || theme().foreground))
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .selection_on_drag(true)
+                    .selection_mode(SelectionMode::Partial)
+                    .auto_pan_on_selection(false)
+                    .interactive(move || interactive.get())
+                    .on_selection_change(move |event: &SelectionEvent| {
+                        payload_text.set(selection_payload_text(event));
+                    })
+                    // A drag target at the canvas's top-left corner, so a box
+                    // can start where a test needs it.
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .size(px(2.0))
+                            .test_id("anchor"),
+                    ),
+            )
+    }
+
+    /// An uncontrolled host (no controller): the nodes and edges props are
+    /// signals, and one button rewrites both after mount.
+    #[component]
+    fn SelectionUncontrolledPinHost() -> impl IntoElement {
+        let nodes_sig = signal(vec![
+            NodeRender::new("a", 40.0, 60.0, "A"),
+            NodeRender::new("b", 300.0, 60.0, "B"),
+            NodeRender::new("c", 40.0, 240.0, "C"),
+        ]);
+        let edges_sig = signal(vec![
+            EdgeRender {
+                id: "e1".into(),
+                source: "a".into(),
+                target: "b".into(),
+                ..EdgeRender::default()
+            },
+            EdgeRender {
+                id: "e2".into(),
+                source: "b".into(),
+                target: "c".into(),
+                ..EdgeRender::default()
+            },
+        ]);
+        let payload_text = signal("payload -".to_owned());
+        let edge_click_text = signal("edge-click -".to_owned());
+
+        let apply_nodes = nodes_sig;
+        let apply_edges = edges_sig;
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(
+                button()
+                    .on_press(move || {
+                        let mut b = NodeRender::new("b", 300.0, 60.0, "B");
+                        b.selected = true;
+
+                        apply_nodes.set(vec![
+                            NodeRender::new("a", 40.0, 60.0, "A"),
+                            b,
+                            NodeRender::new("c", 40.0, 240.0, "C"),
+                        ]);
+
+                        apply_edges.set(vec![
+                            EdgeRender {
+                                id: "e1".into(),
+                                source: "a".into(),
+                                target: "b".into(),
+                                selected: true,
+                                ..EdgeRender::default()
+                            },
+                            EdgeRender {
+                                id: "e2".into(),
+                                source: "b".into(),
+                                target: "c".into(),
+                                ..EdgeRender::default()
+                            },
+                        ]);
+                    })
+                    .child(text("pin-props")),
+            )
+            .child(
+                text(move || {
+                    let nodes = nodes_sig
+                        .get()
+                        .iter()
+                        .map(|node| format!("{}:{}", node.id, node.selected))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let edges = edges_sig
+                        .get()
+                        .iter()
+                        .map(|edge| format!("{}:{}", edge.id, edge.selected))
+                        .collect::<Vec<_>>()
+                        .join(",");
+
+                    format!("props n:{nodes} e:{edges}")
+                })
+                .text_color(move || theme().foreground),
+            )
+            .child(text(move || payload_text.get()).text_color(move || theme().foreground))
+            .child(text(move || edge_click_text.get()).text_color(move || theme().foreground))
+            .child(
+                nsh_flow_view()
+                    .nodes(move || nodes_sig.get())
+                    .edges(move || edges_sig.get())
+                    .selection_on_drag(true)
+                    .selection_mode(SelectionMode::Partial)
+                    .auto_pan_on_selection(false)
+                    .on_selection_change(move |event: &SelectionEvent| {
+                        payload_text.set(selection_payload_text(event));
+                    })
+                    .on_edge_click(move |event: &EdgePointerEvent| {
+                        edge_click_text.set(format!(
+                            "edge-click {}:{}",
+                            event.edge.id, event.edge.selected
+                        ));
+                    })
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .size(px(2.0))
+                            .test_id("anchor"),
+                    ),
+            )
+    }
+
+    /// A controlled host where a node and an edge share the id `"same"`.
+    #[component]
+    fn SelectionSameIdHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: vec![
+                selection_node("a", 40.0, 60.0, false),
+                selection_node("b", 300.0, 60.0, false),
+                selection_node("same", 40.0, 240.0, false),
+            ],
+            initial_edges: vec![
+                ControllerEdge {
+                    id: "e1".into(),
+                    source: "a".into(),
+                    target: "b".into(),
+                    selected: false,
+                    data: JsonValue::Null,
+                    ..ControllerEdge::default()
+                },
+                ControllerEdge {
+                    id: "same".into(),
+                    source: "b".into(),
+                    target: "same".into(),
+                    selected: false,
+                    data: JsonValue::Null,
+                    ..ControllerEdge::default()
+                },
+            ],
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_separator: false,
+        }));
+
+        flow.with_mut(|controller| controller.set_view_size(900.0, 600.0));
+
+        let nodes_view = signal(flow.with(Controller::get_nodes));
+        let edges_view = signal(flow.with(Controller::get_edges));
+        let payload_text = signal("payload -".to_owned());
+
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(
+                text(move || selected_ids_of(&nodes_view.get(), &edges_view.get()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(text(move || payload_text.get()).text_color(move || theme().foreground))
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .selection_on_drag(true)
+                    .selection_mode(SelectionMode::Partial)
+                    .auto_pan_on_selection(false)
+                    .on_selection_change(move |event: &SelectionEvent| {
+                        payload_text.set(selection_payload_text(event));
+                    })
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .size(px(2.0))
+                            .test_id("anchor"),
+                    ),
+            )
+    }
+
+    fn start_pin(root: Root) -> Result<Headless, String> {
+        let mut app = start_desktop(root)?;
+        app.wait_for("sel - / -")?;
+
+        Ok(app)
+    }
+
+    #[test]
+    fn controlled_parent_overwrites_node_selection_while_mounted() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+
+        // Baseline: neither layer selects anything.
+        if app.screen().selected("label:node a")? {
+            return Err("an unselected node must not report selected".to_owned());
+        }
+
+        // `setNodes` with `b` selected replaces the view's node selection.
+        app.press("pin-node-b")?;
+        app.wait_for("sel b / -")?;
+        app.wait_for("a 40,60; b* 300,60; c 40,240")?;
+        app.wait_until(
+            "the view to follow the controller node write",
+            Duration::from_secs(2),
+            |screen| screen.selected("label:node b").unwrap_or(false),
+        )?;
+
+        if app.screen().selected("label:node a")? {
+            return Err("a controller overwrite must clear the old node".to_owned());
+        }
+
+        // `updateNode` adds `c` while mounted, keeping `b`.
+        app.press("pin-node-c")?;
+        app.wait_for("sel b,c / -")?;
+        app.wait_until(
+            "the view to follow the controller node patch",
+            Duration::from_secs(2),
+            |screen| screen.selected("label:node c").unwrap_or(false),
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn controlled_parent_selects_an_edge_while_mounted() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+
+        if reconnect_dot_present(app.screen(), "e1", "target") {
+            return Err("an unselected edge must mount no reconnect dots".to_owned());
+        }
+
+        // `updateEdge(selected: true)` makes the view's edge selection
+        // follow: the controller readout and the view-side dots agree.
+        app.press("pin-edge-e1")?;
+        app.wait_for("sel - / e1")?;
+        app.wait_for("e1*, e2")?;
+        app.wait_until(
+            "the view to follow the controller edge write",
+            Duration::from_secs(2),
+            |screen| reconnect_dot_present(screen, "e1", "target"),
+        )?;
+
+        // Clearing from the app removes the view-side dots again.
+        app.press("pin-edge-off")?;
+        app.wait_for("sel - / -")?;
+        app.wait_until(
+            "the view to follow the controller edge clear",
+            Duration::from_secs(2),
+            |screen| !reconnect_dot_present(screen, "e1", "target"),
+        )?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn uncontrolled_prop_writes_drive_nodes_and_edges_after_mount() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionUncontrolledPinHost>())?;
+        app.wait_for("props n:a:false,b:false,c:false e:e1:false,e2:false")?;
+        app.wait_for("payload -")?;
+
+        if app.screen().selected("label:node b")? {
+            return Err("an unselected node must not report selected".to_owned());
+        }
+
+        if reconnect_dot_present(app.screen(), "e1", "target") {
+            return Err("an unselected edge must mount no reconnect dots".to_owned());
+        }
+
+        // One prop write selects a node and an edge together.
+        app.press("pin-props")?;
+        app.wait_for("props n:a:false,b:true,c:false e:e1:true,e2:false")?;
+        app.wait_for("payload n:b:true e:e1:true")?;
+        app.wait_until(
+            "the view to follow the node prop write",
+            Duration::from_secs(2),
+            |screen| screen.selected("label:node b").unwrap_or(false),
+        )?;
+        app.wait_until(
+            "the view to follow the edge prop write",
+            Duration::from_secs(2),
+            |screen| reconnect_dot_present(screen, "e1", "target"),
+        )?;
+
+        if app.screen().selected("label:node a")? {
+            return Err("a prop write must clear the old node".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_uncontrolled_drag_end_clears_the_edge_payload_flag() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionUncontrolledPinHost>())?;
+        app.wait_for("props n:a:false,b:false,c:false e:e1:false,e2:false")?;
+
+        // An edge selected through props carries the flag everywhere: the
+        // dots mount and a press reports it set.
+        app.press("pin-props")?;
+        app.wait_for("payload n:b:true e:e1:true")?;
+        app.press_at("flow", point(px(245.0), px(88.0)))?;
+        app.wait_for("edge-click e1:true")?;
+
+        // Dragging an unselected node selects it and clears the value's edge
+        // half at drag start; the end converges the payload flags, so a
+        // later press reports the edge cleared.
+        app.drag(
+            "label:node a",
+            point(px(30.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("payload n:a:true e:-")?;
+        app.wait_until(
+            "the reconnect dots to follow the cleared value",
+            Duration::from_secs(2),
+            |screen| !reconnect_dot_present(screen, "e1", "target"),
+        )?;
+
+        // Node a moved right by 30 points, so e1 runs from (220,88) to
+        // (300,88); (260,88) sits on its straight run, clear of both nodes.
+        app.press_at("flow", point(px(260.0), px(88.0)))?;
+        app.wait_for("edge-click e1:false")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_multi_node_press_preserves_selected_edges() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+
+        app.press("label:edge e1")?;
+        app.wait_for("sel - / e1")?;
+
+        // A multi press adds the node while keeping the edge.
+        app.hold_keys("Control", true)?;
+        app.press("label:node a")?;
+        app.wait_for("sel a / e1")?;
+        app.wait_for("payload n:a:true e:e1:true")?;
+        app.hold_keys("Control", false)?;
+
+        if !app.screen().selected("label:node a")? {
+            return Err("a multi node press must select the node".to_owned());
+        }
+
+        if !reconnect_dot_present(app.screen(), "e1", "target") {
+            return Err("a multi node press must preserve the selected edge".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_plain_node_press_clears_selected_edges() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+
+        app.press("label:edge e1")?;
+        app.wait_for("sel - / e1")?;
+
+        // A plain press replaces the selection, dropping the edge.
+        app.press("label:node b")?;
+        app.wait_for("sel b / -")?;
+        app.wait_for("payload n:b:true e:-")?;
+
+        if reconnect_dot_present(app.screen(), "e1", "target") {
+            return Err("a plain node press must clear the selected edge".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_box_commit_clears_the_edge_selection() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+
+        app.press("label:edge e1")?;
+        app.wait_for("sel - / e1")?;
+
+        // A box selects nodes only, so the commit drops the edge. The box
+        // (0,0)-(150,100) clips node a in partial mode.
+        app.drag(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel a / -")?;
+        app.wait_for("payload n:a:true e:-")?;
+
+        if reconnect_dot_present(app.screen(), "e1", "target") {
+            return Err("a box commit must clear the selected edge".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_box_lock_restores_the_press_time_edge_selection() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+
+        app.press("label:edge e1")?;
+        app.wait_for("sel - / e1")?;
+
+        // Hold a box over node a, then lock the canvas before the drop: the
+        // end restores the press-time edge set instead of committing.
+        app.drag_and_hold(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.press("pin-lock")?;
+        app.drop_held()?;
+        app.wait_for("sel - / e1")?;
+
+        // A cancelled box has no headless path: the harness never fabricates
+        // a platform-cancelled pan, so only the lock restore is pinned here.
+        app.wait_until(
+            "the lock to restore the press-time edge",
+            Duration::from_secs(2),
+            |screen| reconnect_dot_present(screen, "e1", "target"),
+        )?;
+
+        if app.screen().selected("label:node a")? {
+            return Err("a locked box must not commit its node coverage".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn selection_change_payload_carries_selected_flags() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+        app.wait_for("payload -")?;
+
+        // A node press reports its node selected and no edges.
+        app.press("label:node a")?;
+        app.wait_for("payload n:a:true e:-")?;
+
+        // An edge press reports its edge selected and no nodes.
+        app.press("label:edge e1")?;
+        app.wait_for("payload n:- e:e1:true")?;
+
+        // A multi node press reports both sides selected together.
+        app.hold_keys("Control", true)?;
+        app.press("label:node b")?;
+        app.wait_for("payload n:b:true e:e1:true")?;
+        app.hold_keys("Control", false)?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_node_and_an_edge_sharing_an_id_stay_independent() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionSameIdHost>())?;
+
+        // Selecting the node does not select the same-id edge.
+        app.press("label:node same")?;
+        app.wait_for("sel same / -")?;
+        app.wait_for("payload n:same:true e:-")?;
+
+        if reconnect_dot_present(app.screen(), "same", "target") {
+            return Err("selecting a node must not select the same-id edge".to_owned());
+        }
+
+        app.press_at("flow", point(px(700.0), px(500.0)))?;
+        app.wait_for("sel - / -")?;
+
+        // Selecting the edge does not select the same-id node.
+        app.press("label:edge same")?;
+        app.wait_for("sel - / same")?;
+
+        if app.screen().selected("label:node same")? {
+            return Err("selecting an edge must not select the same-id node".to_owned());
+        }
+
+        // Both can hold the same id at once, one per list.
+        app.hold_keys("Control", true)?;
+        app.press("label:node same")?;
+        app.wait_for("sel same / same")?;
+        app.wait_for("payload n:same:true e:same:true")?;
+        app.hold_keys("Control", false)?;
+
+        if !app.screen().selected("label:node same")? {
+            return Err("the node half of a shared id must stay selected".to_owned());
+        }
+
+        if !reconnect_dot_present(app.screen(), "same", "target") {
+            return Err("the edge half of a shared id must stay selected".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn app_driven_edge_selection_moves_each_edge_dot_pair() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+
+        // Each edge's dots track only its own flag: selecting e1 leaves e2
+        // without dots, and clearing e1 keeps e2's dots up.
+        app.press("pin-edge-e1")?;
+        app.wait_until("the e1 dots to mount", Duration::from_secs(2), |screen| {
+            reconnect_dot_present(screen, "e1", "target")
+        })?;
+
+        if reconnect_dot_present(app.screen(), "e2", "target") {
+            return Err("selecting e1 must not mount the e2 dots".to_owned());
+        }
+
+        app.press("pin-edge-e2")?;
+        app.wait_until("the e2 dots to mount", Duration::from_secs(2), |screen| {
+            reconnect_dot_present(screen, "e2", "target")
+        })?;
+
+        app.press("pin-edge-off")?;
+        app.wait_until(
+            "both dot pairs to unmount",
+            Duration::from_secs(2),
+            |screen| {
+                !reconnect_dot_present(screen, "e1", "target")
+                    && !reconnect_dot_present(screen, "e2", "target")
+            },
+        )?;
+
+        // Edge stroke ink and paint z-order have no headless readout (the
+        // canvas painter exposes no readable output), and the edge toolbar
+        // shares this same selected-edge anchor without a Rust-hosted
+        // mount here, so the dots pin the app-driven reaction.
         Ok(())
     }
 
