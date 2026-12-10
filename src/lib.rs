@@ -4650,6 +4650,270 @@ mod tests {
         Ok(())
     }
 
+    /// The announcements one Tab (or Shift+Tab) produces: the label of the
+    /// stop it lands on, or nothing for the silent canvas root.
+    ///
+    /// `press_key` pumps the engine synchronously, so the focus announcement
+    /// (if any) is already in the command log on return; there is no text
+    /// readout to `wait_for` here the way the selection tests have.
+    fn tab_stop_announcements(app: &mut Headless, key: &str) -> Result<Vec<String>, String> {
+        app.clear_commands();
+        app.press_key(key)?;
+
+        Ok(announcements(app))
+    }
+
+    #[test]
+    fn tab_order_is_the_root_then_the_nodes_then_the_edges_wrapping_at_both_ends()
+    -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        // The observed order, one Tab at a time. The canvas root announces
+        // nothing (it has no focus label to speak), so its stop shows as an
+        // empty step between the last edge and the first node again.
+        let mut observed: Vec<Vec<String>> = Vec::new();
+        for _ in 0..8 {
+            observed.push(tab_stop_announcements(&mut app, "tab")?);
+        }
+
+        let expected: Vec<Vec<String>> = vec![
+            Vec::new(),
+            vec!["node a".to_owned()],
+            vec!["node b".to_owned()],
+            vec!["node c".to_owned()],
+            vec!["edge e1".to_owned()],
+            vec!["edge e2".to_owned()],
+            Vec::new(),
+            vec!["node a".to_owned()],
+        ];
+
+        if observed != expected {
+            return Err(format!("the tab order was {observed:?}"));
+        }
+
+        // Shift+Tab walks the same stops back: node a, the root, then the
+        // last edge again.
+        let mut backwards: Vec<Vec<String>> = Vec::new();
+        for _ in 0..3 {
+            backwards.push(tab_stop_announcements(&mut app, "shift+tab")?);
+        }
+
+        let expected_backwards: Vec<Vec<String>> = vec![
+            Vec::new(),
+            vec!["edge e2".to_owned()],
+            vec!["edge e1".to_owned()],
+        ];
+
+        if backwards != expected_backwards {
+            return Err(format!("the backward tab order was {backwards:?}"));
+        }
+
+        Ok(())
+    }
+
+    /// The selection host with paint elevation off, so selecting a node
+    /// cannot rebuild the tree in a new paint order and masquerade as a tab
+    /// reorder: only the pointer focus shim could move the stops here.
+    #[component]
+    fn PointerFocusTabHost() -> impl IntoElement {
+        let flow = selection_controller();
+        let nodes_view = signal(flow.with(Controller::get_nodes));
+        let edges_view = signal(flow.with(Controller::get_edges));
+
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(text(move || selection_positions(&nodes_view.get())))
+            .child(text(move || {
+                selected_ids_of(&nodes_view.get(), &edges_view.get())
+            }))
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .elevate_nodes_on_select(false)
+                    .render_node(|node: &NodeRender| text(node.label.clone())),
+            )
+    }
+
+    #[test]
+    fn a_pointer_press_does_not_change_the_tab_order() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<PointerFocusTabHost>())?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+        app.wait_for("sel - / -")?;
+
+        // The pointer press focuses node b through the shim, so Tab goes on
+        // from b; the stops themselves keep the order the tab-order test
+        // observed without any press.
+        app.press("label:node b")?;
+        app.wait_for("sel b / -")?;
+
+        let mut observed: Vec<Vec<String>> = Vec::new();
+        for _ in 0..6 {
+            observed.push(tab_stop_announcements(&mut app, "tab")?);
+        }
+
+        let expected: Vec<Vec<String>> = vec![
+            vec!["node c".to_owned()],
+            vec!["edge e1".to_owned()],
+            vec!["edge e2".to_owned()],
+            Vec::new(),
+            vec!["node a".to_owned()],
+            vec!["node b".to_owned()],
+        ];
+
+        if observed != expected {
+            return Err(format!(
+                "the tab order after a pointer press was {observed:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// A host whose canvas sits inside a disabled ancestor.
+    #[component]
+    fn DisabledAncestorHost() -> impl IntoElement {
+        let flow = selection_controller();
+        let nodes_view = signal(flow.with(Controller::get_nodes));
+        let edges_view = signal(flow.with(Controller::get_edges));
+
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(text(move || selection_positions(&nodes_view.get())))
+            .child(text(move || {
+                selected_ids_of(&nodes_view.get(), &edges_view.get())
+            }))
+            .child(
+                view().flex_1().disabled(true).child(
+                    nsh_flow_view()
+                        .controller(Some(ControllerHandle::new(flow)))
+                        .render_node(|node: &NodeRender| text(node.label.clone())),
+                ),
+            )
+    }
+
+    #[test]
+    fn a_disabled_ancestor_removes_every_flow_tab_stop_but_a_pointer_press_still_selects()
+    -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<DisabledAncestorHost>())?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+        app.wait_for("sel - / -")?;
+
+        // Disabled propagates from the ancestor: no flow stop is enabled,
+        // the root included.
+        for selector in ["id:flow", "label:node a", "label:edge e1"] {
+            if app.screen().enabled(selector)? {
+                return Err(format!(
+                    "{selector} stayed enabled under a disabled ancestor"
+                ));
+            }
+        }
+
+        // The nodes and edges stay in the accessibility tree.
+        for selector in ["role:region", "label:node a", "label:edge e1"] {
+            if app.screen().accessibility(Some(selector))?.is_none() {
+                return Err(format!("{selector} left the accessibility tree"));
+            }
+        }
+
+        // And a pointer press still selects.
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+
+        // Tab lands nowhere: every press of the whole seven-stop cycle
+        // announces nothing, and Space has no focused stop to toggle or to
+        // clear the selection with (a node stop would toggle node a off,
+        // the root would clear it).
+        for _ in 0..7 {
+            let spoken = tab_stop_announcements(&mut app, "tab")?;
+            if !spoken.is_empty() {
+                return Err(format!(
+                    "tab announced {spoken:?} under a disabled ancestor"
+                ));
+            }
+        }
+
+        // Space found no enabled stop: the readout still shows node a (the
+        // press is synchronous, so there is no frame to wait out).
+        app.press_key("space")?;
+        app.wait_for("sel a / -")?;
+
+        Ok(())
+    }
+
+    /// A host with keyboard accessibility off and a button inside node a's
+    /// custom content.
+    #[component]
+    fn InnerControlHost() -> impl IntoElement {
+        let flow = selection_controller();
+        let nodes_view = signal(flow.with(Controller::get_nodes));
+        let edges_view = signal(flow.with(Controller::get_edges));
+        let hits = signal(0_u32);
+
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(text(move || selection_positions(&nodes_view.get())))
+            .child(text(move || {
+                selected_ids_of(&nodes_view.get(), &edges_view.get())
+            }))
+            .child(text(move || format!("inner {}", hits.get())))
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .disable_keyboard_a11y(true)
+                    .render_node(move |node: &NodeRender| {
+                        if node.id == "a" {
+                            button()
+                                .test_id("inner-button")
+                                .on_press(move || hits.update(|count| *count += 1))
+                                .child(text("Inner action"))
+                                .into_element()
+                        } else {
+                            text(node.label.clone()).into_element()
+                        }
+                    }),
+            )
+    }
+
+    #[test]
+    fn disable_keyboard_a11y_keeps_a_control_inside_a_node_tab_reachable() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<InnerControlHost>())?;
+        app.wait_for("inner 0")?;
+        app.wait_for("sel - / -")?;
+
+        // The app's own button stays enabled and in reach: keyboard
+        // accessibility gates the flow's stops per stop, so turning it off
+        // does not disable the subtree the way a disabled ancestor would.
+        if !app.screen().enabled("id:inner-button")? {
+            return Err("the inner button was disabled by disable_keyboard_a11y".to_owned());
+        }
+
+        if app.screen().accessibility(Some("label:node a"))?.is_none() {
+            return Err("node a left the accessibility tree".to_owned());
+        }
+
+        // The only stops left are the silent root and the button, in a
+        // two-stop cycle: Space on the root hits nothing, Space on the
+        // button counts. A node or edge stop would take a Space instead
+        // and change the selection, which never moves.
+        for expected in ["inner 0", "inner 1", "inner 1", "inner 2"] {
+            app.press_key("tab")?;
+            app.press_key("space")?;
+            app.wait_for(expected)?;
+            app.wait_for("sel - / -")?;
+        }
+
+        Ok(())
+    }
+
     /// Subscribes the host's node and edge readouts to the controller, and
     /// keeps the listeners alive for the host's lifetime.
     fn watch_selection(
