@@ -19,7 +19,7 @@
 //! would only soften the marks.
 
 use nsh_core::color::Hsla;
-use nsh_core::element::{AnimatedNode, AnimatedValue};
+use nsh_core::element::AnimatedNode;
 use nsh_core::shader::{Shader, ShaderError};
 
 use super::background::BackgroundVariant;
@@ -207,10 +207,12 @@ impl GridPattern {
 /// Builds the uniforms from the animated transform and the pattern.
 ///
 /// `pan` is the total screen translation (the committed pan plus a live
-/// gesture's), so the pattern moves with the graph natively.
+/// gesture's), so the pattern moves with the graph natively. `zoom` is the
+/// displayed (clamped) zoom, so a native overshoot past the limits never
+/// shows in the grid.
 pub(crate) fn grid_uniforms(
     pan: (&AnimatedNode, &AnimatedNode),
-    zoom: &AnimatedValue,
+    zoom: &AnimatedNode,
     pattern: &GridPattern,
 ) -> GridUniforms {
     let (pan_x, pan_y) = pan;

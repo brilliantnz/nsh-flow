@@ -195,12 +195,12 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         .gestures
         .drag_x
         .sub(&state.viewport.auto_x)
-        .div(&state.viewport.zoom);
+        .div(&state.viewport.zoom_display);
     let drag_flow_y = state
         .gestures
         .drag_y
         .sub(&state.viewport.auto_y)
-        .div(&state.viewport.zoom);
+        .div(&state.viewport.zoom_display);
     let viewport = state.viewport.viewport;
     let size = state.core.size;
     let limits = state.core.limits;

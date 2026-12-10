@@ -138,6 +138,12 @@ pub(super) enum Gesture {
     Pinch {
         /// The viewport the pinch started from.
         start: Viewport,
+
+        /// Whether a per-step `PinchEvent::Move` already applied an anchored
+        /// zoom. A stepped gesture ends from the committed viewport; an
+        /// unstepped one (a native-visual platform with no per-step events)
+        /// settles from `start` and the gesture's cumulative factor.
+        stepped: bool,
     },
 }
 
@@ -188,7 +194,16 @@ impl PartialEq for Gesture {
                     menu_generation: b_menu,
                 },
             ) => a_pan == b_pan && a_blocked == b_blocked && a_menu == b_menu,
-            (Gesture::Pinch { start: a }, Gesture::Pinch { start: b }) => a == b,
+            (
+                Gesture::Pinch {
+                    start: a,
+                    stepped: a_stepped,
+                },
+                Gesture::Pinch {
+                    start: b,
+                    stepped: b_stepped,
+                },
+            ) => a == b && a_stepped == b_stepped,
             _ => false,
         }
     }
@@ -294,10 +309,40 @@ impl MovePairing {
         true
     }
 
-    /// Opens a pinch from the viewport it started at, superseding whatever ran.
+    /// Opens a pinch from the viewport it started at.
+    ///
+    /// A pinch that is already open stays untouched: the two pinch entries
+    /// (`PinchEvent` phases and `GestureEvent` start) can both fire for one
+    /// gesture on macOS and Linux, and the second must not restart the pair.
     pub(super) fn open_pinch(&self, start: Viewport, viewport: Viewport) {
-        self.gesture.set(Gesture::Pinch { start });
+        if matches!(self.gesture.get_untracked(), Gesture::Pinch { .. }) {
+            return;
+        }
+
+        self.gesture.set(Gesture::Pinch {
+            start,
+            stepped: false,
+        });
         (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
+    }
+
+    /// Marks the running pinch as stepped after a per-step zoom applied.
+    ///
+    /// A stepped gesture ends from the committed viewport; an unstepped one
+    /// settles from its start and the gesture's cumulative factor. Any other
+    /// gesture stays untouched.
+    pub(super) fn mark_pinch_stepped(&self) {
+        let stepped = self.gesture.with_untracked(|current| match current {
+            Gesture::Pinch { start, .. } => Some(Gesture::Pinch {
+                start: *start,
+                stepped: true,
+            }),
+            _ => None,
+        });
+
+        if let Some(stepped) = stepped {
+            self.gesture.set(stepped);
+        }
     }
 
     /// Closes a pinch with its final `Move` and `MoveEnd`; any other gesture
@@ -1091,7 +1136,17 @@ pub(super) fn settle_running_gesture(state: &State, anchor: Option<Point>) {
             moves.cancel_pan(state.viewport.viewport.get_untracked());
         }
         Gesture::Pinch { .. } => {
-            moves.cancel_pinch(state.viewport.viewport.get_untracked());
+            // A pan, box, or wheel superseding a native-visual pinch
+            // resyncs the zoom node to the committed viewport before
+            // cancelling, mirroring the lock branches: a native overshoot
+            // must not leak into the next gesture's snapshot. Only
+            // native-visual platforms bind the real zoom source, so only
+            // they can overshoot: elsewhere the resync would emit a
+            // duplicate ViewportChange for an already-committed viewport.
+            let current = state.viewport.viewport.get_untracked();
+            let settled =
+                super::viewport::pinch_cancel_viewport(current, |v| (state.wiring.apply)(v));
+            moves.cancel_pinch(settled);
         }
         Gesture::Wheel { generation } => {
             moves.wheel_end(generation, state.viewport.viewport.get_untracked());
@@ -1719,6 +1774,7 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
     let auto_x = state.viewport.auto_x;
     let auto_y = state.viewport.auto_y;
     let zoom = state.viewport.zoom;
+    let zoom_limits = state.core.limits;
     let drag_state = state.gestures.drag_state;
     let placed = state.core.placed;
     let nodes = state.core.nodes;
@@ -1763,7 +1819,10 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
                     x: f64::from(auto_x.value().await),
                     y: f64::from(auto_y.value().await),
                 };
-                let zoom_now = f64::from(zoom.value().await);
+                // Mirrors the displayed zoom: the node exposes no value
+                // read, so the source is read and clamped with the same
+                // frozen bounds the display node was built from.
+                let zoom_now = zoom_limits.clamp_zoom(f64::from(zoom.value().await));
 
                 // A newer drag owns the signal now: this loop ends silently.
                 if current.get() != generation {
@@ -2239,6 +2298,170 @@ mod tests {
             gesture.get_untracked(),
             Gesture::Idle,
             "the finished pinch leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn a_second_pinch_open_keeps_the_first_start() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let first = viewport_at(10.0, 20.0, 1.0);
+        let second = viewport_at(99.0, 99.0, 2.0);
+
+        moves.open_pinch(first, first);
+        moves.open_pinch(second, second);
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', first)],
+            "a second open while a pinch runs reports nothing",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Pinch {
+                start: first,
+                stepped: false,
+            },
+            "a second open keeps the first start and stays unstepped",
+        );
+    }
+
+    #[test]
+    fn a_second_pinch_finish_stays_silent() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let start = viewport_at(10.0, 20.0, 1.0);
+        let end = viewport_at(10.0, 20.0, 1.5);
+
+        moves.open_pinch(start, start);
+        assert!(moves.finish_pinch(end), "the first finish closes the pair");
+        assert!(
+            !moves.finish_pinch(end),
+            "a finish with no running pinch reports nothing",
+        );
+        assert!(
+            !moves.cancel_pinch(end),
+            "a cancel with no running pinch reports nothing",
+        );
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', start), ('M', end), ('E', end)],
+            "one pair brackets exactly one start, move and end",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "the finished pinch leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn a_phase_end_followed_by_a_gesture_end_reports_once() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let start = viewport_at(10.0, 20.0, 1.0);
+        let stepped_to = viewport_at(12.0, 22.0, 1.5);
+
+        // A `PinchEvent::End` closes the stepped gesture from the committed
+        // viewport; the later `GestureEvent` end finds no running pinch.
+        moves.open_pinch(start, start);
+        moves.mark_pinch_stepped();
+        assert!(
+            moves.finish_pinch(stepped_to),
+            "the phase end closes the stepped pair",
+        );
+        assert!(
+            !moves.finish_pinch(stepped_to),
+            "the gesture end after it reports nothing",
+        );
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', start), ('M', stepped_to), ('E', stepped_to)],
+            "one gesture reports one pair across both end entries",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "the closed pinch leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn an_unstepped_phase_end_closes_once_from_the_start() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let start = viewport_at(-10.0, 8.0, 1.0);
+
+        // Every Move step dropped below the epsilon gate: `stepped` stays
+        // false, so the phase end closes from the committed viewport, which
+        // equals the start because no step applied. The real `edges::pinch`
+        // closures take a full `State` (mod.rs `render` is the only
+        // constructor: it needs a component `Scope` plus 67-field props, and
+        // no test builds one), so the pairing level is the highest the
+        // harness reaches; the stepped/unstepped branch itself is covered
+        // here and the settle math in `pinch_settled_viewport`.
+        moves.open_pinch(start, start);
+        assert!(
+            moves.finish_pinch(start),
+            "the unstepped phase end closes the pair at the start viewport",
+        );
+        assert!(
+            !moves.finish_pinch(start),
+            "the gesture end after it reports nothing",
+        );
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', start), ('M', start), ('E', start)],
+            "one unstepped gesture reports one pair with no movement",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "the closed pinch leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn pinch_step_marking_tracks_the_first_applied_move() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let start = viewport_at(-10.0, 8.0, 1.0);
+
+        moves.open_pinch(start, start);
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Pinch {
+                start,
+                stepped: false,
+            },
+            "a fresh pinch starts unstepped",
+        );
+
+        moves.mark_pinch_stepped();
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Pinch {
+                start,
+                stepped: true,
+            },
+            "a successful step marks the pinch stepped",
+        );
+
+        // Marking with no running pinch stays a no-op.
+        moves.finish_pinch(start);
+        moves.mark_pinch_stepped();
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "marking with no pinch leaves the gesture alone",
+        );
+        assert_eq!(
+            log.borrow().len(),
+            3,
+            "open, move and end only: marking reports nothing itself",
         );
     }
 

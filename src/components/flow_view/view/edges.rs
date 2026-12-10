@@ -28,12 +28,13 @@ use super::super::placement::{
     rect_has_area, resolved_edge_options, route_edge,
 };
 use super::super::selection::{Selection, apply_selection, toggle_id};
-use super::super::viewport_ops::{pinch_end_viewport, pinch_step_zoom};
+use super::super::viewport_ops::{PINCH_STEP_EPSILON, pinch_settled_viewport, pinch_step_zoom};
 use super::super::{
     ANIMATED_DASH_MAX_STEP, ANIMATED_DASH_PERIOD, ANIMATED_DASH_SPEED, NshFlowViewEvent,
     input_allowed,
 };
 use super::State;
+use super::viewport::pinch_cancel_viewport;
 
 /// Ticks the dash phase while an animated edge exists.
 ///
@@ -135,7 +136,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
     let focused_edge = state.gestures.focused_edge;
     let auto_x = state.viewport.auto_x;
     let auto_y = state.viewport.auto_y;
-    let zoom = state.viewport.zoom;
+    let zoom_display = state.viewport.zoom_display;
     let pan_x = state.viewport.pan_x;
     let pan_y = state.viewport.pan_y;
     let gesture_x = state.viewport.gesture_offset_x;
@@ -173,7 +174,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                             .line_width(px(tokens::number(tokens::EDGE_WIDTH, 1.0)))
                             .stroke_color(stroke)
                             .translate(&live_x, &live_y)
-                            .scale(&zoom, &zoom);
+                            .scale(&zoom_display, &zoom_display);
 
                         painter = paint_edge_set(
                             painter,
@@ -224,7 +225,7 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
     let conn_y = state.gestures.conn_y;
     let auto_x = state.viewport.auto_x;
     let auto_y = state.viewport.auto_y;
-    let zoom = state.viewport.zoom;
+    let zoom_display = state.viewport.zoom_display;
     let pan_x = state.viewport.pan_x;
     let pan_y = state.viewport.pan_y;
     let gesture_x = state.viewport.gesture_offset_x;
@@ -246,14 +247,14 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
         let live_y = pan_y.add(&auto_y).add(&gesture_y);
         let painter = Painter::new()
             .translate(&live_x, &live_y)
-            .scale(&zoom, &zoom);
+            .scale(&zoom_display, &zoom_display);
 
         paint_connection(
             painter,
             &active,
             conn_x.sub(&auto_x),
             conn_y.sub(&auto_y),
-            zoom,
+            zoom_display,
             line_kind,
             line_style.as_ref(),
         )
@@ -275,7 +276,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
     let auto_y = state.viewport.auto_y;
     let pan_x = state.viewport.pan_x;
     let pan_y = state.viewport.pan_y;
-    let zoom = state.viewport.zoom;
+    let zoom_display = state.viewport.zoom_display;
     let gesture_x = state.viewport.gesture_offset_x;
     let gesture_y = state.viewport.gesture_offset_y;
     let z_index_mode = state.core.z_index_mode;
@@ -318,7 +319,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                             .line_width(2.0)
                             .stroke_color(stroke)
                             .translate(&live_x, &live_y)
-                            .scale(&zoom, &zoom);
+                            .scale(&zoom_display, &zoom_display);
 
                         paint_edge_set(
                             painter,
@@ -440,51 +441,178 @@ pub(super) fn paint_layout(state: &State) -> impl Fn(&Bounds<Points>) + 'static 
     }
 }
 
-/// The pinch: settles the viewport from the gesture's scale factor.
+/// Which entry closes a pinch gesture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinchEndSource {
+    /// A `PinchEvent` end phase: carries no cumulative factor.
+    Phase,
+
+    /// A `GestureEvent` pinch end: carries the cumulative scale factor.
+    Gesture,
+}
+
+/// What a pinch end does once the pair is known to be open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PinchEndAction {
+    /// Close at the committed viewport: no recompute, no extra apply.
+    Finish,
+
+    /// Settle from the start through the cumulative factor, then close.
+    Settle,
+
+    /// Resync-if-needed, then close without a final move.
+    Cancel,
+}
+
+/// Decides a pinch end from its entry, the stepped flag, and the gate.
+///
+/// `gated` is true when `zoom_on_pinch` is off or the input gate is closed.
+/// Both entries cancel when gated. A phase end carries no factor, so it
+/// finishes whenever it is allowed — an unstepped phase end means every
+/// step was dropped at the epsilon gate or the limit, and the committed
+/// viewport already is the correct final. A gesture end settles from the
+/// start only when it is allowed and no step applied.
+fn pinch_end_action(source: PinchEndSource, stepped: bool, gated: bool) -> PinchEndAction {
+    if gated {
+        return PinchEndAction::Cancel;
+    }
+
+    match source {
+        PinchEndSource::Phase => PinchEndAction::Finish,
+        PinchEndSource::Gesture => {
+            if stepped {
+                PinchEndAction::Finish
+            } else {
+                PinchEndAction::Settle
+            }
+        }
+    }
+}
+
+/// The pinch steps: one anchored zoom per move, owned by the phase.
+///
+/// `PinchEvent` carries its phase: `Start` opens the pair, `Move` applies one
+/// clamped zoom around the pointer, and `End` closes from the committed
+/// viewport without recomputing. The end routes before the gate checks so a
+/// lock landing mid-gesture still balances the pair.
 pub(super) fn pinch(state: &State) -> impl Fn(&PinchEvent) + 'static {
     let state = state.clone();
 
     move |event: &PinchEvent| {
-        if !state.core.zoom_on_pinch.get_untracked()
-            || !input_allowed(state.core.interactive, state.core.interactive_prop)
-        {
-            return;
-        }
+        match event.phase {
+            PinchPhase::Start => {
+                if !state.core.zoom_on_pinch.get_untracked()
+                    || !input_allowed(state.core.interactive, state.core.interactive_prop)
+                {
+                    return;
+                }
 
-        // Only a running pinch reports moves: without a `MoveStart` the
-        // burst has no pair, as when the start landed while locked.
-        if !matches!(
+                if matches!(
+                    state.gestures.gesture.get_untracked(),
+                    super::gestures::Gesture::Pinch { .. }
+                ) {
+                    return;
+                }
+
+                // Settle first: a folded auto-pan changes the committed
+                // viewport, so the pinch must start from the post-fold state.
+                super::gestures::settle_running_gesture(&state, None);
+                let current = state.viewport.viewport.get_untracked();
+                super::gestures::pairing(&state).open_pinch(current, current);
+            }
+            PinchPhase::Move => {
+                if !state.core.zoom_on_pinch.get_untracked()
+                    || !input_allowed(state.core.interactive, state.core.interactive_prop)
+                {
+                    return;
+                }
+
+                // Only a running pinch reports moves: without a `MoveStart`
+                // the burst has no pair, as when the start landed while
+                // locked.
+                if !matches!(
+                    state.gestures.gesture.get_untracked(),
+                    super::gestures::Gesture::Pinch { .. }
+                ) {
+                    return;
+                }
+
+                let current = state.viewport.viewport.get_untracked();
+                let next_zoom = state
+                    .core
+                    .limits
+                    .clamp_zoom(pinch_step_zoom(current.zoom, f64::from(event.delta.0)));
+
+                if (next_zoom - current.zoom).abs() < PINCH_STEP_EPSILON {
+                    return;
+                }
+
+                let anchor = Point {
+                    x: f64::from(event.position.x.0),
+                    y: f64::from(event.position.y.0),
+                };
+                let final_viewport = (state.wiring.apply)(current.zoomed_around(
+                    anchor,
+                    next_zoom,
+                    &state.core.limits,
+                ));
+                super::gestures::pairing(&state).mark_pinch_stepped();
+                super::gestures::pairing(&state).report(final_viewport);
+            }
+            PinchPhase::End => {
+                let super::gestures::Gesture::Pinch { stepped, .. } =
+                    state.gestures.gesture.get_untracked()
+                else {
+                    return;
+                };
+
+                let current = state.viewport.viewport.get_untracked();
+                let gated = !state.core.zoom_on_pinch.get_untracked()
+                    || !input_allowed(state.core.interactive, state.core.interactive_prop);
+
+                match pinch_end_action(PinchEndSource::Phase, stepped, gated) {
+                    // The steps already committed the anchored transform:
+                    // the end only closes the pair at what is shown.
+                    PinchEndAction::Finish => {
+                        super::gestures::pairing(&state).finish_pinch(current);
+                    }
+                    PinchEndAction::Cancel => {
+                        // A lock landed mid-gesture. Only native-visual
+                        // platforms bind the real zoom source, so only they
+                        // can overshoot: elsewhere the resync would emit a
+                        // duplicate ViewportChange for an already-committed
+                        // viewport.
+                        let settled = pinch_cancel_viewport(current, |v| (state.wiring.apply)(v));
+                        super::gestures::pairing(&state).cancel_pinch(settled);
+                    }
+                    PinchEndAction::Settle => {
+                        // Unreachable by the decision table (a phase end
+                        // carries no factor): close at what is shown rather
+                        // than recompute.
+                        super::gestures::pairing(&state).finish_pinch(current);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The pinch start announces `MoveStart`, staying balanced with its end.
+///
+/// A gesture that already opened through a `PinchEvent::Start` phase keeps
+/// its pair: the second entry returns before settling anything.
+pub(super) fn pinch_start(state: &State) -> impl Fn(&GestureEvent) + 'static {
+    let state = state.clone();
+
+    move |_event: &GestureEvent| {
+        if matches!(
             state.gestures.gesture.get_untracked(),
             super::gestures::Gesture::Pinch { .. }
         ) {
             return;
         }
 
-        let current = state.viewport.viewport.get_untracked();
-        let next_zoom = state
-            .core
-            .limits
-            .clamp_zoom(pinch_step_zoom(current.zoom, f64::from(event.delta.0)));
-
-        if (next_zoom - current.zoom).abs() < 0.0001 {
-            return;
-        }
-
-        let anchor = Point {
-            x: f64::from(event.position.x.0),
-            y: f64::from(event.position.y.0),
-        };
-        let final_viewport =
-            (state.wiring.apply)(current.zoomed_around(anchor, next_zoom, &state.core.limits));
-        super::gestures::pairing(&state).report(final_viewport);
-    }
-}
-
-/// The pinch start announces `MoveStart`, staying balanced with its end.
-pub(super) fn pinch_start(state: &State) -> impl Fn(&GestureEvent) + 'static {
-    let state = state.clone();
-
-    move |_event: &GestureEvent| {
         if !state.core.zoom_on_pinch.get_untracked()
             || !input_allowed(state.core.interactive, state.core.interactive_prop)
         {
@@ -499,35 +627,66 @@ pub(super) fn pinch_start(state: &State) -> impl Fn(&GestureEvent) + 'static {
     }
 }
 
-/// The pinch end settles the viewport from the gesture's scale factor.
+/// The pinch end closes the pair from what was shown.
+///
+/// A stepped gesture (per-step events applied) finishes from the committed
+/// viewport with no recompute and no extra apply. An unstepped one (a
+/// native-visual platform with no per-step events) settles from its start
+/// and the gesture's cumulative factor, keeping the pan. A lock landing
+/// mid-gesture resyncs the zoom node to the committed viewport, then
+/// cancels the pair.
 pub(super) fn pinch_end(state: &State) -> impl Fn(&GestureEvent) + 'static {
     let state = state.clone();
 
     move |event: &GestureEvent| {
+        // The gated row of the decision table cancels for both sources; the
+        // not-open early return below stays in the caller. `cancel_pinch`
+        // stays a no-op when no pinch runs.
         if !state.core.zoom_on_pinch.get_untracked()
             || !input_allowed(state.core.interactive, state.core.interactive_prop)
         {
             // A pinch that started before the lock still reports its end,
-            // so the pair stays balanced.
-            super::gestures::pairing(&state).cancel_pinch(state.viewport.viewport.get_untracked());
+            // so the pair stays balanced. Only native-visual platforms bind
+            // the real zoom source, so only they can overshoot: elsewhere
+            // the resync would emit a duplicate ViewportChange for an
+            // already-committed viewport.
+            let current = state.viewport.viewport.get_untracked();
+            let settled = pinch_cancel_viewport(current, |v| (state.wiring.apply)(v));
+            super::gestures::pairing(&state).cancel_pinch(settled);
             return;
         }
 
-        let super::gestures::Gesture::Pinch { start } = state.gestures.gesture.get_untracked()
+        let super::gestures::Gesture::Pinch { start, stepped } =
+            state.gestures.gesture.get_untracked()
         else {
-            // The pinch began while the canvas was locked: it never
-            // announced a start, so it reports nothing.
+            // The pinch began while the canvas was locked, or a `PinchEvent`
+            // end already closed it: it never announced a start here, so it
+            // reports nothing.
             return;
         };
 
-        let final_viewport = (state.wiring.apply)(pinch_end_viewport(
-            start,
-            f64::from(event.value),
-            state.core.size.get_untracked(),
-            &state.core.limits,
-        ));
+        match pinch_end_action(PinchEndSource::Gesture, stepped, false) {
+            PinchEndAction::Finish => {
+                let current = state.viewport.viewport.get_untracked();
+                super::gestures::pairing(&state).finish_pinch(current);
+            }
+            PinchEndAction::Settle => {
+                let final_viewport = (state.wiring.apply)(pinch_settled_viewport(
+                    start,
+                    f64::from(event.value),
+                    &state.core.limits,
+                ));
 
-        super::gestures::pairing(&state).finish_pinch(final_viewport);
+                super::gestures::pairing(&state).finish_pinch(final_viewport);
+            }
+            PinchEndAction::Cancel => {
+                // Unreachable (the gate above returned): cancel without a
+                // final move rather than recompute.
+                let current = state.viewport.viewport.get_untracked();
+                let settled = pinch_cancel_viewport(current, |v| (state.wiring.apply)(v));
+                super::gestures::pairing(&state).cancel_pinch(settled);
+            }
+        }
     }
 }
 
@@ -745,7 +904,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     let custom_auto_y = state.viewport.auto_y;
     let custom_gesture_x = state.viewport.gesture_offset_x;
     let custom_gesture_y = state.viewport.gesture_offset_y;
-    let custom_zoom = state.viewport.zoom;
+    let custom_zoom = state.viewport.zoom_display;
     let owned = state.clone();
 
     dynamic(move || {
@@ -837,6 +996,47 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pinch_end_action_covers_all_eight_cells() {
+        use PinchEndAction::{Cancel, Finish, Settle};
+        use PinchEndSource::{Gesture, Phase};
+
+        // gated == true (!zoom_on_pinch || !input_allowed): Cancel for both
+        // sources, stepped or not.
+        for source in [Phase, Gesture] {
+            for stepped in [false, true] {
+                assert_eq!(
+                    pinch_end_action(source, stepped, true),
+                    Cancel,
+                    "a gated {source:?} end must cancel, stepped={stepped}",
+                );
+            }
+        }
+
+        // A phase end carries no factor: Finish whenever allowed, even
+        // unstepped (every step dropped or at the limit means the committed
+        // viewport already is the final).
+        for stepped in [false, true] {
+            assert_eq!(
+                pinch_end_action(Phase, stepped, false),
+                Finish,
+                "an allowed phase end must finish, stepped={stepped}",
+            );
+        }
+
+        // A gesture end settles from the start only when allowed and unstepped.
+        assert_eq!(
+            pinch_end_action(Gesture, true, false),
+            Finish,
+            "an allowed stepped gesture end must finish at the committed viewport",
+        );
+        assert_eq!(
+            pinch_end_action(Gesture, false, false),
+            Settle,
+            "an allowed unstepped gesture end must settle from the start",
+        );
+    }
 
     #[test]
     fn a_frame_advances_the_phase_by_the_normalized_speed() {

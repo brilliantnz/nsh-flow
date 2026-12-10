@@ -58,7 +58,7 @@ pub(super) fn background_grid(
     let size = state.core.size;
     let pan_x = state.viewport.pan_x;
     let pan_y = state.viewport.pan_y;
-    let zoom = state.viewport.zoom;
+    let zoom_display = state.viewport.zoom_display;
     let program = stored(Option::<GridProgram>::None);
 
     // Set by the layer's `on_error` when the device refuses the grid
@@ -71,7 +71,7 @@ pub(super) fn background_grid(
         auto_gesture_y,
         pan_x,
         pan_y,
-        zoom,
+        zoom: zoom_display,
         viewport,
         size,
     };
@@ -150,7 +150,7 @@ struct GridTransform {
     auto_gesture_y: AnimatedNode,
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
-    zoom: AnimatedValue,
+    zoom: AnimatedNode,
     viewport: Signal<Viewport>,
     size: Signal<(f64, f64)>,
 }
@@ -339,17 +339,18 @@ pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
 /// decoration.
 pub(super) fn end_dot(state: &State) -> impl IntoElement {
     // The line's end dot: its position is the fixed anchor, kept current by
-    // a style binding of the gesture state, plus the animated offset.
+    // a style binding of the gesture state, plus the animated offset. The
+    // divisor is the displayed zoom, matching the layer's scale.
     let end_offset_x = state
         .gestures
         .conn_x
         .sub(&state.viewport.auto_x)
-        .div(&state.viewport.zoom);
+        .div(&state.viewport.zoom_display);
     let end_offset_y = state
         .gestures
         .conn_y
         .sub(&state.viewport.auto_y)
-        .div(&state.viewport.zoom);
+        .div(&state.viewport.zoom_display);
     let has_custom_line = state.gestures.connection_line_component.is_some();
     let dot_ink = resolved_connection_line(
         state.gestures.connection_line_style.as_ref(),
@@ -418,7 +419,7 @@ pub(super) fn end_dot_layer(state: &State) -> impl IntoElement {
     let auto_y = state.viewport.auto_y;
     let gesture_x = state.viewport.gesture_offset_x;
     let gesture_y = state.viewport.gesture_offset_y;
-    let zoom = state.viewport.zoom;
+    let zoom_display = state.viewport.zoom_display;
 
     view()
         .absolute()
@@ -427,7 +428,7 @@ pub(super) fn end_dot_layer(state: &State) -> impl IntoElement {
         .origin_top_left()
         .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
         .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
-        .bind_scale(&zoom)
+        .bind_scale(&zoom_display)
         .pointer_events(PointerEvents::None)
         .child(end_dot(state))
 }
@@ -453,7 +454,7 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
             let auto_y = state.viewport.auto_y;
             let gesture_x = state.viewport.gesture_offset_x;
             let gesture_y = state.viewport.gesture_offset_y;
-            let zoom = state.viewport.zoom;
+            let zoom_display = state.viewport.zoom_display;
             let live_pointer = state.gestures.live_pointer;
 
             view()
@@ -462,7 +463,7 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
                 .origin_top_left()
                 .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
                 .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
-                .bind_scale(&zoom)
+                .bind_scale(&zoom_display)
                 .app_class(move || container.clone())
                 .pointer_events(PointerEvents::None)
                 .child(dynamic(move || {
@@ -515,7 +516,7 @@ pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
     let auto = state.viewport.auto_shift;
     let gesture_x = state.viewport.gesture_x;
     let gesture_y = state.viewport.gesture_y;
-    let zoom = state.viewport.zoom;
+    let zoom_display = state.viewport.zoom_display;
 
     canvas(move || {
         paint_marquee(
@@ -529,7 +530,7 @@ pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
             auto,
             gesture_x,
             gesture_y,
-            zoom,
+            zoom_display,
         )
     })
     .absolute()
@@ -755,7 +756,9 @@ pub(super) fn resize_controls(state: &State, containers: bool) -> impl IntoEleme
         extent: state.core.props.node_extent,
         selection: state.core.selection,
         viewport: state.viewport.viewport,
-        zoom: state.viewport.zoom,
+        zoom_display: state.viewport.zoom_display,
+        zoom_source: state.viewport.zoom,
+        limits: state.core.limits,
         controller: state.core.controller.clone(),
         emit: Rc::clone(&state.core.emit),
         interactive: state.core.interactive,

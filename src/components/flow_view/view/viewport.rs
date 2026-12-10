@@ -7,10 +7,63 @@
 //! auto-pan totals all read the same handles. Every field is a handle copy:
 //! cloning the state shares the underlying values.
 
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::components::geom::px;
-use crate::core::viewport::{Point, Viewport};
+use crate::core::viewport::{Point, Viewport, ZoomRange};
+
+/// Which writer owns the pinch display on a platform.
+///
+/// The binding in `render` and the cancel-path resync gate both read this,
+/// so they cannot drift apart: one classifier is the single source of truth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PinchPlatform {
+    /// Trackpads with per-step Rust events; no native zoom binding, so the
+    /// source can never overshoot and a cancel resync would only duplicate
+    /// the committed `ViewportChange`.
+    RustSteps,
+
+    /// An invisible sink binding; the Rust steps own the display, so the
+    /// source can never overshoot either.
+    Sink,
+
+    /// The native binding writes the real zoom source, which overshoots the
+    /// limits mid-gesture; a cancel resyncs it back to the committed
+    /// viewport.
+    NativeVisual,
+}
+
+/// Classifies the pinch writer for `os`.
+///
+/// Every current [`Os`] variant is listed explicitly, so a future variant
+/// breaks the build until it is placed deliberately. `None` (outside an
+/// engine, as in a model unit test) maps to [`PinchPlatform::NativeVisual`]:
+/// no pinch events can arrive there, and it matches the binding default arm.
+pub(super) fn pinch_platform(os: Option<Os>) -> PinchPlatform {
+    match os {
+        Some(Os::MacOs | Os::Linux) => PinchPlatform::RustSteps,
+        Some(Os::Web) => PinchPlatform::Sink,
+        // No engine runs here (unit tests): no pinch events can arrive.
+        Some(Os::Ios | Os::Android | Os::Windows) | None => PinchPlatform::NativeVisual,
+    }
+}
+
+/// The viewport a cancelled pinch closes at: the committed viewport,
+/// resynced through `apply` only where the native binding owns the zoom
+/// source and can overshoot it. Elsewhere the source already equals the
+/// committed viewport, and resyncing would only duplicate the change
+/// event.
+pub(super) fn pinch_cancel_viewport(
+    current: Viewport,
+    apply: impl FnOnce(Viewport) -> Viewport,
+) -> Viewport {
+    if pinch_platform(try_os()) == PinchPlatform::NativeVisual {
+        apply(current)
+    } else {
+        current
+    }
+}
 
 /// The viewport handles the canvas, its gestures and its overlays share.
 ///
@@ -31,7 +84,30 @@ pub(super) struct ViewportState {
     /// The live vertical translation the layers bind to.
     pub(super) pan_y: AnimatedValue,
     /// The live zoom the layers bind to.
+    ///
+    /// This is the source handle: gestures and `apply_visuals` write it, and
+    /// the native pinch binding writes it on touch platforms. The painted
+    /// layers bind [`ViewportState::zoom_display`] instead, so a native
+    /// overshoot past the zoom limits never shows.
     pub(super) zoom: AnimatedValue,
+
+    /// The displayed zoom: `zoom` clamped to the mount-time zoom limits.
+    ///
+    /// Every painted scale binds this node, never [`ViewportState::zoom`].
+    /// On Rust-driven platforms the source is already clamped, so the two
+    /// agree; on native-visual platforms the display hard-stops at the
+    /// limits while the source overshoots until the gesture end resyncs it.
+    /// The bounds are frozen at build, like the `zoom_on_pinch` binding
+    /// itself: a later limit-prop change does not rebuild the clamp.
+    pub(super) zoom_display: AnimatedNode,
+
+    /// The web pinch sink: the native pinch binding's target on web, so the
+    /// gesture writes nowhere visible.
+    ///
+    /// Safari touchpad pinches and Chrome touch pinches need a bound pinch
+    /// node to route their end events, but the Rust steps own the display.
+    /// The sink absorbs the native factor invisibly; it is never displayed.
+    pub(super) pinch_sink: AnimatedValue,
 
     /// The root's pan gesture offset, live while a background pan runs.
     pub(super) gesture_x: AnimatedValue,
@@ -60,13 +136,20 @@ pub(super) struct ViewportState {
 
 impl ViewportState {
     /// Creates the viewport handles for the viewport the canvas shows first.
-    pub(super) fn init(initial: Viewport) -> Self {
+    ///
+    /// The display clamp is built from `limits` once, like the `zoom_on_pinch`
+    /// binding: zoom-limit props are frozen at mount (step clamp, display
+    /// clamp, and pinch binding all read mount-time values); changing
+    /// `min_zoom`/`max_zoom` requires a remount.
+    pub(super) fn init(initial: Viewport, limits: &ZoomRange) -> Self {
         let viewport = signal(initial);
         let live_viewport = signal(Option::<Viewport>::None);
 
         let pan_x = animated_value(px(initial.x));
         let pan_y = animated_value(px(initial.y));
         let zoom = animated_value(px(initial.zoom));
+        let zoom_display = zoom.diff_clamp(px(limits.min_zoom()), px(limits.max_zoom()));
+        let pinch_sink = animated_value(px(1.0));
         let gesture_x = animated_value(0.0);
         let gesture_y = animated_value(0.0);
         let gesture_gate = animated_value(1.0);
@@ -84,6 +167,8 @@ impl ViewportState {
             pan_x,
             pan_y,
             zoom,
+            zoom_display,
+            pinch_sink,
             gesture_x,
             gesture_y,
             gesture_gate,
@@ -94,5 +179,49 @@ impl ViewportState {
             auto_total,
             auto_shift,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pinch_platform_places_every_os() {
+        assert_eq!(
+            pinch_platform(Some(Os::MacOs)),
+            PinchPlatform::RustSteps,
+            "macOS trackpads drive the Rust steps with no native binding"
+        );
+        assert_eq!(
+            pinch_platform(Some(Os::Linux)),
+            PinchPlatform::RustSteps,
+            "Linux binds nothing; the Rust steps own the display"
+        );
+        assert_eq!(
+            pinch_platform(Some(Os::Web)),
+            PinchPlatform::Sink,
+            "web binds an invisible sink while the Rust steps own the display"
+        );
+        assert_eq!(
+            pinch_platform(Some(Os::Ios)),
+            PinchPlatform::NativeVisual,
+            "touch platforms bind the real zoom for the live visual"
+        );
+        assert_eq!(
+            pinch_platform(Some(Os::Android)),
+            PinchPlatform::NativeVisual,
+            "touch platforms bind the real zoom for the live visual"
+        );
+        assert_eq!(
+            pinch_platform(Some(Os::Windows)),
+            PinchPlatform::NativeVisual,
+            "remaining platforms bind the real zoom for the live visual"
+        );
+        assert_eq!(
+            pinch_platform(None),
+            PinchPlatform::NativeVisual,
+            "outside an engine the default arm binds the real zoom"
+        );
     }
 }
