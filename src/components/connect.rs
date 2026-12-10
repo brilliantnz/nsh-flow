@@ -20,7 +20,7 @@ use crate::components::flow_view::NshFlowViewEvent;
 use crate::core::edges::FlowPosition;
 use crate::core::hit::{
     ConnectionRule as CoreConnectionRule, HandleKind, RegisteredHandle, connection_valid,
-    handle_anchor,
+    handle_anchor, normalized_handle, same_handle,
 };
 use crate::core::viewport::{Point, Rect, Viewport};
 
@@ -776,24 +776,16 @@ fn connections_from(
         .filter(|edge| match from.kind {
             HandleKind::Source => {
                 edge.source == from.node_id
-                    && normalized(edge.source_handle.as_deref()) == normalized(from.id.as_deref())
+                    && normalized_handle(edge.source_handle.as_deref())
+                        == normalized_handle(from.id.as_deref())
             }
             HandleKind::Target => {
                 edge.target == from.node_id
-                    && normalized(edge.target_handle.as_deref()) == normalized(from.id.as_deref())
+                    && normalized_handle(edge.target_handle.as_deref())
+                        == normalized_handle(from.id.as_deref())
             }
         })
         .count()
-}
-
-/// Whether two registrations name the same handle.
-pub(crate) fn same_handle(a: &RegisteredHandle, b: &RegisteredHandle) -> bool {
-    a.node_id == b.node_id && a.kind == b.kind && a.id == b.id
-}
-
-/// An absent or empty handle id is the same value, as in the controller.
-fn normalized(handle: Option<&str>) -> Option<&str> {
-    handle.filter(|value| !value.is_empty())
 }
 
 /// The flow point a connection gesture ends at.

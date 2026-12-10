@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use super::step::{bend, points_for_route};
-use super::{CURVE_SAMPLES, EdgeEndpoint, EdgePath, SmoothStepOptions};
+use super::{CURVE_SAMPLES, EdgeEndpoint, EdgePath, SmoothStepOptions, cubic_point};
 use crate::core::viewport::Point;
 
 /// The smoothstep path plus the polyline it bends around.
@@ -76,22 +76,14 @@ pub(super) fn sample_cubic(
 
     for index in 1..=CURVE_SAMPLES {
         let t = index as f64 / CURVE_SAMPLES as f64;
-        let inverse = 1.0 - t;
-        let source_weight = inverse * inverse * inverse;
-        let source_control_weight = 3.0 * inverse * inverse * t;
-        let target_control_weight = 3.0 * inverse * t * t;
-        let target_weight = t * t * t;
 
-        points.push(Point {
-            x: source.x * source_weight
-                + source_control.x * source_control_weight
-                + target_control.x * target_control_weight
-                + target.x * target_weight,
-            y: source.y * source_weight
-                + source_control.y * source_control_weight
-                + target_control.y * target_control_weight
-                + target.y * target_weight,
-        });
+        points.push(cubic_point(
+            source,
+            source_control,
+            target_control,
+            target,
+            t,
+        ));
     }
 
     points

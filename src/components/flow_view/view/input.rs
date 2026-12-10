@@ -15,6 +15,7 @@ use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::bridge::{EdgePointerEvent, Extent, MoveEvent, PaneEvent, PaneScrollEvent};
+use crate::components::geom::px;
 use crate::core::select::{nodes_in_box, rect_from_points};
 use crate::core::viewport::{Point, Viewport};
 
@@ -23,7 +24,6 @@ use super::super::drag::MoveTarget;
 use super::super::emit::{deferred, deferred_scope, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::input::{multi_modifier, selection_modifier, spec_matches};
-use super::super::paint::points;
 use super::super::selection::{
     apply_selection, box_selection, render_core_nodes, resolve_box_multi, selected_edge_ids,
     toggle_id,
@@ -396,8 +396,8 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
 
         if boxed {
             let press_multi = state.gestures.press_multi.with(|multi| *multi);
-            state.gestures.box_start_x.set(points(flow.x));
-            state.gestures.box_start_y.set(points(flow.y));
+            state.gestures.box_start_x.set(px(flow.x));
+            state.gestures.box_start_y.set(px(flow.y));
             state
                 .gestures
                 .box_base

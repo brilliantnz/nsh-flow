@@ -11,28 +11,12 @@ mod smoothstep;
 mod step;
 mod straight;
 
+pub use crate::core::viewport::FlowPosition;
 pub use bezier::*;
 pub use markers::*;
 pub use smoothstep::*;
 pub use step::*;
 pub use straight::*;
-
-/// Which side of a node a handle is attached to.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FlowPosition {
-    /// A handle on the left edge of the node, pointing in the negative x direction.
-    Left,
-
-    /// A handle on the right edge of the node, pointing in the positive x direction.
-    Right,
-
-    /// A handle on the top edge of the node, pointing in the negative y direction.
-    Top,
-
-    /// A handle on the bottom edge of the node, pointing in the positive y direction.
-    Bottom,
-}
 
 /// One end of an edge: a handle point in flow coordinates plus the side it sits on.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -266,6 +250,34 @@ fn edge_center(source: Point, target: Point) -> (f64, f64, f64, f64) {
     (center_x, center_y, x_offset, y_offset)
 }
 
+/// Point on the cubic Bézier curve at parameter `t`, where 0 is the source
+/// and 1 is the target.
+#[must_use]
+pub(crate) fn cubic_point(
+    source: Point,
+    source_control: Point,
+    target_control: Point,
+    target: Point,
+    t: f64,
+) -> Point {
+    let inverse = 1.0 - t;
+    let source_weight = inverse * inverse * inverse;
+    let source_control_weight = 3.0 * inverse * inverse * t;
+    let target_control_weight = 3.0 * inverse * t * t;
+    let target_weight = t * t * t;
+
+    Point {
+        x: source.x * source_weight
+            + source_control.x * source_control_weight
+            + target_control.x * target_control_weight
+            + target.x * target_weight,
+        y: source.y * source_weight
+            + source_control.y * source_control_weight
+            + target_control.y * target_control_weight
+            + target.y * target_weight,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +315,28 @@ mod tests {
             "the reference center is unset by default"
         );
         assert_close(DEFAULT_CURVATURE, 0.25, "reference bezier curvature");
+    }
+
+    #[test]
+    fn cubic_point_endpoints_and_midpoint() {
+        let source = Point { x: 0.0, y: 0.0 };
+        let source_control = Point { x: 0.0, y: 100.0 };
+        let target_control = Point { x: 100.0, y: 100.0 };
+        let target = Point { x: 100.0, y: 0.0 };
+
+        let start = cubic_point(source, source_control, target_control, target, 0.0);
+        assert_close(start.x, source.x, "cubic point at t = 0 x");
+        assert_close(start.y, source.y, "cubic point at t = 0 y");
+
+        let end = cubic_point(source, source_control, target_control, target, 1.0);
+        assert_close(end.x, target.x, "cubic point at t = 1 x");
+        assert_close(end.y, target.y, "cubic point at t = 1 y");
+
+        // At t = 0.5 the Bernstein weights are 1/8, 3/8, 3/8, and 1/8, so
+        // x is 0 * 1/8 + 0 * 3/8 + 100 * 3/8 + 100 * 1/8 = 50 and
+        // y is 0 * 1/8 + 100 * 3/8 + 100 * 3/8 + 0 * 1/8 = 75.
+        let middle = cubic_point(source, source_control, target_control, target, 0.5);
+        assert_close(middle.x, 50.0, "cubic point at t = 0.5 x");
+        assert_close(middle.y, 75.0, "cubic point at t = 0.5 y");
     }
 }

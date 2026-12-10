@@ -4,8 +4,7 @@ use std::rc::Rc;
 
 use nsh_base::theme;
 use nsh_core::element::{
-    Arg, Callback, Color as Ink, JsHost, JsIn, JsOwned, JsValue, Painter, Points, PropError,
-    TsTypes,
+    Arg, Callback, Color as Ink, JsHost, JsIn, JsOwned, JsValue, Painter, PropError, TsTypes,
 };
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
@@ -14,6 +13,7 @@ use crate::bridge::{EdgeRender, NodeRender, PanelPosition, node_bounds};
 use crate::components::flow_view::{
     LiveDrag, NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
+use crate::components::geom::{bounds_of, points, px};
 use crate::components::overlays::panel_slot;
 use crate::components::tokens;
 use crate::core::viewport::{Point, Rect, Viewport, ZoomRange};
@@ -296,19 +296,7 @@ fn graph_bounds_of(
         };
         bounds = Some(match bounds {
             None => node_box,
-            Some(bounds) => {
-                let left = bounds.x.min(node_box.x);
-                let top = bounds.y.min(node_box.y);
-                let right = (bounds.x + bounds.width).max(node_box.x + node_box.width);
-                let bottom = (bounds.y + bounds.height).max(node_box.y + node_box.height);
-
-                Rect {
-                    x: left,
-                    y: top,
-                    width: right - left,
-                    height: bottom - top,
-                }
-            }
+            Some(bounds) => bounds.union(node_box),
         });
     }
 
@@ -681,8 +669,8 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
 
     slot.child(
         view()
-            .w(px(pixels(width)))
-            .h(px(pixels(height)))
+            .w(nsh_core::element::px(px(width)))
+            .h(nsh_core::element::px(px(height)))
             .relative()
             .rounded(move || theme().radius)
             .border_1()
@@ -815,34 +803,6 @@ fn center_on(scope: &NshFlowViewScope, flow: Point) {
 /// A named color, else the role it falls back to.
 fn ink_or(name: Option<&str>, fallback: impl FnOnce() -> Hsla) -> Hsla {
     name.and_then(Ink::parse).map_or_else(fallback, Hsla::from)
-}
-
-/// A rectangle in picture points.
-fn bounds_of(x: f64, y: f64, width: f64, height: f64) -> Bounds<Points> {
-    Bounds {
-        origin: nsh_core::Point::new(points(x), points(y)),
-        size: nsh_core::Size::new(points(width.max(0.0)), points(height.max(0.0))),
-    }
-}
-
-/// A length in points, for the style scale.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "view lengths are f32 points"
-)]
-fn pixels(value: f64) -> f32 {
-    value as f32
-}
-
-/// The renderer's canvas coordinates are `f32` points.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "canvas coordinates are f32 points"
-)]
-fn points(value: f64) -> Points {
-    Points(value as f32)
 }
 
 #[cfg(test)]

@@ -68,62 +68,66 @@ impl AriaStrings {
     /// Resolves `config` over the English defaults.
     pub(crate) fn resolve(config: Option<&AriaLabelConfig>) -> Self {
         Self {
-            flow: config
-                .and_then(|config| config.flow.clone())
-                .unwrap_or_else(|| "Flow canvas".to_owned()),
-            node: config
-                .and_then(|config| config.node.clone())
-                .unwrap_or_else(|| "node {id}".to_owned()),
-            edge: config
-                .and_then(|config| config.edge.clone())
-                .unwrap_or_else(|| "edge {id}".to_owned()),
-            selection: config
-                .and_then(|config| config.selection.clone())
-                .unwrap_or_else(|| "{nodes} and {edges} selected".to_owned()),
-            move_node: config
-                .and_then(|config| config.move_.clone())
-                .unwrap_or_else(|| {
-                    "Moved selected node {direction}. New position, x: {x}, y: {y}".to_owned()
-                }),
-            deletion: config
-                .and_then(|config| config.deletion.clone())
-                .unwrap_or_else(|| "{nodes} and {edges} deleted".to_owned()),
-            nothing: config
-                .and_then(|config| config.nothing.clone())
-                .unwrap_or_else(|| "Nothing selected".to_owned()),
-            zoom_in: config
-                .and_then(|config| config.zoom_in.clone())
-                .unwrap_or_else(|| "Zoom in".to_owned()),
-            zoom_out: config
-                .and_then(|config| config.zoom_out.clone())
-                .unwrap_or_else(|| "Zoom out".to_owned()),
-            fit_view: config
-                .and_then(|config| config.fit_view.clone())
-                .unwrap_or_else(|| "Fit view".to_owned()),
-            lock: config
-                .and_then(|config| config.lock.clone())
-                .unwrap_or_else(|| "Lock canvas".to_owned()),
-            unlock: config
-                .and_then(|config| config.unlock.clone())
-                .unwrap_or_else(|| "Unlock canvas".to_owned()),
-            controls: config
-                .and_then(|config| config.controls.clone())
-                .unwrap_or_else(|| "Canvas controls".to_owned()),
-            minimap: config
-                .and_then(|config| config.minimap.clone())
-                .unwrap_or_else(|| "Minimap".to_owned()),
-            edge_labels: config
-                .and_then(|config| config.edge_labels.clone())
-                .unwrap_or_else(|| "Edge labels".to_owned()),
-            viewport_overlay: config
-                .and_then(|config| config.viewport_overlay.clone())
-                .unwrap_or_else(|| "Viewport overlay".to_owned()),
-            node_toolbar: config
-                .and_then(|config| config.node_toolbar.clone())
-                .unwrap_or_else(|| "Node toolbar".to_owned()),
-            edge_toolbar: config
-                .and_then(|config| config.edge_toolbar.clone())
-                .unwrap_or_else(|| "Edge toolbar".to_owned()),
+            flow: pick(
+                config.and_then(|config| config.flow.as_ref()),
+                "Flow canvas",
+            ),
+            node: pick(config.and_then(|config| config.node.as_ref()), "node {id}"),
+            edge: pick(config.and_then(|config| config.edge.as_ref()), "edge {id}"),
+            selection: pick(
+                config.and_then(|config| config.selection.as_ref()),
+                "{nodes} and {edges} selected",
+            ),
+            move_node: pick(
+                config.and_then(|config| config.move_.as_ref()),
+                "Moved selected node {direction}. New position, x: {x}, y: {y}",
+            ),
+            deletion: pick(
+                config.and_then(|config| config.deletion.as_ref()),
+                "{nodes} and {edges} deleted",
+            ),
+            nothing: pick(
+                config.and_then(|config| config.nothing.as_ref()),
+                "Nothing selected",
+            ),
+            zoom_in: pick(config.and_then(|config| config.zoom_in.as_ref()), "Zoom in"),
+            zoom_out: pick(
+                config.and_then(|config| config.zoom_out.as_ref()),
+                "Zoom out",
+            ),
+            fit_view: pick(
+                config.and_then(|config| config.fit_view.as_ref()),
+                "Fit view",
+            ),
+            lock: pick(
+                config.and_then(|config| config.lock.as_ref()),
+                "Lock canvas",
+            ),
+            unlock: pick(
+                config.and_then(|config| config.unlock.as_ref()),
+                "Unlock canvas",
+            ),
+            controls: pick(
+                config.and_then(|config| config.controls.as_ref()),
+                "Canvas controls",
+            ),
+            minimap: pick(config.and_then(|config| config.minimap.as_ref()), "Minimap"),
+            edge_labels: pick(
+                config.and_then(|config| config.edge_labels.as_ref()),
+                "Edge labels",
+            ),
+            viewport_overlay: pick(
+                config.and_then(|config| config.viewport_overlay.as_ref()),
+                "Viewport overlay",
+            ),
+            node_toolbar: pick(
+                config.and_then(|config| config.node_toolbar.as_ref()),
+                "Node toolbar",
+            ),
+            edge_toolbar: pick(
+                config.and_then(|config| config.edge_toolbar.as_ref()),
+                "Edge toolbar",
+            ),
         }
     }
 
@@ -165,6 +169,11 @@ impl AriaStrings {
             .replace("{nodes}", &count_phrase(nodes, "node"))
             .replace("{edges}", &count_phrase(edges, "edge"))
     }
+}
+
+/// The configured label, or its English default.
+fn pick(value: Option<&String>, default: &str) -> String {
+    value.cloned().unwrap_or_else(|| default.to_owned())
 }
 
 /// `count` plus its noun, with English plurals: `no edges`, `1 node`,

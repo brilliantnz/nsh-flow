@@ -128,16 +128,6 @@ pub(crate) fn control_test_id(node: &str, control: ResizeControlSpec) -> String 
     format!("resize-{node}-{variant}-{position}")
 }
 
-/// The renderer's lengths are `f32` points.
-#[expect(
-    clippy::as_conversions,
-    clippy::cast_possible_truncation,
-    reason = "view lengths are f32 points"
-)]
-pub(crate) fn points(value: f64) -> f32 {
-    value as f32
-}
-
 /// Whether a control drags the box's left edge.
 pub(crate) fn moves_left(position: ResizePosition) -> bool {
     matches!(
@@ -168,11 +158,6 @@ pub(crate) fn moves_bottom(position: ResizePosition) -> bool {
         position,
         ResizePosition::Bottom | ResizePosition::BottomLeft | ResizePosition::BottomRight
     )
-}
-
-/// Snaps one coordinate to a positive step.
-pub(crate) fn snap_to(value: f64, step: f64) -> f64 {
-    step * (value / step).round()
 }
 
 /// Whether a node box is finite with a non-negative size.

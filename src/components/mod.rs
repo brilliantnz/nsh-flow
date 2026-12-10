@@ -27,6 +27,9 @@ pub mod types;
 /// Connection machinery shared by the flow canvas and its handles.
 pub(crate) mod connect;
 
+/// Shared point conversions for component painting.
+pub(crate) mod geom;
+
 /// The flow canvas: a pannable, zoomable node graph with overlay content.
 pub mod flow_view;
 

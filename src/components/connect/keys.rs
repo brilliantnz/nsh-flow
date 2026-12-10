@@ -59,17 +59,11 @@ pub(crate) fn core_side(side: HandleSide) -> FlowPosition {
 pub(crate) fn handle_rect(bounds: Rect, side: FlowPosition, offset: f64) -> Rect {
     let half = HANDLE_DOT * 0.5;
     let offset = if offset.is_finite() { offset } else { 0.0 };
+
+    let midpoint = bounds.side_midpoint(side);
     let (x, y) = match side {
-        FlowPosition::Left => (bounds.x, bounds.y + bounds.height * 0.5 + offset),
-        FlowPosition::Right => (
-            bounds.x + bounds.width,
-            bounds.y + bounds.height * 0.5 + offset,
-        ),
-        FlowPosition::Top => (bounds.x + bounds.width * 0.5 + offset, bounds.y),
-        FlowPosition::Bottom => (
-            bounds.x + bounds.width * 0.5 + offset,
-            bounds.y + bounds.height,
-        ),
+        FlowPosition::Left | FlowPosition::Right => (midpoint.x, midpoint.y + offset),
+        FlowPosition::Top | FlowPosition::Bottom => (midpoint.x + offset, midpoint.y),
     };
 
     Rect {

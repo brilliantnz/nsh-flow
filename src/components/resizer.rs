@@ -23,9 +23,10 @@ use crate::bridge::{
 };
 use crate::components::flow_view::placement::container_ids;
 use crate::components::flow_view::{NshFlowViewEvent, NshFlowViewScope, extent_box, input_allowed};
+use crate::components::geom::px;
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
-use crate::core::viewport::{Point, Rect, Viewport};
+use crate::core::viewport::{DEFAULT_SNAP_GRID, Point, Rect, Viewport, snap_to};
 
 mod commit;
 mod geometry;
@@ -504,16 +505,16 @@ fn control_geometry(
 
     if parts.live_gestures {
         control_view = control_view
-            .left(move || px(points(live_rect.get().x)))
-            .top(move || px(points(live_rect.get().y)))
-            .w(move || px(points(live_rect.get().width)))
-            .h(move || px(points(live_rect.get().height)));
+            .left(move || nsh_core::element::px(px(live_rect.get().x)))
+            .top(move || nsh_core::element::px(px(live_rect.get().y)))
+            .w(move || nsh_core::element::px(px(live_rect.get().width)))
+            .h(move || nsh_core::element::px(px(live_rect.get().height)));
     } else {
         control_view = control_view
-            .left(px(points(rect.x)))
-            .top(px(points(rect.y)))
-            .w(px(points(rect.width)))
-            .h(px(points(rect.height)))
+            .left(nsh_core::element::px(px(rect.x)))
+            .top(nsh_core::element::px(px(rect.y)))
+            .w(nsh_core::element::px(px(rect.width)))
+            .h(nsh_core::element::px(px(rect.height)))
             .bind_translate_x(follow_x)
             .bind_translate_y(follow_y);
     }
@@ -575,7 +576,7 @@ fn control_view(
     );
 
     let mut control_view = control_view
-        .hit_slop(EdgeInsets::all(px(points(CONTROL_HIT_SLOP))))
+        .hit_slop(EdgeInsets::all(nsh_core::element::px(px(CONTROL_HIT_SLOP))))
         .cursor(resize_cursor(control.position, control.direction))
         .test_id(&test_id)
         .accessibility_elements_hidden(true)
@@ -595,7 +596,7 @@ fn control_view(
 
                 let zoom = viewport.get().zoom;
                 if zoom.is_finite() && zoom > 0.0 {
-                    points((1.0 / zoom).max(1.0))
+                    px((1.0 / zoom).max(1.0))
                 } else {
                     1.0
                 }
@@ -604,7 +605,7 @@ fn control_view(
             let handle = view()
                 .absolute()
                 .inset_0()
-                .rounded(px(HANDLE_RADIUS))
+                .rounded(nsh_core::element::px(HANDLE_RADIUS))
                 .border_1()
                 .bg(move || theme().card)
                 .border_color(move || edge.map_or_else(|| theme().primary, AdaptiveColor::from))
@@ -969,9 +970,6 @@ fn start_live_resize(
     });
 }
 
-/// The grid a resize snaps to when the view names none.
-const DEFAULT_SNAP_GRID: Point = Point { x: 15.0, y: 15.0 };
-
 /// Snaps the control's travelled delta to the grid, the reference's way: both
 /// the gesture's start edge and its current edge land on the grid, so a box
 /// that started off the grid moves in whole steps instead of jumping onto it.
@@ -1147,7 +1145,7 @@ pub fn NshFlowNodeResizer(props: NshFlowNodeResizerProps) -> impl IntoElement {
     });
 
     view()
-        .size(px(0.0))
+        .size(nsh_core::element::px(0.0))
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .into_element()
@@ -1223,7 +1221,7 @@ pub fn NshFlowNodeResizeControl(props: NshFlowNodeResizeControlProps) -> impl In
     });
 
     view()
-        .size(px(0.0))
+        .size(nsh_core::element::px(0.0))
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .into_element()

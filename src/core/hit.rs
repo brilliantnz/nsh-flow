@@ -71,16 +71,16 @@ pub fn handle_anchor(handle: &RegisteredHandle) -> Point {
 }
 
 /// Whether two registrations name the same handle.
-fn same_handle(a: &RegisteredHandle, b: &RegisteredHandle) -> bool {
+#[must_use]
+pub(crate) fn same_handle(a: &RegisteredHandle, b: &RegisteredHandle) -> bool {
     a.node_id == b.node_id && a.kind == b.kind && a.id == b.id
 }
 
-/// The squared Euclidean distance between two points.
-fn distance_squared(a: Point, b: Point) -> f64 {
-    let dx = a.x - b.x;
-    let dy = a.y - b.y;
-
-    dx * dx + dy * dy
+/// An absent or empty handle id is the same value, as the reference treats
+/// them.
+#[must_use]
+pub(crate) fn normalized_handle(handle: Option<&str>) -> Option<&str> {
+    handle.filter(|value| !value.is_empty())
 }
 
 /// The nearest handle within `radius` of `point`, excluding `from`.
@@ -122,7 +122,7 @@ pub(crate) fn closest_handle_in<'a>(
             continue;
         }
 
-        let distance = distance_squared(handle_anchor(handle), point);
+        let distance = handle_anchor(handle).distance_squared(point);
         if distance > radius_squared {
             continue;
         }
