@@ -7,6 +7,8 @@
 
 use nsh_core::prelude::*;
 
+use super::registry::{register, unregister};
+
 use crate::bridge::{EdgeRender, NodeRender};
 use crate::components::flow_view::NshFlowViewScope;
 
@@ -139,22 +141,6 @@ pub fn NshFlowEdgeType(props: NshFlowEdgeTypeProps) -> impl IntoElement {
         .pointer_events(PointerEvents::None)
         .accessibility_elements_hidden(true)
         .into_element()
-}
-
-/// Adds `spec` as the newest registration; the lookup takes the last match,
-/// so a later registration for the same kind wins.
-fn register<T>(registered: &mut Vec<T>, spec: &T)
-where
-    T: Clone,
-{
-    registered.push(spec.clone());
-}
-
-/// Removes `spec`'s registration, leaving any other registration in place.
-fn unregister<T: PartialEq>(registered: &mut Vec<T>, spec: &T) {
-    if let Some(index) = registered.iter().position(|entry| entry == spec) {
-        registered.remove(index);
-    }
 }
 
 #[cfg(test)]
