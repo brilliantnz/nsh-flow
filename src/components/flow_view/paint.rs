@@ -21,6 +21,7 @@ use crate::bridge::HandleType;
 use crate::components::connect::pan_activation;
 use crate::components::geom::px;
 
+use crate::core::edges::PathKind;
 use crate::core::viewport::Point;
 
 /// Paints the edges `paint.layer` selects onto `painter`.
@@ -334,11 +335,11 @@ pub(super) fn paint_connection(
         painter = painter.line_dash(&[CONNECTION_DASH, CONNECTION_GAP]);
     }
 
-    match kind {
-        ConnectionLineKind::Straight => {
+    match PathKind::from(kind) {
+        PathKind::Straight => {
             painter = painter.move_to(ax, ay).line_to(&to_x, &to_y);
         }
-        ConnectionLineKind::Step | ConnectionLineKind::SmoothStep => {
+        PathKind::Step | PathKind::SmoothStep => {
             // Radius 0 renders a plain step, as the reference's smoothstep
             // with no corner rounding. The bend sits at the midpoint of the
             // offset, in animated arithmetic, so the corner tracks the
@@ -364,7 +365,7 @@ pub(super) fn paint_connection(
                 }
             }
         }
-        ConnectionLineKind::Bezier | ConnectionLineKind::SimpleBezier => {
+        PathKind::Bezier | PathKind::SimpleBezier => {
             let dx = to_x.sub(ax).mul(CONNECTION_CURVATURE_FRACTION);
             let dy = to_y.sub(ay).mul(CONNECTION_CURVATURE_FRACTION);
             let to = |x: CanvasArg, y: CanvasArg| nsh_core::Point { x, y };
