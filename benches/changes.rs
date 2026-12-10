@@ -6,11 +6,17 @@
 //! Fixtures are deterministic synthetic nodes and edges at 1 / 100 / 500 /
 //! 2000 entries; every per-iteration clone is part of the measured `add`
 //! path and is noted, not hidden.
+//!
+//! `node_apply_to_large_payload` applies a one-element changeset over 2,000
+//! nodes whose payloads are multi-key maps, so the per-element clone in the
+//! apply loop copies real data even though one element changes.
 
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use nsh_flow::{Edge, EdgeChange, EdgeChangeset, Node, NodeChange, NodeChangeset, Point, Size};
+use nsh_flow::{
+    Edge, EdgeChange, EdgeChangeset, ElementData, Node, NodeChange, NodeChangeset, Point, Size,
+};
 
 #[path = "common.rs"]
 mod common;
@@ -49,6 +55,61 @@ fn edges(count: usize) -> Vec<Edge<()>> {
             ..Default::default()
         })
         .collect()
+}
+
+/// A payload with many keys, so cloning one copies real data.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Payload(Vec<(String, String)>);
+
+impl ElementData for Payload {
+    fn merge(&self, patch: &Self) -> Self {
+        let mut merged = self.clone();
+
+        for (key, value) in &patch.0 {
+            match merged.0.iter_mut().find(|(existing, _)| existing == key) {
+                Some(entry) => entry.1.clone_from(value),
+                None => merged.0.push((key.clone(), value.clone())),
+            }
+        }
+
+        merged
+    }
+}
+
+/// Builds a payload with `keys` deterministic string pairs.
+fn payload(keys: usize) -> Payload {
+    Payload(
+        (0..keys)
+            .map(|key| {
+                (
+                    format!("key{key}"),
+                    format!("value-{key}-{}", "x".repeat(48)),
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Builds `count` nodes each carrying a `keys`-entry payload.
+fn payload_nodes(count: usize, keys: usize) -> Vec<Node<Payload>> {
+    let mut built = Vec::with_capacity(count);
+
+    for index in 0..count {
+        let (x, y) = common::scene_point(index);
+
+        built.push(Node {
+            id: format!("n{index}"),
+            position: Point { x, y },
+            data: payload(keys),
+            measured: Some(Size {
+                width: 150.0,
+                height: 56.0,
+            }),
+            ..Default::default()
+        });
+    }
+
+    built
 }
 
 /// Position changes moving every fixture node by a fixed delta.
@@ -127,6 +188,23 @@ fn node_apply(criterion: &mut Criterion) {
     }
 }
 
+/// Applies a one-element changeset over 2,000 nodes with large payloads.
+///
+/// The apply loop clones every element, so each iteration copies 2,000
+/// multi-key payloads even though only one element changes.
+fn node_apply_large_payload(criterion: &mut Criterion) {
+    let built = payload_nodes(2000, 64);
+    let mut changeset = NodeChangeset::<Payload>::new();
+    changeset.add(NodeChange::Select {
+        id: built[0].id.clone(),
+        selected: true,
+    });
+
+    criterion.bench_function("changes/node_apply_to_large_payload", |bench| {
+        bench.iter(|| black_box(changeset.apply_to(black_box(&built))));
+    });
+}
+
 /// Reads back the queued node changes.
 fn node_changes(criterion: &mut Criterion) {
     for scale in SCALES {
@@ -193,6 +271,7 @@ criterion_group!(
     changes,
     node_add,
     node_apply,
+    node_apply_large_payload,
     node_changes,
     edge_add,
     edge_apply
