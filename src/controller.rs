@@ -11,7 +11,7 @@
 //! semantics.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -27,11 +27,11 @@ use crate::bridge::{
 use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_node_changes};
 use crate::core::elements::{Edge, ElementData, Node, Size};
 use crate::core::graph::{
-    IntersectionMode, get_intersecting_nodes, get_nodes_bounds as collect_nodes_bounds,
-    rects_intersect,
+    IntersectionMode, get_nodes_bounds as collect_nodes_bounds, intersecting_positions,
+    placed_boxes, rects_intersect,
 };
 use crate::core::hit::normalized_handle;
-use crate::core::subflows::{absolute_box_of, children_index};
+use crate::core::subflows::{PlacementNode, absolute_box_of, absolute_boxes, children_index};
 use crate::core::viewport::{
     DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZOOM_STEP, ZoomRange,
     constrain_viewport, fit_padding, fit_zoom_range, get_viewport_for_bounds,
@@ -102,6 +102,15 @@ fn zoom_limits(min_zoom: Option<f64>, max_zoom: Option<f64>) -> ZoomRange {
     let max = max_zoom.unwrap_or(DEFAULT_MAX_ZOOM);
 
     ZoomRange::try_new(min, max).unwrap_or_default()
+}
+
+/// The intersection mode a `partially` flag asks for.
+fn intersection_mode(partially: bool) -> IntersectionMode {
+    if partially {
+        IntersectionMode::Partial
+    } else {
+        IntersectionMode::Contained
+    }
 }
 
 /// Adds a listener and returns the [`Stop`] that removes it.
@@ -509,15 +518,21 @@ impl Controller {
         node: String,
         partially: Option<bool>,
     ) -> Vec<ControllerNode> {
-        let Some(rect) = self.node_rect(&node) else {
+        let placed = placed_boxes(&self.nodes, self.node_origin);
+
+        let Some((_, rect)) = placed
+            .iter()
+            .find(|(position, _)| self.nodes[*position].id == node)
+        else {
             return Vec::new();
         };
 
         // The reference node is never part of its own result, matching the
         // reference's `getIntersectingNodes`.
-        self.intersecting_nodes(rect, partially.unwrap_or(true))
+        intersecting_positions(*rect, &placed, intersection_mode(partially.unwrap_or(true)))
             .into_iter()
-            .filter(|candidate| candidate.id != node)
+            .filter(|position| self.nodes[*position].id != node)
+            .map(|position| self.node_view(&self.nodes[position]))
             .collect()
     }
 
@@ -527,7 +542,12 @@ impl Controller {
         rect: Rect,
         partially: Option<bool>,
     ) -> Vec<ControllerNode> {
-        self.intersecting_nodes(rect, partially.unwrap_or(true))
+        let placed = placed_boxes(&self.nodes, self.node_origin);
+
+        intersecting_positions(rect, &placed, intersection_mode(partially.unwrap_or(true)))
+            .into_iter()
+            .map(|position| self.node_view(&self.nodes[position]))
+            .collect()
     }
 
     /// Whether the node named `node` intersects `rect`.
@@ -539,13 +559,12 @@ impl Controller {
         let Some(reference) = self.node_rect(&node) else {
             return false;
         };
-        let mode = if partially.unwrap_or(true) {
-            IntersectionMode::Partial
-        } else {
-            IntersectionMode::Contained
-        };
 
-        rects_intersect(reference, rect, mode)
+        rects_intersect(
+            reference,
+            rect,
+            intersection_mode(partially.unwrap_or(true)),
+        )
     }
 
     /// Returns the current boxes of the named nodes.
@@ -560,21 +579,20 @@ impl Controller {
         reason = "a TSX member takes its arguments by value"
     )]
     pub fn measure(&self, ids: Vec<String>) -> Vec<Rect> {
-        ids.iter().filter_map(|id| self.node_rect(id)).collect()
+        if ids.is_empty() {
+            return Vec::new();
+        }
+
+        let boxes = self.resolved_boxes();
+
+        ids.iter().filter_map(|id| boxes.get(id).copied()).collect()
     }
 
-    /// The nodes intersecting `rect`, through the core query.
-    fn intersecting_nodes(&self, rect: Rect, partially: bool) -> Vec<ControllerNode> {
-        let mode = if partially {
-            IntersectionMode::Partial
-        } else {
-            IntersectionMode::Contained
-        };
+    /// Every node's box, with parent chains resolved once.
+    fn resolved_boxes(&self) -> HashMap<String, Rect> {
+        let placements: Vec<_> = self.nodes.iter().map(PlacementNode::placement).collect();
 
-        get_intersecting_nodes(rect, &self.nodes, self.node_origin, mode)
-            .into_iter()
-            .map(|node| self.node_view(node))
-            .collect()
+        absolute_boxes(&placements, self.node_origin)
     }
 
     /// The placed box of one node, resolving its parent chain.
@@ -1658,6 +1676,20 @@ mod tests {
         })
     }
 
+    /// A small deterministic property runner: fixed seed, limited cases.
+    fn property_runner() -> proptest::test_runner::TestRunner {
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng};
+
+        proptest::test_runner::TestRunner::new_with_rng(
+            Config {
+                cases: 64,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRng::deterministic_rng(RngAlgorithm::XorShift),
+        )
+    }
+
     #[test]
     fn new_starts_empty_with_identity_viewport() {
         let flow = Controller::new(ControllerConfig::default());
@@ -2561,6 +2593,172 @@ mod tests {
             resized[0].width, 220.0,
             "measure reads the box after a dimension change",
         );
+    }
+
+    #[test]
+    fn resolved_queries_match_the_per_id_resolution() {
+        use crate::core::graph::{IntersectionMode, get_intersecting_nodes};
+        use crate::core::subflows::absolute_box_of;
+        use proptest::prelude::{any, prop, prop_assert_eq};
+
+        // Nested chains: node n is a child of n-1 for three of every four
+        // nodes, so parent chains resolve through several levels.
+        let flow = controller(
+            (0..12u32)
+                .map(|index| ControllerNode {
+                    parent_id: (index % 4 != 0).then(|| format!("n{}", index - 1)),
+                    ..sized_node(
+                        &format!("n{index}"),
+                        f64::from(index) * 30.0,
+                        f64::from(index % 3) * 40.0,
+                        100.0,
+                        50.0,
+                    )
+                })
+                // One duplicate id: the resolver places it once from the last
+                // entry and every copy shares that box.
+                .chain([sized_node("n0", 500.0, 500.0, 100.0, 50.0)])
+                .collect(),
+            vec![],
+        );
+        let node_ids: Vec<String> = flow.nodes.iter().map(|node| node.id.clone()).collect();
+        let mut runner = property_runner();
+
+        let result = runner.run(
+            &(
+                prop::collection::vec(0..node_ids.len() + 2, 0..10),
+                -100.0..600.0f64,
+                -100.0..600.0f64,
+                10.0..300.0f64,
+                10.0..300.0f64,
+                any::<bool>(),
+            ),
+            |(picked, x, y, width, height, partially)| {
+                let requested: Vec<String> = picked
+                    .iter()
+                    .map(|index| {
+                        node_ids
+                            .get(*index)
+                            .cloned()
+                            .unwrap_or_else(|| format!("missing{index}"))
+                    })
+                    .collect();
+                let rect = Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                };
+
+                let fast = flow.measure(requested.clone());
+                let legacy: Vec<Rect> = requested
+                    .iter()
+                    .filter_map(|id| absolute_box_of(id, &flow.nodes, flow.node_origin))
+                    .collect();
+                prop_assert_eq!(fast, legacy);
+
+                let mode = if partially {
+                    IntersectionMode::Partial
+                } else {
+                    IntersectionMode::Contained
+                };
+
+                let fast_in: Vec<String> = flow
+                    .get_intersecting_nodes_in(rect, Some(partially))
+                    .into_iter()
+                    .map(|node| node.id)
+                    .collect();
+                let legacy_in: Vec<String> =
+                    get_intersecting_nodes(rect, &flow.nodes, flow.node_origin, mode)
+                        .into_iter()
+                        .map(|node| node.id.clone())
+                        .collect();
+                prop_assert_eq!(fast_in, legacy_in);
+
+                if let Some(reference) = requested.first() {
+                    let fast_node: Vec<String> = flow
+                        .get_intersecting_nodes(reference.clone(), Some(partially))
+                        .into_iter()
+                        .map(|node| node.id)
+                        .collect();
+                    let legacy_node: Vec<String> =
+                        flow.node_rect(reference)
+                            .map_or_else(Vec::new, |reference_rect| {
+                                get_intersecting_nodes(
+                                    reference_rect,
+                                    &flow.nodes,
+                                    flow.node_origin,
+                                    mode,
+                                )
+                                .into_iter()
+                                .filter(|node| node.id != *reference)
+                                .map(|node| node.id.clone())
+                                .collect()
+                            });
+                    prop_assert_eq!(fast_node, legacy_node);
+
+                    let fast_bool =
+                        flow.is_node_intersecting(reference.clone(), rect, Some(partially));
+                    let legacy_bool = flow
+                        .node_rect(reference)
+                        .is_some_and(|reference_rect| rects_intersect(reference_rect, rect, mode));
+                    prop_assert_eq!(fast_bool, legacy_bool);
+                }
+
+                Ok(())
+            },
+        );
+
+        assert!(result.is_ok(), "resolved queries must match: {result:?}");
+    }
+
+    #[test]
+    fn measure_and_intersections_resolve_the_graph_once() {
+        use crate::core::subflows::{reset_resolution_count, resolution_count};
+
+        let flow = controller(
+            (0..2000u32)
+                .map(|index| ControllerNode {
+                    parent_id: (index % 20 != 0).then(|| format!("n{}", index - 1)),
+                    ..sized_node(&format!("n{index}"), 10.0, 5.0, 150.0, 56.0)
+                })
+                .collect(),
+            vec![],
+        );
+        let ids: Vec<String> = flow
+            .nodes
+            .iter()
+            .step_by(2)
+            .map(|node| node.id.clone())
+            .collect();
+        let rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 500.0,
+            height: 500.0,
+        };
+
+        reset_resolution_count();
+        let empty = flow.measure(Vec::new());
+        assert!(empty.is_empty(), "empty request resolves to no boxes");
+        assert_eq!(resolution_count(), 0, "measure([]) resolves nothing");
+
+        reset_resolution_count();
+        let boxes = flow.measure(ids);
+        assert_eq!(boxes.len(), 1000, "every requested id resolves");
+        assert_eq!(resolution_count(), 1, "measure resolves the graph once");
+
+        reset_resolution_count();
+        flow.get_intersecting_nodes_in(rect, None);
+        assert_eq!(resolution_count(), 1, "the rect query resolves once");
+
+        reset_resolution_count();
+        flow.get_intersecting_nodes("n500".to_owned(), None);
+        assert_eq!(resolution_count(), 1, "the node query resolves once");
+
+        reset_resolution_count();
+        flow.is_node_intersecting("n500".to_owned(), rect, None);
+        assert_eq!(resolution_count(), 1, "the single-node query resolves once");
     }
 
     #[test]
