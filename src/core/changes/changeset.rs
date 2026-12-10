@@ -347,8 +347,9 @@ fn apply_change_list<C: ElementChange>(element: &mut C::Element, changes: &[C]) 
 #[cfg(test)]
 mod tests {
     use super::super::DimensionAttribute;
+    use super::super::PatchField;
     use super::super::node::tests::{Payload, apply_nodes_both, node};
-    use super::super::node::{NodeChange, NodeChangeset};
+    use super::super::node::{NodeChange, NodeChangeset, NodePatch};
     use super::ElementChange;
     use crate::core::elements::{Node, Size};
     use crate::core::viewport::Point;
@@ -701,6 +702,34 @@ mod tests {
         );
         assert!(changeset.remove(first), "the first change id is removed");
         assert!(changeset.is_empty(), "both ids removed every change");
+    }
+
+    #[test]
+    fn cleared_patch_fields_write_the_empty_value() {
+        let nodes = vec![Node {
+            parent_id: Some("p".into()),
+            hidden: true,
+            width: Some(10.0),
+            ..node("a", 0.0, 0.0)
+        }];
+        let changes = vec![NodeChange::Update {
+            id: "a".into(),
+            patch: NodePatch {
+                parent_id: PatchField::Clear,
+                hidden: PatchField::Clear,
+                width: PatchField::Clear,
+                selected: PatchField::Keep,
+                ..NodePatch::default()
+            },
+        }];
+
+        let (via_changeset, via_legacy) = apply_nodes_both(&nodes, &changes);
+
+        assert_eq!(via_changeset[0].parent_id, None, "an optional field clears");
+        assert!(!via_changeset[0].hidden, "a flag clears to false");
+        assert_eq!(via_changeset[0].width, None, "a size clears to None");
+        assert!(!via_changeset[0].selected, "a kept field is untouched");
+        assert_eq!(via_legacy, via_changeset);
     }
 
     #[test]

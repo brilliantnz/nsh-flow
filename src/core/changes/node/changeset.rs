@@ -330,8 +330,8 @@ mod tests {
             NodeChange::Update {
                 id: "b".into(),
                 patch: NodePatch {
-                    position: Some(Point { x: 42.0, y: 0.0 }),
-                    dragging: Some(true),
+                    position: Point { x: 42.0, y: 0.0 }.into(),
+                    dragging: true.into(),
                     ..Default::default()
                 },
             },

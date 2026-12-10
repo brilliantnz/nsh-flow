@@ -175,7 +175,7 @@ pub(super) fn commit_selection(controller: Option<&ControllerHandle>, next: &Sel
                 flow.update_node(
                     node.id.clone(),
                     crate::bridge::ControllerNodePatch {
-                        selected: Some(next.contains_node(&node.id)),
+                        selected: next.contains_node(&node.id).into(),
                         ..crate::bridge::ControllerNodePatch::default()
                     },
                 );
@@ -187,7 +187,7 @@ pub(super) fn commit_selection(controller: Option<&ControllerHandle>, next: &Sel
                 flow.update_edge(
                     edge.id.clone(),
                     crate::bridge::ControllerEdgePatch {
-                        selected: Some(next.contains_edge(&edge.id)),
+                        selected: next.contains_edge(&edge.id).into(),
                         ..crate::bridge::ControllerEdgePatch::default()
                     },
                 );

@@ -1,7 +1,7 @@
 //! Changesets between committed node and edge lists.
 //!
-//! A patch sets a field while a clearing transition carries the whole item,
-//! so the controller converges and a removed key disappears.
+//! A clearing transition carries the whole item (simplest convergence), while
+//! ordinary changes go through tri-state patches.
 
 use super::{
     BTreeSet, Edge, EdgeChangeset, EdgePatch, EdgeRender, HashMap, JsonValue, Node, NodeChangeset,
@@ -56,8 +56,11 @@ pub(super) fn node_changes_between(
             continue;
         };
 
-        // A patch can set a field but not clear it, and the core node carries
-        // the kind and drag gate directly: those commits take the whole item.
+        // A clearing transition still carries the whole item so the controller
+        // converges and a removed key disappears, even though `Update` with
+        // `PatchField::Clear` could also express it. The core node carries the
+        // kind and drag gate directly, so those commits take the whole item
+        // regardless.
         let cleared = previous.kind != node.kind
             || previous.draggable != node.draggable
             || cleared(&previous.parent_id, &node.parent_id)
@@ -115,58 +118,58 @@ pub(super) fn node_changes_between(
         let mut patch = NodePatch::default();
 
         if previous.dragging != node.dragging {
-            patch.dragging = Some(node.dragging);
+            patch.dragging = node.dragging.into();
         }
         if previous.resizing != node.resizing {
-            patch.resizing = Some(node.resizing);
+            patch.resizing = node.resizing.into();
         }
         if previous.hidden != node.hidden {
-            patch.hidden = Some(node.hidden);
+            patch.hidden = node.hidden.into();
         }
         if previous.connectable != node.connectable {
-            patch.connectable = node.connectable;
+            patch.connectable = node.connectable.into();
         }
         if previous.selectable != node.selectable {
-            patch.selectable = node.selectable;
+            patch.selectable = node.selectable.into();
         }
         if previous.deletable != node.deletable {
-            patch.deletable = node.deletable;
+            patch.deletable = node.deletable.into();
         }
         if previous.focusable != node.focusable {
-            patch.focusable = node.focusable;
+            patch.focusable = node.focusable.into();
         }
         if previous.z_index != node.z_index {
-            patch.z_index = node.z_index;
+            patch.z_index = node.z_index.into();
         }
         if previous.source_position != node.source_position {
-            patch.source_position = node.source_position.map(FlowPosition::from);
+            patch.source_position = node.source_position.map(FlowPosition::from).into();
         }
         if previous.target_position != node.target_position {
-            patch.target_position = node.target_position.map(FlowPosition::from);
+            patch.target_position = node.target_position.map(FlowPosition::from).into();
         }
         if previous.aria_label != node.aria_label {
-            patch.aria_label.clone_from(&node.aria_label);
+            patch.aria_label = node.aria_label.clone().into();
         }
         if previous.aria_role != node.aria_role {
-            patch.aria_role.clone_from(&node.aria_role);
+            patch.aria_role = node.aria_role.clone().into();
         }
         if previous.expand_parent != node.expand_parent {
-            patch.expand_parent = Some(node.expand_parent);
+            patch.expand_parent = node.expand_parent.into();
         }
         if previous.parent_id != node.parent_id {
-            patch.parent_id.clone_from(&node.parent_id);
+            patch.parent_id = node.parent_id.clone().into();
         }
         if previous.extent != node.extent {
-            patch.extent = node.extent;
+            patch.extent = node.extent.into();
         }
         if previous.origin != node.origin {
-            patch.origin = node.origin;
+            patch.origin = node.origin.into();
         }
         if previous.initial_width != node.initial_width {
-            patch.initial_width = node.initial_width;
+            patch.initial_width = node.initial_width.into();
         }
         if previous.initial_height != node.initial_height {
-            patch.initial_height = node.initial_height;
+            patch.initial_height = node.initial_height.into();
         }
 
         if !patch.is_empty() {
@@ -213,8 +216,9 @@ pub(super) fn edge_changes_between(
             continue;
         };
 
-        // A patch can set a field but not clear it, so a clearing transition
-        // carries the whole edge instead.
+        // A clearing transition still carries the whole edge so the controller
+        // converges and a removed key disappears, even though `Update` with
+        // `PatchField::Clear` could also express it.
         let cleared = cleared(&previous.source_handle, &edge.source_handle)
             || cleared(&previous.target_handle, &edge.target_handle)
             || cleared(&previous.kind, &edge.kind)
@@ -252,73 +256,73 @@ pub(super) fn edge_changes_between(
         let mut patch = EdgePatch::default();
 
         if previous.source != edge.source {
-            patch.source = Some(edge.source.clone());
+            patch.source = edge.source.clone().into();
         }
         if previous.target != edge.target {
-            patch.target = Some(edge.target.clone());
+            patch.target = edge.target.clone().into();
         }
         if previous.source_handle != edge.source_handle {
-            patch.source_handle.clone_from(&edge.source_handle);
+            patch.source_handle = edge.source_handle.clone().into();
         }
         if previous.target_handle != edge.target_handle {
-            patch.target_handle.clone_from(&edge.target_handle);
+            patch.target_handle = edge.target_handle.clone().into();
         }
         if previous.kind != edge.kind {
-            patch.kind = edge.kind.map(Into::into);
+            patch.kind = edge.kind.map(Into::into).into();
         }
         if previous.path_options != edge.path_options {
-            patch.path_options = edge.path_options.clone().map(Into::into);
+            patch.path_options = edge.path_options.clone().map(Into::into).into();
         }
         if previous.marker_start != edge.marker_start {
-            patch.marker_start = edge.marker_start.clone().map(Into::into);
+            patch.marker_start = edge.marker_start.clone().map(Into::into).into();
         }
         if previous.marker_end != edge.marker_end {
-            patch.marker_end = edge.marker_end.clone().map(Into::into);
+            patch.marker_end = edge.marker_end.clone().map(Into::into).into();
         }
         if previous.hidden != edge.hidden {
-            patch.hidden = Some(edge.hidden);
+            patch.hidden = edge.hidden.into();
         }
         if previous.selectable != edge.selectable {
-            patch.selectable = edge.selectable;
+            patch.selectable = edge.selectable.into();
         }
         if previous.deletable != edge.deletable {
-            patch.deletable = edge.deletable;
+            patch.deletable = edge.deletable.into();
         }
         if previous.focusable != edge.focusable {
-            patch.focusable = edge.focusable;
+            patch.focusable = edge.focusable.into();
         }
         if previous.reconnectable != edge.reconnectable {
-            patch.reconnectable = edge.reconnectable;
+            patch.reconnectable = edge.reconnectable.into();
         }
         if previous.interaction_width != edge.interaction_width {
-            patch.interaction_width = edge.interaction_width;
+            patch.interaction_width = edge.interaction_width.into();
         }
         if previous.z_index != edge.z_index {
-            patch.z_index = edge.z_index;
+            patch.z_index = edge.z_index.into();
         }
         if previous.animated != edge.animated {
-            patch.animated = Some(edge.animated);
+            patch.animated = edge.animated.into();
         }
         if previous.aria_label != edge.aria_label {
-            patch.aria_label.clone_from(&edge.aria_label);
+            patch.aria_label = edge.aria_label.clone().into();
         }
         if previous.aria_role != edge.aria_role {
-            patch.aria_role.clone_from(&edge.aria_role);
+            patch.aria_role = edge.aria_role.clone().into();
         }
         if previous.edge_type != edge.edge_type {
-            patch.edge_type.clone_from(&edge.edge_type);
+            patch.edge_type = edge.edge_type.clone().into();
         }
         if previous.label != edge.label {
-            patch.label.clone_from(&edge.label);
+            patch.label = edge.label.clone().into();
         }
         if previous.label_show_bg != edge.label_show_bg {
-            patch.label_show_bg = edge.label_show_bg;
+            patch.label_show_bg = edge.label_show_bg.into();
         }
         if previous.label_bg_padding != edge.label_bg_padding {
-            patch.label_bg_padding = edge.label_bg_padding;
+            patch.label_bg_padding = edge.label_bg_padding.into();
         }
         if previous.label_bg_radius != edge.label_bg_radius {
-            patch.label_bg_radius = edge.label_bg_radius;
+            patch.label_bg_radius = edge.label_bg_radius.into();
         }
 
         if !patch.is_empty() {
@@ -333,6 +337,7 @@ pub(super) fn edge_changes_between(
 mod tests {
     use super::*;
     use crate::bridge::{ControllerEdge, ControllerNode};
+    use crate::core::changes::PatchField;
     use nsh_core::JsonValue;
 
     #[test]
@@ -401,8 +406,8 @@ mod tests {
             })
             .expect("a flag change must be emitted");
 
-        assert_eq!(patch.hidden, Some(true));
-        assert_eq!(patch.z_index, Some(3));
+        assert_eq!(patch.hidden, PatchField::Set(true));
+        assert_eq!(patch.z_index, PatchField::Set(3));
         assert_eq!(
             all.iter()
                 .filter(|change| matches!(change, NodeChange::Data { .. }))
@@ -494,8 +499,8 @@ mod tests {
             })
             .expect("an endpoint change must be emitted");
 
-        assert_eq!(patch.target.as_deref(), Some("c"));
-        assert_eq!(patch.label.as_deref(), Some("renamed"));
+        assert_eq!(patch.target.value().map(String::as_str), Some("c"));
+        assert_eq!(patch.label.value().map(String::as_str), Some("renamed"));
         assert!(
             all.iter()
                 .any(|change| matches!(change, EdgeChange::Data { replace: true, .. })),

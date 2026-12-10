@@ -46,6 +46,7 @@ enum NodeExtent
 enum NshFlowViewEvent
 enum PanOnScrollMode
 enum PanelPosition
+enum PatchField
 enum PathKind
 enum ResizeControlVariant
 enum ResizeDirection

@@ -4,7 +4,7 @@ use nsh_core::JsonValue;
 use nsh_core::element::{JsHost, JsIn, JsOwned, JsRaw, JsValue, PropError, TsTypes};
 
 use crate::core::changes::{
-    EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
+    EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch, PatchField,
 };
 use crate::core::elements::NodeExtent;
 pub use crate::core::viewport::{Point, Rect, Viewport};
@@ -246,187 +246,205 @@ fn js_number(host: &dyn JsHost, value: f64) -> Result<JsRaw, PropError> {
     Ok(value.to_js(host)?.into_raw())
 }
 
-/// A node patch as a partial object, carrying only its set fields.
+/// Adds a patch field onto a required JS field: `Set` writes the value,
+/// `Clear` writes `empty`, and `Keep` leaves the key out.
+fn push_patch<T: JsValue>(
+    host: &dyn JsHost,
+    entries: &mut Vec<(&'static str, JsRaw)>,
+    key: &'static str,
+    field: &PatchField<T>,
+    empty: &T,
+) -> Result<(), PropError> {
+    match field {
+        PatchField::Keep => {}
+        PatchField::Set(value) => entries.push((key, value.to_js(host)?.into_raw())),
+        PatchField::Clear => entries.push((key, empty.to_js(host)?.into_raw())),
+    }
+
+    Ok(())
+}
+
+/// Adds a patch field onto a nullable JS field: `Set` writes the value,
+/// `Clear` writes null, and `Keep` leaves the key out.
+fn push_nullable_patch<T: JsValue>(
+    host: &dyn JsHost,
+    entries: &mut Vec<(&'static str, JsRaw)>,
+    key: &'static str,
+    field: &PatchField<T>,
+) -> Result<(), PropError> {
+    match field {
+        PatchField::Keep => {}
+        PatchField::Set(value) => entries.push((key, value.to_js(host)?.into_raw())),
+        PatchField::Clear => entries.push((key, host.null())),
+    }
+
+    Ok(())
+}
+
+/// A node patch as a partial object, carrying its set and cleared fields.
 fn node_patch_js(patch: &NodePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRaw, PropError> {
     let mut entries = Vec::new();
 
-    if let Some(position) = patch.position {
-        entries.push(("position", position.to_js(host)?.into_raw()));
+    push_patch(
+        host,
+        &mut entries,
+        "position",
+        &patch.position,
+        &Point::default(),
+    )?;
+    push_patch(host, &mut entries, "dragging", &patch.dragging, &false)?;
+    push_patch(host, &mut entries, "selected", &patch.selected, &false)?;
+    push_nullable_patch(host, &mut entries, "width", &patch.width)?;
+    push_nullable_patch(host, &mut entries, "height", &patch.height)?;
+
+    match &patch.measured {
+        PatchField::Keep => {}
+        PatchField::Set(measured) => {
+            let raw = js_object(
+                host,
+                vec![
+                    ("width", js_number(host, measured.width)?),
+                    ("height", js_number(host, measured.height)?),
+                ],
+            )?;
+            entries.push(("measured", raw));
+        }
+        PatchField::Clear => entries.push(("measured", host.null())),
     }
-    if let Some(dragging) = patch.dragging {
-        entries.push(("dragging", js_bool(host, dragging)?));
-    }
-    if let Some(selected) = patch.selected {
-        entries.push(("selected", js_bool(host, selected)?));
-    }
-    if let Some(width) = patch.width {
-        entries.push(("width", js_number(host, width)?));
-    }
-    if let Some(height) = patch.height {
-        entries.push(("height", js_number(host, height)?));
-    }
-    if let Some(measured) = patch.measured {
-        let raw = js_object(
-            host,
-            vec![
-                ("width", js_number(host, measured.width)?),
-                ("height", js_number(host, measured.height)?),
-            ],
-        )?;
-        entries.push(("measured", raw));
-    }
+
     if let Some(data) = &patch.data {
         entries.push(("data", data.to_js(host)?.into_raw()));
     }
-    if let Some(hidden) = patch.hidden {
-        entries.push(("hidden", js_bool(host, hidden)?));
+
+    push_patch(host, &mut entries, "hidden", &patch.hidden, &false)?;
+    push_nullable_patch(host, &mut entries, "connectable", &patch.connectable)?;
+    push_nullable_patch(host, &mut entries, "selectable", &patch.selectable)?;
+    push_nullable_patch(host, &mut entries, "deletable", &patch.deletable)?;
+    push_nullable_patch(host, &mut entries, "focusable", &patch.focusable)?;
+    push_patch(host, &mut entries, "resizing", &patch.resizing, &false)?;
+
+    match patch.z_index {
+        PatchField::Keep => {}
+        PatchField::Set(z_index) => entries.push(("zIndex", js_number(host, f64::from(z_index))?)),
+        PatchField::Clear => entries.push(("zIndex", host.null())),
     }
-    if let Some(connectable) = patch.connectable {
-        entries.push(("connectable", js_bool(host, connectable)?));
-    }
-    if let Some(selectable) = patch.selectable {
-        entries.push(("selectable", js_bool(host, selectable)?));
-    }
-    if let Some(deletable) = patch.deletable {
-        entries.push(("deletable", js_bool(host, deletable)?));
-    }
-    if let Some(focusable) = patch.focusable {
-        entries.push(("focusable", js_bool(host, focusable)?));
-    }
-    if let Some(resizing) = patch.resizing {
-        entries.push(("resizing", js_bool(host, resizing)?));
-    }
-    if let Some(z_index) = patch.z_index {
-        entries.push(("zIndex", js_number(host, f64::from(z_index))?));
-    }
-    if let Some(source_position) = patch.source_position {
-        entries.push((
+
+    match patch.source_position {
+        PatchField::Keep => {}
+        PatchField::Set(source_position) => entries.push((
             "sourcePosition",
             HandleSide::from(source_position).to_js(host)?.into_raw(),
-        ));
+        )),
+        PatchField::Clear => entries.push(("sourcePosition", host.null())),
     }
-    if let Some(target_position) = patch.target_position {
-        entries.push((
+
+    match patch.target_position {
+        PatchField::Keep => {}
+        PatchField::Set(target_position) => entries.push((
             "targetPosition",
             HandleSide::from(target_position).to_js(host)?.into_raw(),
-        ));
+        )),
+        PatchField::Clear => entries.push(("targetPosition", host.null())),
     }
-    if let Some(aria_label) = &patch.aria_label {
-        entries.push(("ariaLabel", js_string(host, aria_label)?));
-    }
-    if let Some(aria_role) = &patch.aria_role {
-        entries.push(("ariaRole", js_string(host, aria_role)?));
-    }
-    if let Some(parent_id) = &patch.parent_id {
-        entries.push(("parentId", js_string(host, parent_id)?));
-    }
-    if let Some(extent) = patch.extent {
-        entries.push(("extent", extent.to_js(host)?.into_raw()));
-    }
-    if let Some(expand_parent) = patch.expand_parent {
-        entries.push(("expandParent", js_bool(host, expand_parent)?));
-    }
-    if let Some(origin) = patch.origin {
-        entries.push(("origin", origin.to_js(host)?.into_raw()));
-    }
-    if let Some(initial_width) = patch.initial_width {
-        entries.push(("initialWidth", js_number(host, initial_width)?));
-    }
-    if let Some(initial_height) = patch.initial_height {
-        entries.push(("initialHeight", js_number(host, initial_height)?));
-    }
+
+    push_nullable_patch(host, &mut entries, "ariaLabel", &patch.aria_label)?;
+    push_nullable_patch(host, &mut entries, "ariaRole", &patch.aria_role)?;
+    push_nullable_patch(host, &mut entries, "parentId", &patch.parent_id)?;
+    push_nullable_patch(host, &mut entries, "extent", &patch.extent)?;
+    push_patch(
+        host,
+        &mut entries,
+        "expandParent",
+        &patch.expand_parent,
+        &false,
+    )?;
+    push_nullable_patch(host, &mut entries, "origin", &patch.origin)?;
+    push_nullable_patch(host, &mut entries, "initialWidth", &patch.initial_width)?;
+    push_nullable_patch(host, &mut entries, "initialHeight", &patch.initial_height)?;
 
     js_object(host, entries)
 }
 
-/// An edge patch as a partial object, carrying only its set fields.
+/// An edge patch as a partial object, carrying its set and cleared fields.
 fn edge_patch_js(patch: &EdgePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRaw, PropError> {
     let mut entries = Vec::new();
 
-    if let Some(source) = &patch.source {
-        entries.push(("source", js_string(host, source)?));
-    }
-    if let Some(target) = &patch.target {
-        entries.push(("target", js_string(host, target)?));
-    }
-    if let Some(handle) = &patch.source_handle {
-        entries.push(("sourceHandle", js_string(host, handle)?));
-    }
-    if let Some(handle) = &patch.target_handle {
-        entries.push(("targetHandle", js_string(host, handle)?));
-    }
-    if let Some(selected) = patch.selected {
-        entries.push(("selected", js_bool(host, selected)?));
-    }
+    push_patch(host, &mut entries, "source", &patch.source, &String::new())?;
+    push_patch(host, &mut entries, "target", &patch.target, &String::new())?;
+    push_nullable_patch(host, &mut entries, "sourceHandle", &patch.source_handle)?;
+    push_nullable_patch(host, &mut entries, "targetHandle", &patch.target_handle)?;
+    push_patch(host, &mut entries, "selected", &patch.selected, &false)?;
+
     if let Some(data) = &patch.data {
         entries.push(("data", data.to_js(host)?.into_raw()));
     }
-    if let Some(kind) = patch.kind {
-        entries.push(("kind", EdgeKind::from(kind).to_js(host)?.into_raw()));
+
+    match patch.kind {
+        PatchField::Keep => {}
+        PatchField::Set(kind) => {
+            entries.push(("kind", EdgeKind::from(kind).to_js(host)?.into_raw()));
+        }
+        PatchField::Clear => entries.push(("kind", host.null())),
     }
-    if let Some(options) = patch.path_options {
-        entries.push((
+
+    match patch.path_options {
+        PatchField::Keep => {}
+        PatchField::Set(options) => entries.push((
             "pathOptions",
             EdgePathOptions::from(options).to_js(host)?.into_raw(),
-        ));
+        )),
+        PatchField::Clear => entries.push(("pathOptions", host.null())),
     }
-    if let Some(marker) = &patch.marker_start {
-        entries.push((
+
+    match &patch.marker_start {
+        PatchField::Keep => {}
+        PatchField::Set(marker) => entries.push((
             "markerStart",
             EdgeMarker::from(marker.clone()).to_js(host)?.into_raw(),
-        ));
+        )),
+        PatchField::Clear => entries.push(("markerStart", host.null())),
     }
-    if let Some(marker) = &patch.marker_end {
-        entries.push((
+
+    match &patch.marker_end {
+        PatchField::Keep => {}
+        PatchField::Set(marker) => entries.push((
             "markerEnd",
             EdgeMarker::from(marker.clone()).to_js(host)?.into_raw(),
-        ));
+        )),
+        PatchField::Clear => entries.push(("markerEnd", host.null())),
     }
-    if let Some(hidden) = patch.hidden {
-        entries.push(("hidden", js_bool(host, hidden)?));
+
+    push_patch(host, &mut entries, "hidden", &patch.hidden, &false)?;
+    push_nullable_patch(host, &mut entries, "selectable", &patch.selectable)?;
+    push_nullable_patch(host, &mut entries, "deletable", &patch.deletable)?;
+    push_nullable_patch(host, &mut entries, "focusable", &patch.focusable)?;
+    push_nullable_patch(host, &mut entries, "reconnectable", &patch.reconnectable)?;
+    push_nullable_patch(
+        host,
+        &mut entries,
+        "interactionWidth",
+        &patch.interaction_width,
+    )?;
+
+    match patch.z_index {
+        PatchField::Keep => {}
+        PatchField::Set(z_index) => entries.push(("zIndex", js_number(host, f64::from(z_index))?)),
+        PatchField::Clear => entries.push(("zIndex", host.null())),
     }
-    if let Some(selectable) = patch.selectable {
-        entries.push(("selectable", js_bool(host, selectable)?));
-    }
-    if let Some(deletable) = patch.deletable {
-        entries.push(("deletable", js_bool(host, deletable)?));
-    }
-    if let Some(focusable) = patch.focusable {
-        entries.push(("focusable", js_bool(host, focusable)?));
-    }
-    if let Some(reconnectable) = patch.reconnectable {
-        entries.push(("reconnectable", js_bool(host, reconnectable)?));
-    }
-    if let Some(width) = patch.interaction_width {
-        entries.push(("interactionWidth", js_number(host, width)?));
-    }
-    if let Some(z_index) = patch.z_index {
-        entries.push(("zIndex", js_number(host, f64::from(z_index))?));
-    }
-    if let Some(animated) = patch.animated {
-        entries.push(("animated", js_bool(host, animated)?));
-    }
-    if let Some(aria_label) = &patch.aria_label {
-        entries.push(("ariaLabel", js_string(host, aria_label)?));
-    }
-    if let Some(aria_role) = &patch.aria_role {
-        entries.push(("ariaRole", js_string(host, aria_role)?));
-    }
-    if let Some(edge_type) = &patch.edge_type {
-        entries.push(("edgeType", js_string(host, edge_type)?));
-    }
-    if let Some(label) = &patch.label {
-        entries.push(("label", js_string(host, label)?));
-    }
-    if let Some(show_bg) = patch.label_show_bg {
-        entries.push(("labelShowBg", js_bool(host, show_bg)?));
-    }
-    if let Some(padding) = patch.label_bg_padding {
-        entries.push(("labelBgPadding", js_number(host, padding)?));
-    }
-    if let Some(radius) = patch.label_bg_radius {
-        entries.push(("labelBgRadius", js_number(host, radius)?));
-    }
+
+    push_patch(host, &mut entries, "animated", &patch.animated, &false)?;
+    push_nullable_patch(host, &mut entries, "ariaLabel", &patch.aria_label)?;
+    push_nullable_patch(host, &mut entries, "ariaRole", &patch.aria_role)?;
+    push_nullable_patch(host, &mut entries, "edgeType", &patch.edge_type)?;
+    push_nullable_patch(host, &mut entries, "label", &patch.label)?;
+    push_nullable_patch(host, &mut entries, "labelShowBg", &patch.label_show_bg)?;
+    push_nullable_patch(
+        host,
+        &mut entries,
+        "labelBgPadding",
+        &patch.label_bg_padding,
+    )?;
+    push_nullable_patch(host, &mut entries, "labelBgRadius", &patch.label_bg_radius)?;
 
     js_object(host, entries)
 }

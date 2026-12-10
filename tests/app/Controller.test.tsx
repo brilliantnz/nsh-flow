@@ -375,3 +375,63 @@ test('Controller.reconnectEdge appends and can keep the id', async () => {
     flow.reconnectEdge('missing', { source: 'a', target: 'c' }, { shouldReplaceId: true }),
   ).toBe(false);
 });
+
+test('a patch keeps, sets and clears fields', async () => {
+  await open('./App.tsx');
+
+  const flow = new Controller({
+    initialNodes: [
+      { id: 'parent', x: 100, y: 50, width: 200, height: 100, selected: false, data: null },
+      { id: 'parent2', x: 200, y: 150, width: 200, height: 100, selected: false, data: null },
+      {
+        id: 'child',
+        x: 10,
+        y: 5,
+        width: 50,
+        height: 20,
+        selected: false,
+        parentId: 'parent',
+        data: null,
+      },
+    ],
+    initialEdges: [{ id: 'e', source: 'parent', target: 'child', selected: false, data: null }],
+  });
+
+  // An absent field is kept.
+  flow.updateNode('child', { selected: true });
+  expect(flow.getNode('child')?.parentId).toBe('parent');
+  expect(flow.getNode('child')?.selected).toBe(true);
+
+  // A value is written, and the measured box follows the new parent.
+  flow.updateNode('child', { parentId: 'parent2' });
+  expect(flow.getNode('child')?.parentId).toBe('parent2');
+  const reparented = flow.measure(['child']);
+  expect(reparented[0].x).toBe(210);
+  expect(reparented[0].y).toBe(155);
+
+  // null clears the parent, and the measured box returns to the node's own
+  // position now that it is a root.
+  flow.updateNode('child', { parentId: null });
+  expect(flow.getNode('child')?.parentId ?? null).toBeNull();
+  const boxed = flow.measure(['child']);
+  expect(boxed[0].x).toBe(10);
+  expect(boxed[0].y).toBe(5);
+
+  // The same tri-state applies to edge patches.
+  flow.updateEdge('e', { markerEnd: { kind: 'arrowClosed' } });
+  expect(flow.getEdge('e')?.markerEnd?.kind).toBe('arrowClosed');
+  flow.updateEdge('e', { markerEnd: null });
+  expect(flow.getEdge('e')?.markerEnd ?? null).toBeNull();
+  flow.updateEdge('e', { selected: true });
+  expect(flow.getEdge('e')?.selected).toBe(true);
+
+  // Label follows the same set/clear round-trip.
+  flow.updateNode('child', { label: 'Child' });
+  expect(flow.getNode('child')?.label).toBe('Child');
+  flow.updateNode('child', { label: null });
+  expect(flow.getNode('child')?.label ?? null).toBeNull();
+
+  // For data, null is a payload value rather than a clear.
+  flow.updateEdge('e', { data: null });
+  expect(flow.getEdge('e')?.data).toBeNull();
+});
