@@ -6,7 +6,8 @@
 //! [`super::gestures`]. Dots, halos and resize controls live in
 //! [`super::overlays`].
 
-use std::collections::{BTreeSet, HashMap};
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -90,8 +91,8 @@ pub(super) fn register_changes(state: &State) {
 /// Duplicate ids resolve last-wins, the same precedent `PaintZ::by_id` sets
 /// (note: `NodeIndex`, `PayloadIndex` and `PlacedNodes::get` keep first-wins;
 /// ids are unique in valid input, so the two only differ on invalid graphs).
-fn parent_index(nodes: &[NodeRender]) -> HashMap<&str, Option<&str>> {
-    let mut parents = HashMap::with_capacity(nodes.len());
+fn parent_index(nodes: &[NodeRender]) -> FxHashMap<&str, Option<&str>> {
+    let mut parents = FxHashMap::with_capacity_and_hasher(nodes.len(), FxBuildHasher);
     parents.extend(
         nodes
             .iter()
@@ -107,7 +108,7 @@ fn parent_index(nodes: &[NodeRender]) -> HashMap<&str, Option<&str>> {
 /// visited set guards it against a parent cycle so invalid input cannot
 /// loop forever.
 fn ancestor_is_dragged(
-    parents: &HashMap<&str, Option<&str>>,
+    parents: &FxHashMap<&str, Option<&str>>,
     id: &str,
     is_dragged: impl Fn(&str) -> bool,
 ) -> bool {
@@ -130,7 +131,7 @@ fn ancestor_is_dragged(
 }
 
 /// Whether `id` is carried by the running drag.
-fn follows_drag(state: &State, id: &str, parents: &HashMap<&str, Option<&str>>) -> bool {
+fn follows_drag(state: &State, id: &str, parents: &FxHashMap<&str, Option<&str>>) -> bool {
     if let Some(live) = state.gestures.live_drag.get_untracked() {
         return live.ids.contains(id);
     }

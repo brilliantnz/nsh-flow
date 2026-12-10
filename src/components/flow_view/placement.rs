@@ -13,7 +13,7 @@ use super::{
 use crate::core::elements::Size;
 use crate::core::subflows::{Placement, children_index};
 use crate::core::viewport::Point;
-use std::collections::HashMap;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::rc::Rc;
 
 mod layers;
@@ -240,13 +240,13 @@ impl NodeOffsets<'_> {
 /// the linear scan it replaces.
 pub(crate) struct NodeIndex<'a> {
     placed: &'a PlacedNodes,
-    by_id: HashMap<&'a str, usize>,
+    by_id: FxHashMap<&'a str, usize>,
 }
 
 impl<'a> NodeIndex<'a> {
     /// Indexes `placed` by id.
     pub(crate) fn new(placed: &'a PlacedNodes) -> Self {
-        let mut by_id = HashMap::with_capacity(placed.len());
+        let mut by_id = FxHashMap::with_capacity_and_hasher(placed.len(), FxBuildHasher);
 
         for (index, node) in placed.payloads().iter().enumerate() {
             by_id.entry(node.id.as_str()).or_insert(index);
@@ -279,13 +279,13 @@ impl<'a> NodeIndex<'a> {
 /// Extent clamps read the parent's declared size from the payloads while the
 /// corner comes from the placed boxes, so the two indexes stay apart.
 pub(crate) struct PayloadIndex<'a> {
-    by_id: HashMap<&'a str, &'a NodeRender>,
+    by_id: FxHashMap<&'a str, &'a NodeRender>,
 }
 
 impl<'a> PayloadIndex<'a> {
     /// Indexes `nodes` by id, first registration wins.
     pub(crate) fn new(nodes: &'a [NodeRender]) -> Self {
-        let mut by_id = HashMap::with_capacity(nodes.len());
+        let mut by_id = FxHashMap::with_capacity_and_hasher(nodes.len(), FxBuildHasher);
 
         for node in nodes {
             by_id.entry(node.id.as_str()).or_insert(node);

@@ -3,8 +3,10 @@
 //! Z-index stacking for nodes and edges, and which canvas layer paints
 //! each edge.
 
+use rustc_hash::{FxHashMap, FxHashSet};
+
 use super::super::{
-    BTreeSet, DefaultEdgeOptions, EdgeRender, HandleRegistry, HashMap, Ink, NodeRender, ZIndexMode,
+    BTreeSet, DefaultEdgeOptions, EdgeRender, HandleRegistry, Ink, NodeRender, ZIndexMode,
 };
 use super::{NodeOffsets, PlacedNode, PlacedNodes};
 
@@ -33,7 +35,7 @@ pub(crate) fn sort_nodes_for_paint(
 /// adds a parented or elevated-selected endpoint's z to its edges — the
 /// reference's `calculateZ` and `getElevatedEdgeZIndex`.
 pub(crate) struct PaintZ<'a> {
-    by_id: HashMap<&'a str, &'a NodeRender>,
+    by_id: FxHashMap<&'a str, &'a NodeRender>,
     mode: ZIndexMode,
     elevate: bool,
     selected: &'a BTreeSet<String>,
@@ -196,7 +198,7 @@ pub(crate) struct EdgePaint<'a> {
 pub(crate) fn edge_in_layer(
     layer: EdgeLayer,
     edge: &EdgeRender,
-    parented: &BTreeSet<&str>,
+    parented: &FxHashSet<&str>,
     mode: ZIndexMode,
 ) -> bool {
     // `manual` has no above layer: every edge paints below, ordered by its
@@ -227,9 +229,9 @@ pub(crate) fn container_ids(nodes: &[NodeRender]) -> BTreeSet<&str> {
 /// The ids of the nodes that have a parent: the sub-flow children.
 ///
 /// Unlike [`container_ids`], which holds the parent ids themselves, this set
-/// holds the child ids, so a logarithmic lookup answers whether an edge
-/// endpoint lives inside a group.
-pub(crate) fn parented_ids(nodes: &[NodeRender]) -> BTreeSet<&str> {
+/// holds the child ids, so a hash lookup answers whether an edge endpoint
+/// lives inside a group.
+pub(crate) fn parented_ids(nodes: &[NodeRender]) -> FxHashSet<&str> {
     nodes
         .iter()
         .filter(|node| node.parent_id.is_some())
@@ -239,7 +241,7 @@ pub(crate) fn parented_ids(nodes: &[NodeRender]) -> BTreeSet<&str> {
 
 /// Whether one endpoint of `edge` lives inside a group, per the set of
 /// parented node ids from [`parented_ids`].
-pub(super) fn edge_in_subflow(edge: &EdgeRender, parented: &BTreeSet<&str>) -> bool {
+pub(super) fn edge_in_subflow(edge: &EdgeRender, parented: &FxHashSet<&str>) -> bool {
     parented.contains(edge.source.as_str()) || parented.contains(edge.target.as_str())
 }
 
@@ -568,7 +570,7 @@ mod tests {
 
         assert_eq!(
             parented,
-            BTreeSet::from(["c", "x"]),
+            ["c", "x"].into_iter().collect::<FxHashSet<_>>(),
             "only ids with a parented copy are parented"
         );
 

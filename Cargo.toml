@@ -29,6 +29,7 @@ path = "src/lib.rs"
 log = "0.4"
 nsh-base = { version = "0.9" }
 nsh-core = { version = "0.9" }
+rustc-hash = "2.1.4"
 
 [dev-dependencies]
 nsh-core = { version = "0.9", features = ["declarations", "shader"] }

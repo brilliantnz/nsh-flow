@@ -3,7 +3,7 @@
 use crate::core::elements::{Edge, Node, Size};
 use crate::core::subflows::{Placement, PlacementNode, absolute_boxes};
 use crate::core::viewport::{Point, Rect};
-use std::collections::HashSet;
+use rustc_hash::FxHashSet;
 
 /// How much overlap counts as an intersection.
 #[non_exhaustive]
@@ -145,7 +145,7 @@ pub fn get_nodes_bounds_for_ids<T>(ids: &[String], nodes: &[Node<T>], node_origi
         return Rect::default();
     }
 
-    let requested: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let requested: FxHashSet<&str> = ids.iter().map(String::as_str).collect();
     let selected: Vec<Rect> = placed_boxes(nodes, node_origin)
         .into_iter()
         .filter_map(|(position, rect)| {
@@ -245,7 +245,7 @@ pub fn get_outgoers<'a, T>(
         return Vec::new();
     }
 
-    let target_ids: HashSet<&str> = edges
+    let target_ids: FxHashSet<&str> = edges
         .iter()
         .filter(|edge| edge.source.as_str() == node_id)
         .map(|edge| edge.target.as_str())
@@ -268,7 +268,7 @@ pub fn get_incomers<'a, T>(
         return Vec::new();
     }
 
-    let source_ids: HashSet<&str> = edges
+    let source_ids: FxHashSet<&str> = edges
         .iter()
         .filter(|edge| edge.target.as_str() == node_id)
         .map(|edge| edge.source.as_str())
@@ -283,7 +283,7 @@ pub fn get_incomers<'a, T>(
 /// Edges touching any of `nodes`, in input order (reference `getConnectedEdges`).
 #[must_use]
 pub fn get_connected_edges<'a, T>(nodes: &[Node<T>], edges: &'a [Edge<T>]) -> Vec<&'a Edge<T>> {
-    let node_ids: HashSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
+    let node_ids: FxHashSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
 
     edges
         .iter()
