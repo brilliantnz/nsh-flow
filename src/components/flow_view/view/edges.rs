@@ -569,7 +569,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
         if !disable_keyboard_a11y.get() {
             let index = NodeIndex::new(&node_list);
 
-            for edge in &edge_list {
+            for edge in edge_list.iter() {
                 let Some((source, target)) = index.pair(edge) else {
                     continue;
                 };
@@ -761,7 +761,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
             let visible = owned.visible_rect();
             let mode = mode.get();
 
-            for edge in &edge_list {
+            for edge in edge_list.iter() {
                 if !edge_in_layer(layer, edge, &node_list, mode) {
                     continue;
                 }

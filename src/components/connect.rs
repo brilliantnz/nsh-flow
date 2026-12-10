@@ -6,7 +6,7 @@
 //! single pure evaluation at release, never a per-move callback.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -118,6 +118,30 @@ impl HandleRegistry {
             .values()
             .map(|entry| entry.handle.clone())
             .collect()
+    }
+
+    /// Whether `point` lies within the touch slop of any accepted handle.
+    pub(crate) fn any_in_slop(
+        &self,
+        point: Point,
+        mut accept: impl FnMut(&RegisteredEntry) -> bool,
+    ) -> bool {
+        const HANDLE_SLOP: f64 = 19.0;
+
+        let handles = self.handles.borrow();
+
+        handles.values().any(|entry| {
+            if !accept(entry) {
+                return false;
+            }
+
+            let rect = entry.handle.rect;
+
+            point.x >= rect.x - HANDLE_SLOP
+                && point.x <= rect.x + rect.width + HANDLE_SLOP
+                && point.y >= rect.y - HANDLE_SLOP
+                && point.y <= rect.y + rect.height + HANDLE_SLOP
+        })
     }
 
     /// The entry nearest `point` within `radius`, excluding `from`.
@@ -240,9 +264,17 @@ struct ConnectionInner {
     conn_x: AnimatedValue,
     conn_y: AnimatedValue,
     state: Signal<Option<ActiveConnection>>,
-    nodes: Signal<Vec<NodeRender>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    nodes: Signal<Rc<Vec<NodeRender>>>,
     placed: Memo<Vec<NodeRender>>,
-    edges: Signal<Vec<EdgeRender>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    edges: Signal<Rc<Vec<EdgeRender>>>,
     viewport: Signal<Viewport>,
     rule: CoreConnectionRule,
     radius: f64,
@@ -284,9 +316,17 @@ pub(crate) struct ConnectionParts<'a> {
     pub conn_x: AnimatedValue,
     pub conn_y: AnimatedValue,
     pub state: Signal<Option<ActiveConnection>>,
-    pub nodes: Signal<Vec<NodeRender>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    pub nodes: Signal<Rc<Vec<NodeRender>>>,
     pub placed: Memo<Vec<NodeRender>>,
-    pub edges: Signal<Vec<EdgeRender>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    pub edges: Signal<Rc<Vec<EdgeRender>>>,
     pub viewport: Signal<Viewport>,
     pub rule: &'a ConnectionRule,
     pub radius: Option<f64>,
@@ -594,28 +634,17 @@ impl ConnectionContext {
     /// Whether `flow` lies on a registered handle, allowing for its touch
     /// slop.
     pub(crate) fn point_on_handle(&self, flow: Point) -> bool {
-        const HANDLE_SLOP: f64 = 19.0;
+        let nodes = self.0.nodes.get_untracked();
 
-        self.0.registry.handles().iter().any(|handle| {
-            if !self.node_connectable(&handle.node_id) {
-                return false;
-            }
+        let hidden: HashSet<&str> = nodes
+            .iter()
+            .filter(|node| node.hidden)
+            .map(|node| node.id.as_str())
+            .collect();
 
-            if self
-                .0
-                .nodes
-                .get_untracked()
-                .iter()
-                .any(|node| node.id == handle.node_id && node.hidden)
-            {
-                return false;
-            }
-
-            let rect = handle.rect;
-            flow.x >= rect.x - HANDLE_SLOP
-                && flow.x <= rect.x + rect.width + HANDLE_SLOP
-                && flow.y >= rect.y - HANDLE_SLOP
-                && flow.y <= rect.y + rect.height + HANDLE_SLOP
+        self.0.registry.any_in_slop(flow, |entry| {
+            self.node_connectable(&entry.handle.node_id)
+                && !hidden.contains(entry.handle.node_id.as_str())
         })
     }
 
@@ -983,6 +1012,30 @@ mod tests {
         assert!(
             found.is_none(),
             "the handle a gesture started at is skipped"
+        );
+    }
+
+    #[test]
+    fn a_registry_slop_search_respects_the_boundary_and_the_filter() {
+        let registry = HandleRegistry::default();
+        let near = handle("a", HandleKind::Source, 100.0, 100.0);
+        registry.insert(handle_key(&near.node_id, near.kind, None), entry(&near));
+
+        assert!(
+            registry.any_in_slop(Point { x: 81.0, y: 100.0 }, |_| true),
+            "the lower x boundary is inside the slop",
+        );
+        assert!(
+            registry.any_in_slop(Point { x: 119.0, y: 119.0 }, |_| true),
+            "the upper corner is inside the slop",
+        );
+        assert!(
+            !registry.any_in_slop(Point { x: 80.9, y: 100.0 }, |_| true),
+            "beyond the slop is outside",
+        );
+        assert!(
+            !registry.any_in_slop(Point { x: 100.0, y: 100.0 }, |_| false),
+            "a rejected handle never matches",
         );
     }
 

@@ -178,7 +178,7 @@ fn report_end(
     let event = NodeResizeEvent {
         node,
         params,
-        nodes: node_list,
+        nodes: node_list.to_vec(),
     };
 
     fire_handler(spec.on_end.as_ref(), &event);

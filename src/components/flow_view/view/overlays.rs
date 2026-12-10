@@ -526,7 +526,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
 
                         let mode = label_mode.get();
 
-                        for edge in edge_list {
+                        for edge in edge_list.iter() {
                             // Each edge has one label, in the band its layer
                             // paints: below the nodes for a regular edge, over
                             // the container for one that reaches a child.

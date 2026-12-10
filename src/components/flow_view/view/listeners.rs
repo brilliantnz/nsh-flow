@@ -15,7 +15,7 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     ControllerEdge, ControllerNode, EdgeRender, ErrorHandler, Extent, FlowError, FlowErrorCode,
-    MoveEvent, NodeRender, SelectionEvent,
+    MoveEvent, SelectionEvent,
 };
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, HandleRegistry,
@@ -29,7 +29,7 @@ use super::super::payload::{
     render_controller_edge, render_controller_node, selected_node_ids, selected_render_ids,
 };
 use super::super::placement::{built_in_edge_type_name, built_in_kind_name, report_once};
-use super::super::selection::selected_edge_ids;
+use super::super::selection::{selected_edge_ids, selected_payloads};
 use super::super::viewport_ops::{clamp_viewport, stored_controller_value};
 use super::super::{AutoPanFold, AutoPanStart, NshFlowViewEvent, Wake, input_allowed};
 use super::{CoreState, gestures::GestureState};
@@ -197,15 +197,17 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState) {
 
     if let Some(handle) = &controller {
         let initial_nodes: Vec<_> = handle.with(Controller::get_nodes);
-        nodes.set(initial_nodes.iter().map(render_controller_node).collect());
+        nodes.set(Rc::new(
+            initial_nodes.iter().map(render_controller_node).collect(),
+        ));
         selected_ids.set(selected_node_ids(&initial_nodes));
-        edges.set(
+        edges.set(Rc::new(
             handle
                 .with(Controller::get_edges)
                 .iter()
                 .map(render_controller_edge)
                 .collect(),
-        );
+        ));
 
         // A controller method called from JavaScript runs where the
         // components' graph is not entered. The listeners store the latest
@@ -255,12 +257,13 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState) {
                     // node layer mid-gesture would end it. The commit
                     // refreshes the layer once the gesture is over.
                     if !dragging.get() {
-                        node_targets.set(next.iter().map(render_controller_node).collect());
+                        node_targets
+                            .set(Rc::new(next.iter().map(render_controller_node).collect()));
                     }
                 }
 
                 if let Some(next) = edges_task.borrow_mut().take() {
-                    edge_targets.set(next.iter().map(render_controller_edge).collect());
+                    edge_targets.set(Rc::new(next.iter().map(render_controller_edge).collect()));
                 }
 
                 if let Some(next) = viewport_task.borrow_mut().take() {
@@ -302,8 +305,8 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState) {
         };
 
         selected_ids.set(selected_render_ids(&first_nodes));
-        nodes.set(first_nodes);
-        edges.set(first_edges);
+        nodes.set(Rc::new(first_nodes));
+        edges.set(Rc::new(first_edges));
 
         // A default-seeded list stays the canvas's own until the app writes a
         // real one; from then on the prop is the source of truth, empty
@@ -326,7 +329,7 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState) {
             selection.set(selected_render_ids(&next));
 
             if !dragging.get() {
-                target.set(next);
+                target.set(Rc::new(next));
             }
         });
 
@@ -342,7 +345,7 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState) {
                 return;
             }
 
-            target.set(next);
+            target.set(Rc::new(next));
         });
     }
 }
@@ -383,15 +386,8 @@ pub(super) fn report_selection(core: &CoreState, gestures: &GestureState) {
 
         last_selection.replace((node_ids.clone(), edge_ids.clone()));
 
-        let payload_nodes: Vec<NodeRender> = current_nodes
-            .iter()
-            .filter(|node| node_ids.contains(&node.id))
-            .cloned()
-            .map(|node| NodeRender {
-                selected: true,
-                ..node
-            })
-            .collect();
+        let payload_nodes =
+            selected_payloads(&current_nodes, |node| node_ids.contains(&node.id), |_| true);
         let payload_edges: Vec<EdgeRender> = current_edges
             .iter()
             .filter(|edge| edge_ids.contains(&edge.id))
@@ -637,7 +633,7 @@ pub(super) fn diagnostics(core: &CoreState) {
         let ids: BTreeSet<&str> = node_list.iter().map(|node| node.id.as_str()).collect();
         let mut live: BTreeSet<String> = BTreeSet::new();
 
-        for node in &node_list {
+        for node in node_list.iter() {
             if let Some(kind) = node.kind.as_deref()
                 && !built_in_kind_name(kind)
                 && !known_nodes.iter().any(|entry| entry.kind == kind)
@@ -679,7 +675,7 @@ pub(super) fn diagnostics(core: &CoreState) {
             }
         }
 
-        for edge in &edge_list {
+        for edge in edge_list.iter() {
             if let Some(name) = edge.edge_type.as_deref()
                 && !built_in_edge_type_name(name)
                 && !known_edges.iter().any(|entry| entry.kind == name)

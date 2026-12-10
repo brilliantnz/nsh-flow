@@ -8,13 +8,14 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use crate::bridge::{NodeDragEvent, NodeRender};
+use crate::bridge::NodeDragEvent;
 use crate::core::viewport::Point;
 
 use super::super::drag::select_pressed_node;
 use super::super::emit::deferred_scope;
 use super::super::payload::node_draggable;
 use super::super::placement::descendant_ids_many;
+use super::super::selection::selected_payloads;
 use super::super::{AutoPanStart, DragItem, DragState, NshFlowViewEvent, input_allowed};
 use super::State;
 
@@ -127,19 +128,11 @@ pub(super) fn node_drag_start(
             return;
         }
 
-        let payload_nodes: Vec<NodeRender> = items
-            .iter()
-            .filter_map(|item| {
-                current
-                    .iter()
-                    .find(|node| node.id == item.id)
-                    .cloned()
-                    .map(|node| NodeRender {
-                        selected: selected.contains(&node.id),
-                        ..node
-                    })
-            })
-            .collect();
+        let payload_nodes = selected_payloads(
+            &current,
+            |node| items.iter().any(|item| item.id == node.id),
+            |node| selected.contains(&node.id),
+        );
 
         // The drag set and everything below it follow the shared offset;
         // only the set itself is committed, because a child's absolute move

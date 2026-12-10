@@ -26,10 +26,9 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind, ConnectionLineStyle,
-    ControllerEdge, ControllerNode, DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker,
-    EdgeRender, ErrorHandler, ErrorHandlerInner, FlowError, MarkerType, MoveEvent, NodeDragEvent,
-    NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent, SelectionEvent, ZIndexMode,
-    node_bounds,
+    DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, ErrorHandler,
+    ErrorHandlerInner, FlowError, MarkerType, MoveEvent, NodeDragEvent, NodeRender,
+    NodeResizeEvent, PanOnScrollMode, PaneEvent, SelectionEvent, ZIndexMode, node_bounds,
 };
 use crate::components::background::BackgroundSpec;
 use crate::components::connect::{
@@ -179,8 +178,12 @@ pub(crate) struct NshFlowViewScope {
     /// testing and culling read this.
     pub(crate) placed: Memo<Vec<NodeRender>>,
 
-    /// The edges the canvas draws.
-    pub(crate) edges: Signal<Vec<EdgeRender>>,
+    /// The edges the canvas draws, shared by refcount like the node list.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    pub(crate) edges: Signal<Rc<Vec<EdgeRender>>>,
 
     /// The selected node ids.
     pub(crate) selection: Signal<BTreeSet<String>>,
@@ -630,9 +633,13 @@ pub(crate) fn extent_box(
 /// writes the position relative to the parent's placed box, so a child stays
 /// where it was dropped. A commit without a size (a drag) leaves the node's
 /// width and height as they are; a resize sets them.
+#[expect(
+    clippy::rc_buffer,
+    reason = "shared list needs Rc::make_mut for copy-on-write commits"
+)]
 pub(crate) fn commit_boxes(
     controller: Option<&ControllerHandle>,
-    nodes: Signal<Vec<NodeRender>>,
+    nodes: Signal<Rc<Vec<NodeRender>>>,
     commits: &[NodeBoxCommit],
     placed: &[NodeRender],
     node_origin: Point,
@@ -679,7 +686,7 @@ pub(crate) fn commit_boxes(
     }
 
     nodes.update(|nodes| {
-        for node in nodes {
+        for node in Rc::make_mut(nodes) {
             let Some(position) = position_by_id.get(node.id.as_str()) else {
                 continue;
             };
@@ -703,21 +710,25 @@ pub(crate) fn commit_boxes(
 
 /// Rewrites the node layer from the controller, or syncs the local layer's
 /// selection flags, once a gesture is over.
+#[expect(
+    clippy::rc_buffer,
+    reason = "shared list needs Rc::make_mut for copy-on-write commits"
+)]
 pub(crate) fn refresh_nodes(
     controller: Option<&ControllerHandle>,
-    nodes: Signal<Vec<NodeRender>>,
+    nodes: Signal<Rc<Vec<NodeRender>>>,
     selection: Signal<BTreeSet<String>>,
 ) {
     if let Some(handle) = controller {
         let next = handle.with(Controller::get_nodes);
         selection.set(selected_node_ids(&next));
-        nodes.set(next.iter().map(render_controller_node).collect());
+        nodes.set(Rc::new(next.iter().map(render_controller_node).collect()));
         return;
     }
 
     let selected = selection.get_untracked();
     nodes.update(|nodes| {
-        for node in nodes {
+        for node in Rc::make_mut(nodes) {
             node.selected = selected.contains(&node.id);
         }
     });

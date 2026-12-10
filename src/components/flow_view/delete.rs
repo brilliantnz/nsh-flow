@@ -55,10 +55,14 @@ pub(super) fn delete_set(
 
 /// Removes the set through the controller or the local signals, then reports
 /// the delete.
+#[expect(
+    clippy::rc_buffer,
+    reason = "shared list needs Rc::make_mut for copy-on-write commits"
+)]
 pub(super) fn perform_delete(
     controller: Option<ControllerHandle>,
-    nodes: Signal<Vec<NodeRender>>,
-    edges: Signal<Vec<EdgeRender>>,
+    nodes: Signal<Rc<Vec<NodeRender>>>,
+    edges: Signal<Rc<Vec<EdgeRender>>>,
     selection: Signal<BTreeSet<String>>,
     announce: &DeleteAnnouncement,
     emit: &Rc<dyn Fn(NshFlowViewEvent)>,
@@ -84,8 +88,8 @@ pub(super) fn perform_delete(
     }
 
     batch(|| {
-        nodes.update(|list| list.retain(|node| !removed_nodes.contains(&node.id)));
-        edges.update(|list| list.retain(|edge| !removed_edges.contains(&edge.id)));
+        nodes.update(|list| Rc::make_mut(list).retain(|node| !removed_nodes.contains(&node.id)));
+        edges.update(|list| Rc::make_mut(list).retain(|edge| !removed_edges.contains(&edge.id)));
         selection.set(BTreeSet::new());
     });
 
@@ -199,10 +203,14 @@ pub(super) fn substitute_delete_set(
     }
 }
 
+#[expect(
+    clippy::rc_buffer,
+    reason = "shared list needs Rc::make_mut for copy-on-write commits"
+)]
 pub(super) fn request_delete(
     controller: Option<ControllerHandle>,
-    nodes: Signal<Vec<NodeRender>>,
-    edges: Signal<Vec<EdgeRender>>,
+    nodes: Signal<Rc<Vec<NodeRender>>>,
+    edges: Signal<Rc<Vec<EdgeRender>>>,
     selection: Signal<BTreeSet<String>>,
     guard: DeleteGuard,
     emit: &Rc<dyn Fn(NshFlowViewEvent)>,

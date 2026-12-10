@@ -4,8 +4,8 @@
 //! so the controller converges and a removed key disappears.
 
 use super::{
-    BTreeSet, ControllerEdge, ControllerNode, Edge, EdgeChangeset, EdgePatch, EdgeRender, HashMap,
-    JsonValue, Node, NodeChangeset, NodePatch, NodeRender, node_bounds,
+    BTreeSet, Edge, EdgeChangeset, EdgePatch, EdgeRender, HashMap, JsonValue, Node, NodeChangeset,
+    NodePatch, NodeRender, node_bounds,
 };
 use crate::core::viewport::{FlowPosition, Point};
 
@@ -47,7 +47,7 @@ pub(super) fn node_changes_between(
 
     for node in new {
         if !old_by_id.contains_key(node.id.as_str()) {
-            changes.add_change(Node::from(ControllerNode::from(node.clone())));
+            changes.add_change(Node::from(node));
         }
     }
 
@@ -76,7 +76,7 @@ pub(super) fn node_changes_between(
             || cleared(&previous.aria_role, &node.aria_role);
 
         if cleared {
-            changes.replace_change(Node::from(ControllerNode::from(node.clone())));
+            changes.replace_change(Node::from(node));
             continue;
         }
 
@@ -204,7 +204,7 @@ pub(super) fn edge_changes_between(
 
     for edge in new {
         if !old_by_id.contains_key(edge.id.as_str()) {
-            changes.add_change(Edge::from(ControllerEdge::from(edge.clone())));
+            changes.add_change(Edge::from(edge));
         }
     }
 
@@ -236,7 +236,7 @@ pub(super) fn edge_changes_between(
             || cleared(&previous.label_bg_radius, &edge.label_bg_radius);
 
         if cleared {
-            changes.replace_change(Edge::from(ControllerEdge::from(edge.clone())));
+            changes.replace_change(Edge::from(edge));
             continue;
         }
 
@@ -332,6 +332,7 @@ pub(super) fn edge_changes_between(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::{ControllerEdge, ControllerNode};
     use nsh_core::JsonValue;
 
     #[test]

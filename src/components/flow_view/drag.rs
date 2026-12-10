@@ -14,6 +14,7 @@ use super::{
 use crate::components::geom::px;
 use crate::core::viewport::{Point, clamp_axis, snap_to};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 /// Selects the pressed node and clears every other selection, through the
 /// controller when there is one and through the local selection signal
@@ -228,7 +229,11 @@ pub(super) fn drag_commits(
 /// through the controller keeps the same path a drag uses.
 pub(super) struct MoveTarget {
     pub(super) controller: Option<ControllerHandle>,
-    pub(super) nodes: Signal<Vec<NodeRender>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    )]
+    pub(super) nodes: Signal<Rc<Vec<NodeRender>>>,
     pub(super) node_origin: Point,
     pub(super) selection: Signal<BTreeSet<String>>,
     pub(super) draggable: bool,
