@@ -266,21 +266,25 @@ test('Geometry exposes the viewport and edge-id helpers', async () => {
   expect(closeTo(flowPoint.x, 10)).toBe(true);
   expect(closeTo(flowPoint.y, 20)).toBe(true);
 
-  expect(Geometry.edgeId({ source: 'a', target: 'b' })).toBe('nshf-edge__a-b');
+  expect(Geometry.edgeId({ source: 'a', target: 'b' })).toBe('nshf-edge__a[]->b[]');
 
   const edges = Geometry.addEdge({ source: 'a', target: 'b' }, []);
   expect(edges.length).toBe(1);
-  expect(edges[0].id).toBe('nshf-edge__a-b');
+  expect(edges[0].id).toBe('nshf-edge__a[]->b[]');
   expect(edges[0].selected).toBe(false);
   expect(Geometry.addEdge({ source: 'a', target: 'b' }, edges).length).toBe(1);
   expect(Geometry.addEdge({ source: '', target: 'b' }, []).length).toBe(0);
 
-  const separated = new Controller({ edgeIdSeparator: true });
-  expect(separated.edgeId({ source: 'a', target: 'bc' })).toBe('nshf-edge__a[]->bc[]');
-  expect(separated.edgeId({ source: 'ab', target: 'c' })).toBe('nshf-edge__ab[]->c[]');
-  expect(
-    separated.edgeId({ source: 'a', sourceHandle: 'out', target: 'b', targetHandle: 'in' }),
-  ).toBe('nshf-edge__a[out]->b[in]');
+  const flow = new Controller({});
+  expect(flow.edgeId({ source: 'a', target: 'bc' })).toBe('nshf-edge__a[]->bc[]');
+  expect(flow.edgeId({ source: 'ab', target: 'c' })).toBe('nshf-edge__ab[]->c[]');
+  expect(flow.edgeId({ source: 'a', sourceHandle: 'out', target: 'b', targetHandle: 'in' })).toBe(
+    'nshf-edge__a[out]->b[in]',
+  );
+  expect(flow.edgeId({ source: 'a[b', target: 'c' })).toBe('nshf-edge__a\\[b[]->c[]');
+
+  const legacy = new Controller({ edgeIdFormat: 'legacy' });
+  expect(legacy.edgeId({ source: 'a', sourceHandle: 'b', target: 'c' })).toBe('nshf-edge__ab-c');
 });
 
 test('Geometry.reconnectEdge regenerates or keeps the id', async () => {
@@ -303,7 +307,7 @@ test('Geometry.reconnectEdge regenerates or keeps the id', async () => {
   });
   expect(regenerated.length).toBe(2);
   expect(regenerated[0].id).toBe('e2');
-  expect(regenerated[1].id).toBe('nshf-edge__aout-cin');
+  expect(regenerated[1].id).toBe('nshf-edge__a[out]->c[in]');
   expect(regenerated[1].source).toBe('a');
   expect(regenerated[1].target).toBe('c');
   expect(regenerated[1].targetHandle).toBe('in');
@@ -365,7 +369,7 @@ test('Controller.reconnectEdge appends and can keep the id', async () => {
   );
   edges = flow.getEdges();
   expect(edges[0].id).toBe('e2');
-  expect(edges[1].id).toBe('nshf-edge__a-d');
+  expect(edges[1].id).toBe('nshf-edge__a[]->d[]');
   expect(edges[1].target).toBe('d');
   expect(
     flow.reconnectEdge('missing', { source: 'a', target: 'c' }, { shouldReplaceId: true }),

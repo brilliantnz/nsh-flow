@@ -23,7 +23,7 @@ pub use bridge::{
     Connection, ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, ConnectionMode,
     ConnectionRule, ControlHandler, ControllerConfig, ControllerEdge, ControllerEdgePatch,
     ControllerNode, ControllerNodePatch, DefaultEdgeOptions, DeleteDecision, DeleteEvent,
-    DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeKind, EdgeMarker,
+    DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeIdFormat, EdgeKind, EdgeMarker,
     EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent,
     FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide, HandleType,
     InitEvent, KeySpec, LiveGestureEvent, MarkerType, MoveEvent, NodeConnection,
@@ -130,7 +130,7 @@ mod tests {
         AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
         Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControlHandler,
         ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch,
-        DeleteEvent, DeleteSet, EdgeContextMenuEvent, EdgePointerEvent, EdgeRender,
+        DeleteEvent, DeleteSet, EdgeContextMenuEvent, EdgeIdFormat, EdgePointerEvent, EdgeRender,
         EdgesDeleteEvent, ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError,
         FlowErrorCode, HandleType, InitEvent, KeySpec, LiveGestureEvent, MoveEvent,
         NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent,
@@ -1001,7 +1001,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         view()
@@ -1306,7 +1306,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         let position_text = signal(String::new());
@@ -1802,7 +1802,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
         let connect = signal("connect -".to_owned());
 
@@ -1862,7 +1862,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
         let handle = ControllerHandle::new(flow);
         let patch_handle = handle.clone();
@@ -2019,7 +2019,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
         let start = signal("start -".to_owned());
         let connect = signal("connect -".to_owned());
@@ -2193,7 +2193,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         let viewport_text = signal(format!(
@@ -2594,7 +2594,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         let selection_text = signal(String::new());
@@ -2800,7 +2800,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         let positions_text = signal(positions(&flow.with(Controller::get_nodes)));
@@ -2979,7 +2979,7 @@ mod tests {
                 screen
                     .texts()
                     .iter()
-                    .any(|text| text.contains("nshf-edge__b-c"))
+                    .any(|text| text.contains("nshf-edge__b[]->c[]"))
             },
         )?;
         app.wait_for("end connect b - > c -")?;
@@ -3243,7 +3243,7 @@ mod tests {
             screen
                 .texts()
                 .iter()
-                .any(|text| text.contains("nshf-edge__a-c a>- c>-"))
+                .any(|text| text.contains("nshf-edge__a[]->c[] a>- c>-"))
         })?;
         app.wait_for("reconnect-end e1 true")?;
 
@@ -3421,7 +3421,7 @@ mod tests {
             } else {
                 config.extent
             },
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         let viewport_text = signal(format!(
@@ -4343,7 +4343,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         });
 
         controller.set_view_size(900.0, 600.0);
@@ -4626,7 +4626,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         selection_host_inner(
@@ -6188,7 +6188,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         flow.with_mut(|controller| controller.set_view_size(900.0, 600.0));
@@ -6763,7 +6763,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         let nodes_now = flow.with(Controller::get_nodes);
@@ -7335,7 +7335,7 @@ mod tests {
             min_zoom: None,
             max_zoom: Some(1.2),
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         let log = signal("controls -".to_owned());
@@ -7706,7 +7706,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         view().flex_1().child(
@@ -8028,7 +8028,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         }));
 
         let positions = signal(position_readout(&flow.with(Controller::get_nodes)));
@@ -8186,7 +8186,7 @@ mod tests {
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
-            edge_id_separator: false,
+            edge_id_format: EdgeIdFormat::Injective,
         });
 
         assert_eq!(

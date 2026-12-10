@@ -152,6 +152,31 @@ pub struct AriaLabelConfig {
     pub edge_toolbar: Option<String>,
 }
 
+/// How generated edge ids encode a connection's parts.
+///
+/// This replaces the former `edge_id_separator` flag: `false` maps to
+/// [`EdgeIdFormat::Legacy`], `true` maps to [`EdgeIdFormat::Injective`],
+/// except that the injective form now also backslash-escapes `\`, `[`, `]`
+/// and `>` inside each part, so ids containing those characters differ from
+/// the old unescaped separator form.
+///
+/// The default escaped format is injective: distinct connections always get
+/// distinct ids. The legacy format keeps the reference's plain concatenation,
+/// which can collide when a part contains a delimiter.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum EdgeIdFormat {
+    /// Escaped bracket form:
+    /// `nshf-edge__{source}[{sourceHandle}]->{target}[{targetHandle}]`, with
+    /// `\`, `[`, `]` and `>` backslash-escaped inside every part.
+    #[default]
+    Injective,
+
+    /// The reference's concatenation:
+    /// `nshf-edge__{source}{sourceHandle}-{target}{targetHandle}`.
+    Legacy,
+}
+
 /// Constructor config: the initial graph plus viewport and zoom limits.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct ControllerConfig {
@@ -182,15 +207,12 @@ pub struct ControllerConfig {
     /// top-left corner when absent. A node's own `origin` overrides it.
     pub node_origin: Option<Point>,
 
-    /// Whether generated edge ids separate their parts (default: false).
+    /// How generated edge ids encode their parts (default:
+    /// [`EdgeIdFormat::Injective`]).
     ///
-    /// With it on, an id reads `nshf-edge__{source}[{sourceHandle}]->{target}
-    /// [{targetHandle}]`, so endpoint and handle concatenations cannot
-    /// collide. The default keeps the reference's concatenation.
-    ///
-    /// The flag is read by [`Controller::edge_id`](crate::Controller::edge_id);
-    /// apps that mint ids with [`Geometry::add_edge`](crate::Geometry::add_edge)
-    /// keep the default format.
+    /// The injective format escapes its delimiters, so distinct connections
+    /// never share an id. The legacy format keeps the reference's plain
+    /// concatenation for compatibility.
     #[prop(default)]
-    pub edge_id_separator: bool,
+    pub edge_id_format: EdgeIdFormat,
 }

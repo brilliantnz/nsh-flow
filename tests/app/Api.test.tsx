@@ -283,7 +283,7 @@ test('the controller page reports queries and representative mutations', async (
 
   await app.press('id:int-edge-id');
   await app.waitUntil(() =>
-    app.texts().some((text) => text.includes('edge id nshf-edge__aout-bin')),
+    app.texts().some((text) => text.includes('edge id nshf-edge__a[out]->b[in]')),
   );
 
   await app.press('id:int-snapshot');
