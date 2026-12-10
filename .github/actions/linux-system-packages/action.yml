@@ -32,6 +32,13 @@ runs:
           done
         }
 
+        # Some runner images ship without Ubuntu archive sources (only third-party
+        # repos), which leaves packages unlocatable; add the archive if missing.
+        . /etc/os-release
+        if [ "${ID:-}" = "ubuntu" ] && ! grep -rqsE 'archive\.ubuntu\.com|ports\.ubuntu\.com' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
+          printf 'deb http://archive.ubuntu.com/ubuntu %s main universe\n' "$VERSION_CODENAME" \
+            | sudo tee /etc/apt/sources.list.d/ubuntu-archive.list >/dev/null
+        fi
         retry sudo timeout 300 apt-get update -y
         retry sudo timeout 900 env DEBIAN_FRONTEND=noninteractive \
           apt-get install -y --no-install-recommends "${packages[@]}"
