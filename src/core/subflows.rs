@@ -51,10 +51,38 @@ pub struct Placement<'a> {
 /// entry, and every copy of the id shares that box.
 #[must_use]
 pub fn absolute_boxes(nodes: &[Placement<'_>], node_origin: Point) -> HashMap<String, Rect> {
+    #[cfg(test)]
+    count_resolution();
+
     let mut resolver = Resolver::new(nodes, node_origin);
     resolver.resolve_all();
 
     resolver.boxes
+}
+
+// Counts resolver runs on the current thread, so a test can assert that a
+// query resolves the graph once. Test builds only.
+#[cfg(test)]
+thread_local! {
+    static RESOLUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Resets the current thread's resolver-run count.
+#[cfg(test)]
+pub(crate) fn reset_resolution_count() {
+    RESOLUTIONS.with(|count| count.set(0));
+}
+
+/// How many times the resolver ran on the current thread since the reset.
+#[cfg(test)]
+pub(crate) fn resolution_count() -> usize {
+    RESOLUTIONS.with(std::cell::Cell::get)
+}
+
+/// Records one resolver run on the current thread.
+#[cfg(test)]
+fn count_resolution() {
+    RESOLUTIONS.with(|count| count.set(count.get() + 1));
 }
 
 /// The box of one node, resolving the parent chain through `nodes`.

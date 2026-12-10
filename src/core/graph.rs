@@ -105,7 +105,7 @@ pub fn node_rect<T>(node: &Node<T>, node_origin: Point) -> Rect {
 }
 
 /// The box of every node, parent chains resolved.
-fn placed_boxes<T>(nodes: &[Node<T>], node_origin: Point) -> Vec<(usize, Rect)> {
+pub(crate) fn placed_boxes<T>(nodes: &[Node<T>], node_origin: Point) -> Vec<(usize, Rect)> {
     let placements: Vec<Placement<'_>> = nodes.iter().map(PlacementNode::placement).collect();
     let boxes = absolute_boxes(&placements, node_origin);
 
@@ -113,6 +113,19 @@ fn placed_boxes<T>(nodes: &[Node<T>], node_origin: Point) -> Vec<(usize, Rect)> 
         .iter()
         .enumerate()
         .filter_map(|(position, node)| boxes.get(&node.id).map(|rect| (position, *rect)))
+        .collect()
+}
+
+/// Positions whose placed box intersects `rect` under `mode`.
+pub(crate) fn intersecting_positions(
+    rect: Rect,
+    placed: &[(usize, Rect)],
+    mode: IntersectionMode,
+) -> Vec<usize> {
+    placed
+        .iter()
+        .filter(|(_, node_rect)| rects_intersect(*node_rect, rect, mode))
+        .map(|(position, _)| *position)
         .collect()
 }
 
@@ -214,10 +227,9 @@ pub fn get_intersecting_nodes<T>(
 ) -> Vec<&Node<T>> {
     let placed = placed_boxes(nodes, node_origin);
 
-    placed
+    intersecting_positions(rect, &placed, mode)
         .into_iter()
-        .filter(|(_, node_rect)| rects_intersect(*node_rect, rect, mode))
-        .map(|(position, _)| &nodes[position])
+        .map(|position| &nodes[position])
         .collect()
 }
 
