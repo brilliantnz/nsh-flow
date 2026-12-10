@@ -13,7 +13,7 @@
 
 use std::hint::black_box;
 
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use nsh_flow::{
     Edge, EdgeChange, EdgeChangeset, ElementData, Node, NodeChange, NodeChangeset, Point, Size,
 };
@@ -205,6 +205,27 @@ fn node_apply_large_payload(criterion: &mut Criterion) {
     });
 }
 
+/// Applies the same one-element changeset to an owned node list.
+///
+/// The fresh list is setup, excluded from the timing: the owned path exists
+/// for callers that already own their elements, so it never clones them.
+fn node_apply_large_payload_owned(criterion: &mut Criterion) {
+    let built = payload_nodes(2000, 64);
+    let mut changeset = NodeChangeset::<Payload>::new();
+    changeset.add(NodeChange::Select {
+        id: built[0].id.clone(),
+        selected: true,
+    });
+
+    criterion.bench_function("changes/node_apply_to_owned_large_payload", |bench| {
+        bench.iter_batched(
+            || built.clone(),
+            |elements| black_box(changeset.apply_to_owned(elements)),
+            BatchSize::PerIteration,
+        );
+    });
+}
+
 /// Reads back the queued node changes.
 fn node_changes(criterion: &mut Criterion) {
     for scale in SCALES {
@@ -272,6 +293,7 @@ criterion_group!(
     node_add,
     node_apply,
     node_apply_large_payload,
+    node_apply_large_payload_owned,
     node_changes,
     edge_add,
     edge_apply

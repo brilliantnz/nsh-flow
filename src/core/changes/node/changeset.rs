@@ -92,6 +92,20 @@ impl<T: ElementData> NodeChangeset<T> {
         self.queue.apply_to(nodes)
     }
 
+    /// Applies the batch to owned `nodes`, returning a new list.
+    ///
+    /// The same result as [`Self::apply_to`], but unchanged nodes are moved
+    /// instead of cloned.
+    ///
+    /// # Panics
+    ///
+    /// A change that panics (a custom payload merge, say) unwinds with the
+    /// consumed nodes dropped.
+    #[must_use = "the new node list is returned; the input is consumed"]
+    pub fn apply_to_owned(&self, nodes: Vec<Node<T>>) -> Vec<Node<T>> {
+        self.queue.apply_to_owned(nodes)
+    }
+
     /// Queues a position change for `id` and returns its change id.
     pub fn position_change(&mut self, id: impl Into<String>, position: Point) -> u64 {
         self.add(NodeChange::Position {
@@ -433,9 +447,15 @@ mod tests {
             resizing: Some(true),
             set_attributes: None,
         });
+        let started = starting.apply_to(&nodes);
         assert!(
-            starting.apply_to(&nodes)[0].resizing,
+            started[0].resizing,
             "a dimensions change stores `resizing: true`",
+        );
+        assert_eq!(
+            starting.apply_to_owned(nodes),
+            started,
+            "the owned apply stores the same resizing flag",
         );
 
         let mut ending = NodeChangeset::<Payload>::new();
@@ -445,9 +465,15 @@ mod tests {
             resizing: Some(false),
             set_attributes: None,
         });
+        let ended = ending.apply_to(&started);
         assert!(
-            !ending.apply_to(&starting.apply_to(&nodes))[0].resizing,
+            !ended[0].resizing,
             "a later dimensions change clears the flag",
+        );
+        assert_eq!(
+            ending.apply_to_owned(started),
+            ended,
+            "the owned apply clears the flag too",
         );
     }
 

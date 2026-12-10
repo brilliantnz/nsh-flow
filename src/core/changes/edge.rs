@@ -159,6 +159,7 @@ impl<T: PartialEq + Default> EdgePatch<T> {
 }
 
 /// Applies a flat slice of edge changes, the way a changeset does.
+#[cfg(test)]
 #[must_use = "the new edge list is returned; the input is unchanged"]
 pub(crate) fn apply_edge_changes<T: ElementData>(
     edges: &[Edge<T>],
@@ -168,6 +169,18 @@ pub(crate) fn apply_edge_changes<T: ElementData>(
     queue.add_all(changes.iter().cloned());
 
     queue.apply_to(edges)
+}
+
+/// Applies a flat slice of edge changes to an owned edge list.
+#[must_use = "the new edge list is returned"]
+pub(crate) fn apply_edge_changes_owned<T: ElementData>(
+    edges: Vec<Edge<T>>,
+    changes: &[EdgeChange<T>],
+) -> Vec<Edge<T>> {
+    let mut queue = Changeset::new();
+    queue.add_all(changes.iter().cloned());
+
+    queue.apply_to_owned(edges)
 }
 
 /// A queue of edge changes applied as one batch (reference `EdgeChangeset`).
@@ -251,6 +264,20 @@ impl<T: ElementData> EdgeChangeset<T> {
     #[must_use = "the new edge list is returned; the input is unchanged"]
     pub fn apply_to(&self, edges: &[Edge<T>]) -> Vec<Edge<T>> {
         self.queue.apply_to(edges)
+    }
+
+    /// Applies the batch to owned `edges`, returning a new list.
+    ///
+    /// The same result as [`Self::apply_to`], but unchanged edges are moved
+    /// instead of cloned.
+    ///
+    /// # Panics
+    ///
+    /// A change that panics (a custom payload merge, say) unwinds with the
+    /// consumed edges dropped.
+    #[must_use = "the new edge list is returned; the input is consumed"]
+    pub fn apply_to_owned(&self, edges: Vec<Edge<T>>) -> Vec<Edge<T>> {
+        self.queue.apply_to_owned(edges)
     }
 
     /// Queues a selection change for `id` and returns its change id.
@@ -703,6 +730,11 @@ mod tests {
         let mut changeset = EdgeChangeset::<Payload>::new();
         changeset.add_all(changes);
         let updated = changeset.apply_to(&edges);
+        assert_eq!(
+            changeset.apply_to_owned(edges),
+            updated,
+            "the owned apply writes the same update",
+        );
 
         assert_eq!(updated[0].kind, Some(PathKind::SmoothStep));
         assert_eq!(

@@ -251,6 +251,71 @@ impl<C: ElementChange> Changeset<C> {
         result
     }
 
+    /// Applies the batch to owned `elements`, returning a new list.
+    ///
+    /// The same result as [`Self::apply_to`], but an unchanged element is
+    /// moved into the result instead of cloned: only added items, which come
+    /// from the changeset itself, are cloned.
+    ///
+    /// # Panics
+    ///
+    /// A change that panics (a custom payload merge, say) unwinds with the
+    /// consumed elements dropped: the caller gave up ownership of the list.
+    pub(super) fn apply_to_owned(&self, elements: Vec<C::Element>) -> Vec<C::Element> {
+        // Existing ids are only needed to skip adds; most applies queue none,
+        // so the id allocation is skipped then.
+        let existing: FxHashSet<String> = if self.add_order.is_empty() {
+            FxHashSet::default()
+        } else {
+            elements
+                .iter()
+                .map(|element| C::element_of_id(element).to_owned())
+                .collect()
+        };
+
+        let mut result = Vec::with_capacity(elements.len() + self.adds.len());
+
+        for mut element in elements {
+            let changes = self.by_id.get(C::element_of_id(&element));
+
+            if let Some(changes) = changes
+                && !apply_change_list(&mut element, changes)
+            {
+                continue;
+            }
+
+            result.push(element);
+        }
+
+        for element_id in &self.add_order {
+            if existing.contains(element_id.as_str()) {
+                continue;
+            }
+
+            let Some(change) = self.adds.get(element_id) else {
+                continue;
+            };
+            let Some(item) = change.added_item() else {
+                continue;
+            };
+
+            let mut updated = item.clone();
+            if let Some(changes) = self.by_id.get(element_id)
+                && !apply_change_list(&mut updated, changes)
+            {
+                continue;
+            }
+
+            // `added_item` only returns for an add, whose requested index is
+            // read from the change itself.
+            let index = change.add_index().unwrap_or(result.len()).min(result.len());
+
+            result.insert(index, updated);
+        }
+
+        result
+    }
+
     fn prune_order(&mut self, element_id: &str) {
         // The two orders are independent, like the reference's `changeMap`
         // and `addChanges` maps. A re-added element moves to the end.
@@ -656,14 +721,19 @@ mod tests {
         let mut changeset = NodeChangeset::<Payload>::new();
         changeset.add_all(changes);
 
+        let applied = changeset.apply_to(&nodes);
         assert_eq!(
-            changeset
-                .apply_to(&nodes)
+            applied
                 .iter()
                 .map(|node| node.id.as_str())
                 .collect::<Vec<_>>(),
             ["a", "c", "b", "d"],
             "an add inserts at its index, clamped to the list's length",
+        );
+        assert_eq!(
+            changeset.apply_to_owned(nodes.clone()),
+            applied,
+            "the owned apply inserts at the same indices",
         );
 
         let mut first = NodeChangeset::<Payload>::new();
@@ -672,14 +742,19 @@ mod tests {
             item: node("c", 0.0, 0.0),
             index: Some(0),
         });
+        let applied = first.apply_to(&nodes);
         assert_eq!(
-            first
-                .apply_to(&nodes)
+            applied
                 .iter()
                 .map(|node| node.id.as_str())
                 .collect::<Vec<_>>(),
             ["c", "a", "b"],
             "index zero inserts at the front",
+        );
+        assert_eq!(
+            first.apply_to_owned(nodes),
+            applied,
+            "the owned apply inserts index zero at the front too",
         );
     }
 }
