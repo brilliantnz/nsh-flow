@@ -6,7 +6,9 @@
 //! Every run uses a fixed seed with a limited case count, so a failure
 //! replays byte-identically without a seed file.
 
-use nsh_flow::{Edge, EdgeChange, EdgeChangeset, Node, NodeChange, NodeChangeset, Point, Size};
+use nsh_flow::{
+    Edge, EdgeChange, EdgeChangeset, Node, NodeChange, NodeChangeset, NodePatch, Point, Size,
+};
 use proptest::prop_assert;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 
@@ -217,5 +219,155 @@ fn edge_remove_drops_the_element() {
     assert!(
         applied.iter().all(|edge| edge.id != "e1"),
         "the removed edge must be gone"
+    );
+}
+
+/// Queues a mixed node changeset over `built`, one change per kind.
+fn mixed_node_changeset(built: &[Node<()>], kinds: &[u8]) -> NodeChangeset<()> {
+    let mut changeset = NodeChangeset::new();
+
+    for (step, kind) in kinds.iter().enumerate() {
+        let id = built[step % built.len()].id.clone();
+        let point = Point {
+            x: f64::from(u32::try_from(step).expect("steps fit in a u32")),
+            y: 1.0,
+        };
+
+        match kind % 8 {
+            0 => {
+                changeset.position_change(id, point);
+            }
+            1 => {
+                changeset.dimension_change(
+                    id,
+                    Size {
+                        width: 3.0,
+                        height: 4.0,
+                    },
+                );
+            }
+            2 => {
+                changeset.selection_change(id, step % 2 == 0);
+            }
+            3 => {
+                changeset.remove_change(id);
+            }
+            4 => {
+                changeset.add(NodeChange::Add {
+                    id: format!("new{step}"),
+                    item: Node {
+                        id: format!("new{step}"),
+                        ..Default::default()
+                    },
+                    index: (step % 2 == 0).then_some(step % 4),
+                });
+            }
+            5 => {
+                changeset.replace_change(Node {
+                    id,
+                    position: point,
+                    ..Default::default()
+                });
+            }
+            6 => {
+                changeset.update_change(
+                    id,
+                    NodePatch {
+                        position: Some(point),
+                        selected: Some(true),
+                        ..NodePatch::default()
+                    },
+                );
+            }
+            _ => {
+                changeset.add(NodeChange::Data {
+                    id,
+                    data: (),
+                    replace: step % 2 == 0,
+                });
+            }
+        }
+    }
+
+    changeset
+}
+
+/// Queues a mixed edge changeset over `built`, one change per kind.
+fn mixed_edge_changeset(built: &[Edge<()>], kinds: &[u8]) -> EdgeChangeset<()> {
+    let mut changeset = EdgeChangeset::new();
+
+    for (step, kind) in kinds.iter().enumerate() {
+        let id = built[step % built.len()].id.clone();
+
+        match kind % 5 {
+            0 => {
+                changeset.selection_change(id, step % 2 == 0);
+            }
+            1 => {
+                changeset.remove_change(id);
+            }
+            2 => {
+                changeset.add(EdgeChange::Add {
+                    id: format!("new{step}"),
+                    item: Edge {
+                        id: format!("new{step}"),
+                        ..Default::default()
+                    },
+                    index: (step % 2 == 0).then_some(step % 4),
+                });
+            }
+            3 => {
+                changeset.replace_change(Edge {
+                    id,
+                    source: format!("s{step}"),
+                    target: format!("t{step}"),
+                    ..Default::default()
+                });
+            }
+            _ => {
+                changeset.add(EdgeChange::Data {
+                    id,
+                    data: (),
+                    replace: step % 2 == 0,
+                });
+            }
+        }
+    }
+
+    changeset
+}
+
+#[test]
+fn owned_apply_matches_borrowed_apply() {
+    use proptest::prelude::{prop, prop_assert_eq};
+
+    let result = runner().run(
+        &(
+            1..25usize,
+            prop::collection::vec(0..8u8, 0..30),
+            prop::collection::vec(0..5u8, 0..20),
+        ),
+        |(count, node_kinds, edge_kinds)| {
+            let built = nodes(count);
+            let node_changeset = mixed_node_changeset(&built, &node_kinds);
+            prop_assert_eq!(
+                node_changeset.apply_to_owned(built.clone()),
+                node_changeset.apply_to(&built)
+            );
+
+            let built = edges(count);
+            let edge_changeset = mixed_edge_changeset(&built, &edge_kinds);
+            prop_assert_eq!(
+                edge_changeset.apply_to_owned(built.clone()),
+                edge_changeset.apply_to(&built)
+            );
+
+            Ok(())
+        },
+    );
+
+    assert!(
+        result.is_ok(),
+        "owned apply must match borrowed apply: {result:?}"
     );
 }

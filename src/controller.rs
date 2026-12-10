@@ -24,7 +24,9 @@ use crate::bridge::{
     ControllerNodePatch, DefaultEdgeOptions, Deletion, EdgeIdFormat, Extent, FitViewOptions,
     NodeConnection, ReconnectOptions, Snapshot,
 };
-use crate::core::changes::{EdgeChange, NodeChange, apply_edge_changes, apply_node_changes};
+use crate::core::changes::{
+    EdgeChange, NodeChange, apply_edge_changes_owned, apply_node_changes_owned,
+};
 use crate::core::elements::{Edge, ElementData, Node, Size};
 use crate::core::graph::{
     IntersectionMode, get_nodes_bounds as collect_nodes_bounds, intersecting_positions,
@@ -667,7 +669,7 @@ impl Controller {
             })
             .collect();
 
-        self.nodes = apply_node_changes(&self.nodes, &changes);
+        self.nodes = apply_node_changes_owned(std::mem::take(&mut self.nodes), &changes);
         self.notify_nodes();
     }
 
@@ -725,7 +727,7 @@ impl Controller {
             })
             .collect();
 
-        self.edges = apply_edge_changes(&self.edges, &changes);
+        self.edges = apply_edge_changes_owned(std::mem::take(&mut self.edges), &changes);
         self.notify_edges();
     }
 
@@ -763,7 +765,7 @@ impl Controller {
             });
         }
 
-        self.nodes = apply_node_changes(&self.nodes, &changes);
+        self.nodes = apply_node_changes_owned(std::mem::take(&mut self.nodes), &changes);
 
         if self.nodes.iter().any(|node| node.id == id) {
             if let Some(draggable) = draggable {
@@ -788,8 +790,8 @@ impl Controller {
             return;
         }
 
-        self.nodes = apply_node_changes(
-            &self.nodes,
+        self.nodes = apply_node_changes_owned(
+            std::mem::take(&mut self.nodes),
             &[NodeChange::Data {
                 id,
                 data,
@@ -808,8 +810,8 @@ impl Controller {
             return;
         }
 
-        self.edges = apply_edge_changes(
-            &self.edges,
+        self.edges = apply_edge_changes_owned(
+            std::mem::take(&mut self.edges),
             &[EdgeChange::Update {
                 id,
                 patch: patch.into_edge_patch(),
@@ -829,8 +831,8 @@ impl Controller {
             return;
         }
 
-        self.edges = apply_edge_changes(
-            &self.edges,
+        self.edges = apply_edge_changes_owned(
+            std::mem::take(&mut self.edges),
             &[EdgeChange::Data {
                 id,
                 data,
@@ -930,8 +932,8 @@ impl Controller {
             })
             .collect();
 
-        self.nodes = apply_node_changes(&self.nodes, &node_changes);
-        self.edges = apply_edge_changes(&self.edges, &edge_changes);
+        self.nodes = apply_node_changes_owned(std::mem::take(&mut self.nodes), &node_changes);
+        self.edges = apply_edge_changes_owned(std::mem::take(&mut self.edges), &edge_changes);
 
         for id in &removed_node_ids {
             self.draggables.remove(*id);

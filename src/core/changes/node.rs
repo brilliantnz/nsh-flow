@@ -188,6 +188,7 @@ impl<T: PartialEq + Default> NodePatch<T> {
 }
 
 /// Applies a flat slice of node changes, the way a changeset does.
+#[cfg(test)]
 #[must_use = "the new node list is returned; the input is unchanged"]
 pub(crate) fn apply_node_changes<T: ElementData>(
     nodes: &[Node<T>],
@@ -197,6 +198,18 @@ pub(crate) fn apply_node_changes<T: ElementData>(
     queue.add_all(changes.iter().cloned());
 
     queue.apply_to(nodes)
+}
+
+/// Applies a flat slice of node changes to an owned node list.
+#[must_use = "the new node list is returned"]
+pub(crate) fn apply_node_changes_owned<T: ElementData>(
+    nodes: Vec<Node<T>>,
+    changes: &[NodeChange<T>],
+) -> Vec<Node<T>> {
+    let mut queue = Changeset::new();
+    queue.add_all(changes.iter().cloned());
+
+    queue.apply_to_owned(nodes)
 }
 
 impl<T: ElementData> ElementChange for NodeChange<T> {
@@ -455,10 +468,14 @@ pub(crate) mod tests {
         let mut changeset = NodeChangeset::<Payload>::new();
         changeset.add_all(changes.iter().cloned());
 
-        (
-            changeset.apply_to(nodes),
-            apply_node_changes(nodes, changes),
-        )
+        let via_changeset = changeset.apply_to(nodes);
+        let via_owned = changeset.apply_to_owned(nodes.to_vec());
+        assert_eq!(
+            via_owned, via_changeset,
+            "the owned apply must match the borrowed apply",
+        );
+
+        (via_changeset, apply_node_changes(nodes, changes))
     }
 
     pub(crate) fn apply_edges_both(
@@ -468,10 +485,14 @@ pub(crate) mod tests {
         let mut changeset = EdgeChangeset::<Payload>::new();
         changeset.add_all(changes.iter().cloned());
 
-        (
-            changeset.apply_to(edges),
-            apply_edge_changes(edges, changes),
-        )
+        let via_changeset = changeset.apply_to(edges);
+        let via_owned = changeset.apply_to_owned(edges.to_vec());
+        assert_eq!(
+            via_owned, via_changeset,
+            "the owned apply must match the borrowed apply",
+        );
+
+        (via_changeset, apply_edge_changes(edges, changes))
     }
 
     #[test]
