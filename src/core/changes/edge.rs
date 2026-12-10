@@ -1,7 +1,7 @@
 //! Edge changes: queued variants, partial updates, and the batch queue.
 
-use super::ElementChange;
 use super::changeset::{Changeset, Structural};
+use super::{ElementChange, PatchField};
 use crate::core::edges::{MarkerSpec, PathKind, PathOptions};
 use crate::core::elements::{Edge, ElementData};
 
@@ -68,82 +68,86 @@ pub enum EdgeChange<T> {
 }
 
 /// Partial edge update (reference `UpdateChange.item` partial).
+///
+/// Fields are tri-state: `Keep` leaves the value, `Set` writes it, and
+/// `Clear` writes the field's empty value (`None` for an optional field,
+/// `false` for a flag, the default for a spec).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EdgePatch<T> {
-    /// Source node id to write, when set.
-    pub source: Option<String>,
+    /// Source node id to write; `Clear` writes the empty id.
+    pub source: PatchField<String>,
 
-    /// Target node id to write, when set.
-    pub target: Option<String>,
+    /// Target node id to write; `Clear` writes the empty id.
+    pub target: PatchField<String>,
 
-    /// Source handle id to write, when set; clearing a handle needs `Replace`.
-    pub source_handle: Option<String>,
+    /// Source handle id to write; `Clear` removes it.
+    pub source_handle: PatchField<String>,
 
-    /// Target handle id to write, when set; clearing a handle needs `Replace`.
-    pub target_handle: Option<String>,
+    /// Target handle id to write; `Clear` removes it.
+    pub target_handle: PatchField<String>,
 
     /// Selection flag to write, when set.
-    pub selected: Option<bool>,
+    pub selected: PatchField<bool>,
 
     /// Payload to write, when set.
     pub data: Option<T>,
 
     /// Route to write, when set.
-    pub kind: Option<PathKind>,
+    pub kind: PatchField<PathKind>,
 
-    /// Route options to write, when set.
-    pub path_options: Option<PathOptions>,
+    /// Route options to write; `Clear` writes the default options.
+    pub path_options: PatchField<PathOptions>,
 
-    /// Source marker to write, when set.
-    pub marker_start: Option<MarkerSpec>,
+    /// Source marker to write; `Clear` removes it.
+    pub marker_start: PatchField<MarkerSpec>,
 
-    /// Target marker to write, when set.
-    pub marker_end: Option<MarkerSpec>,
+    /// Target marker to write; `Clear` removes it.
+    pub marker_end: PatchField<MarkerSpec>,
 
     /// Hidden flag to write, when set.
-    pub hidden: Option<bool>,
+    pub hidden: PatchField<bool>,
 
     /// Selection gate to write, when set.
-    pub selectable: Option<bool>,
+    pub selectable: PatchField<bool>,
 
     /// Delete gate to write, when set.
-    pub deletable: Option<bool>,
+    pub deletable: PatchField<bool>,
 
     /// Focus gate to write, when set.
-    pub focusable: Option<bool>,
+    pub focusable: PatchField<bool>,
 
     /// Reconnect gate to write, when set.
-    pub reconnectable: Option<bool>,
+    pub reconnectable: PatchField<bool>,
 
     /// Hit width to write, when set.
-    pub interaction_width: Option<f64>,
+    pub interaction_width: PatchField<f64>,
 
     /// Paint order to write, when set.
-    pub z_index: Option<i32>,
+    pub z_index: PatchField<i32>,
 
     /// Dash animation flag to write, when set.
-    pub animated: Option<bool>,
+    pub animated: PatchField<bool>,
 
     /// Accessible name to write, when set.
-    pub aria_label: Option<String>,
+    pub aria_label: PatchField<String>,
 
     /// Accessible role override to write, when set.
-    pub aria_role: Option<String>,
+    pub aria_role: PatchField<String>,
 
     /// Edge type name to write, when set.
-    pub edge_type: Option<String>,
+    pub edge_type: PatchField<String>,
 
     /// Label to write, when set.
-    pub label: Option<String>,
+    pub label: PatchField<String>,
 
     /// Label background flag to write, when set.
-    pub label_show_bg: Option<bool>,
+    pub label_show_bg: PatchField<bool>,
 
     /// Label background padding to write, when set.
-    pub label_bg_padding: Option<f64>,
+    pub label_bg_padding: PatchField<f64>,
 
     /// Label background radius to write, when set.
-    pub label_bg_radius: Option<f64>,
+    pub label_bg_radius: PatchField<f64>,
 }
 
 impl<T: PartialEq + Default> EdgePatch<T> {
@@ -387,105 +391,55 @@ impl<T: ElementData> ElementChange for EdgeChange<T> {
             Self::Select { selected, .. } => element.selected = *selected,
 
             Self::Update { patch, .. } => {
-                if let Some(source) = &patch.source {
-                    element.source.clone_from(source);
-                }
-
-                if let Some(target) = &patch.target {
-                    element.target.clone_from(target);
-                }
-
-                if let Some(source_handle) = &patch.source_handle {
-                    element.source_handle = Some(source_handle.clone());
-                }
-
-                if let Some(target_handle) = &patch.target_handle {
-                    element.target_handle = Some(target_handle.clone());
-                }
-
-                if let Some(selected) = patch.selected {
-                    element.selected = selected;
-                }
+                patch
+                    .source
+                    .write_required(&mut element.source, String::new());
+                patch
+                    .target
+                    .write_required(&mut element.target, String::new());
+                patch
+                    .source_handle
+                    .write_optional(&mut element.source_handle);
+                patch
+                    .target_handle
+                    .write_optional(&mut element.target_handle);
+                patch.selected.write_required(&mut element.selected, false);
 
                 if let Some(data) = &patch.data {
                     element.data = data.clone();
                 }
 
-                if let Some(kind) = patch.kind {
-                    element.kind = Some(kind);
-                }
-
-                if let Some(path_options) = patch.path_options {
-                    element.path_options = path_options;
-                }
-
-                if let Some(marker_start) = &patch.marker_start {
-                    element.marker_start = Some(marker_start.clone());
-                }
-
-                if let Some(marker_end) = &patch.marker_end {
-                    element.marker_end = Some(marker_end.clone());
-                }
-
-                if let Some(hidden) = patch.hidden {
-                    element.hidden = hidden;
-                }
-
-                if let Some(selectable) = patch.selectable {
-                    element.selectable = Some(selectable);
-                }
-
-                if let Some(deletable) = patch.deletable {
-                    element.deletable = Some(deletable);
-                }
-
-                if let Some(focusable) = patch.focusable {
-                    element.focusable = Some(focusable);
-                }
-
-                if let Some(reconnectable) = patch.reconnectable {
-                    element.reconnectable = Some(reconnectable);
-                }
-
-                if let Some(interaction_width) = patch.interaction_width {
-                    element.interaction_width = Some(interaction_width);
-                }
-
-                if let Some(z_index) = patch.z_index {
-                    element.z_index = Some(z_index);
-                }
-
-                if let Some(animated) = patch.animated {
-                    element.animated = animated;
-                }
-
-                if let Some(aria_role) = &patch.aria_role {
-                    element.aria_role = Some(aria_role.clone());
-                }
-
-                if let Some(edge_type) = &patch.edge_type {
-                    element.edge_type = Some(edge_type.clone());
-                }
-
-                if let Some(aria_label) = &patch.aria_label {
-                    element.aria_label = Some(aria_label.clone());
-                }
-
-                if let Some(label) = &patch.label {
-                    element.label = Some(label.clone());
-                }
-
-                if let Some(label_show_bg) = patch.label_show_bg {
-                    element.label_show_bg = Some(label_show_bg);
-                }
-
-                if let Some(label_bg_padding) = patch.label_bg_padding {
-                    element.label_bg_padding = Some(label_bg_padding);
-                }
-
-                if let Some(label_bg_radius) = patch.label_bg_radius {
-                    element.label_bg_radius = Some(label_bg_radius);
-                }
+                patch.kind.write_optional(&mut element.kind);
+                patch
+                    .path_options
+                    .write_required(&mut element.path_options, PathOptions::default());
+                patch.marker_start.write_optional(&mut element.marker_start);
+                patch.marker_end.write_optional(&mut element.marker_end);
+                patch.hidden.write_required(&mut element.hidden, false);
+                patch.selectable.write_optional(&mut element.selectable);
+                patch.deletable.write_optional(&mut element.deletable);
+                patch.focusable.write_optional(&mut element.focusable);
+                patch
+                    .reconnectable
+                    .write_optional(&mut element.reconnectable);
+                patch
+                    .interaction_width
+                    .write_optional(&mut element.interaction_width);
+                patch.z_index.write_optional(&mut element.z_index);
+                patch.animated.write_required(&mut element.animated, false);
+                patch.aria_label.write_optional(&mut element.aria_label);
+                patch.aria_role.write_optional(&mut element.aria_role);
+                patch.edge_type.write_optional(&mut element.edge_type);
+                patch.label.write_optional(&mut element.label);
+                patch
+                    .label_show_bg
+                    .write_optional(&mut element.label_show_bg);
+                patch
+                    .label_bg_padding
+                    .write_optional(&mut element.label_bg_padding);
+                patch
+                    .label_bg_radius
+                    .write_optional(&mut element.label_bg_radius);
             }
 
             Self::Data { data, replace, .. } => {
@@ -522,11 +476,11 @@ mod tests {
             EdgeChange::Update {
                 id: "b".into(),
                 patch: EdgePatch {
-                    source: Some("x".into()),
-                    target: Some("y".into()),
-                    source_handle: Some("hs".into()),
-                    target_handle: Some("ht".into()),
-                    selected: Some(true),
+                    source: "x".to_owned().into(),
+                    target: "y".to_owned().into(),
+                    source_handle: "hs".to_owned().into(),
+                    target_handle: "ht".to_owned().into(),
+                    selected: true.into(),
                     ..Default::default()
                 },
             },
@@ -643,7 +597,7 @@ mod tests {
             EdgeChange::Update {
                 id: "b".into(),
                 patch: EdgePatch {
-                    selected: Some(true),
+                    selected: true.into(),
                     ..Default::default()
                 },
             },
@@ -716,13 +670,13 @@ mod tests {
         let changes = vec![EdgeChange::Update {
             id: "a".into(),
             patch: EdgePatch {
-                kind: Some(PathKind::SmoothStep),
-                path_options: Some(PathOptions {
+                kind: PathKind::SmoothStep.into(),
+                path_options: PatchField::Set(PathOptions {
                     border_radius: Some(8.0),
                     ..PathOptions::default()
                 }),
-                marker_start: Some(marker.clone()),
-                marker_end: Some(marker),
+                marker_start: marker.clone().into(),
+                marker_end: marker.into(),
                 ..EdgePatch::default()
             },
         }];
@@ -825,7 +779,7 @@ mod tests {
         );
 
         let patch = EdgePatch::<Payload> {
-            label_bg_radius: Some(4.0),
+            label_bg_radius: 4.0.into(),
             ..Default::default()
         };
 

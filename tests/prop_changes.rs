@@ -273,8 +273,8 @@ fn mixed_node_changeset(built: &[Node<()>], kinds: &[u8]) -> NodeChangeset<()> {
                 changeset.update_change(
                     id,
                     NodePatch {
-                        position: Some(point),
-                        selected: Some(true),
+                        position: point.into(),
+                        selected: true.into(),
                         ..NodePatch::default()
                     },
                 );

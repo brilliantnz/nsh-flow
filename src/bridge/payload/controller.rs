@@ -4,9 +4,10 @@
 //! and save snapshots, with the conversions and label helpers they use.
 
 use nsh_core::JsonValue;
+use nsh_core::element::{JsHost, JsIn, JsKind, JsOwned, PropError, TsTypes};
 use nsh_core::prelude::*;
 
-use crate::core::changes::{EdgePatch, NodePatch};
+use crate::core::changes::{EdgePatch, NodePatch, PatchField};
 use crate::core::edges::{FlowPosition, MarkerSpec, PathOptions};
 use crate::core::elements::{Edge, Node, NodeExtent};
 use crate::core::viewport::{Point, Viewport};
@@ -14,6 +15,189 @@ use crate::core::viewport::{Point, Viewport};
 use super::super::enums::{EdgeKind, HandleSide};
 use super::super::options::{EdgeMarker, EdgePathOptions};
 use super::render::{EdgeRender, NodeRender};
+
+/// The text of the `#[doc = "..."]` attributes in `attributes`, as
+/// `stringify!` renders them.
+fn doc_comment(attributes: &str) -> Option<String> {
+    // `stringify!` spaces out the tokens and may render the text as a raw
+    // string: `# [doc = r" The value."]`. This reads that one shape: doc text
+    // containing a `"]` sequence or an `r#"..."#` literal is not supported.
+    let normalized = attributes.replace("# [", "#[");
+    let mut parts: Vec<&str> = Vec::new();
+    let mut rest = normalized.as_str();
+
+    while let Some(start) = rest.find("#[doc") {
+        rest = &rest[start + "#[doc".len()..];
+        rest = rest.trim_start();
+        let Some(after_equals) = rest.strip_prefix('=') else {
+            break;
+        };
+        rest = after_equals.trim_start();
+        rest = rest.strip_prefix('r').unwrap_or(rest);
+        let Some(text) = rest.strip_prefix('"') else {
+            break;
+        };
+        let Some(end) = text.find("\"]") else {
+            break;
+        };
+        parts.push(text[..end].trim());
+        rest = &text[end + 2..];
+    }
+
+    // A multi-line doc comment arrives with its escapes intact.
+    (!parts.is_empty()).then(|| {
+        parts
+            .join(" ")
+            .replace("\\n", " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
+}
+
+/// The core data patch a bridge field asks for.
+///
+/// `data` is the tri-state exception: `null` is a payload value, so `Clear`
+/// writes a `null` payload instead of dropping the write.
+fn data_field(field: PatchField<JsonValue>) -> Option<JsonValue> {
+    match field {
+        PatchField::Keep => None,
+        PatchField::Set(data) => Some(data),
+        PatchField::Clear => Some(JsonValue::Null),
+    }
+}
+
+/// A patch field value as the JS object writes it: an absent field is left
+/// out instead of being written as `undefined` or `null`.
+trait PatchJs {
+    /// Whether the value carries no write and must be omitted.
+    fn is_absent(&self) -> bool;
+
+    /// The value to write.
+    fn to_patch_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError>;
+}
+
+impl<T: JsValue> PatchJs for PatchField<T> {
+    fn is_absent(&self) -> bool {
+        matches!(self, Self::Keep)
+    }
+
+    fn to_patch_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        self.to_js(host)
+    }
+}
+
+impl<T: JsValue> PatchJs for Option<T> {
+    fn is_absent(&self) -> bool {
+        self.is_none()
+    }
+
+    fn to_patch_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        self.to_js(host)
+    }
+}
+
+/// Reads one object field for its `JsValue`.
+///
+/// Unlike the `JsObject` derive's `object_field`, this passes `null` through
+/// to the field's `from_js`: that is what lets [`PatchField`] tell an absent
+/// property (`Keep`) from an explicit `null` (`Clear`).
+fn read_patch_field<T: JsValue>(object: JsIn<'_>, key: &str) -> Result<T, PropError> {
+    let owned = object.field(key)?;
+
+    T::from_js(owned.get()).map_err(|error| PropError(format!("`{key}`: {error}")))
+}
+
+/// Declares a bridge patch object and its JS encoding.
+///
+/// Each field is written as `field: "jsName" => Type`. All fields are optional
+/// in the generated TypeScript. `from_js` reads them through
+/// [`read_patch_field`], so a `PatchField` field sees `undefined` (absent) and
+/// `null` separately, which the `JsObject` derive cannot express.
+macro_rules! patch_object {
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $field:ident: $js:literal => $ty:ty
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Default)]
+        pub struct $name {
+            $(
+                $(#[$field_meta])*
+                pub $field: $ty,
+            )*
+        }
+
+        impl JsValue for $name {
+            fn ts_type(types: &mut TsTypes) -> String {
+                if !::nsh_core::element::DECLARATIONS {
+                    return String::new();
+                }
+
+                types.declare(stringify!($name), |types| {
+                    let mut fields: Vec<String> = Vec::new();
+
+                    $(
+                        let doc = match doc_comment(stringify!($(#[$field_meta])*)) {
+                            Some(doc) => format!("/** {doc} */\n  "),
+                            None => String::new(),
+                        };
+                        fields.push(format!(
+                            "  {doc}{}?: {};",
+                            $js,
+                            <$ty as JsValue>::ts_type(types),
+                        ));
+                    )*
+
+                    let doc = match doc_comment(stringify!($(#[$meta])*)) {
+                        Some(doc) => format!("/** {doc} */\n"),
+                        None => String::new(),
+                    };
+
+                    format!(
+                        "{doc}export interface {} {{\n{}\n}}",
+                        stringify!($name),
+                        fields.join("\n"),
+                    )
+                })
+            }
+
+            fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+                if value.kind() != JsKind::Object {
+                    return Err(value.expected("an object"));
+                }
+
+                Ok(Self {
+                    $(
+                        $field: read_patch_field::<$ty>(value, $js)?,
+                    )*
+                })
+            }
+
+            fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+                let owned = JsOwned::new(host, host.new_object()?);
+                let object = owned.get().raw();
+
+                $(
+                    if !PatchJs::is_absent(&self.$field) {
+                        host.set_field(
+                            object,
+                            $js,
+                            PatchJs::to_patch_js(&self.$field, host)?.into_raw(),
+                        )?;
+                    }
+                )*
+
+                Ok(owned)
+            }
+        }
+    };
+}
 
 /// A node as apps author and read it: position, optional explicit size,
 /// selection flag, optional label, and arbitrary JSON data.
@@ -310,6 +494,18 @@ pub(crate) fn with_data_label(data: JsonValue, label: &str) -> JsonValue {
     value
 }
 
+/// `data` with its `label` key removed.
+///
+/// Only an object payload has keys; every other payload stays as it is.
+pub(crate) fn without_data_label(data: JsonValue) -> JsonValue {
+    let JsonValue::Object(mut object) = data else {
+        return data;
+    };
+    object.remove("label");
+
+    JsonValue::Object(object)
+}
+
 /// The core side for a TSX handle side.
 /// An edge as apps author and read it.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
@@ -565,98 +761,66 @@ impl From<Edge<JsonValue>> for ControllerEdge {
     }
 }
 
-/// Partial node update: each set field is written, unset fields stay.
-///
-/// A patch sets a field; it cannot clear one: `None` means "no write", and a
-/// TSX `undefined` or `null` both decode to `None` (`JsValue for Option<T>`
-/// treats nullish as absent). Clearing a node's `parent_id`, `extent`,
-/// `origin` or initial size therefore takes a full write with
-/// [`set_nodes`](crate::Controller::set_nodes), which replaces the list;
-/// `update_node` only patches.
-#[derive(Debug, Clone, PartialEq, Default, JsObject)]
-pub struct ControllerNodePatch {
-    /// Horizontal position to write, when set.
-    pub x: Option<f64>,
-
-    /// Vertical position to write, when set.
-    pub y: Option<f64>,
-
-    /// Explicit width to write, when set.
-    pub width: Option<f64>,
-
-    /// Explicit height to write, when set.
-    pub height: Option<f64>,
-
-    /// Selection flag to write, when set.
-    pub selected: Option<bool>,
-
-    /// Label to write into the node's `label` data key, when set; unset keeps
-    /// the current label.
-    pub label: Option<String>,
-
-    /// Per-node drag override to write, when set; unset keeps the current
-    /// override.
-    pub draggable: Option<bool>,
-
-    /// Node kind to write, when set; unset keeps the current kind.
-    pub kind: Option<String>,
-
-    /// Data payload to write, when set; it replaces the node's data.
-    pub data: Option<JsonValue>,
-
-    /// Hidden flag to write, when set.
-    pub hidden: Option<bool>,
-
-    /// Connection gate to write, when set.
-    pub connectable: Option<bool>,
-
-    /// Selection gate to write, when set.
-    pub selectable: Option<bool>,
-
-    /// Delete gate to write, when set.
-    pub deletable: Option<bool>,
-
-    /// Focus gate to write, when set.
-    pub focusable: Option<bool>,
-
-    /// Dragging flag to write, when set.
-    pub dragging: Option<bool>,
-
-    /// Resizing flag to write, when set.
-    pub resizing: Option<bool>,
-
-    /// Paint order to write, when set.
-    pub z_index: Option<i32>,
-
-    /// Fallback source handle side to write, when set.
-    pub source_position: Option<HandleSide>,
-
-    /// Fallback target handle side to write, when set.
-    pub target_position: Option<HandleSide>,
-
-    /// Accessible name to write, when set.
-    pub aria_label: Option<String>,
-
-    /// Accessible role override to write, when set.
-    pub aria_role: Option<String>,
-
-    /// Parent node id to write, when set.
-    pub parent_id: Option<String>,
-
-    /// Position extent to write, when set.
-    pub extent: Option<NodeExtent>,
-
-    /// Whether the node grows its parent, when set.
-    pub expand_parent: Option<bool>,
-
-    /// Position origin to write, when set.
-    pub origin: Option<Point>,
-
-    /// Pre-measurement width to write, when set.
-    pub initial_width: Option<f64>,
-
-    /// Pre-measurement height to write, when set.
-    pub initial_height: Option<f64>,
+patch_object! {
+    #[doc = "Partial node update: an absent field keeps its value, a value writes it, and `null` clears it.\n\nCleared fields take their empty value: `None` where the field is optional (a parent link, an extent, a size), `false` for flags, and the default for specs. `data` is the exception: `null` is a payload value, so it writes a `null` payload instead of clearing it."]
+    pub struct ControllerNodePatch {
+        /// Horizontal position to write, when set.
+        x: "x" => Option<f64>,
+        /// Vertical position to write, when set.
+        y: "y" => Option<f64>,
+        /// Explicit width to write, when set.
+        width: "width" => PatchField<f64>,
+        /// Explicit height to write, when set.
+        height: "height" => PatchField<f64>,
+        /// Selection flag to write, when set.
+        selected: "selected" => PatchField<bool>,
+        /// Label to write into the node's `label` data key, when set; unset
+        /// keeps the current label.
+        label: "label" => PatchField<String>,
+        /// Per-node drag override to write, when set; unset keeps the current
+        /// override.
+        draggable: "draggable" => PatchField<bool>,
+        /// Node kind to write, when set; unset keeps the current kind.
+        kind: "kind" => PatchField<String>,
+        /// Data payload to write, when set; it replaces the node's data.
+        data: "data" => PatchField<JsonValue>,
+        /// Hidden flag to write, when set.
+        hidden: "hidden" => PatchField<bool>,
+        /// Connection gate to write, when set.
+        connectable: "connectable" => PatchField<bool>,
+        /// Selection gate to write, when set.
+        selectable: "selectable" => PatchField<bool>,
+        /// Delete gate to write, when set.
+        deletable: "deletable" => PatchField<bool>,
+        /// Focus gate to write, when set.
+        focusable: "focusable" => PatchField<bool>,
+        /// Dragging flag to write, when set.
+        dragging: "dragging" => PatchField<bool>,
+        /// Resizing flag to write, when set.
+        resizing: "resizing" => PatchField<bool>,
+        /// Paint order to write, when set.
+        z_index: "zIndex" => PatchField<i32>,
+        /// Fallback source handle side to write, when set.
+        source_position: "sourcePosition" => PatchField<HandleSide>,
+        /// Fallback target handle side to write, when set.
+        target_position: "targetPosition" => PatchField<HandleSide>,
+        /// Accessible name to write, when set.
+        aria_label: "ariaLabel" => PatchField<String>,
+        /// Accessible role override to write, when set.
+        aria_role: "ariaRole" => PatchField<String>,
+        /// Parent node id to write, when set.
+        parent_id: "parentId" => PatchField<String>,
+        /// Position extent to write, when set.
+        extent: "extent" => PatchField<NodeExtent>,
+        /// Whether the node grows its parent, when set.
+        expand_parent: "expandParent" => PatchField<bool>,
+        /// Position origin to write, when set.
+        origin: "origin" => PatchField<Point>,
+        /// Pre-measurement width to write, when set.
+        initial_width: "initialWidth" => PatchField<f64>,
+        /// Pre-measurement height to write, when set.
+        initial_height: "initialHeight" => PatchField<f64>,
+    }
 }
 
 impl ControllerNodePatch {
@@ -664,9 +828,9 @@ impl ControllerNodePatch {
     /// single-axis update keeps the other coordinate.
     pub(crate) fn into_node_patch(self, origin: Point) -> NodePatch<JsonValue> {
         let position = if self.x.is_none() && self.y.is_none() {
-            None
+            PatchField::Keep
         } else {
-            Some(Point {
+            PatchField::Set(Point {
                 x: self.x.unwrap_or(origin.x),
                 y: self.y.unwrap_or(origin.y),
             })
@@ -678,8 +842,8 @@ impl ControllerNodePatch {
             selected: self.selected,
             width: self.width,
             height: self.height,
-            measured: None,
-            data: self.data,
+            measured: PatchField::Keep,
+            data: data_field(self.data),
             hidden: self.hidden,
             connectable: self.connectable,
             selectable: self.selectable,
@@ -701,84 +865,61 @@ impl ControllerNodePatch {
     }
 }
 
-/// Partial edge update: each set field is written, unset fields stay.
-#[derive(Debug, Clone, PartialEq, Default, JsObject)]
-pub struct ControllerEdgePatch {
-    /// Source node id to write, when set.
-    pub source: Option<String>,
-
-    /// Target node id to write, when set.
-    pub target: Option<String>,
-
-    /// Source handle id to write, when set.
-    pub source_handle: Option<String>,
-
-    /// Target handle id to write, when set.
-    pub target_handle: Option<String>,
-
-    /// Selection flag to write, when set.
-    pub selected: Option<bool>,
-
-    /// Route to write, when set.
-    pub kind: Option<EdgeKind>,
-
-    /// Route options to write, when set; clearing them needs `Replace`.
-    pub path_options: Option<EdgePathOptions>,
-
-    /// Source marker to write, when set; clearing it needs `Replace`.
-    pub marker_start: Option<EdgeMarker>,
-
-    /// Target marker to write, when set; clearing it needs `Replace`.
-    pub marker_end: Option<EdgeMarker>,
-
-    /// Data payload to write, when set; it replaces the edge's data.
-    pub data: Option<JsonValue>,
-
-    /// Text label to write, when set.
-    pub label: Option<String>,
-
-    /// Label background flag to write, when set.
-    pub label_show_bg: Option<bool>,
-
-    /// Label background padding to write, when set.
-    pub label_bg_padding: Option<f64>,
-
-    /// Label background radius to write, when set.
-    pub label_bg_radius: Option<f64>,
-
-    /// Hidden flag to write, when set.
-    pub hidden: Option<bool>,
-
-    /// Selection gate to write, when set.
-    pub selectable: Option<bool>,
-
-    /// Delete gate to write, when set.
-    pub deletable: Option<bool>,
-
-    /// Focus gate to write, when set.
-    pub focusable: Option<bool>,
-
-    /// Reconnect gate to write, when set.
-    pub reconnectable: Option<bool>,
-
-    /// Hit width to write, when set.
-    pub interaction_width: Option<f64>,
-
-    /// Paint order to write, when set.
-    pub z_index: Option<i32>,
-
-    /// Dash animation flag to write, when set.
-    pub animated: Option<bool>,
-
-    /// Accessible name to write, when set.
-    pub aria_label: Option<String>,
-
-    /// Accessible role override to write, when set.
-    pub aria_role: Option<String>,
-
-    /// App-defined edge type name, selecting the renderer that draws the
-    /// edge's content. The route kind is separate.
-    pub edge_type: Option<String>,
+patch_object! {
+    #[doc = "Partial edge update: an absent field keeps its value, a value writes it, and `null` clears it.\n\nCleared fields take their empty value, as for `ControllerNodePatch`; `data` writes a `null` payload instead of clearing."]
+    pub struct ControllerEdgePatch {
+        /// Source node id to write, when set.
+        source: "source" => PatchField<String>,
+        /// Target node id to write, when set.
+        target: "target" => PatchField<String>,
+        /// Source handle id to write, when set.
+        source_handle: "sourceHandle" => PatchField<String>,
+        /// Target handle id to write, when set.
+        target_handle: "targetHandle" => PatchField<String>,
+        /// Selection flag to write, when set.
+        selected: "selected" => PatchField<bool>,
+        /// Route to write, when set.
+        kind: "kind" => PatchField<EdgeKind>,
+        /// Route options to write, when set; `null` clears them.
+        path_options: "pathOptions" => PatchField<EdgePathOptions>,
+        /// Source marker to write, when set; `null` clears it.
+        marker_start: "markerStart" => PatchField<EdgeMarker>,
+        /// Target marker to write, when set; `null` clears it.
+        marker_end: "markerEnd" => PatchField<EdgeMarker>,
+        /// Data payload to write, when set; it replaces the edge's data.
+        data: "data" => PatchField<JsonValue>,
+        /// Text label to write, when set.
+        label: "label" => PatchField<String>,
+        /// Label background flag to write, when set.
+        label_show_bg: "labelShowBg" => PatchField<bool>,
+        /// Label background padding to write, when set.
+        label_bg_padding: "labelBgPadding" => PatchField<f64>,
+        /// Label background radius to write, when set.
+        label_bg_radius: "labelBgRadius" => PatchField<f64>,
+        /// Hidden flag to write, when set.
+        hidden: "hidden" => PatchField<bool>,
+        /// Selection gate to write, when set.
+        selectable: "selectable" => PatchField<bool>,
+        /// Delete gate to write, when set.
+        deletable: "deletable" => PatchField<bool>,
+        /// Focus gate to write, when set.
+        focusable: "focusable" => PatchField<bool>,
+        /// Reconnect gate to write, when set.
+        reconnectable: "reconnectable" => PatchField<bool>,
+        /// Hit width to write, when set.
+        interaction_width: "interactionWidth" => PatchField<f64>,
+        /// Paint order to write, when set.
+        z_index: "zIndex" => PatchField<i32>,
+        /// Dash animation flag to write, when set.
+        animated: "animated" => PatchField<bool>,
+        /// Accessible name to write, when set.
+        aria_label: "ariaLabel" => PatchField<String>,
+        /// Accessible role override to write, when set.
+        aria_role: "ariaRole" => PatchField<String>,
+        /// App-defined edge type name, selecting the renderer that draws the
+        /// edge's content. The route kind is separate.
+        edge_type: "edgeType" => PatchField<String>,
+    }
 }
 
 impl ControllerEdgePatch {
@@ -794,7 +935,7 @@ impl ControllerEdgePatch {
             path_options: self.path_options.map(Into::into),
             marker_start: self.marker_start.map(Into::into),
             marker_end: self.marker_end.map(Into::into),
-            data: self.data,
+            data: data_field(self.data),
             hidden: self.hidden,
             selectable: self.selectable,
             deletable: self.deletable,
@@ -810,6 +951,34 @@ impl ControllerEdgePatch {
             label_show_bg: self.label_show_bg,
             label_bg_padding: self.label_bg_padding,
             label_bg_radius: self.label_bg_radius,
+        }
+    }
+}
+
+/// A patch field from TSX: absent keeps, `null` clears, a value sets.
+///
+/// This is the bridge half of [`PatchField`]: the core type stays free of
+/// NSH imports, and this impl gives it its JS encoding. A field typed
+/// `T | null` is optional in the generated declarations, so an app writes
+/// `undefined` (or omits it) to keep, `null` to clear, and a value to set.
+impl<T: JsValue> JsValue for PatchField<T> {
+    fn ts_type(types: &mut TsTypes) -> String {
+        format!("{} | null", T::ts_type(types))
+    }
+
+    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
+        match value.kind() {
+            JsKind::Undefined => Ok(Self::Keep),
+            JsKind::Null => Ok(Self::Clear),
+            _ => T::from_js(value).map(Self::Set),
+        }
+    }
+
+    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
+        match self {
+            Self::Keep => Ok(JsOwned::new(host, host.undefined())),
+            Self::Clear => Ok(JsOwned::new(host, host.null())),
+            Self::Set(value) => value.to_js(host),
         }
     }
 }
@@ -837,4 +1006,26 @@ pub struct Snapshot {
 
     /// The current viewport.
     pub viewport: Viewport,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn doc_comment_reads_stringified_doc_attributes() {
+        assert_eq!(
+            doc_comment(stringify!(#[doc = " one"] #[doc = " two"])),
+            Some("one two".to_owned()),
+        );
+        assert_eq!(doc_comment(stringify!(#[derive(Debug)])), None);
+        assert_eq!(
+            doc_comment(stringify!(
+                /// The value.
+                value
+            )),
+            Some("The value.".to_owned()),
+            "a raw-string doc attribute is read too",
+        );
+    }
 }

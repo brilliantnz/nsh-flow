@@ -63,6 +63,7 @@ pub use components::types::{
 pub use controller::{Controller, ControllerHandle, Geometry};
 pub use core::changes::{
     DimensionAttribute, EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch,
+    PatchField,
 };
 pub use core::edges::{
     DEFAULT_CURVATURE, EdgeEndpoint, EdgePath, FlowPosition, MarkerKind, MarkerSpec, PathKind,
@@ -1880,7 +1881,7 @@ mod tests {
                             flow.update_node(
                                 "b".to_owned(),
                                 ControllerNodePatch {
-                                    connectable: Some(false),
+                                    connectable: false.into(),
                                     ..ControllerNodePatch::default()
                                 },
                             );
@@ -5949,7 +5950,7 @@ mod tests {
                                     controller.update_node(
                                         "c".to_owned(),
                                         ControllerNodePatch {
-                                            selected: Some(true),
+                                            selected: true.into(),
                                             ..ControllerNodePatch::default()
                                         },
                                     );
@@ -5964,7 +5965,7 @@ mod tests {
                                     controller.update_edge(
                                         "e1".to_owned(),
                                         ControllerEdgePatch {
-                                            selected: Some(true),
+                                            selected: true.into(),
                                             ..ControllerEdgePatch::default()
                                         },
                                     );
@@ -5979,7 +5980,7 @@ mod tests {
                                     controller.update_edge(
                                         "e2".to_owned(),
                                         ControllerEdgePatch {
-                                            selected: Some(true),
+                                            selected: true.into(),
                                             ..ControllerEdgePatch::default()
                                         },
                                     );
@@ -5995,7 +5996,7 @@ mod tests {
                                         controller.update_edge(
                                             id.to_owned(),
                                             ControllerEdgePatch {
-                                                selected: Some(false),
+                                                selected: false.into(),
                                                 ..ControllerEdgePatch::default()
                                             },
                                         );

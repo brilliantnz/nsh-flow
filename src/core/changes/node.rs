@@ -1,7 +1,7 @@
 //! Node changes: queued variants, partial updates, and the batch queue.
 
 use super::changeset::{Changeset, Structural};
-use super::{DimensionAttribute, ElementChange};
+use super::{DimensionAttribute, ElementChange, PatchField};
 use crate::core::edges::FlowPosition;
 use crate::core::elements::{ElementData, Node, NodeExtent, Size};
 use crate::core::viewport::Point;
@@ -100,79 +100,83 @@ pub enum NodeChange<T> {
 }
 
 /// Partial node update (reference `UpdateChange.item` partial).
+///
+/// Fields are tri-state: `Keep` leaves the value, `Set` writes it, and
+/// `Clear` writes the field's empty value (`None` for an optional field,
+/// `false` for a flag, the default for a spec).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NodePatch<T> {
-    /// Position to write in flow coordinates, when set.
-    pub position: Option<Point>,
+    /// Position to write in flow coordinates; `Clear` writes the origin.
+    pub position: PatchField<Point>,
 
     /// Dragging flag to write, when set.
-    pub dragging: Option<bool>,
+    pub dragging: PatchField<bool>,
 
     /// Selection flag to write, when set.
-    pub selected: Option<bool>,
+    pub selected: PatchField<bool>,
 
     /// Explicit width to write, when set.
-    pub width: Option<f64>,
+    pub width: PatchField<f64>,
 
     /// Explicit height to write, when set.
-    pub height: Option<f64>,
+    pub height: PatchField<f64>,
 
     /// Measured size to write, when set.
-    pub measured: Option<Size>,
+    pub measured: PatchField<Size>,
 
     /// Payload to write, when set.
     pub data: Option<T>,
 
     /// Hidden flag to write, when set.
-    pub hidden: Option<bool>,
+    pub hidden: PatchField<bool>,
 
     /// Connection gate to write, when set.
-    pub connectable: Option<bool>,
+    pub connectable: PatchField<bool>,
 
     /// Selection gate to write, when set.
-    pub selectable: Option<bool>,
+    pub selectable: PatchField<bool>,
 
     /// Delete gate to write, when set.
-    pub deletable: Option<bool>,
+    pub deletable: PatchField<bool>,
 
     /// Focus gate to write, when set.
-    pub focusable: Option<bool>,
+    pub focusable: PatchField<bool>,
 
     /// Resizing flag to write, when set.
-    pub resizing: Option<bool>,
+    pub resizing: PatchField<bool>,
 
     /// Paint order to write, when set.
-    pub z_index: Option<i32>,
+    pub z_index: PatchField<i32>,
 
     /// Fallback source handle side to write, when set.
-    pub source_position: Option<FlowPosition>,
+    pub source_position: PatchField<FlowPosition>,
 
     /// Fallback target handle side to write, when set.
-    pub target_position: Option<FlowPosition>,
+    pub target_position: PatchField<FlowPosition>,
 
     /// Accessible name to write, when set.
-    pub aria_label: Option<String>,
+    pub aria_label: PatchField<String>,
 
     /// Accessible role override to write, when set.
-    pub aria_role: Option<String>,
+    pub aria_role: PatchField<String>,
 
     /// Parent node id to write, when set.
-    pub parent_id: Option<String>,
+    pub parent_id: PatchField<String>,
 
     /// Position extent to write, when set.
-    pub extent: Option<NodeExtent>,
+    pub extent: PatchField<NodeExtent>,
 
     /// Whether the node grows its parent, when set.
-    pub expand_parent: Option<bool>,
+    pub expand_parent: PatchField<bool>,
 
     /// Position origin to write, when set.
-    pub origin: Option<Point>,
+    pub origin: PatchField<Point>,
 
     /// Pre-measurement width to write, when set.
-    pub initial_width: Option<f64>,
+    pub initial_width: PatchField<f64>,
 
     /// Pre-measurement height to write, when set.
-    pub initial_height: Option<f64>,
+    pub initial_height: PatchField<f64>,
 }
 
 impl<T: PartialEq + Default> NodePatch<T> {
@@ -254,7 +258,6 @@ impl<T: ElementData> ElementChange for NodeChange<T> {
         }
     }
 
-    #[expect(clippy::too_many_lines, reason = "one write per patch field")]
     fn merge_into(&self, element: &mut Self::Element) {
         match self {
             Self::Select { selected, .. } => element.selected = *selected,
@@ -301,101 +304,46 @@ impl<T: ElementData> ElementChange for NodeChange<T> {
             }
 
             Self::Update { patch, .. } => {
-                if let Some(position) = patch.position {
-                    element.position = position;
-                }
-
-                if let Some(dragging) = patch.dragging {
-                    element.dragging = dragging;
-                }
-
-                if let Some(selected) = patch.selected {
-                    element.selected = selected;
-                }
-
-                if let Some(width) = patch.width {
-                    element.width = Some(width);
-                }
-
-                if let Some(height) = patch.height {
-                    element.height = Some(height);
-                }
-
-                if let Some(measured) = patch.measured {
-                    element.measured = Some(measured);
-                }
+                patch
+                    .position
+                    .write_required(&mut element.position, Point::default());
+                patch.dragging.write_required(&mut element.dragging, false);
+                patch.selected.write_required(&mut element.selected, false);
+                patch.width.write_optional(&mut element.width);
+                patch.height.write_optional(&mut element.height);
+                patch.measured.write_optional(&mut element.measured);
 
                 if let Some(data) = &patch.data {
                     element.data = data.clone();
                 }
 
-                if let Some(hidden) = patch.hidden {
-                    element.hidden = hidden;
-                }
-
-                if let Some(connectable) = patch.connectable {
-                    element.connectable = Some(connectable);
-                }
-
-                if let Some(selectable) = patch.selectable {
-                    element.selectable = Some(selectable);
-                }
-
-                if let Some(deletable) = patch.deletable {
-                    element.deletable = Some(deletable);
-                }
-
-                if let Some(focusable) = patch.focusable {
-                    element.focusable = Some(focusable);
-                }
-
-                if let Some(resizing) = patch.resizing {
-                    element.resizing = resizing;
-                }
-
-                if let Some(z_index) = patch.z_index {
-                    element.z_index = Some(z_index);
-                }
-
-                if let Some(source_position) = patch.source_position {
-                    element.source_position = Some(source_position);
-                }
-
-                if let Some(target_position) = patch.target_position {
-                    element.target_position = Some(target_position);
-                }
-
-                if let Some(aria_role) = &patch.aria_role {
-                    element.aria_role = Some(aria_role.clone());
-                }
-
-                if let Some(aria_label) = &patch.aria_label {
-                    element.aria_label = Some(aria_label.clone());
-                }
-
-                if let Some(parent_id) = &patch.parent_id {
-                    element.parent_id = Some(parent_id.clone());
-                }
-
-                if let Some(extent) = patch.extent {
-                    element.extent = Some(extent);
-                }
-
-                if let Some(expand_parent) = patch.expand_parent {
-                    element.expand_parent = expand_parent;
-                }
-
-                if let Some(origin) = patch.origin {
-                    element.origin = Some(origin);
-                }
-
-                if let Some(initial_width) = patch.initial_width {
-                    element.initial_width = Some(initial_width);
-                }
-
-                if let Some(initial_height) = patch.initial_height {
-                    element.initial_height = Some(initial_height);
-                }
+                patch.hidden.write_required(&mut element.hidden, false);
+                patch.connectable.write_optional(&mut element.connectable);
+                patch.selectable.write_optional(&mut element.selectable);
+                patch.deletable.write_optional(&mut element.deletable);
+                patch.focusable.write_optional(&mut element.focusable);
+                patch.resizing.write_required(&mut element.resizing, false);
+                patch.z_index.write_optional(&mut element.z_index);
+                patch
+                    .source_position
+                    .write_optional(&mut element.source_position);
+                patch
+                    .target_position
+                    .write_optional(&mut element.target_position);
+                patch.aria_role.write_optional(&mut element.aria_role);
+                patch.aria_label.write_optional(&mut element.aria_label);
+                patch.parent_id.write_optional(&mut element.parent_id);
+                patch.extent.write_optional(&mut element.extent);
+                patch
+                    .expand_parent
+                    .write_required(&mut element.expand_parent, false);
+                patch.origin.write_optional(&mut element.origin);
+                patch
+                    .initial_width
+                    .write_optional(&mut element.initial_width);
+                patch
+                    .initial_height
+                    .write_optional(&mut element.initial_height);
             }
 
             Self::Data { data, replace, .. } => {
@@ -503,7 +451,7 @@ pub(crate) mod tests {
         );
 
         let patch = NodePatch::<Payload> {
-            initial_height: Some(42.0),
+            initial_height: 42.0.into(),
             ..Default::default()
         };
 

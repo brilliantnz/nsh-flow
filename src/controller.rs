@@ -25,7 +25,7 @@ use crate::bridge::{
     NodeConnection, ReconnectOptions, Snapshot,
 };
 use crate::core::changes::{
-    EdgeChange, NodeChange, apply_edge_changes_owned, apply_node_changes_owned,
+    EdgeChange, NodeChange, PatchField, apply_edge_changes_owned, apply_node_changes_owned,
 };
 use crate::core::elements::{Edge, ElementData, Node, Size};
 use crate::core::graph::{
@@ -323,9 +323,15 @@ pub struct Controller {
     nodes: Vec<Node<JsonValue>>,
 
     /// Per-node drag overrides kept beside the core nodes, keyed by node id.
+    ///
+    /// This map is the source of truth after construction: `update_node`
+    /// writes it and `get_nodes` overlays it. The core row keeps the value it
+    /// was built with until `set_nodes` rebuilds both maps from a new list.
     draggables: BTreeMap<String, bool>,
 
     /// Node kinds kept beside the core nodes, keyed by node id.
+    ///
+    /// Overlaid on reads like [`Self::draggables`].
     kinds: BTreeMap<String, String>,
 
     /// The canonical edges, with JSON data payloads.
@@ -731,9 +737,10 @@ impl Controller {
         self.notify_edges();
     }
 
-    /// Writes the patch's set fields onto the node with `id`.
+    /// Writes the patch onto the node with `id`.
     ///
-    /// Unset fields keep their current value, so an update of one axis
+    /// An absent field keeps its current value, a value writes it, and
+    /// `null` clears it (see [`ControllerNodePatch`]). An update of one axis
     /// leaves the other coordinate alone. An unknown id changes nothing
     /// and notifies no one.
     pub fn update_node(&mut self, id: String, patch: ControllerNodePatch) {
@@ -748,19 +755,25 @@ impl Controller {
         let kind = patch.kind.clone();
         let node_patch = patch.into_node_patch(origin);
 
+        let label = match &label {
+            PatchField::Keep => None,
+            PatchField::Set(label) => Some(crate::bridge::with_data_label(current_data, label)),
+            PatchField::Clear => Some(crate::bridge::without_data_label(current_data)),
+        };
+
         let mut changes = vec![NodeChange::Update {
             id: id.clone(),
             patch: node_patch,
         }];
 
-        if let Some(label) = &label {
+        if let Some(data) = label {
             // The label lives in the node's data, so an explicit label patch
-            // writes the `label` key onto the node's current payload. A
-            // non-object payload has no keys to write, so it stays as it is
-            // instead of being replaced by the label object.
+            // writes (or removes) the `label` key on the node's current
+            // payload. A non-object payload has no keys to write, so it stays
+            // as it is instead of being replaced by the label object.
             changes.push(NodeChange::Data {
                 id: id.clone(),
-                data: crate::bridge::with_data_label(current_data, label),
+                data,
                 replace: true,
             });
         }
@@ -768,12 +781,24 @@ impl Controller {
         self.nodes = apply_node_changes_owned(std::mem::take(&mut self.nodes), &changes);
 
         if self.nodes.iter().any(|node| node.id == id) {
-            if let Some(draggable) = draggable {
-                self.draggables.insert(id.clone(), draggable);
+            match draggable {
+                PatchField::Keep => {}
+                PatchField::Set(draggable) => {
+                    self.draggables.insert(id.clone(), draggable);
+                }
+                PatchField::Clear => {
+                    self.draggables.remove(&id);
+                }
             }
 
-            if let Some(kind) = kind {
-                self.kinds.insert(id, kind);
+            match kind {
+                PatchField::Keep => {}
+                PatchField::Set(kind) => {
+                    self.kinds.insert(id, kind);
+                }
+                PatchField::Clear => {
+                    self.kinds.remove(&id);
+                }
             }
         }
 
@@ -802,9 +827,11 @@ impl Controller {
         self.notify_nodes();
     }
 
-    /// Writes the patch's set fields onto the edge with `id`.
+    /// Writes the patch onto the edge with `id`.
     ///
-    /// An unknown id changes nothing and notifies no one.
+    /// An absent field keeps its current value, a value writes it, and
+    /// `null` clears it (see [`ControllerEdgePatch`]). An unknown id changes
+    /// nothing and notifies no one.
     pub fn update_edge(&mut self, id: String, patch: ControllerEdgePatch) {
         if !self.edges.iter().any(|edge| edge.id == id) {
             return;
@@ -2004,7 +2031,7 @@ mod tests {
             "missing".to_owned(),
             ControllerNodePatch {
                 x: Some(99.0),
-                label: Some("Ghost".to_owned()),
+                label: "Ghost".to_owned().into(),
                 ..ControllerNodePatch::default()
             },
         );
@@ -2016,7 +2043,7 @@ mod tests {
         flow.update_edge(
             "missing".to_owned(),
             ControllerEdgePatch {
-                target: Some("z".to_owned()),
+                target: "z".to_owned().into(),
                 ..ControllerEdgePatch::default()
             },
         );
@@ -2235,8 +2262,8 @@ mod tests {
             "a".to_owned(),
             ControllerNodePatch {
                 x: Some(50.0),
-                selected: Some(true),
-                label: Some("A2".to_owned()),
+                selected: true.into(),
+                label: "A2".to_owned().into(),
                 ..ControllerNodePatch::default()
             },
         );
@@ -2289,7 +2316,7 @@ mod tests {
         flow.update_node(
             "a".to_owned(),
             ControllerNodePatch {
-                label: Some("Named".to_owned()),
+                label: "Named".to_owned().into(),
                 ..ControllerNodePatch::default()
             },
         );
@@ -2391,10 +2418,10 @@ mod tests {
         flow.update_edge(
             "e".to_owned(),
             ControllerEdgePatch {
-                target: Some("c".to_owned()),
-                source_handle: Some("out".to_owned()),
-                selected: Some(true),
-                data: Some(object(&[("weight", JsonValue::from(2))])),
+                target: "c".to_owned().into(),
+                source_handle: "out".to_owned().into(),
+                selected: true.into(),
+                data: PatchField::Set(object(&[("weight", JsonValue::from(2))])),
                 ..ControllerEdgePatch::default()
             },
         );
@@ -2431,18 +2458,18 @@ mod tests {
         flow.update_edge(
             "e".to_owned(),
             ControllerEdgePatch {
-                kind: Some(EdgeKind::SmoothStep),
-                path_options: Some(EdgePathOptions {
+                kind: EdgeKind::SmoothStep.into(),
+                path_options: PatchField::Set(EdgePathOptions {
                     border_radius: Some(8.0),
                     offset: Some(24.0),
                     step_position: Some(0.2),
                     ..EdgePathOptions::default()
                 }),
-                marker_start: Some(EdgeMarker {
+                marker_start: PatchField::Set(EdgeMarker {
                     kind: MarkerType::Arrow,
                     ..EdgeMarker::default()
                 }),
-                marker_end: Some(EdgeMarker {
+                marker_end: PatchField::Set(EdgeMarker {
                     kind: MarkerType::ArrowClosed,
                     width: Some(10.0),
                     ..EdgeMarker::default()
@@ -2549,7 +2576,7 @@ mod tests {
         flow.update_node(
             "a".to_owned(),
             ControllerNodePatch {
-                selected: Some(true),
+                selected: true.into(),
                 ..ControllerNodePatch::default()
             },
         );
@@ -2618,7 +2645,7 @@ mod tests {
         flow.update_node(
             "a".to_owned(),
             ControllerNodePatch {
-                width: Some(220.0),
+                width: 220.0.into(),
                 ..ControllerNodePatch::default()
             },
         );
@@ -2748,6 +2775,201 @@ mod tests {
     }
 
     #[test]
+    fn patch_fields_keep_set_and_clear() {
+        let mut flow = controller(
+            vec![
+                sized_node("parent", 100.0, 50.0, 200.0, 100.0),
+                ControllerNode {
+                    parent_id: Some("parent".to_owned()),
+                    ..sized_node("child", 10.0, 5.0, 50.0, 20.0)
+                },
+            ],
+            vec![edge("e1", "parent", "child")],
+        );
+
+        let boxed = flow.measure(vec!["child".to_owned()])[0];
+        assert_eq!(
+            (boxed.x, boxed.y),
+            (110.0, 55.0),
+            "the child starts inside its parent",
+        );
+
+        // A kept field leaves the parent link alone.
+        flow.update_node(
+            "child".to_owned(),
+            ControllerNodePatch {
+                selected: PatchField::Set(true),
+                ..ControllerNodePatch::default()
+            },
+        );
+        assert_eq!(
+            flow.get_node("child".to_owned())
+                .and_then(|node| node.parent_id),
+            Some("parent".to_owned()),
+            "a kept field keeps the parent",
+        );
+
+        // Clearing the parent reparents the node to a root.
+        flow.update_node(
+            "child".to_owned(),
+            ControllerNodePatch {
+                parent_id: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+        assert_eq!(
+            flow.get_node("child".to_owned())
+                .and_then(|node| node.parent_id),
+            None,
+            "clearing the parent reparents to a root",
+        );
+        let rooted = flow.measure(vec!["child".to_owned()])[0];
+        assert_eq!(
+            (rooted.x, rooted.y),
+            (10.0, 5.0),
+            "the node keeps its own position once it is a root",
+        );
+
+        // A label clear removes the data key instead of writing an empty one.
+        flow.update_node(
+            "child".to_owned(),
+            ControllerNodePatch {
+                label: PatchField::Set("Child".to_owned()),
+                ..ControllerNodePatch::default()
+            },
+        );
+        assert_eq!(
+            flow.get_node("child".to_owned())
+                .and_then(|node| node.label),
+            Some("Child".to_owned()),
+        );
+
+        flow.update_node(
+            "child".to_owned(),
+            ControllerNodePatch {
+                label: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+        let cleared = flow.get_node("child".to_owned()).expect("the node exists");
+        assert_eq!(cleared.label, None, "the label is gone");
+        assert!(
+            cleared.data.get("label").is_none(),
+            "clearing a label removes the data key: {:?}",
+            cleared.data,
+        );
+
+        // The kind and drag maps clear too.
+        flow.update_node(
+            "child".to_owned(),
+            ControllerNodePatch {
+                draggable: PatchField::Set(false),
+                kind: PatchField::Set("card".to_owned()),
+                ..ControllerNodePatch::default()
+            },
+        );
+        let flags = flow.get_node("child".to_owned()).expect("the node exists");
+        assert_eq!(flags.draggable, Some(false));
+        assert_eq!(flags.kind.as_deref(), Some("card"));
+
+        flow.update_node(
+            "child".to_owned(),
+            ControllerNodePatch {
+                draggable: PatchField::Clear,
+                kind: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+        let flags = flow.get_node("child".to_owned()).expect("the node exists");
+        assert_eq!(flags.draggable, None);
+        assert_eq!(flags.kind, None);
+    }
+
+    #[test]
+    fn edge_patch_fields_clear_optional_parts() {
+        let mut flow = controller(
+            vec![sized_node("a", 0.0, 0.0, 100.0, 50.0)],
+            vec![edge("e1", "a", "b")],
+        );
+
+        flow.update_edge(
+            "e1".to_owned(),
+            ControllerEdgePatch {
+                path_options: PatchField::Set(crate::bridge::EdgePathOptions {
+                    border_radius: Some(8.0),
+                    ..crate::bridge::EdgePathOptions::default()
+                }),
+                ..ControllerEdgePatch::default()
+            },
+        );
+        assert_eq!(
+            flow.get_edge("e1".to_owned())
+                .and_then(|edge| edge.path_options)
+                .and_then(|options| options.border_radius),
+            Some(8.0),
+            "a set field writes the route options",
+        );
+
+        flow.update_edge(
+            "e1".to_owned(),
+            ControllerEdgePatch {
+                path_options: PatchField::Clear,
+                ..ControllerEdgePatch::default()
+            },
+        );
+        assert_eq!(
+            flow.get_edge("e1".to_owned())
+                .and_then(|edge| edge.path_options)
+                .and_then(|options| options.border_radius),
+            None,
+            "a cleared field writes the default options",
+        );
+
+        flow.update_edge(
+            "e1".to_owned(),
+            ControllerEdgePatch {
+                marker_end: PatchField::Set(crate::bridge::EdgeMarker {
+                    kind: crate::bridge::MarkerType::Arrow,
+                    ..crate::bridge::EdgeMarker::default()
+                }),
+                ..ControllerEdgePatch::default()
+            },
+        );
+        assert!(
+            flow.get_edge("e1".to_owned())
+                .is_some_and(|edge| edge.marker_end.is_some()),
+            "a set field writes the marker",
+        );
+
+        flow.update_edge(
+            "e1".to_owned(),
+            ControllerEdgePatch {
+                marker_end: PatchField::Clear,
+                ..ControllerEdgePatch::default()
+            },
+        );
+        assert!(
+            flow.get_edge("e1".to_owned())
+                .is_some_and(|edge| edge.marker_end.is_none()),
+            "a cleared field removes the marker",
+        );
+
+        // `data` is the tri-state exception: null is a payload value.
+        flow.update_edge(
+            "e1".to_owned(),
+            ControllerEdgePatch {
+                data: PatchField::Clear,
+                ..ControllerEdgePatch::default()
+            },
+        );
+        assert_eq!(
+            flow.get_edge("e1".to_owned()).map(|edge| edge.data),
+            Some(JsonValue::Null),
+            "a cleared data field writes a null payload",
+        );
+    }
+
+    #[test]
     fn measure_and_intersections_resolve_the_graph_once() {
         use crate::core::subflows::{reset_resolution_count, resolution_count};
 
@@ -2840,14 +3062,14 @@ mod tests {
         flow.update_node(
             "a".to_owned(),
             ControllerNodePatch {
-                hidden: Some(false),
-                connectable: Some(true),
-                selectable: Some(true),
-                deletable: Some(true),
-                focusable: Some(true),
-                resizing: Some(false),
-                z_index: Some(9),
-                aria_label: Some("Renamed".to_owned()),
+                hidden: false.into(),
+                connectable: true.into(),
+                selectable: true.into(),
+                deletable: true.into(),
+                focusable: true.into(),
+                resizing: false.into(),
+                z_index: 9.into(),
+                aria_label: "Renamed".to_owned().into(),
                 ..ControllerNodePatch::default()
             },
         );
@@ -2870,19 +3092,19 @@ mod tests {
         flow.update_edge(
             "e".to_owned(),
             ControllerEdgePatch {
-                label: Some("approved".to_owned()),
-                label_show_bg: Some(false),
-                label_bg_padding: Some(6.0),
-                label_bg_radius: Some(3.0),
-                hidden: Some(true),
-                selectable: Some(false),
-                deletable: Some(false),
-                focusable: Some(false),
-                reconnectable: Some(false),
-                interaction_width: Some(32.0),
-                z_index: Some(4),
-                animated: Some(true),
-                aria_label: Some("Approval link".to_owned()),
+                label: "approved".to_owned().into(),
+                label_show_bg: false.into(),
+                label_bg_padding: 6.0.into(),
+                label_bg_radius: 3.0.into(),
+                hidden: true.into(),
+                selectable: false.into(),
+                deletable: false.into(),
+                focusable: false.into(),
+                reconnectable: false.into(),
+                interaction_width: 32.0.into(),
+                z_index: 4.into(),
+                animated: true.into(),
+                aria_label: "Approval link".to_owned().into(),
                 ..ControllerEdgePatch::default()
             },
         );
@@ -3835,7 +4057,7 @@ mod tests {
         flow.update_edge(
             first.clone(),
             ControllerEdgePatch {
-                selected: Some(true),
+                selected: true.into(),
                 ..ControllerEdgePatch::default()
             },
         );

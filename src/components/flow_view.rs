@@ -682,8 +682,8 @@ pub(crate) fn commit_boxes(
                     crate::bridge::ControllerNodePatch {
                         x: Some(position.x),
                         y: Some(position.y),
-                        width: commit.width,
-                        height: commit.height,
+                        width: commit.width.into(),
+                        height: commit.height.into(),
                         ..crate::bridge::ControllerNodePatch::default()
                     },
                 );
