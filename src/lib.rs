@@ -4874,8 +4874,16 @@ mod tests {
         nodes
             .iter()
             .map(|node| {
-                let width = node.width.unwrap_or(FALLBACK_NODE_SIZE.width).round();
-                let height = node.height.unwrap_or(FALLBACK_NODE_SIZE.height).round();
+                let width = node
+                    .width
+                    .or(node.initial_width)
+                    .unwrap_or(FALLBACK_NODE_SIZE.width)
+                    .round();
+                let height = node
+                    .height
+                    .or(node.initial_height)
+                    .unwrap_or(FALLBACK_NODE_SIZE.height)
+                    .round();
 
                 format!("{} {width}x{height}", node.id)
             })

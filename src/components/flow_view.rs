@@ -27,9 +27,9 @@ use nsh_core::prelude::*;
 use crate::bridge::{
     BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind, ConnectionLineStyle,
     ControllerEdge, ControllerNode, DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker,
-    EdgeRender, ErrorHandler, ErrorHandlerInner, FALLBACK_NODE_SIZE, FlowError, MarkerType,
-    MoveEvent, NodeDragEvent, NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent,
-    SelectionEvent, ZIndexMode, node_bounds,
+    EdgeRender, ErrorHandler, ErrorHandlerInner, FlowError, MarkerType, MoveEvent, NodeDragEvent,
+    NodeRender, NodeResizeEvent, PanOnScrollMode, PaneEvent, SelectionEvent, ZIndexMode,
+    node_bounds,
 };
 use crate::components::background::BackgroundSpec;
 use crate::components::connect::{
