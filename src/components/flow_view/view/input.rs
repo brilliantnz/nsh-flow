@@ -110,9 +110,7 @@ pub(super) fn press_down(state: &State) -> impl Fn(&PressEvent) + 'static {
 /// `deleteKeyCode` is: it fires with the canvas in view whatever holds
 /// the keyboard focus. The default Backspace also accepts Delete.
 pub(super) fn register_delete_key(state: &State) {
-    let Some(spec) = state.core.delete_key_code.get() else {
-        return;
-    };
+    let delete_key_code = state.core.delete_key_code;
     let key_controller = state.core.controller.clone();
     let key_emit = Rc::clone(&state.core.emit);
     let delete_defaults = state.gestures.default_edge_options.clone();
@@ -124,76 +122,90 @@ pub(super) fn register_delete_key(state: &State) {
     let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
     let aria = state.core.aria;
 
-    let mut keys: Vec<String> = Vec::new();
-    for code in spec.codes() {
-        if code.is_empty() {
-            continue;
-        }
+    // The binding follows its prop reactively: the only tracked read is
+    // `delete_key_code`. Re-registration cannot double-bind because
+    // `on_key_with` (nsh-core `element/ambient.rs`) binds under
+    // `Owner::current()` and registers a cleanup that removes the binding,
+    // and an effect re-run cleans its previous run's owner first.
+    effect(move || {
+        let Some(spec) = delete_key_code.get() else {
+            return;
+        };
 
-        keys.push(code.clone());
-
-        // The default Backspace also accepts Delete.
-        if code.eq_ignore_ascii_case("backspace") {
-            keys.push("delete".to_owned());
-        }
-    }
-
-    // An app can name any keystroke: skip the ones the platform cannot
-    // bind instead of panicking the view, and register each once.
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let keys: Vec<String> = keys
-        .into_iter()
-        .filter(|key| seen.insert(key.clone()))
-        .filter(|key| {
-            let Ok(stroke) = Keystroke::parse(key, os()) else {
-                return false;
-            };
-
-            stroke.reserved(os()).is_none()
-        })
-        .collect();
-
-    for key in keys {
-        let key_controller = key_controller.clone();
-        let key_emit = Rc::clone(&key_emit);
-        let delete_defaults = delete_defaults.clone();
-
-        on_key(&key, move |_keys: &str| {
-            // Upstream deletes whatever is selected; delete_set applies
-            // the per-item deletable gates.
-            let set = delete_set(
-                &nodes.get_untracked(),
-                &edges.get_untracked(),
-                &selection.get_untracked(),
-                delete_defaults.as_ref(),
-            );
-
-            if set.nodes.is_empty() && set.edges.is_empty() {
-                return;
+        let mut keys: Vec<String> = Vec::new();
+        for code in spec.codes() {
+            if code.is_empty() {
+                continue;
             }
 
-            let announce = if disable_keyboard_a11y.get_untracked() {
-                None
-            } else {
-                Some(aria.get_untracked())
-            };
+            keys.push(code.clone());
 
-            request_delete(
-                key_controller.clone(),
-                nodes,
-                edges,
-                selection,
-                DeleteGuard {
-                    veto: before_delete.get_untracked(),
-                    announced: deletion_announced,
-                    announce,
-                    defaults: delete_defaults.clone(),
-                },
-                &key_emit,
-                set,
-            );
-        });
-    }
+            // The default Backspace also accepts Delete.
+            if code.eq_ignore_ascii_case("backspace") {
+                keys.push("delete".to_owned());
+            }
+        }
+
+        // An app can name any keystroke: skip the ones the platform cannot
+        // bind instead of panicking the view, and register each once. The
+        // parse mirrors `on_key_with`, which binds with `parse_with` and the
+        // same Apple-keyboard convention, so a stroke that passes here
+        // cannot panic there.
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let keys: Vec<String> = keys
+            .into_iter()
+            .filter(|key| seen.insert(key.clone()))
+            .filter(|key| {
+                let Ok(stroke) = Keystroke::parse_with(key, apple_keys()) else {
+                    return false;
+                };
+
+                stroke.reserved(os()).is_none()
+            })
+            .collect();
+
+        for key in keys {
+            let key_controller = key_controller.clone();
+            let key_emit = Rc::clone(&key_emit);
+            let delete_defaults = delete_defaults.clone();
+
+            on_key(&key, move |_keys: &str| {
+                // Upstream deletes whatever is selected; delete_set applies
+                // the per-item deletable gates.
+                let set = delete_set(
+                    &nodes.get_untracked(),
+                    &edges.get_untracked(),
+                    &selection.get_untracked(),
+                    delete_defaults.as_ref(),
+                );
+
+                if set.nodes.is_empty() && set.edges.is_empty() {
+                    return;
+                }
+
+                let announce = if disable_keyboard_a11y.get_untracked() {
+                    None
+                } else {
+                    Some(aria.get_untracked())
+                };
+
+                request_delete(
+                    key_controller.clone(),
+                    nodes,
+                    edges,
+                    selection,
+                    DeleteGuard {
+                        veto: before_delete.get_untracked(),
+                        announced: deletion_announced,
+                        announce,
+                        defaults: delete_defaults.clone(),
+                    },
+                    &key_emit,
+                    set,
+                );
+            });
+        }
+    });
 }
 
 /// Registers the arrow keys.
@@ -202,16 +214,6 @@ pub(super) fn register_delete_key(state: &State) {
 /// with Shift, and one grid cell per press when snapping. A text field
 /// keeps its own arrows (the platform's key guard).
 pub(super) fn register_arrows(state: &State) {
-    if state.core.disable_keyboard_a11y.get() {
-        return;
-    }
-
-    let arrows = [
-        ("up", 0.0, -5.0, "up"),
-        ("down", 0.0, 5.0, "down"),
-        ("left", -5.0, 0.0, "left"),
-        ("right", 5.0, 0.0, "right"),
-    ];
     let move_snap = state.core.props.snap_to_grid;
     let move_draggable = state.core.props.nodes_draggable;
     let move_grid = state.core.props.snap_grid;
@@ -225,57 +227,75 @@ pub(super) fn register_arrows(state: &State) {
     let gesture = state.gestures.gesture;
     let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
 
-    for (key, dx, dy, direction) in arrows {
-        for (shifted, factor) in [(false, 1.0), (true, 4.0)] {
-            let stroke = if shifted {
-                format!("shift+{key}")
-            } else {
-                key.to_owned()
-            };
-            let move_controller = move_controller.clone();
-
-            // Held arrows repeat at the system rate. The headless harness
-            // does not fabricate repeats, so this is checked by hand.
-            on_key_with(
-                &stroke,
-                KeyOptions {
-                    repeat: true,
-                    ..KeyOptions::default()
-                },
-                move |_keys: &str| {
-                    // A gesture's own commit owns the positions while it runs.
-                    if drag_state.get_untracked().is_some()
-                        || matches!(gesture.get_untracked(), Gesture::Box { .. })
-                    {
-                        return;
-                    }
-
-                    let target = MoveTarget {
-                        controller: move_controller.clone(),
-                        nodes,
-                        node_origin: move_origin,
-                        selection,
-                        draggable: move_draggable.get_untracked(),
-                        snap: move_snap.get_untracked(),
-                        grid: move_grid.get_untracked(),
-                        extent: move_extent.get_untracked().and_then(Extent::rect),
-                    };
-
-                    let Some(commit) = target.move_selected(dx, dy, factor) else {
-                        return;
-                    };
-
-                    if !disable_keyboard_a11y.get_untracked() {
-                        announce_for_accessibility(
-                            move_aria
-                                .get_untracked()
-                                .move_text(direction, commit.x, commit.y),
-                        );
-                    }
-                },
-            );
+    // The arrows follow their prop reactively: the only tracked read is
+    // `disable_keyboard_a11y`. As in `register_delete_key`, `on_key_with`
+    // (nsh-core `element/ambient.rs`) binds under `Owner::current()` with a
+    // cleanup that removes the binding, so an effect re-run replaces the
+    // previous run's arrows instead of stacking on them.
+    effect(move || {
+        if disable_keyboard_a11y.get() {
+            return;
         }
-    }
+
+        let arrows = [
+            ("up", 0.0, -5.0, "up"),
+            ("down", 0.0, 5.0, "down"),
+            ("left", -5.0, 0.0, "left"),
+            ("right", 5.0, 0.0, "right"),
+        ];
+
+        for (key, dx, dy, direction) in arrows {
+            for (shifted, factor) in [(false, 1.0), (true, 4.0)] {
+                let stroke = if shifted {
+                    format!("shift+{key}")
+                } else {
+                    key.to_owned()
+                };
+                let move_controller = move_controller.clone();
+
+                // Held arrows repeat at the system rate. The headless harness
+                // does not fabricate repeats, so this is checked by hand.
+                on_key_with(
+                    &stroke,
+                    KeyOptions {
+                        repeat: true,
+                        ..KeyOptions::default()
+                    },
+                    move |_keys: &str| {
+                        // A gesture's own commit owns the positions while it runs.
+                        if drag_state.get_untracked().is_some()
+                            || matches!(gesture.get_untracked(), Gesture::Box { .. })
+                        {
+                            return;
+                        }
+
+                        let target = MoveTarget {
+                            controller: move_controller.clone(),
+                            nodes,
+                            node_origin: move_origin,
+                            selection,
+                            draggable: move_draggable.get_untracked(),
+                            snap: move_snap.get_untracked(),
+                            grid: move_grid.get_untracked(),
+                            extent: move_extent.get_untracked().and_then(Extent::rect),
+                        };
+
+                        let Some(commit) = target.move_selected(dx, dy, factor) else {
+                            return;
+                        };
+
+                        if !disable_keyboard_a11y.get_untracked() {
+                            announce_for_accessibility(
+                                move_aria
+                                    .get_untracked()
+                                    .move_text(direction, commit.x, commit.y),
+                            );
+                        }
+                    },
+                );
+            }
+        }
+    });
 }
 
 /// Updates the running box's live modifier and previews its selection.

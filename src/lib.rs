@@ -4489,6 +4489,167 @@ mod tests {
         )
     }
 
+    /// A host whose delete key flips between Backspace and Shift+Backspace.
+    #[component]
+    fn DeleteKeyFlipHost() -> impl IntoElement {
+        let flow = selection_controller();
+        let nodes_view = signal(flow.with(Controller::get_nodes));
+        let edges_view = signal(flow.with(Controller::get_edges));
+        let deleted_text = signal("deleted -".to_owned());
+        let custom_delete = signal(false);
+
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(text(move || selection_positions(&nodes_view.get())))
+            .child(text(move || {
+                selected_ids_of(&nodes_view.get(), &edges_view.get())
+            }))
+            .child(text(move || deleted_text.get()))
+            .child(text(move || {
+                if custom_delete.get() {
+                    "key shift+backspace"
+                } else {
+                    "key backspace"
+                }
+            }))
+            .child(
+                button()
+                    .test_id("flip-delete-key")
+                    .on_press(move || custom_delete.set(!custom_delete.get()))
+                    .child(text("flip delete key")),
+            )
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .delete_key_code(move || {
+                        if custom_delete.get() {
+                            Some(KeySpec::single("shift+backspace"))
+                        } else {
+                            Some(KeySpec::single("Backspace"))
+                        }
+                    })
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
+                    .on_delete(move |event: &DeleteEvent| {
+                        let mut ids: Vec<&str> =
+                            event.nodes.iter().map(|node| node.id.as_str()).collect();
+                        ids.extend(event.edges.iter().map(|edge| edge.id.as_str()));
+                        deleted_text.set(format!("deleted {}", ids.join(",")));
+                    }),
+            )
+    }
+
+    #[test]
+    fn delete_key_code_rebinds_when_the_prop_changes() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<DeleteKeyFlipHost>())?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+        app.wait_for("sel - / -")?;
+        app.wait_for("key backspace")?;
+
+        // The default binding deletes the selection.
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.press_key("Backspace")?;
+        app.wait_for("deleted a,e1")?;
+        app.wait_for("b 300,60; c 40,240")?;
+
+        app.press("label:node b")?;
+        app.wait_for("sel b / -")?;
+        app.press("flip-delete-key")?;
+        app.wait_for("key shift+backspace")?;
+
+        // Re-select after the flip, so the canvas holds the focus again.
+        app.press("label:node b")?;
+        app.wait_for("sel b / -")?;
+
+        // The old binding is gone: Backspace alone no longer deletes.
+        app.press_key("Backspace")?;
+        app.wait_for("sel b / -")?;
+        app.wait_for("b* 300,60; c 40,240")?;
+        app.wait_for("deleted a,e1")?;
+
+        // The new binding deletes under the active spec only.
+        app.press_key("shift+backspace")?;
+        app.wait_for("deleted b,e2")?;
+        app.wait_for("c 40,240")?;
+
+        Ok(())
+    }
+
+    /// A host whose keyboard accessibility flips on and off at runtime.
+    #[component]
+    fn KeyboardA11yFlipHost() -> impl IntoElement {
+        let flow = selection_controller();
+        let nodes_view = signal(flow.with(Controller::get_nodes));
+        let edges_view = signal(flow.with(Controller::get_edges));
+        let keyboard_a11y_off = signal(true);
+
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(text(move || selection_positions(&nodes_view.get())))
+            .child(text(move || {
+                selected_ids_of(&nodes_view.get(), &edges_view.get())
+            }))
+            .child(text(move || {
+                if keyboard_a11y_off.get() {
+                    "a11y off"
+                } else {
+                    "a11y on"
+                }
+            }))
+            .child(
+                button()
+                    .test_id("flip-a11y")
+                    .on_press(move || keyboard_a11y_off.set(!keyboard_a11y_off.get()))
+                    .child(text("flip a11y")),
+            )
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .delete_key_code(Some(KeySpec::single("Backspace")))
+                    .disable_keyboard_a11y(move || keyboard_a11y_off.get())
+                    .render_node(|node: &NodeRender| text(node.label.clone())),
+            )
+    }
+
+    #[test]
+    fn arrows_register_when_keyboard_accessibility_turns_on() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<KeyboardA11yFlipHost>())?;
+        app.wait_for("a 40,60; b 300,60; c 40,240")?;
+        app.wait_for("sel - / -")?;
+        app.wait_for("a11y off")?;
+
+        // With accessibility off at setup, the arrows move nothing.
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.press_key("up")?;
+        app.wait_for("a* 40,60; b 300,60; c 40,240")?;
+
+        app.press("flip-a11y")?;
+        app.wait_for("a11y on")?;
+
+        // Once on, the arrows are registered and move the selection.
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.press_key("up")?;
+        app.wait_for("a* 40,55; b 300,60; c 40,240")?;
+
+        // Turning accessibility back off removes them again.
+        app.press("flip-a11y")?;
+        app.wait_for("a11y off")?;
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.press_key("up")?;
+        app.wait_for("a* 40,55; b 300,60; c 40,240")?;
+
+        Ok(())
+    }
+
     /// Subscribes the host's node and edge readouts to the controller, and
     /// keeps the listeners alive for the host's lifetime.
     fn watch_selection(
