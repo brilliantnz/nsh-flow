@@ -2,8 +2,7 @@
 // visibility switches the view reads live, plus the zoom range it reads once
 // at mount.
 
-import { View, mount, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View, signal } from 'nsh';
 import { Controller, type PanOnScrollMode } from 'nsh-flow';
 import {
   FlowCanvas,
@@ -12,6 +11,7 @@ import {
   createSink,
   formatViewport,
   positionsText,
+  mountFixtureEntry,
   readout,
   textAction,
 } from './shared';
@@ -47,7 +47,7 @@ function formatViewportOptions(): string {
   ].join(' · ');
 }
 
-function ViewportOptionsFixture() {
+export function ViewportOptionsFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -129,8 +129,4 @@ function ViewportOptionsFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <ViewportOptionsFixture />
-  </Window>
-));
+mountFixtureEntry(() => <ViewportOptionsFixture />);

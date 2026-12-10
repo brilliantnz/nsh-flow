@@ -1,9 +1,16 @@
 // The theme canvas: the sample-theme switch with the swatch and readout.
 
-import { Text, View, mount, setTheme, signal, token, type Theme } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { Text, View, setTheme, signal, token, type Theme } from 'nsh';
 import { Controller } from 'nsh-flow';
-import { FlowCanvas, createEdges, createNodes, createSink, actionButton, readout } from './shared';
+import {
+  FlowCanvas,
+  actionButton,
+  createEdges,
+  createNodes,
+  createSink,
+  mountFixtureEntry,
+  readout,
+} from './shared';
 
 const SAMPLE_THEME: Theme = {
   cssVars: {
@@ -58,7 +65,7 @@ const flow = new Controller({ initialNodes: createNodes(), initialEdges: createE
 const sink = createSink(flow);
 const themeName = signal<'default' | 'sample'>('default');
 
-function ThemeFixture() {
+export function ThemeFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-3">
@@ -91,8 +98,4 @@ function ThemeFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <ThemeFixture />
-  </Window>
-));
+mountFixtureEntry(() => <ThemeFixture />);

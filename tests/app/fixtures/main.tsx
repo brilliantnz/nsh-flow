@@ -1,8 +1,7 @@
 // The default canvas with its readouts: node drags, snap, extent, the
 // delete guard, the viewport buttons, and the built-in controls.
 
-import { mount, View } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View } from 'nsh';
 import { Controller, NshFlowControls } from 'nsh-flow';
 import {
   FlowCanvas,
@@ -11,6 +10,7 @@ import {
   createNodes,
   createSink,
   formatViewport,
+  mountFixtureEntry,
   readout,
   textAction,
 } from './shared';
@@ -28,7 +28,7 @@ function resetViewport(): void {
   flow.setViewport(IDENTITY);
 }
 
-function MainFixture() {
+export function MainFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -55,8 +55,4 @@ function MainFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <MainFixture />
-  </Window>
-));
+mountFixtureEntry(() => <MainFixture />);

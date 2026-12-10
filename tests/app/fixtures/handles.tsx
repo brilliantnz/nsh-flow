@@ -1,14 +1,14 @@
 // The handles canvas: the variant source/target markup with its
 // configuration and event readouts.
 
-import { mount, View } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View } from 'nsh';
 import { Controller } from 'nsh-flow';
 import {
   FlowCanvas,
   createEdges,
   createNodes,
   createSink,
+  mountFixtureEntry,
   readout,
   renderHandlesNode,
 } from './shared';
@@ -16,7 +16,7 @@ import {
 const flow = new Controller({ initialNodes: createNodes(), initialEdges: createEdges() });
 const sink = createSink(flow);
 
-function HandlesFixture() {
+export function HandlesFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       {readout(
@@ -35,8 +35,4 @@ function HandlesFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <HandlesFixture />
-  </Window>
-));
+mountFixtureEntry(() => <HandlesFixture />);

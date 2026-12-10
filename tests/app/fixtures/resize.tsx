@@ -1,14 +1,14 @@
 // The resize canvas: the corner handles on nodes a and c with the size and
 // resize readouts, and the built-in controls for the lock test.
 
-import { mount, View } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View } from 'nsh';
 import { Controller, NshFlowControls } from 'nsh-flow';
 import {
   FlowCanvas,
   createEdges,
   createNodes,
   createSink,
+  mountFixtureEntry,
   readout,
   renderResizeNode,
 } from './shared';
@@ -16,7 +16,7 @@ import {
 const flow = new Controller({ initialNodes: createNodes(), initialEdges: createEdges() });
 const sink = createSink(flow);
 
-function ResizeFixture() {
+export function ResizeFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       {readout('sizes', () => sink.sizes())}
@@ -30,8 +30,4 @@ function ResizeFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <ResizeFixture />
-  </Window>
-));
+mountFixtureEntry(() => <ResizeFixture />);
