@@ -327,7 +327,10 @@ struct ConnectionInner {
     )]
     edges: Signal<Rc<Vec<EdgeRender>>>,
     viewport: Signal<Viewport>,
-    rule: CoreConnectionRule,
+
+    /// The view's connection rule prop, read live at each validation so a
+    /// runtime rule change reaches gestures as it reaches rendering.
+    rule_prop: Prop<Option<ConnectionRule>>,
     radius: f64,
     drag_threshold: f64,
     connect_on_click: bool,
@@ -362,7 +365,7 @@ pub(crate) struct LiveConnection {
     pub snap: Option<Point>,
 }
 
-pub(crate) struct ConnectionParts<'a> {
+pub(crate) struct ConnectionParts {
     pub registry: HandleRegistry,
     pub conn_x: AnimatedValue,
     pub conn_y: AnimatedValue,
@@ -379,7 +382,7 @@ pub(crate) struct ConnectionParts<'a> {
     )]
     pub edges: Signal<Rc<Vec<EdgeRender>>>,
     pub viewport: Signal<Viewport>,
-    pub rule: &'a ConnectionRule,
+    pub rule_prop: Prop<Option<ConnectionRule>>,
     pub radius: Option<f64>,
     pub drag_threshold: f64,
     pub connect_on_click: bool,
@@ -398,7 +401,7 @@ pub(crate) struct ConnectionParts<'a> {
 
 impl ConnectionContext {
     /// Builds the context the view provides.
-    pub(crate) fn new(parts: ConnectionParts<'_>) -> Self {
+    pub(crate) fn new(parts: ConnectionParts) -> Self {
         Self(Rc::new(ConnectionInner {
             registry: parts.registry,
             conn_x: parts.conn_x,
@@ -408,7 +411,7 @@ impl ConnectionContext {
             placed: parts.placed,
             edges: parts.edges,
             viewport: parts.viewport,
-            rule: parts.rule.to_core(),
+            rule_prop: parts.rule_prop,
             radius: parts.radius.unwrap_or(DEFAULT_CONNECTION_RADIUS),
             drag_threshold: parts.drag_threshold,
             connect_on_click: parts.connect_on_click,
@@ -760,9 +763,18 @@ impl ConnectionContext {
 
         let validation = &active.validation;
 
+        // The rule reads live at validation time, as rendering reads it, so
+        // a runtime change applies to the gesture in flight.
+        let rule = self
+            .0
+            .rule_prop
+            .get_untracked()
+            .unwrap_or_default()
+            .to_core();
+
         connection_valid_in(
             &validation.graph,
-            &self.0.rule,
+            &rule,
             entry.rule.as_ref(),
             &active.from,
             &entry.handle,
@@ -1077,6 +1089,75 @@ mod tests {
         assert!(
             !registry.any_in_slop(Point { x: 100.0, y: 100.0 }, |_| false),
             "a rejected handle never matches",
+        );
+    }
+
+    #[test]
+    fn registration_order_survives_replacement_and_tracks_reregistration() {
+        let registry = HandleRegistry::default();
+        let first = RegisteredHandle {
+            id: Some("first".to_owned()),
+            ..handle("a", HandleKind::Source, 0.0, 0.0)
+        };
+        let second = RegisteredHandle {
+            id: Some("second".to_owned()),
+            ..handle("a", HandleKind::Source, 10.0, 0.0)
+        };
+        let first_key = handle_key("a", HandleKind::Source, Some("first"));
+        let second_key = handle_key("a", HandleKind::Source, Some("second"));
+
+        registry.insert(first_key.clone(), entry(&first));
+        registry.insert(second_key, entry(&second));
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(first.clone()),
+            "the first registered handle is first",
+        );
+
+        // Replacing the first handle's box keeps its place in the order.
+        let moved = RegisteredHandle {
+            rect: Rect {
+                x: 5.0,
+                y: 0.0,
+                width: 0.0,
+                height: 0.0,
+            },
+            ..first.clone()
+        };
+        registry.insert(first_key.clone(), entry(&moved));
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(moved.clone()),
+            "a replacement stays first, at its new box",
+        );
+
+        // Re-inserting the identical entry changes nothing.
+        registry.insert(first_key.clone(), entry(&moved));
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(moved),
+            "an identical re-insert leaves the order unchanged",
+        );
+
+        // Removing the first handle promotes the second; re-registering
+        // the first appends it behind.
+        registry.remove(&first_key);
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(second.clone()),
+            "the second handle becomes first once the first unregisters",
+        );
+
+        registry.insert(first_key, entry(&first));
+
+        assert_eq!(
+            registry.first_handle("a", HandleKind::Source),
+            Some(second),
+            "a re-registered handle joins the back of the order",
         );
     }
 

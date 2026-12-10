@@ -888,6 +888,111 @@ mod tests {
     }
 
     #[test]
+    fn a_loose_named_target_colliding_with_a_source_id_anchors_on_the_target() {
+        let registry = HandleRegistry::default();
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        // The source handle registers first, but the eligible lookup tries
+        // the target kind before the source kind in loose mode.
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Source,
+            Some("x"),
+            bounds_b,
+            FlowPosition::Bottom,
+            10.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("x"),
+            bounds_b,
+            FlowPosition::Left,
+            -10.0,
+        );
+
+        let placed = placed_pair();
+        let edge = pair_edge(None, Some("x"));
+
+        for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
+            let (_, target) =
+                edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, mode, None)
+                    .expect("the named target handle exists");
+
+            assert_eq!(
+                target,
+                EdgeEndpoint {
+                    point: Point { x: 200.0, y: 18.0 },
+                    side: FlowPosition::Left,
+                },
+                "the target end anchors on the target handle sharing the id in {mode:?} mode",
+            );
+        }
+    }
+
+    #[test]
+    fn a_falsy_loose_target_orders_by_kind_not_registration() {
+        let registry = HandleRegistry::default();
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        // The source handle registers first on the target node; a falsy
+        // loose target still takes the target-kind handle first.
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Source,
+            Some("out"),
+            bounds_b,
+            FlowPosition::Right,
+            20.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds_b,
+            FlowPosition::Left,
+            -10.0,
+        );
+
+        let placed = placed_pair();
+
+        for (source_handle, target_handle) in [(None, None), (Some(""), Some(""))] {
+            let edge = pair_edge(source_handle, target_handle);
+            let (_, target) = edge_endpoints(
+                &edge,
+                &NodeIndex::new(&placed),
+                &registry,
+                ConnectionMode::Loose,
+                None,
+            )
+            .expect("a falsy loose target anchors on an eligible handle");
+
+            assert_eq!(
+                target,
+                EdgeEndpoint {
+                    point: Point { x: 200.0, y: 18.0 },
+                    side: FlowPosition::Left,
+                },
+                "a falsy loose target takes the target handle before the earlier-registered source handle",
+            );
+        }
+    }
+
+    #[test]
     fn an_unknown_handle_id_on_a_handled_node_resolves_nowhere() {
         let registry = HandleRegistry::default();
         let bounds_a = Rect {

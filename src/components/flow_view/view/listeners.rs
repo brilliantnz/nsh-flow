@@ -101,8 +101,8 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState, viewport: &Vie
 /// The connection mode the current rule selects, read tracked.
 ///
 /// Paint and layer closures read it inside their reactive scope, so a mode
-/// change rebuilds them; the hub's gesture rule is the mount-time snapshot
-/// in [`build_hub`], not this fresh read.
+/// change rebuilds them; gesture validation reads the same prop live in
+/// the hub, so rendering and validation never disagree.
 pub(super) fn current_connection_mode(rule: Prop<Option<ConnectionRule>>) -> ConnectionMode {
     rule.get()
         .unwrap_or_default()
@@ -143,7 +143,6 @@ pub(super) fn build_hub(
 ) -> ConnectionContext {
     let handle_version = signal(0_u64);
     let registry = HandleRegistry::with_version(handle_version);
-    let connection_rule = core.props.connection_rule.get().unwrap_or_default();
     let connection_radius = core.props.connection_radius.get();
     let connect_on_click = core.props.connect_on_click.get();
 
@@ -156,7 +155,7 @@ pub(super) fn build_hub(
         placed: core.placed,
         edges: core.edges,
         viewport: viewport.viewport,
-        rule: &connection_rule,
+        rule_prop: core.props.connection_rule,
         radius: connection_radius,
         drag_threshold: core.connection_drag_threshold.get_untracked(),
         connect_on_click,
