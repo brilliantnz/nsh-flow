@@ -7,9 +7,11 @@
 //! tiled by a compositor.
 //!
 //! The canvas painter stays as the fallback for a platform without shaders, or
-//! a build whose `shader` feature is off. A compiled program the device still
-//! refuses at draw time reports through the layer's `on_error`, which paints
-//! the canvas instead (see `background_grid` in the flow view overlays).
+//! a build whose `shader` feature is off. A source this build's compiler
+//! refuses is logged once and cached, and the canvas then paints instead; a
+//! compiled program the device still refuses at draw time is logged through
+//! the layer's `on_error`, which paints the canvas instead (see
+//! `background_grid` in the flow view overlays).
 //!
 //! `on_ready` and `render_scale` stay unwired on purpose: nothing waits on
 //! the grid's first frame, and every mark is already sized in screen points
@@ -18,7 +20,7 @@
 
 use nsh_core::color::Hsla;
 use nsh_core::element::{AnimatedNode, AnimatedValue};
-use nsh_core::shader::Shader;
+use nsh_core::shader::{Shader, ShaderError};
 
 use super::background::BackgroundVariant;
 
@@ -85,8 +87,45 @@ fn shade(uv: vec2f) -> vec4f {
 ";
 
 /// The compiled grid program, when this build can compile shaders.
-pub(crate) fn grid_shader() -> Option<Shader> {
-    Shader::compile(GRID_SOURCE).ok()
+///
+/// # Errors
+///
+/// Returns the compiler's refusal when this build cannot compile shaders or
+/// the grid source itself is broken.
+pub(crate) fn grid_shader() -> Result<Shader, ShaderError> {
+    compile_grid(GRID_SOURCE)
+}
+
+/// Compiles `source` as a grid program.
+///
+/// This thin wrapper over [`Shader::compile`] exists so a test can compile a
+/// broken source and still see the diagnostic.
+///
+/// # Errors
+///
+/// Returns the compiler's refusal when this build cannot compile shaders or
+/// `source` itself is broken.
+pub(crate) fn compile_grid(source: &str) -> Result<Shader, ShaderError> {
+    Shader::compile(source)
+}
+
+/// The prefix of nsh-core's native no-compiler sentinel: the build has no
+/// `shader` feature.
+const NO_COMPILER_NATIVE: &str = "this build has no shader compiler";
+
+/// The prefix of nsh-core's web no-compiler sentinel: the runtime linked no
+/// compiler.
+const NO_COMPILER_WEB: &str = "this web runtime has no shader compiler";
+
+/// Whether `error` only says this build has no shader compiler at all.
+///
+/// Both sentinel messages come from nsh-core: the native build refuses with
+/// [`NO_COMPILER_NATIVE`] when its `shader` feature is off, and the web
+/// runtime refuses with [`NO_COMPILER_WEB`] when no compiler was linked.
+/// Either way the canvas fallback is the documented path, not a broken grid
+/// source.
+pub(crate) fn missing_compiler(error: &ShaderError) -> bool {
+    error.message.starts_with(NO_COMPILER_NATIVE) || error.message.starts_with(NO_COMPILER_WEB)
 }
 
 /// The uniforms that place the pattern.
@@ -227,5 +266,62 @@ mod tests {
                 "grid uniform `{uniform}` is set on the layer but missing from `Uniforms`"
             );
         }
+    }
+
+    #[test]
+    fn a_broken_grid_source_is_reported_not_swallowed() {
+        let broken = "fn shade(uv: vec2f) -> vec4f {\n    return mystery_token;\n}\n";
+
+        let Err(error) = compile_grid(broken) else {
+            panic!("a source returning an undefined identifier must not compile");
+        };
+
+        assert!(
+            !missing_compiler(&error),
+            "this test needs the shader compiler (the dev-dependency enables nsh-core's `shader` feature): {error}"
+        );
+
+        let displayed = error.to_string();
+
+        assert!(
+            displayed.contains("mystery_token"),
+            "the broken source diagnostic should name the offending token: {displayed}"
+        );
+
+        assert!(
+            error.line > 0,
+            "the broken source diagnostic should carry a non-zero line: {displayed}"
+        );
+    }
+
+    #[test]
+    fn missing_compiler_matches_both_sentinels_and_nothing_else() {
+        let mut native = ShaderError::default();
+        native.message =
+            format!("{NO_COMPILER_NATIVE} (the NSH platform crate's feature `shader` is off)");
+
+        assert!(
+            missing_compiler(&native),
+            "the native no-compiler sentinel should be recognised: {native}"
+        );
+
+        let mut web = ShaderError::default();
+        web.message =
+            format!("{NO_COMPILER_WEB} (it was linked for an app that imports no `Shader`)");
+
+        assert!(
+            missing_compiler(&web),
+            "the web no-compiler sentinel should be recognised: {web}"
+        );
+
+        let mut real = ShaderError::default();
+        real.message = "no definition found for `mystery_token`".to_string();
+        real.line = 2;
+        real.column = 12;
+
+        assert!(
+            !missing_compiler(&real),
+            "a real diagnostic must not read as a missing compiler: {real}"
+        );
     }
 }
