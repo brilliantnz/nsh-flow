@@ -9,13 +9,15 @@
     "app:check": "node scripts/nsh.mjs tests/app check",
     "app:test": "node scripts/nsh.mjs tests/app test",
     "app:run": "node scripts/nsh.mjs tests/app run",
-    "example:studio": "node scripts/nsh.mjs examples/flow-studio-tsx"
+    "example:studio": "node scripts/nsh.mjs examples/flow-studio-tsx",
+    "prepare": "lefthook install"
   },
   "devDependencies": {
-    "oxfmt": "0.81.0"
+    "lefthook": "2.3.2",
+    "oxfmt": "0.82.0"
   },
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.26.0"
+  "packageManager": "pnpm@12.28.0"
 }
