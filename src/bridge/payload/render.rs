@@ -29,10 +29,12 @@ pub struct NodeRender {
     /// Vertical position of the node's top-left corner in flow coordinates.
     pub y: f64,
 
-    /// Explicit width in flow points; the fallback width applies when unset.
+    /// Explicit width in flow points; the initial width applies first, then
+    /// the fallback width, when unset.
     pub width: Option<f64>,
 
-    /// Explicit height in flow points; the fallback height applies when unset.
+    /// Explicit height in flow points; the initial height applies first, then
+    /// the fallback height, when unset.
     pub height: Option<f64>,
 
     /// Text the fallback box shows, and the node's accessible name source.
@@ -281,11 +283,32 @@ pub const FALLBACK_NODE_SIZE: Size = Size {
 /// endpoint and its handle dot land at the same point.
 #[must_use]
 pub fn node_bounds(node: &NodeRender) -> Rect {
+    let size = paint_node_size(node);
+
     Rect {
         x: node.x,
         y: node.y,
-        width: node.width.unwrap_or(FALLBACK_NODE_SIZE.width),
-        height: node.height.unwrap_or(FALLBACK_NODE_SIZE.height),
+        width: size.width,
+        height: size.height,
+    }
+}
+
+/// The box a node paints and places at: its declared size, then its initial
+/// size, then [`FALLBACK_NODE_SIZE`], per axis.
+///
+/// This is the view layer's policy. The sub-flow resolver has its own
+/// measured-or-zero size and is not this box.
+#[must_use]
+pub(crate) fn paint_node_size(node: &NodeRender) -> Size {
+    Size {
+        width: node
+            .width
+            .or(node.initial_width)
+            .unwrap_or(FALLBACK_NODE_SIZE.width),
+        height: node
+            .height
+            .or(node.initial_height)
+            .unwrap_or(FALLBACK_NODE_SIZE.height),
     }
 }
 

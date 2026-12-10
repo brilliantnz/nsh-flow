@@ -89,8 +89,12 @@ impl<T> PlacementNode for Node<T> {
     }
 }
 
-/// A node's box size: measured, else its declared size, else its initial
-/// size, else zero per axis.
+/// The resolver's node size: the measured size, else the declared or initial
+/// size, else zero.
+///
+/// This is not the painted box. The view layer has its own policy with a
+/// fallback size, so a node with no measured, declared, or initial size
+/// resolves to zero here and paints at the fallback box there.
 #[must_use]
 pub fn node_size<T>(node: &Node<T>) -> Size {
     node.measured.unwrap_or_else(|| Size {

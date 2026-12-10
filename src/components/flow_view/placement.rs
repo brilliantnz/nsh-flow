@@ -6,9 +6,9 @@
 //! the view defaults.
 
 use super::{
-    BTreeSet, EdgeEndpoint, FALLBACK_NODE_SIZE, FlowPosition, HandleKind, HandleRegistry,
-    IntersectionMode, Node, NodeRender, Placement, Rect, Size, absolute_boxes, get_bounds_of_rects,
-    get_overlapping_area, handle_anchor, is_node_intersecting, node_bounds,
+    BTreeSet, EdgeEndpoint, FlowPosition, HandleKind, HandleRegistry, IntersectionMode, Node,
+    NodeRender, Placement, Rect, Size, absolute_boxes, get_bounds_of_rects, get_overlapping_area,
+    handle_anchor, is_node_intersecting, node_bounds,
 };
 use crate::core::viewport::Point;
 use std::collections::HashMap;
@@ -64,16 +64,7 @@ fn placeable(node: &NodeRender) -> Placement<'_> {
 /// A render node's box size: its declared size, else its initial size, else
 /// the fallback box.
 pub(super) fn placed_size(node: &NodeRender) -> Size {
-    Size {
-        width: node
-            .width
-            .or(node.initial_width)
-            .unwrap_or(FALLBACK_NODE_SIZE.width),
-        height: node
-            .height
-            .or(node.initial_height)
-            .unwrap_or(FALLBACK_NODE_SIZE.height),
-    }
+    crate::bridge::paint_node_size(node)
 }
 
 /// The box a fit frames: every node, or only the ones that are not hidden.
@@ -244,6 +235,43 @@ pub(super) fn descendant_ids(id: &str, nodes: &[NodeRender]) -> BTreeSet<String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_initial_only_node_paints_the_same_box_from_both_paths() {
+        let mut node = NodeRender::new("a", 10.0, 20.0, "A");
+        node.initial_width = Some(200.0);
+        node.initial_height = Some(80.0);
+
+        let bounds = crate::bridge::node_bounds(&node);
+        let placed = placed_size(&node);
+
+        assert_eq!(
+            (bounds.width, bounds.height),
+            (200.0, 80.0),
+            "an initial-only node paints and places at its initial size, not the fallback",
+        );
+        assert_eq!(
+            (bounds.width, bounds.height),
+            (placed.width, placed.height),
+            "the paint box and the placement box must apply one size policy",
+        );
+    }
+
+    #[test]
+    fn a_declared_width_wins_per_axis_over_the_initial_size() {
+        let mut node = NodeRender::new("a", 10.0, 20.0, "A");
+        node.width = Some(120.0);
+        node.initial_width = Some(200.0);
+        node.initial_height = Some(80.0);
+
+        let bounds = crate::bridge::node_bounds(&node);
+
+        assert_eq!(
+            (bounds.width, bounds.height),
+            (120.0, 80.0),
+            "each axis picks declared, then initial, then fallback independently",
+        );
+    }
 
     #[test]
     fn the_node_index_keeps_the_first_node_with_an_id() {
