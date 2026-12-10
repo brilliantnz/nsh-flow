@@ -1,0 +1,461 @@
+//! The shared gesture state one view owns: every handle the gesture, drag
+//! and connection builders read through [`State`](super::super::State),
+//! built once in setup order.
+
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+use nsh_core::keymap::Modifiers;
+use nsh_core::prelude::*;
+
+use crate::bridge::{
+    ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, DefaultEdgeOptions, Extent,
+};
+use crate::components::connect::{ActiveConnection, ConnectionContext};
+use crate::components::geom::px;
+use crate::core::viewport::{Point, Viewport, auto_pan_movement, constrain_viewport};
+
+use super::super::super::drag::{drag_offset, live_drag_offset};
+use super::super::super::selection::Selection;
+use super::super::super::{AutoPanFold, AutoPanStart, DEFAULT_RECONNECT_RADIUS, DragState};
+use super::super::{CoreState, ViewportState};
+use super::drag::extent_limited_movement;
+use super::lifecycle::Gesture;
+use super::live::LiveDrag;
+
+/// The gesture, drag and connection state.
+///
+/// Built once during setup by [`GestureState::init`]; the builders read it
+/// through [`State`](super::super::State).
+#[derive(Clone)]
+pub(in super::super) struct GestureState {
+    /// The gesture lifecycle one view owns; at most one gesture runs, so
+    /// nonsense combinations are unrepresentable.
+    pub(in super::super) gesture: Signal<Gesture>,
+
+    /// The monotonic clock every burst generation comes from; a stale timer
+    /// or a superseded gesture holds an older value and stays a no-op.
+    pub(in super::super) generation: Rc<Cell<u64>>,
+
+    /// The armed one-shot suppression of a pointer context menu after a
+    /// right gesture: `Some(generation)` suppresses the next pointer menu.
+    /// Unlike the gesture signal it survives superseding gestures, so a
+    /// wheel that settles a right drag still suppresses the release's
+    /// menu; timers clear only their own arming, and a quiet right
+    /// lifecycle collapses back to idle separately.
+    pub(in super::super) menu_suppressed: Stored<Option<u64>>,
+
+    /// The selection marquee's start in flow coordinates. The marquee binds
+    /// it natively per frame, so it stays a painting handle while the
+    /// lifecycle and its data live in the variant.
+    pub(in super::super) box_start_x: AnimatedValue,
+    pub(in super::super) box_start_y: AnimatedValue,
+
+    /// The root's element ref, for focus and page-origin measurement.
+    pub(in super::super) root_ref: ElementRef,
+    /// The root's page origin, measured once laid out.
+    pub(in super::super) page_origin: Stored<Point>,
+    /// The modifiers held when the last press went down, and whether that press held a multi modifier.
+    pub(in super::super) press_modifiers: Stored<Modifiers>,
+    pub(in super::super) press_multi: Stored<bool>,
+    /// The node a pointer press just focused.
+    pub(in super::super) pointer_focus: Stored<Option<String>>,
+    /// A deletion announced itself; the selection clear must stay quiet.
+    pub(in super::super) deletion_announced: Stored<bool>,
+    /// The node or edge the keyboard last focused.
+    pub(in super::super) focused_node: Signal<Option<String>>,
+    pub(in super::super) focused_edge: Signal<Option<String>>,
+    /// The mounted nodes' focus refs, by id.
+    pub(in super::super) node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>>,
+    /// The selection last reported through `SelectionChange`.
+    pub(in super::super) last_selection: Stored<Selection>,
+
+    /// The gesture's auto-pan loop and the live pointer it reports.
+    pub(in super::super) live_pointer: Signal<Option<Point>>,
+    /// The late-bound viewport fold a finished gesture applies.
+    pub(in super::super) auto_pan_fold: AutoPanFold,
+    /// Starts a gesture's tracking loop; ends the loop, the next start bumps the generation.
+    pub(in super::super) start_auto_pan: Rc<dyn Fn(AutoPanStart)>,
+    pub(in super::super) stop_auto_pan: Rc<dyn Fn()>,
+
+    /// The node drag's screen-point offset.
+    pub(in super::super) drag_x: AnimatedValue,
+    pub(in super::super) drag_y: AnimatedValue,
+    /// The snapped live drag offset in flow points the node frames follow
+    /// when `live_gestures` is on; zero otherwise.
+    pub(in super::super) drag_live_x: AnimatedValue,
+    pub(in super::super) drag_live_y: AnimatedValue,
+    /// The running node drag, if any, and whether one is running.
+    pub(in super::super) drag_state: Signal<Option<DragState>>,
+    pub(in super::super) dragging: Stored<bool>,
+    /// The per-node drag gates: 1 for carried nodes, 0 for the rest.
+    ///
+    /// Every node box stays bound to the drag offset through its gate, so a
+    /// gesture start changes bindings instead of rebuilding views.
+    pub(in super::super) gates: Stored<BTreeMap<String, AnimatedValue>>,
+    /// The running drag's flow offset and carried ids, mirrored once per
+    /// frame for the layers that paint around the nodes.
+    pub(in super::super) live_drag: Signal<Option<LiveDrag>>,
+    /// Ends a stale follow loop when a new drag starts.
+    pub(in super::super) live_generation: Rc<Cell<u64>>,
+    /// The owner the follow loop runs under.
+    pub(in super::super) follow_owner: Owner,
+
+    /// The connection gesture's screen-space offset, and the running gesture, if any.
+    pub(in super::super) conn_x: AnimatedValue,
+    pub(in super::super) conn_y: AnimatedValue,
+    pub(in super::super) connection_state: Signal<Option<ActiveConnection>>,
+
+    /// How the in-progress connection line is drawn.
+    pub(in super::super) connection_line_kind: ConnectionLineKind,
+    /// The defaults every edge falls back to.
+    pub(in super::super) default_edge_options: Option<DefaultEdgeOptions>,
+    /// The ink for markers without their own color.
+    pub(in super::super) default_marker_color: Option<String>,
+    /// The in-progress line's ink, width and dash pattern.
+    pub(in super::super) connection_line_style: Option<ConnectionLineStyle>,
+    /// An app renderer for the in-progress connection line layer.
+    pub(in super::super) connection_line_component: Option<Renderer<ConnectionLineRender>>,
+    /// Tailwind classes for the custom connection line's container.
+    pub(in super::super) connection_line_container_class: Option<SharedString>,
+
+    /// Whether selected edges' endpoints may reconnect, and the hit radius around a reconnect endpoint in points.
+    pub(in super::super) edges_reconnectable: bool,
+    pub(in super::super) reconnect_radius: f64,
+
+    /// The shared connection hub the handles resolve through.
+    pub(in super::super) hub: ConnectionContext,
+}
+
+impl GestureState {
+    /// Creates the gesture state and the connection hub, in setup order.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "setup order mirrors the reference: one block per signal group"
+    )]
+    pub(in super::super) fn init(core: &CoreState, viewport: &ViewportState) -> Self {
+        // The gesture lifecycle: one signal, so at most one gesture runs.
+        // The clock hands every burst a fresh generation, so a stale timer
+        // or a superseded gesture stays a no-op.
+        let gesture = signal(Gesture::Idle);
+        let generation = Rc::new(Cell::new(0_u64));
+        // No pointer menu is suppressed until a right gesture arms one.
+        let menu_suppressed = stored(Option::<u64>::None);
+
+        // The marquee's anchor, bound natively per frame; the variant holds
+        // the same start for the commit path.
+        let box_start_x = animated_value(0.0);
+        let box_start_y = animated_value(0.0);
+
+        // The root's page origin, measured once laid out: a pan reports where the
+        // pointer went down in the surface's points, and the flow point of the
+        // box's start needs the canvas's own origin.
+        let root_ref = element_ref();
+        let page_origin = stored(Point::default());
+
+        // The modifiers held when the last press went down. Pan events carry no
+        // modifiers on this platform, so the gesture's start press supplies them
+        // for multi selection and for the box-selection key.
+        let press_modifiers = stored(Modifiers::default());
+        let press_multi = stored(false);
+        // The node a pointer press just focused: such a focus does not announce
+        // or auto-pan, unlike a keyboard or screen-reader one.
+        let pointer_focus = stored(Option::<String>::None);
+        // A deletion announces itself once; the selection clear that follows must
+        // not announce "Nothing selected" on top of it.
+        let deletion_announced = stored(false);
+
+        // Keyboard focus: the node or the edge the keyboard and assistive
+        // technologies last focused. The node refs let arrow navigation move the
+        // focus and keep the focused node in view.
+        let focused_node = signal(None::<String>);
+        let focused_edge = signal(None::<String>);
+        let node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>> =
+            Rc::new(RefCell::new(BTreeMap::new()));
+
+        // The selection last reported through `SelectionChange`, so only a
+        // committed change reports again.
+        let last_selection = stored(Selection::default());
+
+        // The gesture's screen-point offset, shared by every node in the drag
+        // set; dividing it by the current zoom gives the flow-space offset the
+        // node boxes follow.
+        // Auto-pan: while a gesture's pointer rests in the canvas edge band the
+        // view pans under it, and the gesture's own offset is corrected so the
+        // dragged node, the connection line or the selection box stays under the
+        // pointer. The correction lives in animated values until the gesture
+        // ends, when it folds into the committed viewport.
+        let auto_generation = Rc::new(Cell::new(0_u64));
+        let live_pointer = signal(None::<Point>);
+        let loop_owner = Owner::current();
+        // The viewport handles the tracking loop pans and corrects.
+        let loop_viewport_state = *viewport;
+
+        // Folds a finished gesture's offset into the viewport. It needs `apply`,
+        // which is built after the connection hub, so the hub reads it through
+        // this slot.
+        let auto_pan_fold: AutoPanFold = Rc::new(std::cell::RefCell::new(None));
+
+        // At most one tracking loop runs per view: gesture claims are exclusive
+        // (a second pointer is refused at start), so starting a new gesture ends
+        // the previous loop through the generation bump below.
+        //
+        // Starts the gesture's tracking loop: one tick per display frame
+        // reads the platform's live translation, resolves the pointer and
+        // pans the view when it enters the edge band. A later gesture bumps
+        // the generation, so the old loop ends without touching the new
+        // gesture's offset.
+        let drag_state = signal(None::<DragState>);
+        let start_auto_pan: Rc<dyn Fn(AutoPanStart)> = {
+            let loop_size = core.size;
+            let loop_viewport = loop_viewport_state.viewport;
+            let loop_auto_total = loop_viewport_state.auto_total;
+            let loop_auto_shift = loop_viewport_state.auto_shift;
+            let loop_auto_x = loop_viewport_state.auto_x;
+            let loop_auto_y = loop_viewport_state.auto_y;
+            let loop_extent = core.translate_extent;
+            let loop_speed = core.auto_pan_speed;
+            let loop_tracking = core.live_tracking;
+            let loop_drag_state = drag_state;
+            let loop_placed = core.placed;
+            let loop_nodes = core.nodes;
+            let loop_snap = core.props.snap_to_grid;
+            let loop_grid = core.props.snap_grid;
+            let loop_node_extent = core.props.node_extent;
+            let auto_generation_start = Rc::clone(&auto_generation);
+
+            Rc::new(move |start| {
+                if !loop_tracking.get_untracked() || (!start.pan && start.connection.is_none()) {
+                    return;
+                }
+
+                let speed = loop_speed
+                    .get_untracked()
+                    .unwrap_or(super::super::super::DEFAULT_AUTO_PAN_SPEED)
+                    .max(0.0);
+                let generation = auto_generation_start.get().wrapping_add(1);
+                auto_generation_start.set(generation);
+                let generation_loop = Rc::clone(&auto_generation_start);
+
+                loop_owner.run(move || {
+                    spawn(async move {
+                        let mut previous = nsh_core::time::Instant::now();
+
+                        loop {
+                            let now = next_frame().await;
+                            // One tick per display frame, scaled back to the
+                            // 60 Hz the auto-pan speed is expressed in.
+                            let frame_scale =
+                                (now.saturating_duration_since(previous).as_secs_f64() * 60.0)
+                                    .clamp(0.0, 4.0);
+                            previous = now;
+
+                            if generation_loop.get() != generation {
+                                break;
+                            }
+
+                            let value_x = f64::from(start.value_x.value().await);
+                            let value_y = f64::from(start.value_y.value().await);
+
+                            // A gesture that ended while the values were read
+                            // must not write its offset.
+                            if generation_loop.get() != generation {
+                                break;
+                            }
+
+                            let pointer = Point {
+                                x: start.origin.x + value_x,
+                                y: start.origin.y + value_y,
+                            };
+                            let (width, height) = loop_size.get_untracked();
+                            let total = loop_auto_total.get_untracked();
+
+                            if let Some(start_flow) = start.connection {
+                                let zoom_now = loop_viewport.get_untracked().zoom;
+                                let flow = Point {
+                                    x: start_flow.x + (value_x - total.x) / zoom_now,
+                                    y: start_flow.y + (value_y - total.y) / zoom_now,
+                                };
+
+                                if live_pointer.get_untracked() != Some(flow) {
+                                    live_pointer.set(Some(flow));
+                                }
+                            }
+
+                            if !start.pan {
+                                continue;
+                            }
+
+                            let movement = auto_pan_movement(pointer, width, height, speed);
+                            let mut movement = Point {
+                                x: movement.x * frame_scale,
+                                y: movement.y * frame_scale,
+                            };
+
+                            // A dragged reference already pinned at its extent
+                            // cannot move further on that axis: panning would
+                            // only leave it behind. The free axis keeps
+                            // panning, so a node pinned in x still follows y.
+                            if let Some(drag) = loop_drag_state.get_untracked() {
+                                let zoom_now = loop_viewport.get_untracked().zoom;
+                                let screen = Point {
+                                    x: value_x - total.x,
+                                    y: value_y - total.y,
+                                };
+                                let snap = loop_snap.get_untracked();
+                                let grid = loop_grid.get_untracked();
+                                let extent =
+                                    loop_node_extent.get_untracked().and_then(Extent::rect);
+                                let raw = drag_offset(&drag.items, screen, zoom_now, snap, grid);
+                                let clamped = live_drag_offset(
+                                    &drag.items,
+                                    &loop_placed.get_untracked(),
+                                    &loop_nodes.get_untracked(),
+                                    screen,
+                                    zoom_now,
+                                    snap,
+                                    grid,
+                                    extent,
+                                );
+
+                                movement = extent_limited_movement(movement, raw, clamped);
+                            }
+
+                            if movement == Point::default() {
+                                continue;
+                            }
+
+                            let base = loop_viewport.get_untracked();
+                            let candidate = Viewport {
+                                x: base.x + total.x + movement.x,
+                                y: base.y + total.y + movement.y,
+                                zoom: base.zoom,
+                            };
+                            let clamped = constrain_viewport(
+                                candidate,
+                                crate::core::elements::Size { width, height },
+                                loop_extent.get_untracked().and_then(Extent::rect),
+                            );
+                            let next = Point {
+                                x: clamped.x - base.x,
+                                y: clamped.y - base.y,
+                            };
+
+                            if next != total {
+                                loop_auto_shift.set(next);
+                                loop_auto_x.set(px(next.x));
+                                loop_auto_y.set(px(next.y));
+                            }
+                        }
+                    });
+                });
+            })
+        };
+
+        // Ends the gesture's loop; the next start bumps the generation.
+        let stop_auto_pan: Rc<dyn Fn()> = Rc::new(move || {
+            auto_generation.set(auto_generation.get().wrapping_add(1));
+        });
+        {
+            // The loop runs under the component's owner, but a task that already
+            // awaits its timer would still tick once: the bump ends it for good.
+            let stop = Rc::clone(&stop_auto_pan);
+            cleanup(move || stop());
+        }
+
+        let drag_x = animated_value(0.0);
+        let drag_y = animated_value(0.0);
+        // The snapped flow offset the node frames follow while a live drag
+        // runs; the raw values above stay what the platform writes.
+        let drag_live_x = animated_value(0.0);
+        let drag_live_y = animated_value(0.0);
+        let dragging = stored(false);
+        let gates = stored(BTreeMap::<String, AnimatedValue>::new());
+        let live_drag = signal(None::<LiveDrag>);
+        let live_generation = Rc::new(Cell::new(0_u64));
+        let follow_owner = Owner::current();
+        {
+            // Like the auto-pan loop above: a task already awaiting its frame
+            // survives disposal, so an unmount bumps the generation to end it.
+            let stop = Rc::clone(&live_generation);
+            cleanup(move || stop.set(stop.get().wrapping_add(1)));
+        }
+
+        // The connection gesture's screen-space offset, shared by every handle
+        // and reconnect endpoint. Dividing it by the zoom gives the flow-space
+        // offset the line and its end dot follow.
+        let conn_x = animated_value(0.0);
+        let conn_y = animated_value(0.0);
+        let connection_state = signal(None::<ActiveConnection>);
+        let connection_line_kind = core.props.connection_line_kind.get();
+        let default_edge_options = core.props.default_edge_options.get();
+        let default_marker_color = core.props.default_marker_color.get();
+        let connection_line_style = core.props.connection_line_style.get();
+        let connection_line_component = core.props.connection_line_component.get();
+        let connection_line_container_class = core
+            .props
+            .connection_line_container_class
+            .get()
+            .map(SharedString::from);
+        let edges_reconnectable = core.props.edges_reconnectable.get();
+        let reconnect_radius = core
+            .props
+            .reconnect_radius
+            .get()
+            .unwrap_or(DEFAULT_RECONNECT_RADIUS);
+        let hub = super::super::listeners::build_hub(
+            core,
+            viewport,
+            conn_x,
+            conn_y,
+            connection_state,
+            page_origin,
+            &start_auto_pan,
+            &auto_pan_fold,
+        );
+        Self {
+            gesture,
+            generation,
+            menu_suppressed,
+            box_start_x,
+            box_start_y,
+            root_ref,
+            page_origin,
+            press_modifiers,
+            press_multi,
+            pointer_focus,
+            deletion_announced,
+            focused_node,
+            focused_edge,
+            node_refs,
+            last_selection,
+            live_pointer,
+            auto_pan_fold,
+            start_auto_pan,
+            stop_auto_pan,
+            drag_x,
+            drag_y,
+            drag_live_x,
+            drag_live_y,
+            drag_state,
+            dragging,
+            gates,
+            live_drag,
+            live_generation,
+            follow_owner,
+            conn_x,
+            conn_y,
+            connection_state,
+            connection_line_kind,
+            default_edge_options,
+            default_marker_color,
+            connection_line_style,
+            connection_line_component,
+            connection_line_container_class,
+            edges_reconnectable,
+            reconnect_radius,
+            hub,
+        }
+    }
+}
