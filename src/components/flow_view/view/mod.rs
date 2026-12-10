@@ -17,7 +17,7 @@ mod overlays;
 mod viewport;
 
 pub(crate) use self::gestures::LiveDrag;
-use self::viewport::ViewportState;
+use self::viewport::{PinchPlatform, ViewportState, pinch_platform};
 
 use super::selection::Selection;
 
@@ -526,7 +526,7 @@ pub(super) fn provide_scope(state: &State) {
         gesture_offset_y,
         pan_x: state.viewport.pan_x,
         pan_y: state.viewport.pan_y,
-        zoom: state.viewport.zoom,
+        zoom_display: state.viewport.zoom_display,
         size: state.core.size,
         placed: state.core.placed,
         edges: state.core.edges,
@@ -558,7 +558,7 @@ fn transformed_layer(state: &State, content: AnyElement) -> impl IntoElement {
     let auto_gesture_y = state.viewport.auto_y.add(&state.viewport.gesture_offset_y);
     let pan_x = state.viewport.pan_x;
     let pan_y = state.viewport.pan_y;
-    let zoom = state.viewport.zoom;
+    let zoom_display = state.viewport.zoom_display;
 
     view()
         .absolute()
@@ -577,7 +577,7 @@ fn transformed_layer(state: &State, content: AnyElement) -> impl IntoElement {
                 .pointer_events(PointerEvents::BoxNone)
                 .bind_translate_x(&pan_x)
                 .bind_translate_y(&pan_y)
-                .bind_scale(&zoom)
+                .bind_scale(&zoom_display)
                 .child(content),
         )
 }
@@ -636,7 +636,7 @@ fn node_layer(state: &State) -> impl IntoElement {
 )]
 pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl IntoElement {
     let (core, initial) = CoreState::init(cx, props);
-    let viewport = ViewportState::init(initial);
+    let viewport = ViewportState::init(initial, &core.limits);
     let gestures = gestures::GestureState::init(&core, &viewport);
     listeners::arm_lock(&core, &gestures, &viewport);
     provide_context(gestures.hub.clone());
@@ -667,6 +667,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     let auto_gesture_x = state.viewport.auto_x.add(&state.viewport.gesture_offset_x);
     let auto_gesture_y = state.viewport.auto_y.add(&state.viewport.gesture_offset_y);
     let zoom = state.viewport.zoom;
+    let pinch_sink = state.viewport.pinch_sink;
 
     let mut root = view()
         .flex_1()
@@ -693,9 +694,19 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         .on_press_down(input::press_down(&state));
 
     // A native pinch multiplies the bound value, so it must not be bound at
-    // all when `zoom_on_pinch` is off.
+    // all when `zoom_on_pinch` is off. The binding is per platform, read at
+    // build time through the shared classifier, so it cannot drift from the
+    // cancel-path resync gate.
     if state.core.zoom_on_pinch.get() {
-        root = root.pinch_value(&zoom);
+        match pinch_platform(try_os()) {
+            PinchPlatform::RustSteps => {}
+            PinchPlatform::Sink => {
+                root = root.pinch_value(&pinch_sink);
+            }
+            PinchPlatform::NativeVisual => {
+                root = root.pinch_value(&zoom);
+            }
+        }
     }
 
     root = root
@@ -706,9 +717,10 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         .on_mouse_leave(input::pane_mouse_leave(&state))
         .on_mouse_move(input::pane_mouse_move(&state))
         .on_mouse_up(input::right_button_up(&state))
-        // A pinch delta is the scale change since the last event and
-        // `pinch_value` multiplies the value the gesture started from; the
-        // final apply settles the viewport from the gesture's scale factor.
+        // A pinch step applies one clamped zoom around the pointer; a
+        // stepped gesture ends from the committed viewport, while a
+        // native-visual gesture without per-step events settles from its
+        // start and the gesture's cumulative factor, keeping the pan.
         .on_pinch(edges::pinch(&state))
         .on_pinch_start(edges::pinch_start(&state))
         .on_pinch_end(edges::pinch_end(&state))

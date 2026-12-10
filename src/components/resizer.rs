@@ -28,7 +28,7 @@ use crate::components::flow_view::{
 use crate::components::geom::px;
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
-use crate::core::viewport::{DEFAULT_SNAP_GRID, Point, Rect, Viewport, snap_to};
+use crate::core::viewport::{DEFAULT_SNAP_GRID, Point, Rect, Viewport, ZoomRange, snap_to};
 
 mod commit;
 mod geometry;
@@ -299,8 +299,19 @@ pub(crate) struct ResizeLayerParts {
     /// The committed viewport.
     pub(crate) viewport: Signal<Viewport>,
 
-    /// The live zoom, for a control's native follow.
-    pub(crate) zoom: AnimatedValue,
+    /// The displayed zoom, for a control's native follow.
+    pub(crate) zoom_display: AnimatedNode,
+
+    /// The zoom source, for clamped current-value reads. `AnimatedNode`
+    /// exposes no value read (nsh-core `animated.rs` only implements
+    /// arithmetic on nodes), so numeric sites read this and clamp with
+    /// `limits`, mirroring `zoom_display` exactly.
+    pub(crate) zoom_source: AnimatedValue,
+
+    /// The frozen mount-time zoom limits, for clamping live zoom reads.
+    /// Value sites clamp the source read with these bounds, mirroring
+    /// `zoom_display`.
+    pub(crate) limits: ZoomRange,
 
     /// The controller, when the canvas has one.
     pub(crate) controller: Option<ControllerHandle>,
@@ -547,8 +558,8 @@ fn control_view(
     let rect = control_rect(bounds, control);
     let pan_x = animated_value(0.0);
     let pan_y = animated_value(0.0);
-    let follow_x = pan_x.div(&parts.zoom);
-    let follow_y = pan_y.div(&parts.zoom);
+    let follow_x = pan_x.div(&parts.zoom_display);
+    let follow_y = pan_y.div(&parts.zoom_display);
     let gesture = stored(None::<ResizeGesture>);
     let gesture_id = Rc::new(Cell::new(0_u64));
     // Whether a gesture still holds its count. A plain cell, so the cleanup
@@ -601,13 +612,17 @@ fn control_view(
             let edge = spec.color;
             let viewport = parts.viewport;
             let auto_scale = spec.auto_scale;
+            let limits = parts.limits;
 
             let scale = move || {
                 if !auto_scale {
                     return 1.0_f32;
                 }
 
-                let zoom = viewport.get().zoom;
+                // The handle keeps its screen size against the displayed
+                // zoom, so the committed read is clamped with the same
+                // frozen bounds the display node was built from.
+                let zoom = limits.clamp_zoom(viewport.get().zoom);
                 if zoom.is_finite() && zoom > 0.0 {
                     px((1.0 / zoom).max(1.0))
                 } else {
@@ -809,7 +824,12 @@ fn resize_end_handler(
                 return;
             }
 
-            let zoom = f64::from(end_parts.zoom.value().await);
+            // Mirrors `zoom` (the displayed clamp): the node exposes no
+            // value read, so the source is read and clamped with the same
+            // frozen bounds the display node was built from.
+            let zoom = end_parts
+                .limits
+                .clamp_zoom(f64::from(end_parts.zoom_source.value().await));
 
             // A new gesture that started while the zoom was read owns the
             // node now; this end must not commit or restore over it.
@@ -934,7 +954,8 @@ fn start_live_resize(
 ) {
     let parts = parts.clone();
     let spec = Rc::clone(spec);
-    let zoom = parts.zoom;
+    let zoom_source = parts.zoom_source;
+    let zoom_limits = parts.limits;
     let owner = parts.owner;
     let this_generation = generation.get().wrapping_add(1);
     generation.set(this_generation);
@@ -959,7 +980,10 @@ fn start_live_resize(
 
                 let x = f64::from(pan_x.value().await);
                 let y = f64::from(pan_y.value().await);
-                let zoom_now = f64::from(zoom.value().await);
+                // Mirrors the displayed zoom: the node exposes no value
+                // read, so the source is read and clamped with the same
+                // frozen bounds the display node was built from.
+                let zoom_now = zoom_limits.clamp_zoom(f64::from(zoom_source.value().await));
 
                 // The gesture may have ended while the values were read.
                 if generation.get() != this_generation

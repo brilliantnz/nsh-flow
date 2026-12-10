@@ -1,7 +1,7 @@
 //! `NshFlowBackground`: the canvas grid behind every edge and node.
 
 use nsh_base::theme;
-use nsh_core::element::{AnimatedValue, Color as Ink, Painter, Radians};
+use nsh_core::element::{AnimatedNode, AnimatedValue, Color as Ink, Painter, Radians};
 use nsh_core::prelude::*;
 
 use super::registry::{register, unregister};
@@ -264,7 +264,7 @@ pub(crate) fn paint_background(
     spec: BackgroundSpec,
     pan_x: &AnimatedValue,
     pan_y: &AnimatedValue,
-    zoom: &AnimatedValue,
+    zoom: &AnimatedNode,
     visible: Rect,
     zoom_value: f64,
 ) -> Painter {

@@ -322,7 +322,7 @@ pub(super) fn paint_connection(
     active: &ActiveConnection,
     conn_x: AnimatedNode,
     conn_y: AnimatedNode,
-    zoom: AnimatedValue,
+    zoom: AnimatedNode,
     kind: ConnectionLineKind,
     style: Option<&ConnectionLineStyle>,
 ) -> Painter {
@@ -431,7 +431,7 @@ pub(super) fn paint_marquee(
     auto: Signal<Point>,
     gesture_x: AnimatedValue,
     gesture_y: AnimatedValue,
-    zoom: AnimatedValue,
+    zoom: AnimatedNode,
 ) -> Painter {
     if box_gesture.get().is_none() {
         return painter;

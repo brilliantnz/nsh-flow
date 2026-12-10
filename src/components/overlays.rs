@@ -227,7 +227,7 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
         layer = layer
             .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
             .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))
-            .bind_scale(&scope.zoom);
+            .bind_scale(&scope.zoom_display);
     }
 
     layer.child(positioned).into_element()
@@ -249,7 +249,7 @@ fn transformed_layer(
         .origin_top_left()
         .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
         .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))
-        .bind_scale(&scope.zoom)
+        .bind_scale(&scope.zoom_display)
         .pointer_events(PointerEvents::BoxNone)
         .label(label)
         .child(children)
@@ -550,7 +550,7 @@ fn toolbar_layer(
         .origin_top_left()
         .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
         .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))
-        .bind_scale(&scope.zoom)
+        .bind_scale(&scope.zoom_display)
         .pointer_events(PointerEvents::BoxNone)
         .child(
             view()

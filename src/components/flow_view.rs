@@ -7,7 +7,9 @@
 //!
 //! Input follows the reference implementation: dragging pans natively
 //! (`pan_values`), a wheel zooms around the pointer, and a pinch zooms around
-//! the pointer before it settles around the viewport center. A drag that
+//! the pointer per step. A stepped pinch ends from the committed viewport it
+//! already shows; a native-visual pinch without per-step events settles from
+//! its start and the gesture's cumulative factor, keeping the pan. A drag that
 //! starts on a draggable node moves the node box natively and commits its
 //! flow position through the controller when the gesture ends.
 
@@ -171,8 +173,9 @@ pub(crate) struct NshFlowViewScope {
     /// The live vertical translation.
     pub(crate) pan_y: AnimatedValue,
 
-    /// The live zoom.
-    pub(crate) zoom: AnimatedValue,
+    /// The displayed zoom: the source clamped to the mount-time limits.
+    /// Painted layers bind this.
+    pub(crate) zoom_display: AnimatedNode,
 
     /// The canvas's size in points.
     pub(crate) size: Signal<(f64, f64)>,
@@ -237,10 +240,14 @@ pub(crate) struct NshFlowViewScope {
     /// Fits the nodes into the view.
     pub(crate) fit_view: Rc<dyn Fn()>,
 
-    /// The smallest zoom, read once at mount like the canvas's own limit.
+    /// The smallest zoom: frozen at mount (step clamp, display clamp, and
+    /// pinch binding all read mount-time values); changing it requires a
+    /// remount.
     pub(crate) min_zoom: f64,
 
-    /// The largest zoom, read once at mount like the canvas's own limit.
+    /// The largest zoom: frozen at mount (step clamp, display clamp, and
+    /// pinch binding all read mount-time values); changing it requires a
+    /// remount.
     pub(crate) max_zoom: f64,
 }
 
