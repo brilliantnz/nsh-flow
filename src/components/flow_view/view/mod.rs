@@ -19,7 +19,8 @@ mod viewport;
 pub(crate) use self::gestures::LiveDrag;
 use self::viewport::ViewportState;
 
-use std::collections::BTreeSet;
+use super::selection::Selection;
+
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -115,7 +116,7 @@ pub(super) struct CoreState {
     /// The nodes placed in flow coordinates.
     pub(super) placed: Memo<PlacedNodes>,
     /// The selected node ids, kept apart so selecting never rebuilds views.
-    pub(super) selected_ids: Signal<BTreeSet<String>>,
+    pub(super) selection: Signal<Selection>,
 
     /// Whether the canvas accepts input; the controls' lock toggles it.
     pub(super) interactive: Signal<bool>,
@@ -360,7 +361,7 @@ impl CoreState {
 
         // Selection is separate from the node list so selecting on a drag does
         // not rebuild the node views while their native pan is running.
-        let selected_ids = signal(BTreeSet::<String>::new());
+        let selection = signal(Selection::default());
 
         let state = Self {
             cx,
@@ -376,7 +377,7 @@ impl CoreState {
             edges,
             node_origin,
             placed,
-            selected_ids,
+            selection,
             interactive: chrome.interactive,
             input_enabled: chrome.input_enabled,
             background: chrome.background,
@@ -529,7 +530,7 @@ pub(super) fn provide_scope(state: &State) {
         size: state.core.size,
         placed: state.core.placed,
         edges: state.core.edges,
-        selection: state.core.selected_ids,
+        selection: state.core.selection,
         live_drag: state.gestures.live_drag,
         background: state.core.background,
         resize: state.core.resize,

@@ -378,7 +378,7 @@ pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
         let live = live_drag.get();
         anchor.set(toolbar_bounds(
             &list,
-            &selection,
+            &selection.nodes,
             wanted.as_deref(),
             group.as_deref(),
             live.as_ref(),
@@ -406,6 +406,7 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
 
     let nodes = scope.placed;
     let edges = scope.edges;
+    let selection = scope.selection;
     let edge = props.edge;
     let is_visible = props.is_visible;
     let position = props.position.get_untracked();
@@ -421,11 +422,13 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
 
         let list = nodes.get();
         let edge_list = edges.get();
+        let selected = selection.get();
         let wanted = edge.get();
         let edge = edge_list.iter().find(|edge| {
-            wanted
-                .as_deref()
-                .map_or(edge.selected, |wanted| edge.id == wanted)
+            wanted.as_deref().map_or_else(
+                || selected.contains_edge(&edge.id),
+                |wanted| edge.id == wanted,
+            )
         });
 
         let Some(edge) = edge else {

@@ -75,6 +75,10 @@ pub(crate) use view::LiveDrag;
 
 pub use props::*;
 
+pub(crate) use selection::Selection;
+
+use selection::sync_selection;
+
 use a11y::AriaStrings;
 
 use drag::payload_position;
@@ -185,8 +189,10 @@ pub(crate) struct NshFlowViewScope {
     )]
     pub(crate) edges: Signal<Rc<Vec<EdgeRender>>>,
 
-    /// The selected node ids.
-    pub(crate) selection: Signal<BTreeSet<String>>,
+    /// The selected node and edge ids: the view's single selection source.
+    /// Payload `selected` flags derive from it; the controller is written at
+    /// commit only.
+    pub(crate) selection: Signal<Selection>,
 
     /// The running node drag's carried ids and flow offset; `None` when no
     /// live drag runs. Overlays read this; only the gesture follow loop and
@@ -717,21 +723,30 @@ pub(crate) fn commit_boxes(
 pub(crate) fn refresh_nodes(
     controller: Option<&ControllerHandle>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
-    selection: Signal<BTreeSet<String>>,
+    edges: Signal<Rc<Vec<EdgeRender>>>,
+    selection: Signal<Selection>,
 ) {
     if let Some(handle) = controller {
         let next = handle.with(Controller::get_nodes);
-        selection.set(selected_node_ids(&next));
+        // Gated like the set it replaces: an unchanged echo must not
+        // rebuild the layers mid-gesture.
+        let ids = selected_node_ids(&next);
+        let current = selection.get_untracked();
+        if current.nodes != ids {
+            selection.set(Selection {
+                nodes: ids,
+                edges: current.edges,
+            });
+        }
         nodes.set(Rc::new(next.iter().map(render_controller_node).collect()));
         return;
     }
 
+    // No controller owns the flags: derive both halves from the value,
+    // exactly as the commit path does, so a cleared edge cannot stay
+    // painted as selected.
     let selected = selection.get_untracked();
-    nodes.update(|nodes| {
-        for node in Rc::make_mut(nodes) {
-            node.selected = selected.contains(&node.id);
-        }
-    });
+    sync_selection(nodes, edges, selection, &selected);
 }
 
 /// Whether a wheel step changed the viewport enough to report.

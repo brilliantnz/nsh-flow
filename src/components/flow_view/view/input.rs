@@ -25,8 +25,8 @@ use super::super::emit::{deferred, deferred_scope, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::input::{multi_modifier, selection_modifier, spec_matches};
 use super::super::selection::{
-    apply_selection, box_selection, render_core_nodes, resolve_box_multi, selected_edge_ids,
-    toggle_id,
+    Selection, apply_selection, box_selection, render_core_nodes, resolve_box_multi,
+    sync_selection, toggle_id,
 };
 use super::super::viewport_ops::wheel_pan_delta;
 use super::super::{
@@ -118,7 +118,7 @@ pub(super) fn register_delete_key(state: &State) {
     let delete_defaults = state.gestures.default_edge_options.clone();
     let nodes = state.core.nodes;
     let edges = state.core.edges;
-    let selected_ids = state.core.selected_ids;
+    let selection = state.core.selection;
     let before_delete = state.core.before_delete;
     let deletion_announced = state.gestures.deletion_announced;
     let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
@@ -164,7 +164,7 @@ pub(super) fn register_delete_key(state: &State) {
             let set = delete_set(
                 &nodes.get_untracked(),
                 &edges.get_untracked(),
-                &selected_ids.get_untracked(),
+                &selection.get_untracked(),
                 delete_defaults.as_ref(),
             );
 
@@ -182,7 +182,7 @@ pub(super) fn register_delete_key(state: &State) {
                 key_controller.clone(),
                 nodes,
                 edges,
-                selected_ids,
+                selection,
                 DeleteGuard {
                     veto: before_delete.get_untracked(),
                     announced: deletion_announced,
@@ -220,7 +220,7 @@ pub(super) fn register_arrows(state: &State) {
     let move_controller = state.core.controller.clone();
     let move_aria = state.core.aria;
     let nodes = state.core.nodes;
-    let selected_ids = state.core.selected_ids;
+    let selection = state.core.selection;
     let drag_state = state.gestures.drag_state;
     let gesture = state.gestures.gesture;
     let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
@@ -254,7 +254,7 @@ pub(super) fn register_arrows(state: &State) {
                         controller: move_controller.clone(),
                         nodes,
                         node_origin: move_origin,
-                        selection: selected_ids,
+                        selection,
                         draggable: move_draggable.get_untracked(),
                         snap: move_snap.get_untracked(),
                         grid: move_grid.get_untracked(),
@@ -339,7 +339,7 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
         .into_iter()
         .map(|node| node.id.clone())
         .collect();
-    let next = box_selection(&base, covered, multi);
+    let next = box_selection(&base.nodes, covered, multi);
 
     let unchanged = gesture.with_untracked(|current| match current {
         Gesture::Box {
@@ -358,16 +358,10 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
     }
 
     let updated = gesture.with_untracked(|current| match current {
-        Gesture::Box {
-            start,
-            base,
-            base_edges,
-            ..
-        } => Some(Gesture::Box {
+        Gesture::Box { start, base, .. } => Some(Gesture::Box {
             start: *start,
             pointer: Some(pointer),
             base: Rc::clone(base),
-            base_edges: Rc::clone(base_edges),
             multi,
             preview: next.clone(),
         }),
@@ -378,17 +372,20 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
         gesture.set(updated);
     }
 
-    if state.core.selected_ids.get_untracked() == next {
+    if state.core.selection.get_untracked().nodes == next {
         return;
     }
 
-    apply_selection(
-        state.core.controller.as_ref(),
+    // Previews stay local: the controller learns the selection at commit, so
+    // the echo can no longer fight the live preview.
+    sync_selection(
         state.core.nodes,
         state.core.edges,
-        state.core.selected_ids,
-        next,
-        &BTreeSet::new(),
+        state.core.selection,
+        &Selection {
+            nodes: next,
+            edges: BTreeSet::new(),
+        },
     );
 }
 
@@ -453,8 +450,7 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
             state.gestures.gesture.set(Gesture::Box {
                 start: flow,
                 pointer: None,
-                base: Rc::new(state.core.selected_ids.get_untracked()),
-                base_edges: Rc::new(selected_edge_ids(&state.core.edges.get_untracked())),
+                base: Rc::new(state.core.selection.get_untracked()),
                 multi: press_multi,
                 preview: BTreeSet::new(),
             });
@@ -727,12 +723,9 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
                 event.modifiers,
                 state.core.multi_selection_key_code.get_untracked().as_ref(),
             );
-            let current: BTreeSet<String> = state
-                .core
-                .edges
-                .with_untracked(|edges| selected_edge_ids(edges));
+            let current = state.core.selection.get_untracked();
             let next = if multi {
-                toggle_id(current, edge_id)
+                toggle_id(current.edges, edge_id)
             } else {
                 BTreeSet::from([edge_id])
             };
@@ -742,9 +735,11 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
                     state.core.controller.as_ref(),
                     state.core.nodes,
                     state.core.edges,
-                    state.core.selected_ids,
-                    BTreeSet::new(),
-                    &next,
+                    state.core.selection,
+                    &Selection {
+                        nodes: BTreeSet::new(),
+                        edges: next,
+                    },
                 );
             }
 
@@ -776,9 +771,8 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
                 state.core.controller.as_ref(),
                 state.core.nodes,
                 state.core.edges,
-                state.core.selected_ids,
-                BTreeSet::new(),
-                &BTreeSet::new(),
+                state.core.selection,
+                &Selection::default(),
             );
         }
 

@@ -27,7 +27,7 @@ use super::super::payload::{
     accessible_label, accessible_role, node_draggable, node_focusable, node_selectable,
 };
 use super::super::placement::{BuiltInKind, node_visible, rect_has_area, sort_nodes_for_paint};
-use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
+use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::{NshFlowViewEvent, input_allowed};
 use super::State;
 use super::node_drag::node_drag_start;
@@ -146,12 +146,12 @@ pub(super) enum NodeLayer {
 pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     let render_node = state.core.props.render_node;
     let nodes_draggable = state.core.props.nodes_draggable;
-    let selection = state.core.selected_ids;
+    let selection = state.core.selection;
     let selectable = state.core.elements_selectable;
     let elevate_nodes = state.core.elevate_nodes_on_select;
     let press_nodes = state.core.nodes;
     let press_edges = state.core.edges;
-    let press_selection = state.core.selected_ids;
+    let press_selection = state.core.selection;
     let press_controller = state.core.controller.clone();
     let keyboard_node_refs = Rc::clone(&state.gestures.node_refs);
     let nodes = state.core.nodes;
@@ -276,7 +276,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             &mut visible_nodes,
             owned.core.z_index_mode.get(),
             elevated,
-            &selected,
+            &selected.nodes,
             &current_placed,
         );
 
@@ -407,7 +407,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 .border_color(move || {
                     if built_in == BuiltInKind::Group {
                         AdaptiveColor::from(Ink::TRANSPARENT)
-                    } else if selection.get().contains(&border_selected) {
+                    } else if selection.get().nodes.contains(&border_selected) {
                         crate::components::tokens::color(
                             crate::components::tokens::NODE_BORDER_SELECTED,
                             || theme().primary,
@@ -436,7 +436,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 ))
                 .label(label)
                 .accessibility_state(move || AccessibilityState {
-                    selected: selection.get().contains(&accessibility_selected),
+                    selected: selection.get().nodes.contains(&accessibility_selected),
                     ..AccessibilityState::default()
                 })
                 // A focus stop with a visible ring: a press and the keyboard
@@ -553,16 +553,17 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                             return;
                         }
                         let selected = press_entry_selection.get_untracked();
-                        let next = toggle_id(selected, press.clone());
-                        let edges = selected_edge_ids(&press_edges.get_untracked());
+                        let next = Selection {
+                            nodes: toggle_id(selected.nodes.clone(), press.clone()),
+                            edges: selected.edges,
+                        };
 
                         apply_selection(
                             press_entry_controller.as_ref(),
                             press_nodes,
                             press_edges,
                             press_entry_selection,
-                            next,
-                            &edges,
+                            &next,
                         );
                         return;
                     }
@@ -572,18 +573,18 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         multi_selection_key_code.get_untracked().as_ref(),
                     );
                     let selected = press_entry_selection.get_untracked();
-                    let is_selected = selected.contains(&press);
+                    let is_selected = selected.contains_node(&press);
 
                     let next_nodes = if is_selected {
                         if !multi {
                             return;
                         }
 
-                        let mut set = selected;
+                        let mut set = selected.nodes.clone();
                         set.remove(&press);
                         set
                     } else if multi {
-                        let mut set = selected;
+                        let mut set = selected.nodes.clone();
                         set.insert(press.clone());
                         set
                     } else {
@@ -591,7 +592,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                     };
 
                     let next_edges = if multi {
-                        selected_edge_ids(&press_edges.get_untracked())
+                        selected.edges
                     } else {
                         BTreeSet::new()
                     };
@@ -601,8 +602,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         press_nodes,
                         press_edges,
                         press_entry_selection,
-                        next_nodes,
-                        &next_edges,
+                        &Selection {
+                            nodes: next_nodes,
+                            edges: next_edges,
+                        },
                     );
                 });
 

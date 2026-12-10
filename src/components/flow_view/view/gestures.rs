@@ -29,7 +29,7 @@ use super::super::drag::{
 use super::super::emit::{deferred, deferred_scope};
 use super::super::placement::{NodeIndex, NodeOffsets};
 use super::super::selection::{
-    apply_selection, box_selection, render_core_nodes, selected_payloads,
+    Selection, apply_selection, box_selection, render_core_nodes, selected_payloads,
 };
 use super::super::{
     AutoPanFold, AutoPanStart, DEFAULT_RECONNECT_RADIUS, DragItem, DragState, NshFlowViewEvent,
@@ -89,8 +89,8 @@ pub(super) enum Gesture {
 
     /// A selection box with its press-time selection, live mode, preview
     /// and pointer. The marquee tracks this variant; every other read is
-    /// untracked, as the replaced signals were. Press-time sets ride an
-    /// `Rc`, so per-move preview writes do not clone them.
+    /// untracked, as the replaced signals were. The press-time value rides
+    /// an `Rc`, so per-move preview writes do not clone it.
     Box {
         /// The gesture's start in flow coordinates.
         start: Point,
@@ -100,11 +100,8 @@ pub(super) enum Gesture {
         /// is the gesture's live translation instead.
         pointer: Option<Point>,
 
-        /// The press-time node selection the preview restores from.
-        base: Rc<BTreeSet<String>>,
-
-        /// The press-time edge selection the preview restores from.
-        base_edges: Rc<BTreeSet<String>>,
+        /// The press-time selection the preview restores from.
+        base: Rc<Selection>,
 
         /// Whether the box adds to the press-time selection.
         multi: bool,
@@ -145,12 +142,12 @@ pub(super) enum Gesture {
 }
 
 impl PartialEq for Gesture {
-    /// Compares press-time sets by identity, everything else by value.
+    /// Compares the press-time value by identity, everything else by value.
     ///
-    /// The base sets never mutate in place: a preview write clones the
+    /// The base value never mutates in place: a preview write clones the
     /// `Rc`, so pointer equality implies content equality. Identity
     /// comparison keeps every per-move preview write from deep-comparing
-    /// the press-time sets when the signal checks for a change, while a
+    /// the press-time value when the signal checks for a change, while a
     /// genuinely new box (a fresh `Rc`) always notifies.
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -162,7 +159,6 @@ impl PartialEq for Gesture {
                     start: a_start,
                     pointer: a_pointer,
                     base: a_base,
-                    base_edges: a_base_edges,
                     multi: a_multi,
                     preview: a_preview,
                 },
@@ -170,7 +166,6 @@ impl PartialEq for Gesture {
                     start: b_start,
                     pointer: b_pointer,
                     base: b_base,
-                    base_edges: b_base_edges,
                     multi: b_multi,
                     preview: b_preview,
                 },
@@ -178,7 +173,6 @@ impl PartialEq for Gesture {
                 a_start == b_start
                     && a_pointer == b_pointer
                     && Rc::ptr_eq(a_base, b_base)
-                    && Rc::ptr_eq(a_base_edges, b_base_edges)
                     && a_multi == b_multi
                     && a_preview == b_preview
             }
@@ -533,7 +527,7 @@ pub(super) struct GestureState {
     /// The mounted nodes' focus refs, by id.
     pub(super) node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>>,
     /// The selection last reported through `SelectionChange`.
-    pub(super) last_selection: Stored<(BTreeSet<String>, BTreeSet<String>)>,
+    pub(super) last_selection: Stored<Selection>,
 
     /// The gesture's auto-pan loop and the live pointer it reports.
     pub(super) live_pointer: Signal<Option<Point>>,
@@ -673,7 +667,7 @@ impl GestureState {
 
         // The selection last reported through `SelectionChange`, so only a
         // committed change reports again.
-        let last_selection = stored((BTreeSet::<String>::new(), BTreeSet::<String>::new()));
+        let last_selection = stored(Selection::default());
 
         // The gesture's screen-point offset, shared by every node in the drag
         // set; dividing it by the current zoom gives the flow-space offset the
@@ -991,17 +985,11 @@ pub(super) fn update_right_pan(gesture: Signal<Gesture>, update: impl FnOnce(&mu
 /// Commits a running selection box as its normal end does.
 ///
 /// Clears the box, reports its `SelectionEnd`, and writes the coverage of
-/// the rect from its start to `end`. A box selects nodes only, so the end
-/// path passes an empty edge set and an edge selection always clears — the
-/// same commit [`pan_end`] performs. Callers settle on this path; the
+/// the rect from its start to `end`. A box selects nodes only, so the commit
+/// clears the edge half and an edge selection always clears — the same
+/// commit [`pan_end`] performs. Callers settle on this path; the
 /// cancelled and locked paths keep their own restore logic in [`pan_end`].
-fn commit_settled_box(
-    state: &State,
-    start: Point,
-    base: &BTreeSet<String>,
-    multi: bool,
-    end: Point,
-) {
+fn commit_settled_box(state: &State, start: Point, base: &Selection, multi: bool, end: Point) {
     batch(|| clear_box(state));
 
     deferred_scope(
@@ -1019,15 +1007,17 @@ fn commit_settled_box(
         .into_iter()
         .map(|node| node.id.clone())
         .collect();
-    let next_nodes = box_selection(base, covered, multi);
+    let next_nodes = box_selection(&base.nodes, covered, multi);
 
     apply_selection(
         state.core.controller.as_ref(),
         state.core.nodes,
         state.core.edges,
-        state.core.selected_ids,
-        next_nodes,
-        &BTreeSet::new(),
+        state.core.selection,
+        &Selection {
+            nodes: next_nodes,
+            edges: BTreeSet::new(),
+        },
     );
 }
 
@@ -1057,7 +1047,6 @@ pub(super) fn settle_running_gesture(state: &State, anchor: Option<Point>) {
             start,
             pointer,
             base,
-            base_edges,
             multi,
             ..
         } => {
@@ -1078,9 +1067,8 @@ pub(super) fn settle_running_gesture(state: &State, anchor: Option<Point>) {
                     state.core.controller.as_ref(),
                     state.core.nodes,
                     state.core.edges,
-                    state.core.selected_ids,
-                    (*base).clone(),
-                    &base_edges,
+                    state.core.selection,
+                    base.as_ref(),
                 );
                 return;
             };
@@ -1151,12 +1139,8 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         let started = matches!(current, Gesture::Pan { .. });
         let boxed = match current {
             Gesture::Box {
-                start,
-                base,
-                base_edges,
-                multi,
-                ..
-            } => Some((start, base, base_edges, multi)),
+                start, base, multi, ..
+            } => Some((start, base, multi)),
             _ => None,
         };
         let had_box = boxed.is_some();
@@ -1172,10 +1156,7 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         if !input_allowed(state.core.interactive, state.core.interactive_prop) {
             let base = boxed
                 .as_ref()
-                .map_or_default(|(_, base, _, _)| (**base).clone());
-            let base_edges = boxed
-                .as_ref()
-                .map_or_default(|(_, _, edges, _)| (**edges).clone());
+                .map_or_else(Selection::default, |(_, base, _)| (**base).clone());
             batch(|| clear_box(&state));
 
             if had_box {
@@ -1201,9 +1182,8 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                     state.core.controller.as_ref(),
                     state.core.nodes,
                     state.core.edges,
-                    state.core.selected_ids,
-                    base,
-                    &base_edges,
+                    state.core.selection,
+                    &base,
                 );
             }
 
@@ -1216,7 +1196,7 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
             return;
         }
 
-        if let Some((start, base, base_edges, multi)) = boxed {
+        if let Some((start, base, multi)) = boxed {
             let zoom = state.viewport.viewport.get_untracked().zoom;
             let scale = if zoom > 0.0 { zoom } else { 1.0 };
             let end = Point {
@@ -1238,9 +1218,8 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                     state.core.controller.as_ref(),
                     state.core.nodes,
                     state.core.edges,
-                    state.core.selected_ids,
-                    (*base).clone(),
-                    &base_edges,
+                    state.core.selection,
+                    base.as_ref(),
                 );
                 return;
             }
@@ -1300,10 +1279,11 @@ pub(super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
 #[expect(clippy::too_many_lines, reason = "one closure per drag end path")]
 pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent) + 'static {
     let end_nodes = state.core.nodes;
+    let end_edges = state.core.edges;
     let end_placement = state.core.placed;
     let end_origin = state.core.node_origin;
     let end_state = state.gestures.drag_state;
-    let end_selection = state.core.selected_ids;
+    let end_selection = state.core.selection;
     let end_dragging = state.gestures.dragging;
     let end_gates = state.gestures.gates;
     let end_viewport = state.viewport.viewport;
@@ -1324,7 +1304,7 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
     // stop with the positions the nodes hold now.
     let stop_pressed = pressed;
     let stop_nodes = state.core.nodes;
-    let stop_selection = state.core.selected_ids;
+    let stop_selection = state.core.selection;
     let stop_cx = state.core.cx;
     let emit_stop = move |items: &[DragItem]| {
         let current = stop_nodes.get_untracked();
@@ -1332,7 +1312,7 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
         let payload_nodes = selected_payloads(
             &current,
             |node| items.iter().any(|item| item.id == node.id),
-            |node| selected.contains(&node.id),
+            |node| selected.contains_node(&node.id),
         );
 
         let Some(node) = payload_nodes
@@ -1397,7 +1377,12 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
                 end_gates,
                 end_dragging,
             );
-            super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
+            super::super::refresh_nodes(
+                end_controller.as_ref(),
+                end_nodes,
+                end_edges,
+                end_selection,
+            );
             emit_stop(&dragged.items);
             return;
         }
@@ -1412,7 +1397,12 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
                 end_gates,
                 end_dragging,
             );
-            super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
+            super::super::refresh_nodes(
+                end_controller.as_ref(),
+                end_nodes,
+                end_edges,
+                end_selection,
+            );
             // A cancelled drag still reports its stop: the gesture started.
             emit_stop(&dragged.items);
             return;
@@ -1456,7 +1446,7 @@ pub(super) fn node_drag_end(state: &State, pressed: String) -> impl Fn(&PanEvent
             end_gates,
             end_dragging,
         );
-        super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
+        super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_edges, end_selection);
 
         emit_stop(&dragged.items);
     }
@@ -1743,7 +1733,7 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
         .as_ref()
         .map_or_else(Vec::new, |drag| drag.items.clone());
     let pressed = start_drag.as_ref().map(|drag| drag.pressed.clone());
-    let selected_ids = state.core.selected_ids;
+    let selected = state.core.selection;
     let node_origin = state.core.node_origin;
     let emit = Rc::clone(&state.core.emit);
     let generation = state.gestures.live_generation.get().wrapping_add(1);
@@ -1830,7 +1820,7 @@ pub(super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
                         pressed.as_deref(),
                         nodes,
                         placed,
-                        selected_ids,
+                        selected,
                         node_origin,
                         screen,
                         zoom_now,
@@ -1860,7 +1850,7 @@ fn emit_live_drag(
     pressed: Option<&str>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
     placed: Memo<crate::components::flow_view::placement::PlacedNodes>,
-    selected: Signal<BTreeSet<String>>,
+    selected: Signal<Selection>,
     node_origin: Point,
     screen: Point,
     zoom: f64,
@@ -1902,7 +1892,7 @@ fn emit_live_drag(
             Some(NodeRender {
                 x: position.x,
                 y: position.y,
-                selected: selected_now.contains(&item.id),
+                selected: selected_now.contains_node(&item.id),
                 ..node.clone()
             })
         })
@@ -2253,16 +2243,17 @@ mod tests {
     }
 
     #[test]
-    fn cloned_press_time_sets_do_not_notify() {
+    fn cloned_press_time_values_do_not_notify() {
         let runtime = Runtime::default();
         let _entered = runtime.enter();
-        let base = Rc::new(BTreeSet::from(["a".to_owned()]));
-        let edges = Rc::new(BTreeSet::<String>::new());
+        let base = Rc::new(Selection {
+            nodes: BTreeSet::from(["a".to_owned()]),
+            edges: BTreeSet::new(),
+        });
         let gesture = signal(Gesture::Box {
             start: Point { x: 0.0, y: 0.0 },
             pointer: None,
             base: Rc::clone(&base),
-            base_edges: Rc::clone(&edges),
             multi: false,
             preview: BTreeSet::new(),
         });
@@ -2282,7 +2273,6 @@ mod tests {
             start: Point { x: 0.0, y: 0.0 },
             pointer: None,
             base: Rc::clone(&base),
-            base_edges: Rc::clone(&edges),
             multi: false,
             preview: BTreeSet::new(),
         });
@@ -2299,7 +2289,6 @@ mod tests {
             start: Point { x: 0.0, y: 0.0 },
             pointer: None,
             base: Rc::clone(&base),
-            base_edges: Rc::clone(&edges),
             multi: false,
             preview: BTreeSet::from(["a".to_owned()]),
         });
@@ -2316,7 +2305,6 @@ mod tests {
             start: Point { x: 0.0, y: 0.0 },
             pointer: None,
             base: Rc::new(base.as_ref().clone()),
-            base_edges: Rc::clone(&edges),
             multi: false,
             preview: BTreeSet::from(["a".to_owned()]),
         });
@@ -2324,19 +2312,20 @@ mod tests {
         assert_eq!(
             runs.get(),
             baseline + 2,
-            "a fresh press-time set always notifies",
+            "a fresh press-time value always notifies",
         );
     }
 
     #[test]
-    fn press_time_sets_compare_by_identity() {
-        let base = Rc::new(BTreeSet::from(["a".to_owned()]));
-        let edges = Rc::new(BTreeSet::<String>::new());
+    fn press_time_values_compare_by_identity() {
+        let base = Rc::new(Selection {
+            nodes: BTreeSet::from(["a".to_owned()]),
+            edges: BTreeSet::new(),
+        });
         let boxed = || Gesture::Box {
             start: Point { x: 0.0, y: 0.0 },
             pointer: None,
             base: Rc::clone(&base),
-            base_edges: Rc::clone(&edges),
             multi: false,
             preview: BTreeSet::new(),
         };
@@ -2352,7 +2341,6 @@ mod tests {
                 start: Point { x: 0.0, y: 0.0 },
                 pointer: None,
                 base: Rc::new(base.as_ref().clone()),
-                base_edges: Rc::clone(&edges),
                 multi: false,
                 preview: BTreeSet::new(),
             },

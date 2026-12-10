@@ -15,7 +15,43 @@ use crate::bridge::KeySpec;
 use crate::core::subflows::children_index;
 use crate::core::viewport::Point;
 
+/// The view-side selection: the selected node ids and the selected edge
+/// ids, kept apart because a node and an edge may share one id.
+///
+/// This is the view's single selection source. Payload `selected` flags are
+/// derived from it when payloads are built or synced, and the controller's
+/// flags are written only at commit, so a gesture preview never fights the
+/// controller echo.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Selection {
+    /// The selected node ids.
+    pub(crate) nodes: BTreeSet<String>,
+
+    /// The selected edge ids.
+    pub(crate) edges: BTreeSet<String>,
+}
+
+impl Selection {
+    /// Whether nothing is selected.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.nodes.is_empty() && self.edges.is_empty()
+    }
+
+    /// Whether the node `id` is selected.
+    pub(crate) fn contains_node(&self, id: &str) -> bool {
+        self.nodes.contains(id)
+    }
+
+    /// Whether the edge `id` is selected.
+    pub(crate) fn contains_edge(&self, id: &str) -> bool {
+        self.edges.contains(id)
+    }
+}
+
 /// The ids of the selected render edges.
+///
+/// A seeding scan only: payload flags arrive already set from the controller
+/// or the props, and the view derives them from [`Selection`] after that.
 pub(super) fn selected_edge_ids(edges: &[EdgeRender]) -> BTreeSet<String> {
     edges
         .iter()
@@ -68,13 +104,14 @@ pub(super) fn render_core_nodes(placed: &PlacedNodes, global_selectable: bool) -
         .collect()
 }
 
-/// Writes `next_nodes` and `next_edges` as the selection, through the
-/// controller when there is one and through the local signals always.
+/// Writes `next` as the selection, through the controller when there is one
+/// and through the local signals always.
 ///
-/// The local write makes the border, the elevation order and the payloads
-/// current at once; the controller's own notification confirms the same
-/// flags a turn later. The box preview calls this mid-gesture; the end,
-/// cancel and lock paths then commit or restore the press-time set.
+/// The local write makes the value, the payload flags, the border and the
+/// elevation order current at once; the controller commit confirms the same
+/// flags a turn later. Prefer [`sync_selection`] for previews and
+/// [`commit_selection`] for the controller write; this is the combined path
+/// every commit, restore and discrete press takes.
 #[expect(
     clippy::rc_buffer,
     reason = "shared list needs Rc::make_mut for copy-on-write commits"
@@ -83,58 +120,87 @@ pub(super) fn apply_selection(
     controller: Option<&ControllerHandle>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
     edges: Signal<Rc<Vec<EdgeRender>>>,
-    selection: Signal<BTreeSet<String>>,
-    next_nodes: BTreeSet<String>,
-    next_edges: &BTreeSet<String>,
+    selection: Signal<Selection>,
+    next: &Selection,
 ) {
-    if let Some(handle) = controller {
-        handle.with_mut(|flow| {
-            for node in flow.get_nodes() {
-                if node.selected != next_nodes.contains(&node.id) {
-                    flow.update_node(
-                        node.id.clone(),
-                        crate::bridge::ControllerNodePatch {
-                            selected: Some(next_nodes.contains(&node.id)),
-                            ..crate::bridge::ControllerNodePatch::default()
-                        },
-                    );
-                }
-            }
+    sync_selection(nodes, edges, selection, next);
+    commit_selection(controller, next);
+}
 
-            for edge in flow.get_edges() {
-                if edge.selected != next_edges.contains(&edge.id) {
-                    flow.update_edge(
-                        edge.id.clone(),
-                        crate::bridge::ControllerEdgePatch {
-                            selected: Some(next_edges.contains(&edge.id)),
-                            ..crate::bridge::ControllerEdgePatch::default()
-                        },
-                    );
-                }
-            }
-        });
-    }
-
+/// Writes `next` into the view's own signals: the selection value and the
+/// payload `selected` flags it derives.
+///
+/// Previews call this mid-gesture without touching the controller, so the
+/// controller echo can no longer fight a live preview; the end, cancel and
+/// lock paths then commit or restore the press-time set.
+#[expect(
+    clippy::rc_buffer,
+    reason = "shared list needs Rc::make_mut for copy-on-write commits"
+)]
+pub(super) fn sync_selection(
+    nodes: Signal<Rc<Vec<NodeRender>>>,
+    edges: Signal<Rc<Vec<EdgeRender>>>,
+    selection: Signal<Selection>,
+    next: &Selection,
+) {
     batch(|| {
         nodes.update(|list| {
             for node in Rc::make_mut(list) {
-                node.selected = next_nodes.contains(&node.id);
+                node.selected = next.contains_node(&node.id);
             }
         });
         edges.update(|list| {
             for edge in Rc::make_mut(list) {
-                edge.selected = next_edges.contains(&edge.id);
+                edge.selected = next.contains_edge(&edge.id);
             }
         });
-        selection.set(next_nodes);
+        selection.set(next.clone());
+    });
+}
+
+/// Writes `next` into the controller's selection flags, leaving the view's
+/// own signals alone.
+///
+/// Skipped flags stay as they are, so a commit writes only what changed; a
+/// `None` controller commits nowhere. The mirror task confirms the same
+/// value back into the view a turn later.
+pub(super) fn commit_selection(controller: Option<&ControllerHandle>, next: &Selection) {
+    let Some(handle) = controller else {
+        return;
+    };
+
+    handle.with_mut(|flow| {
+        for node in flow.get_nodes() {
+            if node.selected != next.contains_node(&node.id) {
+                flow.update_node(
+                    node.id.clone(),
+                    crate::bridge::ControllerNodePatch {
+                        selected: Some(next.contains_node(&node.id)),
+                        ..crate::bridge::ControllerNodePatch::default()
+                    },
+                );
+            }
+        }
+
+        for edge in flow.get_edges() {
+            if edge.selected != next.contains_edge(&edge.id) {
+                flow.update_edge(
+                    edge.id.clone(),
+                    crate::bridge::ControllerEdgePatch {
+                        selected: Some(next.contains_edge(&edge.id)),
+                        ..crate::bridge::ControllerEdgePatch::default()
+                    },
+                );
+            }
+        }
     });
 }
 
 /// The selection a box writes: the covered nodes, or the press-time
 /// selection plus them while the multi modifier is held.
 ///
-/// A box selects nodes only; the end path passes an empty edge set, so an
-/// edge selection always clears when the box commits.
+/// A box selects nodes only: the caller pairs the result with an empty edge
+/// set, so an edge selection always clears when the box commits.
 pub(super) fn box_selection(
     base: &BTreeSet<String>,
     covered: BTreeSet<String>,

@@ -27,7 +27,7 @@ use super::super::placement::{
     EdgeLayer, EdgePaint, NodeIndex, edge_in_layer, edge_overlaps, fit_bounds, rect_has_area,
     resolved_edge_options, route_edge,
 };
-use super::super::selection::{apply_selection, selected_edge_ids, toggle_id};
+use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{pinch_end_viewport, pinch_step_zoom};
 use super::super::{
     ANIMATED_DASH_MAX_STEP, ANIMATED_DASH_PERIOD, ANIMATED_DASH_SPEED, NshFlowViewEvent,
@@ -131,7 +131,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
     let paint_defaults = state.gestures.default_edge_options.clone();
     let placed = state.core.placed;
     let edges = state.core.edges;
-    let paint_selection = state.core.selected_ids;
+    let paint_selection = state.core.selection;
     let focused_edge = state.gestures.focused_edge;
     let auto_x = state.viewport.auto_x;
     let auto_y = state.viewport.auto_y;
@@ -197,7 +197,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                                 },
                                 elevate: elevate_edges_on_select.get(),
                                 mode: z_index_mode.get(),
-                                selected: edge_selection,
+                                selected: &edge_selection.nodes,
                                 layer: EdgeLayer::BelowNodes,
                                 offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
                             },
@@ -266,7 +266,7 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
 /// group's child never hides its own connections. The layer only mounts
 /// when the graph has a sub-flow at all.
 pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
-    let paint_above_selection = state.core.selected_ids;
+    let paint_above_selection = state.core.selection;
     let paint_above_hub = state.gestures.hub.clone();
     let paint_above_defaults = state.gestures.default_edge_options.clone();
     let placed = state.core.placed;
@@ -342,7 +342,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                                 },
                                 elevate: elevate_edges_on_select.get(),
                                 mode: z_index_mode.get(),
-                                selected: above_selection,
+                                selected: &above_selection.nodes,
                                 layer: EdgeLayer::AboveNodes,
                                 offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
                             },
@@ -554,7 +554,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
     let multi_selection_key_code = state.core.multi_selection_key_code;
     let edge_controller = state.core.controller.clone();
     let nodes = state.core.nodes;
-    let selected_ids = state.core.selected_ids;
+    let selection = state.core.selection;
     let owned = state.clone();
 
     dynamic(move || {
@@ -611,6 +611,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 let edge_role = edge.aria_role.clone();
                 let stop_ref = element_ref();
                 let press_controller = edge_controller.clone();
+                let press_selection = selection;
                 let press_selectable =
                     resolved_edge_options(edge, focus_defaults.as_ref()).selectable;
                 let press_hidden_edge = edge.hidden;
@@ -672,17 +673,20 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                                 if disable_keyboard_a11y.get_untracked() {
                                     return;
                                 }
-                                let next = toggle_id(
-                                    selected_edge_ids(&edges.get_untracked()),
-                                    press_id.clone(),
-                                );
+                                // Activation toggles the edge like a multi
+                                // press, and clears the node half like every
+                                // other edge press.
+                                let current = press_selection.get_untracked();
+                                let next = Selection {
+                                    nodes: BTreeSet::new(),
+                                    edges: toggle_id(current.edges, press_id.clone()),
+                                };
 
                                 apply_selection(
                                     press_controller.as_ref(),
                                     nodes,
                                     edges,
-                                    selected_ids,
-                                    BTreeSet::new(),
+                                    press_selection,
                                     &next,
                                 );
                                 return;
@@ -692,9 +696,9 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                                 event.modifiers,
                                 multi_selection_key_code.get_untracked().as_ref(),
                             );
-                            let current = selected_edge_ids(&edges.get_untracked());
+                            let current = press_selection.get_untracked();
                             let next = if multi {
-                                toggle_id(current, press_id.clone())
+                                toggle_id(current.edges, press_id.clone())
                             } else {
                                 BTreeSet::from([press_id.clone()])
                             };
@@ -703,9 +707,11 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                                 press_controller.as_ref(),
                                 nodes,
                                 edges,
-                                selected_ids,
-                                BTreeSet::new(),
-                                &next,
+                                press_selection,
+                                &Selection {
+                                    nodes: BTreeSet::new(),
+                                    edges: next,
+                                },
                             );
                         })
                         .into_element(),

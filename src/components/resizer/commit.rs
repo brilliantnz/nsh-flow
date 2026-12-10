@@ -118,7 +118,12 @@ fn restore_start(parts: &ResizeLayerParts, state: &ResizeGesture) {
     }
 
     commit_live_resize(parts, &state.node, state.start);
-    refresh_nodes(parts.controller.as_ref(), parts.nodes, parts.selection);
+    refresh_nodes(
+        parts.controller.as_ref(),
+        parts.nodes,
+        parts.edges,
+        parts.selection,
+    );
 }
 
 /// Releases one running gesture; the last one settles the controls.
@@ -276,7 +281,12 @@ fn commit_resize(
         &placed,
         parts.node_origin,
     );
-    refresh_nodes(parts.controller.as_ref(), parts.nodes, parts.selection);
+    refresh_nodes(
+        parts.controller.as_ref(),
+        parts.nodes,
+        parts.edges,
+        parts.selection,
+    );
 
     let node_list = parts.nodes.get_untracked();
     let params = ResizeParams::from_rect(next);
