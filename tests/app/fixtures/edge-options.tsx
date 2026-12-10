@@ -3,7 +3,7 @@
 
 import { Text, View, mount, signal } from 'nsh';
 import { Window } from 'nsh/desktop';
-import { Controller, type ConnectionLineKind, type ConnectionMode } from 'nsh-flow';
+import { Controller, type ConnectionMode, type EdgeKind } from 'nsh-flow';
 import {
   FlowCanvas,
   createEdges,
@@ -18,7 +18,7 @@ const OPTION_EDGE_ID = 'option-edge';
 
 const flow = new Controller({ initialNodes: createNodes(), initialEdges: createEdges() });
 const sink = createSink(flow);
-const connectionLineKind = signal<ConnectionLineKind>('bezier');
+const connectionLineKind = signal<EdgeKind>('bezier');
 const connectionMode = signal<ConnectionMode>('strict');
 const edgesReconnectable = signal(true);
 const optionEdgeReadout = signal('line bezier · mode strict · reconnect on · demo edge: none');
@@ -53,13 +53,7 @@ function EdgeOptionsFixture() {
         {actionButton({
           testID: 'option-line',
           onPress: () => {
-            const kinds: ConnectionLineKind[] = [
-              'bezier',
-              'straight',
-              'step',
-              'smoothStep',
-              'simpleBezier',
-            ];
+            const kinds: EdgeKind[] = ['bezier', 'straight', 'step', 'smoothStep', 'simpleBezier'];
             connectionLineKind.update(
               (current) => kinds[(kinds.indexOf(current) + 1) % kinds.length],
             );

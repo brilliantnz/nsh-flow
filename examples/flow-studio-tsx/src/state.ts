@@ -8,7 +8,6 @@ import {
   type ConnectEndEvent,
   type ConnectStartEvent,
   type Connection,
-  type ConnectionLineKind,
   type ConnectionMode,
   type ControllerEdge,
   type ControllerNode,
@@ -755,7 +754,7 @@ export const autoPanOnSelection = signal(true);
 export const elevateNodes = signal(true);
 export const elevateEdges = signal(true);
 export const gridVariant = signal<BackgroundVariant>('dots');
-export const connectionLineKind = signal<ConnectionLineKind>('bezier');
+export const connectionLineKind = signal<EdgeKind>('bezier');
 export const showMinimapEdges = signal(true);
 export const protectStart = signal(true);
 export const verboseEvents = signal(false);

@@ -26,7 +26,6 @@ const DEFAULT_MIN_SIZE
 const DEFAULT_MIN_ZOOM
 const FALLBACK_NODE_SIZE
 enum BackgroundVariant
-enum ConnectionLineKind
 enum ConnectionMode
 enum ControlOrientation
 enum DeleteDecision
@@ -189,5 +188,6 @@ struct ToggleHandler
 struct Viewport
 struct ZoomRange
 trait ElementData
+type ConnectionLineKind
 type DeleteRequest
 type ToolbarAlign

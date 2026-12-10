@@ -1140,6 +1140,8 @@ const ALIGNMENT_REMOVALS: &[&str] = &[
     "component NodeToolbar",
     "component Panel",
     "component ViewportPortal",
+    // `ConnectionLineKind` is now a type alias of `EdgeKind`.
+    "enum ConnectionLineKind",
     "enum FlowViewEvent",
     // The deferred breaking follow-ups, approved by the user: the public
     // enums become aliases of the upstream types, so their TSX names go.
