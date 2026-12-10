@@ -1,22 +1,36 @@
 name: CI
 
-# Draft gate: jobs are skipped while a PR is draft (job-level skips report
-# success for the required contexts; a draft cannot merge anyway). Marking
-# the PR ready triggers a run via ready_for_review.
+# One gated workflow for the Rust and TSX checks.
+# No top-level `paths:` filter: a skipped workflow leaves
+# its required contexts pending forever.
 
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
+  schedule:
+    # Mondays 06:00 UTC: full TSX suite, so slow regressions surface weekly
+    # even without a release.
+    - cron: '0 6 * * 1'
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run the full test-app suite, not just the fast subset
+        type: boolean
+        default: false
   workflow_call:
+    inputs:
+      full:
+        description: Run the full test-app suite
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -25,21 +39,138 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
+  # One target directory for cargo and the NSH builds, so the rust-cache
+  # entry covers both instead of a separate nested build tree.
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
 
 jobs:
+  # Single decision point: a skipped gate skips the whole run (drafts).
+  gate:
+    name: gate
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.event_name == 'schedule' || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: 'true'
+
+  # Docs-only skips the expensive Rust/TSX jobs; anything
+  # uncertain fails open and runs everything.
+  scope:
+    name: scope
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      rust: ${{ steps.classify.outputs.rust }}
+      tsx: ${{ steps.classify.outputs.tsx }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.event_name == 'pull_request' && github.base_ref || '' }}
+          BEFORE: ${{ github.event.before || '' }}
+          FULL: ${{ inputs.full }}
+        run: |
+          set -euo pipefail
+
+          run_all() {
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "tsx=true" >> "$GITHUB_OUTPUT"
+            echo "$1"
+            exit 0
+          }
+
+          if [ "$FULL" = "true" ]; then
+            run_all "full run"
+          fi
+
+          case "$EVENT" in
+            workflow_dispatch|workflow_call|schedule)
+              run_all "always relevant for $EVENT"
+              ;;
+          esac
+
+          case "$EVENT" in
+            pull_request)
+              if [ -z "$BASE_REF" ]; then
+                run_all "no base ref"
+              fi
+              if ! git fetch --depth=1 --no-tags origin "$BASE_REF" 2>/dev/null; then
+                run_all "cannot fetch the base"
+              fi
+              base=FETCH_HEAD
+              ;;
+            push)
+              base="$BEFORE"
+              if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+                run_all "new branch tip"
+              fi
+              if ! git fetch --depth=1 --no-tags origin "$base" 2>/dev/null; then
+                run_all "cannot fetch the previous tip"
+              fi
+              base=FETCH_HEAD
+              ;;
+            *)
+              run_all "unknown event"
+              ;;
+          esac
+
+          changed="$RUNNER_TEMP/changed.txt"
+          if ! git diff --name-only "$base" HEAD > "$changed"; then
+            run_all "cannot diff"
+          fi
+          cat "$changed"
+
+          # Docs-only: skip Rust/TSX; Formatting (gate only) still runs.
+          if [ -s "$changed" ] && ! grep -qvE '^docs/|\.md$|^\.github/ISSUE_TEMPLATE/|^LICENSE$' "$changed"; then
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+            echo "tsx=false" >> "$GITHUB_OUTPUT"
+            echo "docs-only change: no Rust or TSX paths changed"
+            exit 0
+          fi
+
+          # Rust scope (`tests/app/` excluded; it is the TSX app).
+          rust_changed="$RUNNER_TEMP/rust-changed.txt"
+          grep -v '^tests/app/' "$changed" > "$rust_changed" || true
+
+          if grep -qE '^(src/|benches/|themes/|tests/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|rustfmt\.toml$|\.cargo/|\.github/|scripts/nsh\.mjs$)' "$rust_changed"; then
+            echo "rust=true" >> "$GITHUB_OUTPUT"
+            echo "rust=true: Rust-relevant paths changed"
+          else
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+            echo "rust=false: no Rust-relevant paths changed"
+          fi
+
+          # TSX scope.
+          if grep -qE '^(tests/app/|src/|themes/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/config\.toml$|scripts/check-packaging\.sh$|scripts/nsh\.mjs$|package\.json$|\.github/workflows/ci\.yml$|\.github/actions/)' "$changed"; then
+            echo "tsx=true" >> "$GITHUB_OUTPUT"
+            echo "tsx=true: TSX-relevant paths changed"
+          else
+            echo "tsx=false" >> "$GITHUB_OUTPUT"
+            echo "tsx=false: no TSX-relevant paths changed"
+          fi
+
   rust:
     name: Rust
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: [gate, scope]
+    if: needs.scope.outputs.rust == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
       - uses: ./.github/actions/linux-system-packages
 
+      # Cache workspace crates (one-time `-workspace` key bump).
       - uses: ./.github/actions/setup-rust
         with:
           components: clippy, rustfmt
-          cache-key: rust
+          cache-key: rust-workspace
+          cache-workspace-crates: 'true'
 
       - name: Format
         run: cargo fmt --all --check
@@ -53,10 +184,12 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  # Needs gate only, so formatting still runs on docs-only changes.
   nonrust:
     name: Formatting
-    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    needs: gate
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
 
@@ -72,21 +205,69 @@ jobs:
       - name: Check formatting
         run: pnpm fmt:check
 
-  # One status context for branch protection.
+  tsx:
+    name: TSX (Test App)
+    needs: [gate, scope]
+    if: needs.scope.outputs.tsx == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/linux-system-packages
+
+      # Cache workspace crates (one-time `-workspace` key bump).
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: tsx-workspace
+          cache-workspace-crates: 'true'
+
+      - uses: ./.github/actions/setup-nsh
+
+      - name: Check test app types
+        working-directory: tests/app
+        run: nsh check
+
+      # Fast subset; the full suite below covers the
+      # timing-heavy page/event/visual tests.
+      - name: Test test app (fast subset)
+        if: ${{ !inputs.full && github.event_name != 'schedule' }}
+        working-directory: tests/app
+        run: |
+          nsh test Controller.test.tsx
+          nsh test Uncontrolled.test.tsx
+
+      - name: Test test app (full suite)
+        if: ${{ inputs.full || github.event_name == 'schedule' }}
+        working-directory: tests/app
+        run: nsh test
+
+  # One `Check` context for branch protection: scope-skipped jobs
+  # pass; failures or cancellations fail.
   check:
     name: Check
-    needs: [rust, nonrust]
-    if: >-
-      always() &&
-      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    needs: [gate, scope, rust, nonrust, tsx]
+    if: always() && needs.gate.result == 'success'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Require every job
         env:
+          SCOPE: ${{ needs.scope.result }}
           RUST: ${{ needs.rust.result }}
           NONRUST: ${{ needs.nonrust.result }}
+          TSX: ${{ needs.tsx.result }}
         run: |
-          if [ "$RUST" != "success" ] || [ "$NONRUST" != "success" ]; then
-            echo "rust=$RUST nonrust=$NONRUST" >&2
+          echo "scope=$SCOPE rust=$RUST nonrust=$NONRUST tsx=$TSX"
+
+          failed=0
+          for result in "$SCOPE" "$RUST" "$NONRUST" "$TSX"; do
+            if [ "$result" = "failure" ] || [ "$result" = "cancelled" ]; then
+              failed=1
+            fi
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            echo "scope=$SCOPE rust=$RUST nonrust=$NONRUST tsx=$TSX" >&2
             exit 1
           fi

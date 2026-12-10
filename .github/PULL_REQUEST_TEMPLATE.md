@@ -23,8 +23,8 @@
 - [ ] `cargo fmt --check`
 - [ ] `cargo clippy --all-targets -- -D warnings`
 - [ ] `cargo test`
-- [ ] `nsh check` (gallery)
-- [ ] `nsh test` (gallery)
+- [ ] `nsh check` (tests/app)
+- [ ] `nsh test` (tests/app)
 - [ ] `nsh test --target macos` (only for native/visual changes)
 - Manual checks:
 
