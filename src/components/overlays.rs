@@ -274,20 +274,12 @@ pub enum ToolbarPosition {
     Left,
 }
 
-/// How a toolbar slides along its side.
-#[non_exhaustive]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
-pub enum ToolbarAlign {
-    /// The start of the side.
-    Start,
-
-    /// The middle.
-    #[default]
-    Center,
-
-    /// The end of the side.
-    End,
-}
+/// How a toolbar slides along its side: an alias of upstream `nsh_core::overlay::Align`.
+///
+/// The TSX name is `Align` (type aliases are erased from the generated
+/// declarations); the values are unchanged (`start`, `center`, `end`,
+/// defaulting to `center`).
+pub type ToolbarAlign = Align;
 
 /// The props of [`NshFlowNodeToolbar`].
 #[derive(Debug, Clone, PartialEq, Props)]
@@ -544,9 +536,9 @@ fn toolbar_layer(
     let bar = bar.pointer_events(PointerEvents::BoxNone);
 
     let bar = match align {
-        ToolbarAlign::Start => bar.justify_start(),
-        ToolbarAlign::Center => bar.justify_center(),
-        ToolbarAlign::End => bar.justify_end(),
+        Align::Start => bar.justify_start(),
+        Align::Center => bar.justify_center(),
+        Align::End => bar.justify_end(),
     };
 
     // Zero-size, so the layer itself covers nothing; the holder below is the

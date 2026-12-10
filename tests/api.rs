@@ -27,7 +27,7 @@
 //! submodule path are not listed; the `pub mod` entries are what keeps those
 //! paths stable. A builder emitted by `#[component]` has no declaration of its
 //! own, so it is recorded as a `fn`. While the crate is 0.1.x the list only
-//! grows; `feat/alignment`'s reviewed renames are the one exception, listed in
+//! grows; the reviewed removals are the one exception, listed in
 //! `ALIGNMENT_REMOVALS`. Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1094,7 +1094,7 @@ fn snapshot_text(surface: &BTreeSet<String>) -> String {
 
     text.push_str("# nsh-flow public surface: one item per line, sorted.\n");
     text.push_str(
-        "# While the crate is 0.1.x this list only grows: append items, never remove them.\n# The reviewed `feat/alignment` renames are the only removals, listed in `ALIGNMENT_REMOVALS`.\n",
+        "# While the crate is 0.1.x this list only grows: append items, never remove them.\n# Removals are limited to the reviewed list in `ALIGNMENT_REMOVALS`.\n",
     );
     text.push_str("# Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.\n");
 
@@ -1119,13 +1119,14 @@ fn read_snapshot(path: &Path) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// The root names `feat/alignment` intentionally removes or renames.
+/// The root names the reviewed breaking changes intentionally remove.
 ///
 /// The snapshot normally only grows; this branch renames every component to
 /// `NshFlow*`, drops the `Flow` prefix from the non-component API, unifies
 /// the value types and removes the legacy `apply*` helpers. Regenerating the
 /// snapshot may remove exactly these names and nothing else.
 const ALIGNMENT_REMOVALS: &[&str] = &[
+    // The reviewed `feat/alignment` renames.
     "component Attribution",
     "component EdgeLabelRenderer",
     "component EdgeToolbar",
@@ -1140,6 +1141,9 @@ const ALIGNMENT_REMOVALS: &[&str] = &[
     "component Panel",
     "component ViewportPortal",
     "enum FlowViewEvent",
+    // The deferred breaking follow-ups, approved by the user: the public
+    // enums become aliases of the upstream types, so their TSX names go.
+    "enum ToolbarAlign",
     "fn apply_edge_changes",
     "fn apply_node_changes",
     "fn flow_background",
@@ -1571,7 +1575,7 @@ fn public_surface_matches_the_snapshot() {
 
             assert!(
                 unexpected.is_empty(),
-                "{}: regenerating would remove items outside the reviewed `feat/alignment` list: {unexpected:?}\nadd each rename to `ALIGNMENT_REMOVALS` or keep the name",
+                "{}: regenerating would remove items outside the reviewed removal list: {unexpected:?}\nadd each removal to `ALIGNMENT_REMOVALS` or keep the name",
                 path.display(),
             );
         }

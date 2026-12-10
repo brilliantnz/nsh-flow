@@ -17,7 +17,7 @@ import {
   NshFlowNodeToolbar,
   NshFlowPanel,
   NshFlowViewportPortal,
-  type ToolbarAlign,
+  type Align,
   type ToolbarPosition,
 } from 'nsh-flow';
 import {
@@ -34,9 +34,9 @@ import {
 const flow = new Controller({ initialNodes: createNodes(), initialEdges: createEdges() });
 const sink = createSink(flow);
 const nodeToolbarPosition = signal<ToolbarPosition>('top');
-const nodeToolbarAlign = signal<ToolbarAlign>('center');
+const nodeToolbarAlign = signal<Align>('center');
 const edgeToolbarPosition = signal<ToolbarPosition>('top');
-const edgeToolbarAlign = signal<ToolbarAlign>('center');
+const edgeToolbarAlign = signal<Align>('center');
 const controlEvents = signal('controls: none');
 const customPresses = signal(0);
 
