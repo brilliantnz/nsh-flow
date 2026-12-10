@@ -174,6 +174,12 @@ impl<'a> Resolver<'a> {
     }
 
     fn resolve_all(&mut self) {
+        self.resolve_placements();
+        self.expand_parents();
+    }
+
+    /// Resolves every node's declared box, parents before children.
+    fn resolve_placements(&mut self) {
         for start in 0..self.nodes.len() {
             if self.state[start] == State::Done {
                 continue;
@@ -209,55 +215,116 @@ impl<'a> Resolver<'a> {
                 stack.pop();
             }
         }
-
-        self.expand_parents();
     }
 
     /// Grows every expanding parent to hold its direct children, deepest first
     /// so an expanding child has already grown before its parent reads it.
     fn expand_parents(&mut self) {
-        let mut order: Vec<usize> = (0..self.nodes.len()).collect();
-        order.sort_by_key(|position| std::cmp::Reverse(self.depth(*position)));
+        // Most graphs have no expanding node: skip the ordering pass entirely.
+        if !self.nodes.iter().any(|node| node.expand_parent) {
+            return;
+        }
+
+        let order = self.expansion_order();
+
+        // Split the fields so the loop reads the child index and the declared
+        // boxes while writing the resolved ones, without cloning either.
+        let nodes = self.nodes;
+        let children = &self.children;
+        let declared = &self.declared;
+        let boxes = &mut self.boxes;
 
         for position in order {
-            if !self.nodes[position].expand_parent {
+            if !nodes[position].expand_parent {
                 continue;
             }
 
-            let mut expanded = self.declared[position];
-            let children = self
-                .children
-                .get(self.nodes[position].id)
-                .cloned()
-                .unwrap_or_default();
+            let mut expanded = declared[position];
 
-            for child in children {
-                if let Some(child_box) = self.boxes.get(self.nodes[child].id) {
-                    expanded = expanded.union(*child_box);
+            if let Some(child_positions) = children.get(nodes[position].id) {
+                for &child in child_positions {
+                    if let Some(child_box) = boxes.get(nodes[child].id) {
+                        expanded = expanded.union(*child_box);
+                    }
                 }
             }
 
-            self.boxes
-                .insert(self.nodes[position].id.to_owned(), expanded);
+            boxes.insert(nodes[position].id.to_owned(), expanded);
         }
     }
 
-    /// How many links separate `position` from a root.
-    fn depth(&self, position: usize) -> usize {
-        let mut depth = 0;
-        let mut current = position;
+    /// Node indices in the legacy expansion order: deepest first, ties by
+    /// input position.
+    fn expansion_order(&self) -> Vec<usize> {
+        let depths = self.depths();
+        let mut order: Vec<usize> = (0..self.nodes.len()).collect();
 
-        while depth < self.nodes.len() {
-            match self.parent_of(current) {
-                Some(parent) => {
-                    depth += 1;
-                    current = parent;
+        // The position tiebreak is spelled out instead of relying on the
+        // sort's stability: a cyclic graph ties every cycle-reacher.
+        order.sort_by_key(|position| (std::cmp::Reverse(depths[*position]), *position));
+
+        order
+    }
+
+    /// How many links separate each node from a root, saturated at the node
+    /// count when the chain reaches a cycle.
+    ///
+    /// Every chain walked here is memoized, so each node is visited once: the
+    /// legacy per-node walk re-walked the same chain for every node, which is
+    /// quadratic on a deep chain. The saturation matches the legacy walk,
+    /// which stopped after node-count steps on a cycle.
+    fn depths(&self) -> Vec<usize> {
+        let count = self.nodes.len();
+        let mut depths: Vec<Option<usize>> = vec![None; count];
+        let mut on_path = vec![false; count];
+        let mut path: Vec<usize> = Vec::new();
+
+        for start in 0..count {
+            if depths[start].is_some() {
+                continue;
+            }
+
+            path.clear();
+
+            let mut current = start;
+            let mut from_root = false;
+
+            let base = loop {
+                if let Some(known) = depths[current] {
+                    break Some(known);
                 }
-                None => break,
+
+                if on_path[current] {
+                    // The walk re-entered this path: a cycle.
+                    break None;
+                }
+
+                on_path[current] = true;
+                path.push(current);
+
+                if let Some(parent) = self.parent_of(current) {
+                    current = parent;
+                } else {
+                    from_root = true;
+                    break Some(0);
+                }
+            };
+
+            for (steps, node) in path.iter().rev().enumerate() {
+                depths[*node] = Some(match base {
+                    None => count,
+                    // A known saturated depth means the tail enters a cycle:
+                    // the legacy walk kept walking until it hit the count, so
+                    // every node before the cycle saturates too.
+                    Some(base) if base == count => count,
+                    Some(base) if from_root => base + steps,
+                    Some(base) => base + 1 + steps,
+                });
+                on_path[*node] = false;
             }
         }
 
-        depth
+        depths.into_iter().map(|depth| depth.unwrap_or(0)).collect()
     }
 
     /// The resolved index of a node's parent, when it exists in the graph.
@@ -315,6 +382,9 @@ impl<'a> Resolver<'a> {
 mod tests {
     use super::*;
 
+    use proptest::prelude::{Strategy, any, prop, prop_assert_eq};
+    use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+
     fn size(width: f64, height: f64) -> Size {
         Size { width, height }
     }
@@ -329,6 +399,238 @@ mod tests {
             extent: None,
             expand_parent: false,
         }
+    }
+
+    /// A small deterministic runner: fixed seed, limited cases.
+    fn runner() -> TestRunner {
+        TestRunner::new_with_rng(
+            Config {
+                cases: 128,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRng::deterministic_rng(RngAlgorithm::XorShift),
+        )
+    }
+
+    /// The pre-optimization expansion pass, kept verbatim as the differential
+    /// reference: a per-node depth walk, a sort, and a cloned child list.
+    fn legacy_boxes(nodes: &[Placement<'_>], node_origin: Point) -> HashMap<String, Rect> {
+        let mut resolver = Resolver::new(nodes, node_origin);
+        resolver.resolve_placements();
+
+        let mut order: Vec<usize> = (0..resolver.nodes.len()).collect();
+        order.sort_by_key(|position| std::cmp::Reverse(legacy_depth(&resolver, *position)));
+
+        for position in order {
+            if !resolver.nodes[position].expand_parent {
+                continue;
+            }
+
+            let mut expanded = resolver.declared[position];
+            let children = resolver
+                .children
+                .get(resolver.nodes[position].id)
+                .cloned()
+                .unwrap_or_default();
+
+            for child in children {
+                if let Some(child_box) = resolver.boxes.get(resolver.nodes[child].id) {
+                    expanded = expanded.union(*child_box);
+                }
+            }
+
+            resolver
+                .boxes
+                .insert(resolver.nodes[position].id.to_owned(), expanded);
+        }
+
+        resolver.boxes
+    }
+
+    /// The legacy depth walk, kept verbatim: it saturates at the node count
+    /// when the chain reaches a cycle.
+    fn legacy_depth(resolver: &Resolver<'_>, position: usize) -> usize {
+        let mut depth = 0;
+        let mut current = position;
+
+        while depth < resolver.nodes.len() {
+            match resolver.parent_of(current) {
+                Some(parent) => {
+                    depth += 1;
+                    current = parent;
+                }
+                None => break,
+            }
+        }
+
+        depth
+    }
+
+    /// A generated node: ids repeat, parents may be missing, links may cycle.
+    #[derive(Debug, Clone)]
+    struct RawNode {
+        id: String,
+        position: Point,
+        size: Size,
+        origin: Option<Point>,
+        parent_id: Option<String>,
+        extent: Option<NodeExtent>,
+        expand_parent: bool,
+    }
+
+    impl RawNode {
+        fn placement(&self) -> Placement<'_> {
+            Placement {
+                id: &self.id,
+                position: self.position,
+                size: self.size,
+                origin: self.origin,
+                parent_id: self.parent_id.as_deref(),
+                extent: self.extent,
+                expand_parent: self.expand_parent,
+            }
+        }
+    }
+
+    /// How many distinct node ids the generator draws from.
+    const NODE_POOL: u8 = 12;
+
+    /// How many parent ids it draws from: the tail names no node.
+    const PARENT_POOL: u8 = 15;
+
+    /// Builds one node, with `expand_parent` allowed or forced off.
+    fn raw_node(allow_expand: bool) -> impl Strategy<Value = RawNode> {
+        (
+            0..NODE_POOL,
+            -50.0..50.0f64,
+            -50.0..50.0f64,
+            0.0..200.0f64,
+            0.0..200.0f64,
+            prop::option::of(0..PARENT_POOL),
+            prop::option::of((-1.0..1.0f64, -1.0..1.0f64)),
+            prop::option::of(0..3u8),
+            any::<bool>(),
+        )
+            .prop_map(
+                move |(id, x, y, width, height, parent, origin, extent, expand)| RawNode {
+                    id: format!("n{id}"),
+                    position: Point { x, y },
+                    size: Size { width, height },
+                    origin: origin.map(|(x, y)| Point { x, y }),
+                    parent_id: parent.map(|index| format!("n{index}")),
+                    extent: match extent {
+                        Some(0) => Some(NodeExtent::Parent),
+                        Some(_) => Some(NodeExtent::Rect(Rect {
+                            x: -10.0,
+                            y: -10.0,
+                            width: 120.0,
+                            height: 80.0,
+                        })),
+                        None => None,
+                    },
+                    expand_parent: allow_expand && expand,
+                },
+            )
+    }
+
+    /// Asserts the optimized resolver returns exactly the legacy boxes.
+    ///
+    /// A mismatch returns a test-case error instead of panicking, so proptest
+    /// can shrink it to a minimal input.
+    fn assert_matches_legacy(raw: &[RawNode], node_origin: Point) -> Result<(), TestCaseError> {
+        let placements: Vec<Placement<'_>> = raw.iter().map(RawNode::placement).collect();
+        let fast = absolute_boxes(&placements, node_origin);
+        let legacy = legacy_boxes(&placements, node_origin);
+
+        prop_assert_eq!(
+            fast,
+            legacy,
+            "placements: {:?}, origin: {:?}",
+            raw,
+            node_origin
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn the_fast_resolver_matches_the_legacy_output_for_expanding_forests() {
+        let mut runner = runner();
+        let result = runner.run(
+            &(
+                prop::collection::vec(raw_node(true), 0..40),
+                (-1.0..1.0f64, -1.0..1.0f64),
+            ),
+            |(raw, (origin_x, origin_y))| {
+                assert_matches_legacy(
+                    &raw,
+                    Point {
+                        x: origin_x,
+                        y: origin_y,
+                    },
+                )?;
+
+                Ok(())
+            },
+        );
+
+        assert!(result.is_ok(), "expanding forests must match: {result:?}");
+    }
+
+    #[test]
+    fn the_fast_resolver_matches_the_legacy_output_without_expansion() {
+        let mut runner = runner();
+        let result = runner.run(&prop::collection::vec(raw_node(false), 0..40), |raw| {
+            assert_matches_legacy(&raw, Point::default())?;
+
+            Ok(())
+        });
+
+        assert!(result.is_ok(), "plain forests must match: {result:?}");
+    }
+
+    #[test]
+    fn an_expanding_cycle_matches_the_legacy_output() {
+        let chain = |id: &str, parent: Option<&str>, expand_parent: bool| RawNode {
+            id: id.to_owned(),
+            position: Point { x: 10.0, y: 5.0 },
+            size: size(150.0, 56.0),
+            origin: None,
+            parent_id: parent.map(str::to_owned),
+            extent: None,
+            expand_parent,
+        };
+        let raw = [
+            chain("a", Some("b"), true),
+            chain("b", Some("a"), true),
+            chain("c", Some("a"), true),
+            chain("d", Some("c"), true),
+        ];
+
+        assert_matches_legacy(&raw, Point::default()).expect("an expanding cycle must match");
+    }
+
+    #[test]
+    fn a_thousand_node_chain_matches_the_legacy_output() {
+        let raw: Vec<RawNode> = (0..=1000usize)
+            .map(|level| RawNode {
+                id: format!("c{level}"),
+                position: Point { x: 10.0, y: 5.0 },
+                size: size(150.0, 56.0),
+                origin: None,
+                parent_id: level.checked_sub(1).map(|parent| format!("c{parent}")),
+                extent: None,
+                expand_parent: true,
+            })
+            .collect();
+
+        assert_matches_legacy(&raw, Point::default()).expect("a deep chain must match");
+
+        let placements: Vec<Placement<'_>> = raw.iter().map(RawNode::placement).collect();
+        let boxes = absolute_boxes(&placements, Point::default());
+
+        assert_eq!(boxes.len(), 1001, "every chain node resolves");
     }
 
     #[test]
