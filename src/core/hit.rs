@@ -6,7 +6,7 @@
 //! [`get_closest_handle`](crate::core::hit::get_closest_handle) and accepts or rejects
 //! the pairing with [`connection_valid`](crate::core::hit::connection_valid).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::edges::FlowPosition;
 use super::viewport::{Point, Rect};
@@ -167,30 +167,64 @@ pub fn connection_allowed(
 /// edges, or when both ends are the same node.
 #[must_use]
 pub fn creates_cycle(edges: &[(&str, &str)], source: &str, target: &str) -> bool {
-    if source == target {
-        return true;
+    EdgeGraph::new(edges).creates_cycle(source, target)
+}
+
+/// Outgoing-edge adjacency for repeated cycle checks over one edge list.
+///
+/// A connection gesture validates many candidate targets against the same
+/// edges, so the adjacency is built once and every check walks it in
+/// O(V + E) instead of rescanning the edge slice per visited node.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EdgeGraph {
+    outgoing: HashMap<String, Vec<String>>,
+}
+
+impl EdgeGraph {
+    /// Indexes `edges` by source node.
+    #[must_use]
+    pub fn new(edges: &[(&str, &str)]) -> Self {
+        let mut outgoing: HashMap<String, Vec<String>> = HashMap::with_capacity(edges.len());
+
+        for (source, target) in edges {
+            outgoing
+                .entry((*source).to_owned())
+                .or_default()
+                .push((*target).to_owned());
+        }
+
+        Self { outgoing }
     }
 
-    let mut stack = vec![target];
-    let mut seen: HashSet<&str> = HashSet::new();
-
-    while let Some(current) = stack.pop() {
-        if current == source {
+    /// Whether an edge `source` → `target` would close a cycle.
+    ///
+    /// A cycle exists when `source` is reachable from `target` through
+    /// outgoing edges, or when both ends are the same node.
+    #[must_use]
+    pub fn creates_cycle(&self, source: &str, target: &str) -> bool {
+        if source == target {
             return true;
         }
 
-        if !seen.insert(current) {
-            continue;
-        }
+        let mut stack = vec![target];
+        let mut seen: HashSet<&str> = HashSet::new();
 
-        for (from, to) in edges {
-            if *from == current {
-                stack.push(to);
+        while let Some(current) = stack.pop() {
+            if current == source {
+                return true;
+            }
+
+            if !seen.insert(current) {
+                continue;
+            }
+
+            if let Some(next) = self.outgoing.get(current) {
+                stack.extend(next.iter().map(String::as_str));
             }
         }
-    }
 
-    false
+        false
+    }
 }
 
 /// What a connection rule decides; the reference's validation callback
@@ -254,6 +288,38 @@ pub fn connection_valid(
     edges: &[(&str, &str)],
     connections_per_handle: usize,
 ) -> bool {
+    connection_valid_in(
+        &EdgeGraph::new(edges),
+        rule,
+        handle_rule,
+        from,
+        to,
+        from_kind,
+        to_kind,
+        connections_per_handle,
+    )
+}
+
+/// Whether a connection may be made, judged against a prebuilt [`EdgeGraph`].
+///
+/// This is [`connection_valid`] for a gesture that validates many candidate
+/// targets against one edge list: the graph is built once and each check only
+/// walks it.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the rule evaluation is a pure function over the whole connection, kept explicit for the view and tests"
+)]
+pub fn connection_valid_in(
+    graph: &EdgeGraph,
+    rule: &ConnectionRule,
+    handle_rule: Option<&ConnectionRule>,
+    from: &RegisteredHandle,
+    to: &RegisteredHandle,
+    from_kind: Option<&str>,
+    to_kind: Option<&str>,
+    connections_per_handle: usize,
+) -> bool {
     let endpoints = connection_endpoints(from, to);
     let node_kinds = if from.kind == HandleKind::Source {
         (from_kind, to_kind)
@@ -262,21 +328,21 @@ pub fn connection_valid(
     };
 
     rule_allows(
+        graph,
         rule,
         from,
         to,
         endpoints,
         node_kinds,
-        edges,
         connections_per_handle,
     ) && handle_rule.is_none_or(|handle_rule| {
         rule_allows(
+            graph,
             handle_rule,
             from,
             to,
             endpoints,
             node_kinds,
-            edges,
             connections_per_handle,
         )
     })
@@ -297,12 +363,12 @@ fn connection_endpoints<'a>(
 /// Evaluates one rule; `from` is the gesture's start, `endpoints` the final
 /// edge direction.
 fn rule_allows(
+    graph: &EdgeGraph,
     rule: &ConnectionRule,
     from: &RegisteredHandle,
     to: &RegisteredHandle,
     endpoints: (&str, &str),
     node_kinds: (Option<&str>, Option<&str>),
-    edges: &[(&str, &str)],
     connections_per_handle: usize,
 ) -> bool {
     if !connection_allowed(from, to, rule.mode) {
@@ -316,7 +382,7 @@ fn rule_allows(
         return false;
     }
 
-    if !rule.allow_cycles && creates_cycle(edges, endpoints.0, endpoints.1) {
+    if !rule.allow_cycles && graph.creates_cycle(endpoints.0, endpoints.1) {
         return false;
     }
 
@@ -543,6 +609,39 @@ mod tests {
         );
 
         assert!(creates_cycle(&chain, "a", "a"), "a self edge is a cycle");
+    }
+
+    #[test]
+    fn the_edge_graph_matches_the_edge_slice_cycle_check() {
+        let edges = [
+            ("a", "b"),
+            ("b", "c"),
+            ("c", "a"),
+            ("d", "a"),
+            ("d", "d"),
+            ("e", "f"),
+        ];
+        let graph = EdgeGraph::new(&edges);
+
+        for (source, target, expected) in [
+            ("a", "b", true),
+            ("c", "a", true),
+            ("a", "d", true),
+            ("d", "a", false),
+            ("f", "e", true),
+            ("e", "e", true),
+        ] {
+            assert_eq!(
+                graph.creates_cycle(source, target),
+                expected,
+                "the graph must judge {source} -> {target}",
+            );
+            assert_eq!(
+                creates_cycle(&edges, source, target),
+                expected,
+                "the slice must judge {source} -> {target} the same way",
+            );
+        }
     }
 
     fn rule(mode: ConnectionMode) -> ConnectionRule {
