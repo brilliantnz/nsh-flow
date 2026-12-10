@@ -8,6 +8,7 @@ use crate::bridge::{
     ControlHandler, ControlHandlerInner, PanelPosition, ToggleHandler, ToggleHandlerInner,
 };
 use crate::components::flow_view::NshFlowViewScope;
+use crate::components::overlays::panel_slot;
 use crate::controller::Controller;
 use crate::core::viewport::{Point, Viewport, ZoomRange};
 
@@ -285,38 +286,7 @@ pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
                 toolbar.flex_col()
             };
 
-            let (vertical, horizontal) = match position {
-                PanelPosition::TopLeft => (Align::Start, Align::Start),
-                PanelPosition::TopCenter => (Align::Start, Align::Center),
-                PanelPosition::TopRight => (Align::Start, Align::End),
-                PanelPosition::CenterLeft => (Align::Center, Align::Start),
-                PanelPosition::CenterRight => (Align::Center, Align::End),
-                PanelPosition::BottomLeft => (Align::End, Align::Start),
-                PanelPosition::BottomCenter => (Align::End, Align::Center),
-                PanelPosition::BottomRight => (Align::End, Align::End),
-            };
-
-            let mut slot = view()
-                .absolute()
-                .inset_0()
-                .p_2()
-                // The slot covers the canvas but takes nothing itself: only the
-                // toolbar receives presses.
-                .pointer_events(PointerEvents::BoxNone);
-
-            // The slot is a column: its main axis is vertical, its cross axis
-            // horizontal.
-            slot = match vertical {
-                Align::Start => slot.justify_start(),
-                Align::Center => slot.justify_center(),
-                Align::End => slot.justify_end(),
-            };
-
-            slot = match horizontal {
-                Align::Start => slot.items_start(),
-                Align::Center => slot.items_center(),
-                Align::End => slot.items_end(),
-            };
+            let slot = panel_slot(position);
 
             slot.child(toolbar.children(buttons)).into_element()
         }))
@@ -363,19 +333,6 @@ fn zoom_at_limit(scope: &NshFlowViewScope, limits: ZoomRange, zoom_in: bool) -> 
     } else {
         zoom <= limits.min_zoom()
     }
-}
-
-/// The vertical alignment of the toolbar slot.
-#[derive(Clone, Copy)]
-enum Align {
-    /// Top/left.
-    Start,
-
-    /// Center.
-    Center,
-
-    /// Bottom/right.
-    End,
 }
 
 /// Zooms the canvas by `factor` around the viewport center.

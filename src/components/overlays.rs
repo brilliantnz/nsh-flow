@@ -11,37 +11,10 @@ use crate::components::flow_view::NshFlowViewScope;
 use crate::core::edges::{DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, bezier_control_points};
 use crate::core::viewport::{Point, Rect};
 
-/// The vertical alignment of an overlay slot.
-#[derive(Clone, Copy)]
-pub(crate) enum Align {
-    /// Top/left.
-    Start,
-
-    /// Center.
-    Center,
-
-    /// Bottom/right.
-    End,
-}
-
-/// The axis alignments a panel position asks for: (vertical, horizontal).
-pub(crate) fn panel_aligns(position: PanelPosition) -> (Align, Align) {
-    match position {
-        PanelPosition::TopLeft => (Align::Start, Align::Start),
-        PanelPosition::TopCenter => (Align::Start, Align::Center),
-        PanelPosition::TopRight => (Align::Start, Align::End),
-        PanelPosition::CenterLeft => (Align::Center, Align::Start),
-        PanelPosition::CenterRight => (Align::Center, Align::End),
-        PanelPosition::BottomLeft => (Align::End, Align::Start),
-        PanelPosition::BottomCenter => (Align::End, Align::Center),
-        PanelPosition::BottomRight => (Align::End, Align::End),
-    }
-}
-
 /// The full-size slot a panel position asks for: a column that passes presses
 /// through to its children, aligned like the position.
 pub(crate) fn panel_slot(position: PanelPosition) -> View {
-    let (vertical, horizontal) = panel_aligns(position);
+    let (vertical, horizontal) = position.aligns();
     let mut slot = view()
         .absolute()
         .inset_0()
@@ -787,42 +760,6 @@ mod tests {
         const { assert!(DEFAULT_EDGE_TEXT_SHOW_BG, "the label box shows by default") };
         assert_eq!(DEFAULT_EDGE_TEXT_BG_PADDING, 4.0);
         assert_eq!(DEFAULT_EDGE_TEXT_BG_RADIUS, 2.0);
-    }
-
-    #[test]
-    fn a_panel_position_maps_to_its_two_alignments() {
-        assert!(matches!(
-            panel_aligns(PanelPosition::TopLeft),
-            (Align::Start, Align::Start)
-        ));
-        assert!(matches!(
-            panel_aligns(PanelPosition::TopRight),
-            (Align::Start, Align::End)
-        ));
-        assert!(matches!(
-            panel_aligns(PanelPosition::TopCenter),
-            (Align::Start, Align::Center)
-        ));
-        assert!(matches!(
-            panel_aligns(PanelPosition::BottomCenter),
-            (Align::End, Align::Center)
-        ));
-        assert!(matches!(
-            panel_aligns(PanelPosition::CenterLeft),
-            (Align::Center, Align::Start)
-        ));
-        assert!(matches!(
-            panel_aligns(PanelPosition::CenterRight),
-            (Align::Center, Align::End)
-        ));
-        assert!(matches!(
-            panel_aligns(PanelPosition::BottomLeft),
-            (Align::End, Align::Start)
-        ));
-        assert!(matches!(
-            panel_aligns(PanelPosition::BottomRight),
-            (Align::End, Align::End)
-        ));
     }
 
     #[test]

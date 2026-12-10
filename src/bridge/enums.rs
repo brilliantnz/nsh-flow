@@ -3,6 +3,8 @@
 use nsh_core::element::{JsHost, JsIn, JsOwned, JsValue, PropError, TsTypes};
 use nsh_core::prelude::*;
 
+pub use nsh_core::overlay::Align;
+
 use crate::core::edges::{MarkerKind, PathKind};
 use crate::core::hit::ConnectionMode as CoreConnectionMode;
 use crate::core::select::SelectionMode as CoreSelectionMode;
@@ -238,6 +240,26 @@ pub enum PanelPosition {
     BottomRight,
 }
 
+impl PanelPosition {
+    /// The axis alignments this position asks for: (vertical, horizontal).
+    ///
+    /// `Align::Start` is the top/left edge, `Center` the middle, and `End`
+    /// the bottom/right edge.
+    #[must_use]
+    pub fn aligns(self) -> (Align, Align) {
+        match self {
+            Self::TopLeft => (Align::Start, Align::Start),
+            Self::TopCenter => (Align::Start, Align::Center),
+            Self::TopRight => (Align::Start, Align::End),
+            Self::CenterLeft => (Align::Center, Align::Start),
+            Self::CenterRight => (Align::Center, Align::End),
+            Self::BottomLeft => (Align::End, Align::Start),
+            Self::BottomCenter => (Align::End, Align::Center),
+            Self::BottomRight => (Align::End, Align::End),
+        }
+    }
+}
+
 /// A flow-space extent, written as a rectangle or as its two corners.
 ///
 /// TSX takes `{x, y, width, height}` or `[[x, y], [x, y]]`; the corners form
@@ -360,6 +382,39 @@ pub enum ResizeControlVariant {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_position_maps_to_its_two_alignments() {
+        assert_eq!(
+            PanelPosition::TopLeft.aligns(),
+            (Align::Start, Align::Start)
+        );
+        assert_eq!(PanelPosition::TopRight.aligns(), (Align::Start, Align::End));
+        assert_eq!(
+            PanelPosition::TopCenter.aligns(),
+            (Align::Start, Align::Center)
+        );
+        assert_eq!(
+            PanelPosition::BottomCenter.aligns(),
+            (Align::End, Align::Center)
+        );
+        assert_eq!(
+            PanelPosition::CenterLeft.aligns(),
+            (Align::Center, Align::Start)
+        );
+        assert_eq!(
+            PanelPosition::CenterRight.aligns(),
+            (Align::Center, Align::End)
+        );
+        assert_eq!(
+            PanelPosition::BottomLeft.aligns(),
+            (Align::End, Align::Start)
+        );
+        assert_eq!(
+            PanelPosition::BottomRight.aligns(),
+            (Align::End, Align::End)
+        );
+    }
 
     #[test]
     fn upstream_defaults_are_selected() {
