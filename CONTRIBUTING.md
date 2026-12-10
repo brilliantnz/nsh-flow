@@ -170,25 +170,7 @@ These rules apply to both TSX apps. The demo app lives in
 
 ## Releases
 
-Releases are automated but maintainer-driven; nothing publishes on its own:
-
-1. When ready to release, run the Release Plz workflow manually
-   (Actions → Release Plz → Run workflow, branch `main`). It opens a Release
-   PR with the version bump and the `CHANGELOG.md` entry generated from the
-   commits since the last release; review the entry, then merge the Release
-   PR with the default merge commit (not squash). Routine pushes to `main`
-   never open a Release PR on their own.
-2. Tag the exact version from the merged `Cargo.toml` and push it:
-   `git tag vX.Y.Z && git push origin vX.Y.Z`. The tag must equal the
-   `Cargo.toml` version, and `CHANGELOG.md` must contain a `## [Unreleased]`
-   or `## [X.Y.Z]` section — the Release workflow fails validation otherwise,
-   which is why the Release PR merges first.
-3. The tag triggers the Release workflow: CI gate plus the full TSX suite,
-   packaging checks from GitHub and crates.io sources
-   (`scripts/check-packaging.sh`), publish to crates.io (needs the
-   `CARGO_REGISTRY_TOKEN` repository secret; the first publish of a new crate
-   needs a token with the `publish-new` scope, later versions need
-   `publish-update`), and the GitHub Release with notes from the changelog.
+Releases are automated but maintainer-driven, nothing publishes on its own.
 
 ## Licensing and attribution
 
