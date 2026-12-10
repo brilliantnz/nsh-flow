@@ -1,8 +1,7 @@
 // The edge-options canvas: the in-progress line kind, the pairing mode and
 // one demo edge carrying the toggled flags.
 
-import { Text, View, mount, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { Text, View, signal } from 'nsh';
 import { Controller, type ConnectionMode, type EdgeKind } from 'nsh-flow';
 import {
   FlowCanvas,
@@ -10,6 +9,7 @@ import {
   createNodes,
   createSink,
   actionButton,
+  mountFixtureEntry,
   readout,
   textAction,
 } from './shared';
@@ -46,7 +46,7 @@ function refreshOptionEdgeReadout(): void {
   );
 }
 
-function EdgeOptionsFixture() {
+export function EdgeOptionsFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -135,8 +135,4 @@ function EdgeOptionsFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <EdgeOptionsFixture />
-  </Window>
-));
+mountFixtureEntry(() => <EdgeOptionsFixture />);

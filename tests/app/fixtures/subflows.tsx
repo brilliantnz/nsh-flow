@@ -1,15 +1,22 @@
 // The sub-flows canvas: a group added on demand with the child's placed box.
 
-import { View, mount, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View, signal } from 'nsh';
 import { Controller } from 'nsh-flow';
-import { FlowCanvas, createEdges, createNodes, createSink, readout, textAction } from './shared';
+import {
+  FlowCanvas,
+  createEdges,
+  createNodes,
+  createSink,
+  mountFixtureEntry,
+  readout,
+  textAction,
+} from './shared';
 
 const flow = new Controller({ initialNodes: createNodes(), initialEdges: createEdges() });
 const sink = createSink(flow);
 const subflowReadout = signal('subflow: none');
 
-function SubflowsFixture() {
+export function SubflowsFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -60,8 +67,4 @@ function SubflowsFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <SubflowsFixture />
-  </Window>
-));
+mountFixtureEntry(() => <SubflowsFixture />);

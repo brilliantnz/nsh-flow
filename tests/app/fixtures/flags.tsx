@@ -1,7 +1,6 @@
 // The item-flags canvas: a demo node and edge carrying the toggled gates.
 
-import { View, mount, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View, signal } from 'nsh';
 import { Controller } from 'nsh-flow';
 import {
   FlowCanvas,
@@ -10,6 +9,7 @@ import {
   createEdges,
   createNodes,
   createSink,
+  mountFixtureEntry,
   readout,
   textAction,
 } from './shared';
@@ -86,7 +86,7 @@ function refreshFlagEdgeReadout(): void {
   );
 }
 
-function FlagsFixture() {
+export function FlagsFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -177,8 +177,4 @@ function FlagsFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <FlagsFixture />
-  </Window>
-));
+mountFixtureEntry(() => <FlagsFixture />);

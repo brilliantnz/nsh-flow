@@ -1,8 +1,7 @@
 // The controller page: the representative queries and mutations with the
 // result and viewport readouts.
 
-import { View, mount, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View, signal } from 'nsh';
 import { Controller } from 'nsh-flow';
 import {
   FlowCanvas,
@@ -10,6 +9,7 @@ import {
   createNodes,
   createSink,
   formatViewport,
+  mountFixtureEntry,
   readout,
   textAction,
 } from './shared';
@@ -18,7 +18,7 @@ const flow = new Controller({ initialNodes: createNodes(), initialEdges: createE
 const sink = createSink(flow);
 const instanceResult = signal('ready');
 
-function InstanceFixture() {
+export function InstanceFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -99,8 +99,4 @@ function InstanceFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <InstanceFixture />
-  </Window>
-));
+mountFixtureEntry(() => <InstanceFixture />);

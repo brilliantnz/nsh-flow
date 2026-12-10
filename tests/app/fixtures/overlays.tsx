@@ -1,8 +1,7 @@
 // The overlays canvas: grid, minimap, panel, toolbars, edge texts, and both
 // flow-space portals over one canvas.
 
-import { Text, View, mount, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { Text, View, signal } from 'nsh';
 import {
   Controller,
   NshFlowAttribution,
@@ -23,6 +22,7 @@ import {
   createSink,
   formatViewport,
   actionButton,
+  mountFixtureEntry,
   readout,
   textAction,
 } from './shared';
@@ -38,7 +38,7 @@ function toggleGrid(): void {
   grid.update((current) => (current === 'dots' ? 'lines' : current === 'lines' ? 'cross' : 'dots'));
 }
 
-function OverlaysFixture() {
+export function OverlaysFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-3">
@@ -103,8 +103,4 @@ function OverlaysFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <OverlaysFixture />
-  </Window>
-));
+mountFixtureEntry(() => <OverlaysFixture />);

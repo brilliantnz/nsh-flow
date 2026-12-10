@@ -2,8 +2,7 @@
 // controls, the minimap variants, the styled edge texts and both flow-space
 // portals.
 
-import { Text, View, mount, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { Text, View, signal } from 'nsh';
 import {
   Controller,
   NshFlowAttribution,
@@ -27,6 +26,7 @@ import {
   createSink,
   formatToolbar,
   formatViewport,
+  mountFixtureEntry,
   readout,
   textAction,
 } from './shared';
@@ -46,7 +46,7 @@ function nextIn<T>(values: readonly T[], current: T): T {
   return values[(index + 1) % values.length];
 }
 
-function PanelsFixture() {
+export function PanelsFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       {readout('controls-events', () => controlEvents())}
@@ -192,8 +192,4 @@ function PanelsFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <PanelsFixture />
-  </Window>
-));
+mountFixtureEntry(() => <PanelsFixture />);

@@ -2,15 +2,21 @@
 // marker kinds, labels, handles, connection rules, click-to-connect, and
 // reconnection.
 
-import { mount, View } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View } from 'nsh';
 import { Controller } from 'nsh-flow';
-import { FlowCanvas, createEdges, createNodes, createSink, readout } from './shared';
+import {
+  FlowCanvas,
+  createEdges,
+  createNodes,
+  createSink,
+  mountFixtureEntry,
+  readout,
+} from './shared';
 
 const flow = new Controller({ initialNodes: createNodes(), initialEdges: createEdges() });
 const sink = createSink(flow);
 
-function EdgesFixture() {
+export function EdgesFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       {readout('edges', () => sink.edges())}
@@ -27,8 +33,4 @@ function EdgesFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <EdgesFixture />
-  </Window>
-));
+mountFixtureEntry(() => <EdgesFixture />);

@@ -2,8 +2,9 @@
 // press/readout helpers, the node renderers, and one canvas with the view
 // props every route shared. Per-fixture signals live in the fixture files.
 
-import { Text, View, signal, type JSX, type Signal } from 'nsh';
+import { Text, View, mount, signal, type JSX, type Signal } from 'nsh';
 import { Button } from 'nsh/base';
+import { Window } from 'nsh/desktop';
 import {
   Geometry,
   NshFlowHandle,
@@ -72,6 +73,15 @@ export const UNCONTROLLED_EDGES: EdgeRender[] = [
     label: 'Free edge',
   },
 ];
+
+// Mounts a fixture as a standalone entry, unless the browsable shell set
+// the embedded flag (fixtures/embed.ts, imported first by the shell): an
+// embedded fixture renders inside the shell and never mounts its own root.
+export function mountFixtureEntry(app: () => JSX.Element): void {
+  if ((globalThis as { __nshFlowFixtureEmbedded?: boolean }).__nshFlowFixtureEmbedded) return;
+
+  mount(() => <Window id="main">{app()}</Window>);
+}
 
 // Two nodes start selected so a drag of one moves both; the last nodes are
 // pinned in place so a drag on them falls through to the canvas pan.

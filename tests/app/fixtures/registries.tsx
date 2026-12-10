@@ -1,8 +1,7 @@
 // The registries canvas: the custom node and edge renderers with the
 // on-demand items.
 
-import { Text, View, mount, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { Text, View, signal } from 'nsh';
 import { Controller, NshFlowEdgeType, NshFlowNodeType } from 'nsh-flow';
 import {
   FlowCanvas,
@@ -11,6 +10,7 @@ import {
   createEdges,
   createNodes,
   createSink,
+  mountFixtureEntry,
   readout,
   textAction,
 } from './shared';
@@ -37,7 +37,7 @@ function refreshRegistryReadout(): void {
   );
 }
 
-function RegistriesFixture() {
+export function RegistriesFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -106,8 +106,4 @@ function RegistriesFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <RegistriesFixture />
-  </Window>
-));
+mountFixtureEntry(() => <RegistriesFixture />);

@@ -1,14 +1,14 @@
 // The resize-controls canvas: single-control registrations with the guard,
 // visibility and lifecycle readouts.
 
-import { Text, View, mount, signal, token } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { Text, View, signal, token } from 'nsh';
 import { Controller, NshFlowNodeResizeControl } from 'nsh-flow';
 import {
   FlowCanvas,
   createEdges,
   createNodes,
   createSink,
+  mountFixtureEntry,
   readout,
   actionButton,
   type CanvasSink,
@@ -27,7 +27,7 @@ function resizeEventText(prefix: string, event: NodeResizeEvent): string {
   return `${prefix} ${event.node.id} ${Math.round(event.params.width)}x${Math.round(event.params.height)}`;
 }
 
-function ResizeControlsFixture() {
+export function ResizeControlsFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -123,8 +123,4 @@ function ResizeControlsFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <ResizeControlsFixture />
-  </Window>
-));
+mountFixtureEntry(() => <ResizeControlsFixture />);

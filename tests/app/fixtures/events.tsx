@@ -1,14 +1,14 @@
 // The events canvas: the full callback log with the corner resizers, so the
 // resize lifecycle is observable from the same canvas without navigating.
 
-import { mount, View, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View, signal } from 'nsh';
 import { Controller } from 'nsh-flow';
 import {
   FlowCanvas,
   createEdges,
   createNodes,
   createSink,
+  mountFixtureEntry,
   readout,
   renderResizeNode,
 } from './shared';
@@ -21,7 +21,7 @@ function recordEvent(line: string): void {
   lastEvent.update((current) => `${current} · ${line}`);
 }
 
-function EventsFixture() {
+export function EventsFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       {readout('event-readout', () => lastEvent())}
@@ -32,8 +32,4 @@ function EventsFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <EventsFixture />
-  </Window>
-));
+mountFixtureEntry(() => <EventsFixture />);

@@ -2,8 +2,7 @@
 // gates. Values start at their library defaults; each button demonstrates
 // one non-default value.
 
-import { View, mount, platform, signal } from 'nsh';
-import { Window } from 'nsh/desktop';
+import { View, platform, signal } from 'nsh';
 import { Controller } from 'nsh-flow';
 import {
   FlowCanvas,
@@ -11,6 +10,7 @@ import {
   createNodes,
   createSink,
   formatViewport,
+  mountFixtureEntry,
   readout,
   textAction,
 } from './shared';
@@ -26,7 +26,7 @@ function keyText(value: string | null): string {
   return value ?? 'off';
 }
 
-function InteractionFixture() {
+export function InteractionFixture() {
   return (
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       <View class="flex-row flex-wrap items-center gap-2">
@@ -88,8 +88,4 @@ function InteractionFixture() {
   );
 }
 
-mount(() => (
-  <Window id="main">
-    <InteractionFixture />
-  </Window>
-));
+mountFixtureEntry(() => <InteractionFixture />);
