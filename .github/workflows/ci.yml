@@ -1,7 +1,12 @@
 name: CI
 
+# Draft gate: jobs are skipped while a PR is draft (job-level skips report
+# success for the required contexts; a draft cannot merge anyway). Marking
+# the PR ready triggers a run via ready_for_review.
+
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
   workflow_dispatch:
@@ -24,6 +29,7 @@ env:
 jobs:
   rust:
     name: Rust
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -49,6 +55,7 @@ jobs:
 
   nonrust:
     name: Formatting
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -69,7 +76,9 @@ jobs:
   check:
     name: Check
     needs: [rust, nonrust]
-    if: always()
+    if: >-
+      always() &&
+      (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     steps:
       - name: Require every job

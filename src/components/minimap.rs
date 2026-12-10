@@ -14,6 +14,7 @@ use crate::bridge::{EdgeRender, NodeRender, PanelPosition, node_bounds};
 use crate::components::flow_view::{
     LiveDrag, NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
+use crate::components::overlays::panel_slot;
 use crate::components::tokens;
 use crate::core::viewport::{Point, Rect, Viewport, ZoomRange};
 
@@ -676,34 +677,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             (wheel_scope.set_viewport)(next);
         });
 
-    let (vertical, horizontal) = match position {
-        PanelPosition::TopLeft => (Align::Start, Align::Start),
-        PanelPosition::TopCenter => (Align::Start, Align::Center),
-        PanelPosition::TopRight => (Align::Start, Align::End),
-        PanelPosition::CenterLeft => (Align::Center, Align::Start),
-        PanelPosition::CenterRight => (Align::Center, Align::End),
-        PanelPosition::BottomLeft => (Align::End, Align::Start),
-        PanelPosition::BottomCenter => (Align::End, Align::Center),
-        PanelPosition::BottomRight => (Align::End, Align::End),
-    };
-
-    let mut slot = view()
-        .absolute()
-        .inset_0()
-        .p_2()
-        .pointer_events(PointerEvents::BoxNone);
-
-    slot = match vertical {
-        Align::Start => slot.justify_start(),
-        Align::Center => slot.justify_center(),
-        Align::End => slot.justify_end(),
-    };
-
-    slot = match horizontal {
-        Align::Start => slot.items_start(),
-        Align::Center => slot.items_center(),
-        Align::End => slot.items_end(),
-    };
+    let slot = panel_slot(position);
 
     slot.child(
         view()
@@ -721,19 +695,6 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             .child(press_area),
     )
     .into_element()
-}
-
-/// The vertical alignment of the picture's slot.
-#[derive(Clone, Copy)]
-enum Align {
-    /// Top/left.
-    Start,
-
-    /// Center.
-    Center,
-
-    /// Bottom/right.
-    End,
 }
 
 /// The picture lines one per edge, between the two node centers.
