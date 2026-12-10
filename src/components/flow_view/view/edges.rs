@@ -24,8 +24,8 @@ use super::super::input::multi_modifier;
 use super::super::paint::{paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, edge_hidden};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, NodeIndex, edge_in_layer, edge_overlaps, fit_bounds, rect_has_area,
-    resolved_edge_options, route_edge,
+    EdgeLayer, EdgePaint, NodeIndex, edge_in_layer, edge_overlaps, fit_bounds, parented_ids,
+    rect_has_area, resolved_edge_options, route_edge,
 };
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{pinch_end_viewport, pinch_step_zoom};
@@ -766,9 +766,10 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
             let live = live_drag.get();
             let visible = owned.visible_rect();
             let mode = mode.get();
+            let parented = parented_ids(node_list.payloads());
 
             for edge in edge_list.iter() {
-                if !edge_in_layer(layer, edge, node_list.payloads(), mode) {
+                if !edge_in_layer(layer, edge, &parented, mode) {
                     continue;
                 }
 
