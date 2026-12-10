@@ -6,7 +6,7 @@
 //! [`super::gestures`]. Dots, halos and resize controls live in
 //! [`super::overlays`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -85,8 +85,52 @@ pub(super) fn register_changes(state: &State) {
     });
 }
 
+/// Maps each node id to its parent id, for ancestor walks.
+///
+/// Duplicate ids resolve last-wins, the same precedent `PaintZ::by_id` sets
+/// (note: `NodeIndex`, `PayloadIndex` and `PlacedNodes::get` keep first-wins;
+/// ids are unique in valid input, so the two only differ on invalid graphs).
+fn parent_index(nodes: &[NodeRender]) -> HashMap<&str, Option<&str>> {
+    let mut parents = HashMap::with_capacity(nodes.len());
+    parents.extend(
+        nodes
+            .iter()
+            .map(|node| (node.id.as_str(), node.parent_id.as_deref())),
+    );
+
+    parents
+}
+
+/// Whether any ancestor of `id`, reached through `parents`, is dragged.
+///
+/// The walk stops at a node with no parent or no entry in `parents`, and a
+/// visited set guards it against a parent cycle so invalid input cannot
+/// loop forever.
+fn ancestor_is_dragged(
+    parents: &HashMap<&str, Option<&str>>,
+    id: &str,
+    is_dragged: impl Fn(&str) -> bool,
+) -> bool {
+    let mut visited = BTreeSet::from([id]);
+    let mut current = id;
+
+    while let Some(parent) = parents.get(current).copied().flatten() {
+        if is_dragged(parent) {
+            return true;
+        }
+
+        if !visited.insert(parent) {
+            return false;
+        }
+
+        current = parent;
+    }
+
+    false
+}
+
 /// Whether `id` is carried by the running drag.
-fn follows_drag(state: &State, id: &str) -> bool {
+fn follows_drag(state: &State, id: &str, parents: &HashMap<&str, Option<&str>>) -> bool {
     if let Some(live) = state.gestures.live_drag.get_untracked() {
         return live.ids.contains(id);
     }
@@ -100,22 +144,9 @@ fn follows_drag(state: &State, id: &str) -> bool {
     }
 
     // A descendant of a dragged node follows through its parent chain.
-    let placed = state.core.placed.get_untracked();
-    let mut current = id;
-
-    while let Some(node) = placed.payloads().iter().find(|node| node.id == current) {
-        let Some(parent) = node.parent_id.as_deref() else {
-            return false;
-        };
-
-        if drag.items.iter().any(|item| item.id == parent) {
-            return true;
-        }
-
-        current = parent;
-    }
-
-    false
+    ancestor_is_dragged(parents, id, |parent| {
+        drag.items.iter().any(|item| item.id == parent)
+    })
 }
 
 /// Which nodes one island paints.
@@ -210,6 +241,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
 
         let current_placed = placed.get();
+        let parents = parent_index(current_placed.payloads());
 
         // A visible child forces its ancestors into the set for depth
         // ordering; a hidden node draws nothing either way.
@@ -226,14 +258,12 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         let mut frontier: Vec<String> = visible_ids.iter().cloned().collect();
 
         while let Some(id) = frontier.pop() {
-            let parent = current_placed
-                .payload_of(&id)
-                .and_then(|node| node.parent_id.clone());
+            let parent = parents.get(id.as_str()).copied().flatten();
 
             if let Some(parent) = parent
-                && visible_ids.insert(parent.clone())
+                && visible_ids.insert(parent.to_owned())
             {
-                frontier.push(parent);
+                frontier.push(parent.to_owned());
             }
         }
 
@@ -307,7 +337,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             // A rebuild can land mid-drag (an app change to another layer);
             // the node must keep following the gesture it is already in
             // instead of starting at zero.
-            let gate = animated_value(if follows_drag(&owned, &node_id) {
+            let gate = animated_value(if follows_drag(&owned, &node_id, &parents) {
                 1.0
             } else {
                 0.0
@@ -714,6 +744,139 @@ fn node_hover(
             make(NodePointerEvent {
                 node: (*node).clone(),
             }),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A node with an id and a parent link, for ancestor-walk tests.
+    fn node_with_parent(id: &str, parent: Option<&str>) -> NodeRender {
+        let mut node = NodeRender::new(id, 0.0, 0.0, id);
+        node.parent_id = parent.map(str::to_owned);
+        node
+    }
+
+    /// A root and mid holding a leaf, plus an unrelated root.
+    fn chain() -> Vec<NodeRender> {
+        vec![
+            node_with_parent("root", None),
+            node_with_parent("mid", Some("root")),
+            node_with_parent("leaf", Some("mid")),
+            node_with_parent("solo", None),
+        ]
+    }
+
+    #[test]
+    fn parent_index_maps_ids_to_parents() {
+        let nodes = chain();
+        let parents = parent_index(&nodes);
+
+        assert_eq!(
+            parents.get("root").copied(),
+            Some(None),
+            "a root has no parent"
+        );
+        assert_eq!(
+            parents.get("mid").copied(),
+            Some(Some("root")),
+            "mid sits inside root"
+        );
+        assert_eq!(
+            parents.get("leaf").copied(),
+            Some(Some("mid")),
+            "leaf sits inside mid"
+        );
+    }
+
+    #[test]
+    fn parent_index_resolves_duplicate_ids_last_wins() {
+        let nodes = vec![
+            node_with_parent("x", Some("first")),
+            node_with_parent("x", Some("second")),
+            node_with_parent("y", Some("first")),
+            node_with_parent("y", None),
+        ];
+
+        let parents = parent_index(&nodes);
+
+        assert_eq!(
+            parents.get("x").copied(),
+            Some(Some("second")),
+            "the last copy of a duplicate id supplies its parent"
+        );
+        assert_eq!(
+            parents.get("y").copied(),
+            Some(None),
+            "a later root copy overwrites an earlier parented copy"
+        );
+    }
+
+    #[test]
+    fn parent_chain_reaches_a_directly_dragged_parent() {
+        let nodes = chain();
+        let parents = parent_index(&nodes);
+
+        assert!(
+            ancestor_is_dragged(&parents, "leaf", |id| id == "mid"),
+            "leaf follows a drag on its parent mid"
+        );
+    }
+
+    #[test]
+    fn parent_chain_reaches_a_dragged_grandparent() {
+        let nodes = chain();
+        let parents = parent_index(&nodes);
+
+        assert!(
+            ancestor_is_dragged(&parents, "leaf", |id| id == "root"),
+            "leaf follows a drag on its grandparent root"
+        );
+    }
+
+    #[test]
+    fn parent_chain_misses_unrelated_dragged_ids() {
+        let nodes = chain();
+        let parents = parent_index(&nodes);
+
+        assert!(
+            !ancestor_is_dragged(&parents, "leaf", |id| id == "solo"),
+            "an unrelated dragged node carries nothing"
+        );
+        assert!(
+            !ancestor_is_dragged(&parents, "solo", |id| id == "root"),
+            "a root follows no ancestor drag"
+        );
+    }
+
+    #[test]
+    fn parent_chain_misses_ids_missing_from_the_graph() {
+        let nodes = chain();
+        let parents = parent_index(&nodes);
+
+        assert!(
+            !ancestor_is_dragged(&parents, "missing", |id| id == "root"),
+            "an id with no entry has no ancestors to follow"
+        );
+    }
+
+    #[test]
+    fn parent_chain_terminates_on_a_cycle() {
+        let nodes = vec![
+            node_with_parent("a", Some("b")),
+            node_with_parent("b", Some("a")),
+        ];
+        let parents = parent_index(&nodes);
+
+        assert!(
+            !ancestor_is_dragged(&parents, "a", |id| id == "elsewhere"),
+            "a cycle with no dragged ancestor terminates without a match"
+        );
+        assert!(
+            ancestor_is_dragged(&parents, "a", |id| id == "b"),
+            "a dragged ancestor inside the cycle is still reached"
         );
     }
 }
