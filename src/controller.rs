@@ -976,17 +976,7 @@ impl Controller {
         };
 
         let previous = self.edges.remove(index);
-        let id = if options.should_replace_id {
-            format_edge_id_of(
-                &connection.source,
-                connection.source_handle.as_deref(),
-                &connection.target,
-                connection.target_handle.as_deref(),
-                self.edge_id_separator,
-            )
-        } else {
-            previous.id
-        };
+        let id = reconnected_edge_id(&previous.id, &connection, options, self.edge_id_separator);
 
         self.edges.push(Edge {
             id,
@@ -1447,38 +1437,23 @@ impl Geometry {
         mut edges: Vec<ControllerEdge>,
         defaults: DefaultEdgeOptions,
     ) -> Vec<ControllerEdge> {
-        if connection.source.is_empty() || connection.target.is_empty() {
-            return edges;
+        let before = edges.len();
+        edges = Self::add_edge(connection, edges);
+
+        // A rejected connection (missing endpoint or duplicate) must not gain
+        // an edge just to carry the defaults.
+        if edges.len() > before
+            && let Some(edge) = edges.last_mut()
+        {
+            edge.kind = defaults.kind;
+            edge.path_options = defaults.path_options;
+            edge.marker_start = defaults.marker_start;
+            edge.marker_end = defaults.marker_end;
+            edge.animated = defaults.animated.unwrap_or(false);
+            edge.selectable = defaults.selectable;
+            edge.deletable = defaults.deletable;
         }
 
-        let edge = ControllerEdge {
-            id: format_edge_id(
-                &connection.source,
-                connection.source_handle.as_deref(),
-                &connection.target,
-                connection.target_handle.as_deref(),
-            ),
-            source: connection.source,
-            target: connection.target,
-            source_handle: connection.source_handle,
-            target_handle: connection.target_handle,
-            selected: false,
-            kind: defaults.kind,
-            path_options: defaults.path_options,
-            marker_start: defaults.marker_start,
-            marker_end: defaults.marker_end,
-            animated: defaults.animated.unwrap_or(false),
-            selectable: defaults.selectable,
-            deletable: defaults.deletable,
-            data: JsonValue::Null,
-            ..Default::default()
-        };
-
-        if edges.iter().any(|existing| same_edge(existing, &edge)) {
-            return edges;
-        }
-
-        edges.push(edge);
         edges
     }
 
@@ -1513,16 +1488,7 @@ impl Geometry {
         };
 
         let previous = edges.remove(index);
-        let id = if options.should_replace_id {
-            format_edge_id(
-                &connection.source,
-                connection.source_handle.as_deref(),
-                &connection.target,
-                connection.target_handle.as_deref(),
-            )
-        } else {
-            previous.id
-        };
+        let id = reconnected_edge_id(&previous.id, &connection, options, false);
 
         edges.push(ControllerEdge {
             id,
@@ -1535,6 +1501,30 @@ impl Geometry {
 
         edges
     }
+}
+
+/// The id a reconnected edge keeps or regenerates.
+///
+/// `separator` is the controller's id format: the geometry helper always uses
+/// the reference concatenation, while the controller honors its configured
+/// [`ControllerConfig::edge_id_separator`].
+fn reconnected_edge_id(
+    previous_id: &str,
+    connection: &Connection,
+    options: ReconnectOptions,
+    separator: bool,
+) -> String {
+    if !options.should_replace_id {
+        return previous_id.to_owned();
+    }
+
+    format_edge_id_of(
+        &connection.source,
+        connection.source_handle.as_deref(),
+        &connection.target,
+        connection.target_handle.as_deref(),
+        separator,
+    )
 }
 
 /// Formats the id of a connection in the default (reference) format.
@@ -3496,6 +3486,32 @@ mod tests {
             edges[0].data,
             JsonValue::Null,
             "a generated edge has null data"
+        );
+    }
+
+    #[test]
+    fn add_edge_with_defaults_keeps_the_no_op_rules() {
+        use crate::bridge::{DefaultEdgeOptions, EdgeKind};
+
+        let defaults = || DefaultEdgeOptions {
+            kind: Some(EdgeKind::Step),
+            ..DefaultEdgeOptions::default()
+        };
+
+        let existing = vec![edge("e", "a", "b")];
+        assert_eq!(
+            Geometry::add_edge_with_defaults(connection("a", "b"), existing.clone(), defaults()),
+            existing,
+            "a duplicate stays a duplicate even with defaults",
+        );
+
+        let missing = Connection {
+            source: String::new(),
+            ..connection("a", "b")
+        };
+        assert!(
+            Geometry::add_edge_with_defaults(missing, vec![], defaults()).is_empty(),
+            "a missing endpoint stays a no-op even with defaults",
         );
     }
 
