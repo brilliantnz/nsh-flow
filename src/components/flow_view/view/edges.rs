@@ -372,6 +372,7 @@ pub(super) fn paint_layout(state: &State) -> impl Fn(&Bounds<Points>) + 'static 
     let init_emit = Rc::clone(&state.core.emit);
     let apply = Rc::clone(&state.wiring.apply);
     let apply_animated = Rc::clone(&state.wiring.apply_animated);
+    let rest_state = state.clone();
 
     move |bounds: &Bounds<Points>| {
         let next = (
@@ -381,6 +382,21 @@ pub(super) fn paint_layout(state: &State) -> impl Fn(&Bounds<Points>) + 'static 
 
         if size.get_untracked() != next {
             size.set(next);
+
+            // A resize repaints the grid from the layer mirror: reassert it
+            // at rest while no gesture runs, so the resize commit stream
+            // carries mirror=0 even if a pan-end zero is still queued.
+            // Idle only: a running pan owns the mirror, and an active box
+            // reads the raw scratch this also parks (the touch marquee's
+            // free corner, the auto-pan loop's pointer) — zeroing those
+            // mid-box would jump the marquee until the next platform move
+            // rewrites them absolutely.
+            if matches!(
+                rest_state.gestures.gesture.get_untracked(),
+                super::gestures::Gesture::Idle
+            ) {
+                super::gestures::rest_pan_values(&rest_state);
+            }
         }
 
         if let Some(handle) = &size_controller {

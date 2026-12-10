@@ -36,7 +36,7 @@ use super::super::{
 use super::State;
 use super::gestures::{
     Gesture, RightPan, arm_suppression, collapse_quiet_right_pan, follow_pan, pairing,
-    settle_running_gesture, update_right_pan,
+    rest_pan_values, settle_pan_at_leave, settle_running_gesture, update_right_pan,
 };
 
 /// Whether the platform may start a background gesture.
@@ -419,9 +419,11 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
 
     move |event: &PanEvent| {
         // A locked canvas never opens a pan: no live translation, no
-        // `MoveStart`.
+        // `MoveStart`. The mirror stays at rest — a locked pan never
+        // starts, and the mirror guard makes any stray platform write
+        // harmless.
         if !input_allowed(state.core.interactive, state.core.interactive_prop) {
-            state.viewport.gesture_gate.set(0.0);
+            rest_pan_values(&state);
             return;
         }
 
@@ -478,7 +480,8 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
                 state.core.cx,
                 NshFlowViewEvent::SelectionStart(PaneEvent { position: flow }),
             );
-            state.viewport.gesture_gate.set(0.0);
+            // The settle above parked the pan mirror at rest, and a box never
+            // writes it: the layers stay put while the marquee runs.
             (state.gestures.start_auto_pan)(AutoPanStart {
                 value_x: state.viewport.gesture_x,
                 value_y: state.viewport.gesture_y,
@@ -491,8 +494,9 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
 
         if !state.core.pan_on_drag.get_untracked() {
             // The gesture was claimed for the selection key; without the
-            // key held it does nothing, and the view must not move.
-            state.viewport.gesture_gate.set(0.0);
+            // key held it does nothing, and the view must not move. The
+            // settle above parked the pan mirror at rest, and nothing here
+            // writes it.
             return;
         }
 
@@ -500,8 +504,9 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
         // announced pair stays balanced.
         settle_running_gesture(&state, Some(origin));
 
-        state.viewport.gesture_gate.set(1.0);
-        // Report the drag per frame, not only when it ends.
+        // Report the drag per frame, not only when it ends. The follow loop
+        // mirrors the platform's offset into the layers while this pan owns
+        // the drag.
         let generation = pairing(&state).open_pan(state.viewport.viewport.get_untracked());
         follow_pan(&state, generation);
     }
@@ -1150,6 +1155,11 @@ pub(super) fn pane_mouse_leave(state: &State) -> impl Fn(&MouseEvent) + 'static 
         if right_panning {
             end_right_pan(&state);
         }
+
+        // A primary pan settles where the pointer left: its live viewport
+        // commits once and its pair ends, so further travel over the sidebar
+        // never moves the canvas and the later release only cleans up.
+        settle_pan_at_leave(&state);
 
         let flow = mouse_flow(&state, event);
         let mut events = Vec::new();
