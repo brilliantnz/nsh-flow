@@ -26,11 +26,12 @@ autobenches = false
 path = "src/lib.rs"
 
 [dependencies]
+log = "0.4"
 nsh-base = { version = "0.9" }
 nsh-core = { version = "0.9" }
 
 [dev-dependencies]
-nsh-core = { version = "0.9", features = ["declarations"] }
+nsh-core = { version = "0.9", features = ["declarations", "shader"] }
 nsh-engine = { version = "0.9", default-features = false }
 nsh-testing = { version = "0.9", default-features = false }
 approx = "0.7.0"

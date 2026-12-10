@@ -59,7 +59,7 @@ pub(super) fn background_grid(
     let pan_x = state.viewport.pan_x;
     let pan_y = state.viewport.pan_y;
     let zoom = state.viewport.zoom;
-    let program = stored(Option::<Shader>::None);
+    let program = stored(Option::<GridProgram>::None);
 
     // Set by the layer's `on_error` when the device refuses the grid
     // program's pipeline; a signal, so the dynamic below repaints the grid
@@ -104,20 +104,43 @@ pub(super) fn background_grid(
         }))
 }
 
+/// The grid program cached for one grid: compiled, or refused for good.
+#[derive(Clone, Debug)]
+enum GridProgram {
+    /// The compiled program.
+    Ready(Shader),
+
+    /// A genuine refusal, already reported once; never retry per repaint.
+    Unavailable,
+}
+
 /// The compiled grid program, or `None` when this platform cannot draw one.
-fn shader_program(program: Stored<Option<Shader>>) -> Option<Shader> {
-    if let Some(shader) = program.with(|cached| cached.clone()) {
-        return Some(shader);
+fn shader_program(program: Stored<Option<GridProgram>>) -> Option<Shader> {
+    match program.with(|cached| cached.clone()) {
+        Some(GridProgram::Ready(shader)) => return Some(shader),
+        Some(GridProgram::Unavailable) => return None,
+        None => {}
     }
 
     if !shaders_available() {
         return None;
     }
 
-    let shader = crate::components::background_shader::grid_shader()?;
-    program.replace(Some(shader.clone()));
+    match crate::components::background_shader::grid_shader() {
+        Ok(shader) => {
+            program.replace(Some(GridProgram::Ready(shader.clone())));
 
-    Some(shader)
+            Some(shader)
+        }
+        Err(error) if crate::components::background_shader::missing_compiler(&error) => None,
+        Err(error) => {
+            log::warn!(target: "nsh_flow::grid", "the grid shader: {error}");
+
+            program.replace(Some(GridProgram::Unavailable));
+
+            None
+        }
+    }
 }
 
 /// The transform and layers a grid frame reads.
@@ -174,7 +197,13 @@ fn shader_layer(
 
     shader()
         .source(program)
-        .on_error(move |_: &ShaderErrorEvent| {
+        .on_error(move |event: &ShaderErrorEvent| {
+            log::warn!(
+                target: "nsh_flow::grid",
+                "the grid shader: {message}",
+                message = event.message,
+            );
+
             pipeline_refused.set(true);
         })
         .uniform("phase_x", &uniforms.phase_x)
