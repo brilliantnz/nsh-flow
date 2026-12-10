@@ -146,6 +146,18 @@ pub struct EdgePatch<T> {
     pub label_bg_radius: Option<f64>,
 }
 
+impl<T: PartialEq + Default> EdgePatch<T> {
+    /// Whether this patch sets no field.
+    ///
+    /// Comparing against the default keeps the check complete when a field is
+    /// added: a new field makes the derived equality differ, so it cannot be
+    /// forgotten here.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// Applies a flat slice of edge changes, the way a changeset does.
 #[must_use = "the new edge list is returned; the input is unchanged"]
 pub(crate) fn apply_edge_changes<T: ElementData>(
@@ -771,5 +783,36 @@ mod tests {
 
         let defaulted = EdgeChangeset::<Payload>::default();
         assert!(defaulted.is_empty(), "default changeset was not empty");
+    }
+
+    #[test]
+    fn edge_patch_is_empty_only_when_default() {
+        assert!(
+            EdgePatch::<Payload>::default().is_empty(),
+            "default patch was not empty"
+        );
+
+        let patch = EdgePatch::<Payload> {
+            label_bg_radius: Some(4.0),
+            ..Default::default()
+        };
+
+        assert!(
+            !patch.is_empty(),
+            "patch with label_bg_radius set was empty: {patch:?}"
+        );
+
+        let patch = EdgePatch::<Payload> {
+            data: Some(Payload {
+                label: "x".to_owned(),
+                value: Some(1),
+            }),
+            ..Default::default()
+        };
+
+        assert!(
+            !patch.is_empty(),
+            "patch with data set was empty: {patch:?}"
+        );
     }
 }

@@ -163,25 +163,7 @@ pub(super) fn node_changes_between(
             patch.initial_height = node.initial_height;
         }
 
-        if patch.dragging.is_some()
-            || patch.resizing.is_some()
-            || patch.hidden.is_some()
-            || patch.connectable.is_some()
-            || patch.selectable.is_some()
-            || patch.deletable.is_some()
-            || patch.focusable.is_some()
-            || patch.z_index.is_some()
-            || patch.source_position.is_some()
-            || patch.target_position.is_some()
-            || patch.aria_label.is_some()
-            || patch.aria_role.is_some()
-            || patch.expand_parent.is_some()
-            || patch.parent_id.is_some()
-            || patch.extent.is_some()
-            || patch.origin.is_some()
-            || patch.initial_width.is_some()
-            || patch.initial_height.is_some()
-        {
+        if !patch.is_empty() {
             changes.update_change(node.id.clone(), patch);
         }
     }
@@ -327,30 +309,7 @@ pub(super) fn edge_changes_between(
             patch.label_bg_radius = edge.label_bg_radius;
         }
 
-        if patch.source.is_some()
-            || patch.target.is_some()
-            || patch.source_handle.is_some()
-            || patch.target_handle.is_some()
-            || patch.kind.is_some()
-            || patch.path_options.is_some()
-            || patch.marker_start.is_some()
-            || patch.marker_end.is_some()
-            || patch.hidden.is_some()
-            || patch.selectable.is_some()
-            || patch.deletable.is_some()
-            || patch.focusable.is_some()
-            || patch.reconnectable.is_some()
-            || patch.interaction_width.is_some()
-            || patch.z_index.is_some()
-            || patch.animated.is_some()
-            || patch.aria_label.is_some()
-            || patch.aria_role.is_some()
-            || patch.edge_type.is_some()
-            || patch.label.is_some()
-            || patch.label_show_bg.is_some()
-            || patch.label_bg_padding.is_some()
-            || patch.label_bg_radius.is_some()
-        {
+        if !patch.is_empty() {
             changes.update_change(edge.id.clone(), patch);
         }
     }

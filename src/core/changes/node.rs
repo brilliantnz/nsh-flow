@@ -175,6 +175,18 @@ pub struct NodePatch<T> {
     pub initial_height: Option<f64>,
 }
 
+impl<T: PartialEq + Default> NodePatch<T> {
+    /// Whether this patch sets no field.
+    ///
+    /// Comparing against the default keeps the check complete when a field is
+    /// added: a new field makes the derived equality differ, so it cannot be
+    /// forgotten here.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// Applies a flat slice of node changes, the way a changeset does.
 #[must_use = "the new node list is returned; the input is unchanged"]
 pub(crate) fn apply_node_changes<T: ElementData>(
@@ -460,5 +472,36 @@ pub(crate) mod tests {
             changeset.apply_to(edges),
             apply_edge_changes(edges, changes),
         )
+    }
+
+    #[test]
+    fn node_patch_is_empty_only_when_default() {
+        assert!(
+            NodePatch::<Payload>::default().is_empty(),
+            "default patch was not empty"
+        );
+
+        let patch = NodePatch::<Payload> {
+            initial_height: Some(42.0),
+            ..Default::default()
+        };
+
+        assert!(
+            !patch.is_empty(),
+            "patch with initial_height set was empty: {patch:?}"
+        );
+
+        let patch = NodePatch::<Payload> {
+            data: Some(Payload {
+                label: "x".to_owned(),
+                value: Some(1),
+            }),
+            ..Default::default()
+        };
+
+        assert!(
+            !patch.is_empty(),
+            "patch with data set was empty: {patch:?}"
+        );
     }
 }
