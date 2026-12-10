@@ -146,7 +146,7 @@ const EDGE_TYPE_OPTIONS = [
 
 const SWATCHES = [
   { label: 'primary', class: 'bg-primary' },
-  { label: 'background', class: 'bg-background' },
+  { label: 'bg', class: 'bg-background' },
   { label: 'card', class: 'bg-card' },
   { label: 'muted', class: 'bg-muted' },
   { label: 'accent', class: 'bg-accent' },
