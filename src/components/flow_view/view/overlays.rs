@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nsh_base::theme;
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use nsh_core::shader::Shader;
 
@@ -124,7 +125,11 @@ fn shader_program(program: Stored<Option<GridProgram>>) -> Option<Shader> {
         None => {}
     }
 
-    if !shaders_available() {
+    // The web runtime's shader submission currently faults in its JS
+    // glue (a canvas-slot attribute op throws, and the pump panics on
+    // re-entry), freezing the app after the first frame; the painted
+    // field is the supported path there until the platform lands a fix.
+    if !shaders_available() || os() == Os::Web {
         return None;
     }
 
