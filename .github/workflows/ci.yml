@@ -42,8 +42,6 @@ env:
   # One target directory for cargo and the NSH builds, so the rust-cache
   # entry covers both instead of a separate nested build tree.
   CARGO_TARGET_DIR: ${{ github.workspace }}/target
-  # mold speeds up linking the large runner/test binaries vs GNU ld.
-  RUSTFLAGS: '-C link-arg=-fuse-ld=mold'
 
 jobs:
   # Single decision point: a skipped gate skips the whole run (drafts).
@@ -167,6 +165,12 @@ jobs:
 
       - uses: ./.github/actions/linux-system-packages
 
+      # mold speeds up linking; Linux only (no mold on macOS/Windows).
+      - name: Use the mold linker
+        if: runner.os == 'Linux'
+        shell: bash
+        run: echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+
       # Cache workspace crates (one-time `-workspace` key bump).
       - uses: ./.github/actions/setup-rust
         with:
@@ -218,6 +222,12 @@ jobs:
 
       - uses: ./.github/actions/linux-system-packages
 
+      # mold speeds up linking; Linux only (no mold on macOS/Windows).
+      - name: Use the mold linker
+        if: runner.os == 'Linux'
+        shell: bash
+        run: echo "RUSTFLAGS=-C link-arg=-fuse-ld=mold" >> "$GITHUB_ENV"
+
       # Cache workspace crates (one-time `-workspace` key bump).
       - uses: ./.github/actions/setup-rust
         with:
@@ -225,6 +235,21 @@ jobs:
           cache-workspace-crates: 'true'
 
       - uses: ./.github/actions/setup-nsh
+
+      # rust-cache prunes the generated runner crate (not in the workspace
+      # graph) at save; cache its artifacts separately, without pruning.
+      - name: Restore NSH runner cache
+        id: nsh-runner-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            target/debug/build/nsh-app-*
+            target/debug/deps/*nsh_app*
+            target/debug/.fingerprint/nsh-app-*
+            target/debug/nsh-app-*
+          key: nsh-runner-v1-${{ runner.os }}-${{ runner.arch }}-rust-${{ hashFiles('rust-toolchain.toml') }}-nsh-${{ hashFiles('.github/actions/setup-nsh/action.yml') }}-mold-${{ hashFiles('Cargo.toml', 'Cargo.lock', '.cargo/config.toml', 'src/**/*.rs', 'tests/app/nsh.json', 'tests/app/nsh.lock', 'tests/app/**/*.tsx', 'tests/app/**/*.ts') }}
+          restore-keys: |
+            nsh-runner-v1-${{ runner.os }}-${{ runner.arch }}-rust-${{ hashFiles('rust-toolchain.toml') }}-nsh-${{ hashFiles('.github/actions/setup-nsh/action.yml') }}-mold-
 
       - name: Check test app types
         working-directory: tests/app
@@ -243,6 +268,25 @@ jobs:
         if: ${{ inputs.full || github.event_name == 'schedule' }}
         working-directory: tests/app
         run: nsh test
+
+      # Temporary diagnostic: confirm generated artifact paths on the runner.
+      - name: List generated runner artifacts
+        if: success()
+        run: find target/debug/build target/debug -maxdepth 2 -iname '*nsh-app*' -print 2>/dev/null | head -20
+
+      - name: Save NSH runner cache
+        if: >-
+          success() &&
+          github.ref == 'refs/heads/main' &&
+          steps.nsh-runner-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            target/debug/build/nsh-app-*
+            target/debug/deps/*nsh_app*
+            target/debug/.fingerprint/nsh-app-*
+            target/debug/nsh-app-*
+          key: ${{ steps.nsh-runner-cache.outputs.cache-primary-key }}
 
   # One `Check` context for branch protection: scope-skipped jobs
   # pass; failures or cancellations fail.
