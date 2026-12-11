@@ -1,6 +1,7 @@
 // The run simulator: walks the graph from its roots (or one node), marks the
 // active node and its outgoing edges, and can play automatically or step.
 import { computed, signal } from 'nsh';
+import type { ControllerEdge } from 'nsh-flow';
 import { nodeKind } from './catalog';
 import { recordEvent } from './events';
 import { flow, nodeById } from './state';
@@ -28,38 +29,73 @@ function clearTimer(): void {
   }
 }
 
-function computeOrder(from?: string): string[] {
-  const all = flow.getNodes().filter((node) => nodeKind(node) !== 'group');
-  const known = new Set(all.map((node) => node.id));
-  const incoming = new Map<string, number>(all.map((node) => [node.id, 0]));
+/**
+ * The run plan: the graph's adjacency, built once when a run begins.
+ *
+ * Purpose: `computeOrder` walks it to find the run order, and `advance`
+ * walks it to animate each node's outgoing edges. Building it once, from a
+ * single `flow.getEdges()` call, avoids rescanning every edge for each
+ * visited node and each step — O(V × E) filters plus a fresh array per
+ * lookup — and the BFS below uses an index cursor instead of
+ * `queue.shift()`, which would re-index the queue on every removal.
+ *
+ * Caveat: the plan is a snapshot, like `originalAnimated`; edges added or
+ * removed mid-run are not picked up until the next run. Animating a removed
+ * edge is harmless: `updateEdge` on an unknown id changes nothing.
+ */
+interface RunGraph {
+  outgoing: Map<string, ControllerEdge[]>;
+  incoming: Map<string, number>;
+}
+
+function emptyRunGraph(): RunGraph {
+  return { outgoing: new Map(), incoming: new Map() };
+}
+
+function buildRunGraph(): RunGraph {
+  const graph = emptyRunGraph();
 
   flow.getEdges().forEach((edge) => {
-    if (incoming.has(edge.target)) {
-      incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1);
+    let outgoing = graph.outgoing.get(edge.source);
+
+    if (!outgoing) {
+      outgoing = [];
+      graph.outgoing.set(edge.source, outgoing);
     }
+
+    outgoing.push(edge);
+    graph.incoming.set(edge.target, (graph.incoming.get(edge.target) ?? 0) + 1);
   });
+
+  return graph;
+}
+
+// The current run's plan. Plain module state, not a signal: no binding reads
+// it, and `begin` replaces it together with `runOrder`.
+let runGraph: RunGraph = emptyRunGraph();
+
+function computeOrder(from: string | undefined, graph: RunGraph): string[] {
+  const all = flow.getNodes().filter((node) => nodeKind(node) !== 'group');
+  const known = new Set(all.map((node) => node.id));
 
   const roots =
     from && known.has(from)
       ? [from]
-      : all.filter((node) => (incoming.get(node.id) ?? 0) === 0).map((node) => node.id);
+      : all.filter((node) => (graph.incoming.get(node.id) ?? 0) === 0).map((node) => node.id);
   const queue = [...roots];
   const seen = new Set<string>();
   const order: string[] = [];
 
-  while (queue.length > 0) {
-    const id = queue.shift() as string;
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const id = queue[cursor];
 
     if (seen.has(id) || !known.has(id)) continue;
 
     seen.add(id);
     order.push(id);
-    flow
-      .getEdges()
-      .filter((edge) => edge.source === id)
-      .forEach((edge) => {
-        if (!seen.has(edge.target)) queue.push(edge.target);
-      });
+    (graph.outgoing.get(id) ?? []).forEach((edge) => {
+      if (!seen.has(edge.target)) queue.push(edge.target);
+    });
   }
 
   // Cyclic or disconnected nodes still get a turn, in graph order.
@@ -73,11 +109,13 @@ function computeOrder(from?: string): string[] {
 function begin(from?: string): boolean {
   if (runStatus() === 'running') stopRun(false);
 
-  const order = computeOrder(from);
+  const graph = buildRunGraph();
+  const order = computeOrder(from, graph);
 
   if (order.length === 0) return false;
 
   originalAnimated = new Map(flow.getEdges().map((edge) => [edge.id, Boolean(edge.animated)]));
+  runGraph = graph;
   runOrder.set(order);
   runStep.set(0);
   runCurrent.set(null);
@@ -119,10 +157,7 @@ function advance(): void {
   runCurrent.set(id);
   runStep.set(step + 1);
   flow.updateNodeData(id, { running: true, runs: (data.runs ?? 0) + 1 });
-  flow
-    .getEdges()
-    .filter((edge) => edge.source === id)
-    .forEach((edge) => flow.updateEdge(edge.id, { animated: true }));
+  (runGraph.outgoing.get(id) ?? []).forEach((edge) => flow.updateEdge(edge.id, { animated: true }));
   recordEvent('run', 'step', `${step + 1}/${order.length} ${id}`);
 
   if (runMode() === 'auto') {
