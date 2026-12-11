@@ -101,9 +101,18 @@ const WHEEL_END_DEBOUNCE: Duration = Duration::from_millis(150);
 /// The reference's wheel-delta normalization for line-mode events, in points
 /// per line.
 const WHEEL_LINE_POINTS: f64 = 20.0;
-
 /// How near a press must be to a painted edge to select it, in points.
-const DEFAULT_EDGE_INTERACTION_WIDTH: f64 = 20.0;
+/// Deliberately narrower than the reference default (20): hover and
+/// click engage only near the painted line (see DIVERGENT G12); an app
+/// that wants a wider target sets `edge_interaction_width` instead.
+const DEFAULT_EDGE_INTERACTION_WIDTH: f64 = 10.0;
+
+/// The opacity of the built-in default edge ink, as a fraction of the
+/// `muted-foreground` role: the default edge is that role dimmed, so it
+/// sits quieter than its marker (the same role at full opacity) and far
+/// quieter than a selected, hovered or focused edge. A set
+/// `nshf-edge-stroke` token always wins verbatim at full strength.
+pub(crate) const EDGE_DEFAULT_OPACITY: f32 = 0.55;
 
 /// The dash pattern of the selection marquee's border, in points.
 /// The marquee's dotted border: one point of ink, two of gap.

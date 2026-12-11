@@ -135,6 +135,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
     let edges = state.core.edges;
     let paint_selection = state.core.selection;
     let focused_edge = state.gestures.focused_edge;
+    let hovered_edge = state.core.hovered_edge;
     let auto_x = state.viewport.auto_x;
     let auto_y = state.viewport.auto_y;
     let zoom_display = state.viewport.zoom_display;
@@ -157,8 +158,16 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
             let _ = version.get();
         }
 
+        // Read the marker default live, like the labels read their edges,
+        // so a prop change repaints markers without a remount.
+        let marker_color = default_marker_color.clone();
+
         let visible = owned.visible_rect();
-        let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
+        let stroke = color(tokens::edge_stroke());
+        let width = px(tokens::number(tokens::EDGE_WIDTH, 1.0));
+        let selected_stroke = color(tokens::color(tokens::EDGE_STROKE_SELECTED, || {
+            theme().primary
+        }));
 
         // Borrow the payloads and the selection instead of cloning them: a
         // deep clone of every node and edge per paint was the tick's largest
@@ -173,7 +182,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                         let live_x = pan_x.add(&auto_x).add(&gesture_x);
                         let live_y = pan_y.add(&auto_y).add(&gesture_y);
                         let mut painter = Painter::new()
-                            .line_width(px(tokens::number(tokens::EDGE_WIDTH, 1.0)))
+                            .line_width(width)
                             .stroke_color(stroke)
                             .translate(&live_x, &live_y)
                             .scale(&zoom_display, &zoom_display);
@@ -187,12 +196,15 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                                 hub: paint_hub.registry(),
                                 defaults: paint_defaults.as_ref(),
                                 stroke,
+                                width,
+                                selected_stroke,
                                 marker_fallback: color(tokens::color(tokens::MARKER, || {
-                                    theme().border
+                                    theme().muted_foreground
                                 }))
                                 .into(),
-                                default_marker_color: default_marker_color.as_deref(),
+                                default_marker_color: marker_color.as_deref(),
                                 focused: focused_edge.get().as_deref(),
+                                hovered: hovered_edge.get().as_deref(),
                                 dash_offset: if reduce_motion() {
                                     0.0
                                 } else {
@@ -284,6 +296,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
     let gesture_y = state.viewport.gesture_offset_y;
     let z_index_mode = state.core.z_index_mode;
     let focused_edge = state.gestures.focused_edge;
+    let hovered_edge = state.core.hovered_edge;
     let dash_phase = state.core.dash_phase;
     let elevate_edges_on_select = state.core.elevate_edges_on_select;
     let connection_rule = state.core.props.connection_rule;
@@ -302,7 +315,14 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
             let _ = version.get();
         }
 
-        let stroke = color(tokens::color(tokens::EDGE_STROKE, || theme().primary));
+        let stroke = color(tokens::edge_stroke());
+        let width = px(tokens::number(tokens::EDGE_WIDTH, 1.0));
+        let selected_stroke = color(tokens::color(tokens::EDGE_STROKE_SELECTED, || {
+            theme().primary
+        }));
+
+        // The marker default reads live here too; see `paint_canvas`.
+        let marker_color = paint_above_marker_color.clone();
 
         // Borrow the payloads and the selection; see `paint_canvas`.
         placed.with(|nodes| {
@@ -334,12 +354,15 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                                 hub: paint_above_hub.registry(),
                                 defaults: paint_above_defaults.as_ref(),
                                 stroke,
+                                width,
+                                selected_stroke,
                                 marker_fallback: color(tokens::color(tokens::MARKER, || {
-                                    theme().border
+                                    theme().muted_foreground
                                 }))
                                 .into(),
-                                default_marker_color: paint_above_marker_color.as_deref(),
+                                default_marker_color: marker_color.as_deref(),
                                 focused: focused_edge.get().as_deref(),
+                                hovered: hovered_edge.get().as_deref(),
                                 dash_offset: if reduce_motion() {
                                     0.0
                                 } else {

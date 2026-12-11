@@ -5421,6 +5421,26 @@ mod tests {
     }
 
     #[test]
+    fn an_edge_press_beyond_the_default_width_misses_it() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+
+        // e1 runs along y=88. Fifteen points off the route is beyond the
+        // default 10-point interaction width: the press lands on empty
+        // pane and clears instead of selecting e1.
+        app.press_at("flow", point(px(245.0), px(103.0)))?;
+        app.wait_for("sel - / -")?;
+
+        // Five points off the route is inside it: e1 selects.
+        app.press_at("flow", point(px(245.0), px(93.0)))?;
+        app.wait_for("sel - / e1")?;
+
+        Ok(())
+    }
+
+    #[test]
     fn a_partial_box_selects_every_node_it_overlaps() -> Result<(), String> {
         let mut app = start_selection(Root::of::<SelectionHost>())?;
 

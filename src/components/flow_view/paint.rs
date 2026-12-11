@@ -34,6 +34,13 @@ fn canvas_dash_offset(phase: f64) -> f64 {
     -phase
 }
 
+/// Whether an edge paints with the bright ink: it is selected, hovered,
+/// or keyboard-focused. All three states share the selected ink, so the
+/// edge brightens as the pointer reaches it and as focus lands on it.
+fn edge_is_bright(selected: bool, hovered: Option<&str>, focused: Option<&str>, id: &str) -> bool {
+    selected || hovered == Some(id) || focused == Some(id)
+}
+
 /// Paints the edges `paint.layer` selects onto `painter`.
 pub(super) fn paint_edge_set(
     mut painter: Painter,
@@ -54,12 +61,8 @@ pub(super) fn paint_edge_set(
     // The parented ids, once for the pass: the layer check is then one set
     // lookup per endpoint instead of a node scan.
     let parented = parented_ids(placed.payloads());
-    // The stroke width and the selected ink are the same for every edge in
-    // this pass; read them once, not per edge.
-    let width = px(tokens::number(tokens::EDGE_WIDTH, 1.0));
-    let selected_stroke = color(tokens::color(tokens::EDGE_STROKE_SELECTED, || {
-        theme().primary
-    }));
+    // The default marker ink parses once for the whole pass, not per marker.
+    let default_marker_ink = paint.default_marker_color.and_then(Ink::parse);
     let mut ordered: Vec<&EdgeRender> = edges.iter().collect();
 
     ordered.sort_by_key(|edge| z.edge_z(edge));
@@ -96,13 +99,13 @@ pub(super) fn paint_edge_set(
         };
         let resolved = resolved_edge_options(edge, paint.defaults);
 
-        let stroke = if edge.selected {
-            selected_stroke
+        let stroke = if edge_is_bright(edge.selected, paint.hovered, paint.focused, &edge.id) {
+            paint.selected_stroke
         } else {
             paint.stroke
         };
 
-        painter = painter.stroke_color(stroke).line_width(width);
+        painter = painter.stroke_color(stroke).line_width(paint.width);
 
         if resolved.animated {
             painter = painter
@@ -119,10 +122,10 @@ pub(super) fn paint_edge_set(
 
             painter = painter
                 .stroke_color(ring)
-                .line_width(width + 0.5)
+                .line_width(paint.width + 0.5)
                 .stroke_svg(&routed.path.path)
                 .stroke_color(stroke)
-                .line_width(width);
+                .line_width(paint.width);
         }
 
         painter = paint_edge_markers(
@@ -131,8 +134,8 @@ pub(super) fn paint_edge_set(
             resolved.marker_end.as_ref(),
             &routed,
             paint.marker_fallback,
-            paint.default_marker_color,
-            width,
+            default_marker_ink,
+            paint.width,
         );
     }
 
@@ -140,13 +143,14 @@ pub(super) fn paint_edge_set(
 }
 
 /// The ink a marker paints with: its own color, else the view's default
-/// marker color, else `fallback` (the `border` role).
-fn marker_ink(marker: &EdgeMarker, default_marker_color: Option<&str>, fallback: Ink) -> Ink {
+/// marker color, else `fallback` (the `nshf-marker` token, else the
+/// `muted-foreground` role at full opacity).
+fn marker_ink(marker: &EdgeMarker, default_ink: Option<Ink>, fallback: Ink) -> Ink {
     marker
         .color
         .as_deref()
         .and_then(Ink::parse)
-        .or_else(|| default_marker_color.and_then(Ink::parse))
+        .or(default_ink)
         .unwrap_or(fallback)
 }
 
@@ -233,7 +237,7 @@ fn paint_edge_markers(
     marker_end: Option<&EdgeMarker>,
     routed: &RoutedPath,
     fallback: Ink,
-    default_marker_color: Option<&str>,
+    default_ink: Option<Ink>,
     edge_width: f32,
 ) -> Painter {
     let mut painter = painter;
@@ -244,7 +248,7 @@ fn paint_edge_markers(
             marker,
             routed.points.first().copied().unwrap_or_default(),
             routed.source_tangent,
-            marker_ink(marker, default_marker_color, fallback),
+            marker_ink(marker, default_ink, fallback),
             edge_width,
         );
     }
@@ -255,7 +259,7 @@ fn paint_edge_markers(
             marker,
             routed.points.last().copied().unwrap_or_default(),
             routed.target_tangent,
-            marker_ink(marker, default_marker_color, fallback),
+            marker_ink(marker, default_ink, fallback),
             edge_width,
         );
     }
@@ -605,8 +609,8 @@ mod tests {
     }
 
     #[test]
-    fn marker_ink_prefers_the_marker_then_the_view_then_the_border() {
-        let border = Ink::parse("green").expect("a named color parses");
+    fn marker_ink_prefers_the_marker_then_the_view_then_the_fallback() {
+        let fallback = Ink::parse("green").expect("a named color parses");
         let default = Ink::parse("red").expect("a named color parses");
         let own = Ink::parse("blue").expect("a named color parses");
 
@@ -615,14 +619,14 @@ mod tests {
             ..EdgeMarker::default()
         };
         assert_eq!(
-            marker_ink(&plain, None, border),
-            border,
-            "an uncolored marker uses the border role",
+            marker_ink(&plain, None, fallback),
+            fallback,
+            "an uncolored marker with no view default uses the fallback ink",
         );
         assert_eq!(
-            marker_ink(&plain, Some("red"), border),
+            marker_ink(&plain, Some(default), fallback),
             default,
-            "the view default sits between the marker and the border",
+            "the view default sits between the marker and the fallback",
         );
 
         let colored = EdgeMarker {
@@ -630,7 +634,7 @@ mod tests {
             ..plain
         };
         assert_eq!(
-            marker_ink(&colored, Some("red"), border),
+            marker_ink(&colored, Some(default), fallback),
             own,
             "the marker's own color wins",
         );
@@ -745,6 +749,109 @@ mod tests {
                 .iter()
                 .any(|op| matches!(op, CanvasOp::LineWidth(Num::Const(width)) if (*width - 2.5).abs() < 1e-4)),
             "the outline stroke is the strokeWidth param times the meet scale",
+        );
+    }
+
+    #[test]
+    fn a_hovered_edge_paints_with_the_selected_ink() {
+        use nsh_core::canvas::CanvasOp;
+
+        use nsh_core::element::Hsla;
+
+        use super::super::placement::EdgeLayer;
+        use crate::bridge::NodeRender;
+        use crate::components::flow_view::placement::place_nodes;
+
+        // Explicit inks, so the test never reads the ambient theme.
+        let dim = Hsla::from(Ink::parse("red").expect("a named color parses"));
+        let bright = Hsla::from(Ink::parse("blue").expect("a named color parses"));
+
+        let nodes = vec![
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let placed = place_nodes(std::rc::Rc::new(nodes), Point::default());
+        let registry = crate::components::connect::HandleRegistry::default();
+        let selected_nodes = std::collections::BTreeSet::new();
+        let mut plain_edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+
+        // The first stroke style a paint pass emits is the edge's stroke:
+        // the dimmed default, or the selected ink when bright.
+        let stroke_of = |edge: &EdgeRender, hovered: Option<&str>| {
+            let drawing = paint_edge_set(
+                Painter::new(),
+                std::slice::from_ref(edge),
+                &placed,
+                None,
+                EdgePaint {
+                    hub: &registry,
+                    defaults: None,
+                    stroke: dim,
+                    width: 1.0,
+                    selected_stroke: bright,
+                    marker_fallback: Ink::TRANSPARENT,
+                    default_marker_color: None,
+                    focused: None,
+                    hovered,
+                    dash_offset: 0.0,
+                    connection_mode: crate::core::hit::ConnectionMode::Strict,
+                    elevate: false,
+                    mode: crate::bridge::ZIndexMode::default(),
+                    selected: &selected_nodes,
+                    layer: EdgeLayer::BelowNodes,
+                    offsets: None,
+                },
+            )
+            .finish();
+
+            drawing.ops.iter().find_map(|op| match op {
+                CanvasOp::StrokeStyle(ink) => Some(ink.clone()),
+                _ => None,
+            })
+        };
+
+        let plain = stroke_of(&plain_edge, None);
+        let hovered = stroke_of(&plain_edge, Some("e1"));
+
+        plain_edge.selected = true;
+        let selected = stroke_of(&plain_edge, None);
+
+        assert_eq!(
+            hovered, selected,
+            "a hovered edge takes the selected ink, not the dim default",
+        );
+        assert_ne!(
+            plain, selected,
+            "a plain edge keeps the dim default ink, distinct from the bright one",
+        );
+    }
+
+    #[test]
+    fn a_bright_edge_is_the_selected_hovered_or_focused_one() {
+        assert!(
+            edge_is_bright(true, None, None, "e1"),
+            "a selected edge paints bright",
+        );
+        assert!(
+            edge_is_bright(false, Some("e1"), None, "e1"),
+            "the hovered edge paints bright",
+        );
+        assert!(
+            edge_is_bright(false, None, Some("e1"), "e1"),
+            "the keyboard-focused edge paints bright",
+        );
+        assert!(
+            !edge_is_bright(false, Some("e2"), Some("e3"), "e1"),
+            "another edge's hover or focus does not brighten this one",
+        );
+        assert!(
+            !edge_is_bright(false, None, None, "e1"),
+            "a plain edge keeps the dim default ink",
         );
     }
 

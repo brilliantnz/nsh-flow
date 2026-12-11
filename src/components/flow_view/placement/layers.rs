@@ -164,6 +164,13 @@ pub(crate) struct EdgePaint<'a> {
     /// The edge stroke.
     pub(crate) stroke: nsh_core::color::Hsla,
 
+    /// The edge stroke width in screen points, from `nshf-edge-width`.
+    pub(crate) width: f32,
+
+    /// The bright ink a selected, hovered or focused edge paints with:
+    /// `nshf-edge-stroke-selected`, else `primary`.
+    pub(crate) selected_stroke: nsh_core::color::Hsla,
+
     /// The marker ink when neither the marker nor the view names one.
     pub(crate) marker_fallback: Ink,
 
@@ -172,6 +179,9 @@ pub(crate) struct EdgePaint<'a> {
 
     /// The focused edge, if any.
     pub(crate) focused: Option<&'a str>,
+
+    /// The edge under the pointer, if any.
+    pub(crate) hovered: Option<&'a str>,
 
     /// The animated dash phase for this commit: a forward phase that
     /// increases each frame. The canvas offset is its negation, so the

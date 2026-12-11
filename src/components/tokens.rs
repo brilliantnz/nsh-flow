@@ -23,7 +23,10 @@ pub(crate) const NODE_BORDER_SELECTED: &str = "nshf-node-border-selected";
 /// The halo around a selected node.
 pub(crate) const NODE_HALO: &str = "nshf-node-halo";
 
-/// An edge's stroke.
+/// An edge's stroke. Unset, the built-in default is the
+/// `muted-foreground` role dimmed by
+/// [`EDGE_DEFAULT_OPACITY`](crate::components::flow_view::EDGE_DEFAULT_OPACITY);
+/// a set token wins verbatim (see [`edge_stroke`]).
 pub(crate) const EDGE_STROKE: &str = "nshf-edge-stroke";
 
 /// A selected edge's stroke.
@@ -53,7 +56,10 @@ pub(crate) const GRID_GAP: &str = "nshf-grid-gap";
 /// The background pattern's mark size, in flow points.
 pub(crate) const GRID_SIZE: &str = "nshf-grid-size";
 
-/// The default marker ink.
+/// The default marker ink. Unset, markers fall back to the
+/// `muted-foreground` role at full opacity — brighter than the dimmed
+/// default edge stroke — unless the view's `defaultMarkerColor` prop
+/// names an ink.
 pub(crate) const MARKER: &str = "nshf-marker";
 
 /// A node's fill in the minimap.
@@ -86,6 +92,29 @@ pub(crate) fn color_with(
     fallback: impl FnOnce() -> AdaptiveColor,
 ) -> AdaptiveColor {
     theme.color(name).unwrap_or_else(fallback)
+}
+
+/// [`color_opt`] against one theme.
+pub(crate) fn color_opt_with(theme: &Theme, name: &str) -> Option<AdaptiveColor> {
+    theme.color(name)
+}
+
+/// The default edge stroke against the app's theme: the `nshf-edge-stroke`
+/// token verbatim when set, else the `muted-foreground` role dimmed by
+/// [`EDGE_DEFAULT_OPACITY`](crate::components::flow_view::EDGE_DEFAULT_OPACITY),
+/// so an unselected edge sits quieter than its marker and far quieter
+/// than a selected, hovered or focused edge.
+pub(crate) fn edge_stroke() -> AdaptiveColor {
+    edge_stroke_with(&theme())
+}
+
+/// [`edge_stroke`] against one theme.
+pub(crate) fn edge_stroke_with(theme: &Theme) -> AdaptiveColor {
+    color_opt_with(theme, EDGE_STROKE).unwrap_or_else(|| {
+        theme
+            .muted_foreground
+            .opacity(crate::components::flow_view::EDGE_DEFAULT_OPACITY)
+    })
 }
 
 /// The number named `name`, else `default`.
@@ -130,6 +159,66 @@ mod tests {
         Theme::from_json_lenient(json)
             .expect("the test theme parses")
             .0
+    }
+
+    #[test]
+    fn the_default_edge_stroke_dims_muted_foreground_unless_the_token_is_set() {
+        use nsh_core::element::{Color as Ink, Hsla};
+
+        use crate::components::flow_view::EDGE_DEFAULT_OPACITY;
+
+        let ink = |name: &str| Hsla::from(Ink::parse(name).expect("a named color parses"));
+
+        // No `nshf-edge-stroke`: the built-in default is the
+        // `muted-foreground` role dimmed to `EDGE_DEFAULT_OPACITY`, in
+        // each appearance's own value.
+        let plain = theme_of(
+            r#"{
+                "cssVars": {
+                    "light": { "muted-foreground": "red" },
+                    "dark": { "muted-foreground": "blue" }
+                }
+            }"#,
+        );
+
+        assert_eq!(
+            color_opt_with(&plain, EDGE_STROKE),
+            None,
+            "the premise: the token is unset"
+        );
+        assert_eq!(
+            edge_stroke_with(&plain),
+            AdaptiveColor {
+                light: ink("red").opacity(EDGE_DEFAULT_OPACITY),
+                dark: ink("blue").opacity(EDGE_DEFAULT_OPACITY),
+            },
+            "an unset token dims the muted-foreground role in both appearances"
+        );
+
+        // A set token wins verbatim, at full opacity, over the dimmed role.
+        let themed = theme_of(
+            r#"{
+                "cssVars": {
+                    "light": {
+                        "muted-foreground": "red",
+                        "nshf-edge-stroke": "green"
+                    },
+                    "dark": {
+                        "muted-foreground": "blue",
+                        "nshf-edge-stroke": "yellow"
+                    }
+                }
+            }"#,
+        );
+
+        assert_eq!(
+            edge_stroke_with(&themed),
+            AdaptiveColor {
+                light: ink("green"),
+                dark: ink("yellow"),
+            },
+            "a set token is the stroke verbatim, undimmed"
+        );
     }
 
     #[test]
