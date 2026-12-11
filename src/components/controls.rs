@@ -8,7 +8,6 @@ use crate::bridge::{
     ControlHandler, ControlHandlerInner, PanelPosition, ToggleHandler, ToggleHandlerInner,
 };
 use crate::components::flow_view::NshFlowViewScope;
-use crate::components::overlays::panel_slot;
 use crate::controller::Controller;
 use crate::core::viewport::{Point, Viewport, ZOOM_STEP, ZoomRange};
 
@@ -162,136 +161,174 @@ pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
     let on_interactive_change = props.on_interactive_change;
     let children = props.children;
 
-    // Rebuilt when the config or a toggle changes, so the names, the visible
-    // buttons, and the corner all follow the app.
-    view()
+    // Built once, on purpose: the toolbar is never rebuilt. Every config
+    // prop reaches the tree through a binding (button labels and disabled
+    // gates, the hidden buttons, the toolbar's direction, the slot's
+    // alignment), so a change re-styles this same tree — and the app's own
+    // children, placed once at the end, are never placed a second time.
+    let mut buttons: Vec<AnyElement> = Vec::new();
+
+    let zoom_in_for_press = scope.clone();
+    let zoom_in_for_gate = scope.clone();
+    let zoom_in_handler = on_zoom_in;
+    let zoom_in_labels = labels;
+    let zoom_in_show = show_zoom;
+
+    buttons.push(
+        nsh_flow_control_button()
+            .label(move || Some(zoom_in_labels.get().zoom_in))
+            .disabled(move || {
+                zoom_at_limit(&zoom_in_for_gate, effective_limits(&zoom_in_for_gate), true)
+            })
+            .style_when(move || !zoom_in_show.get(), Styled::hidden)
+            .on_press(Some(ControlHandler::native(move || {
+                let limits = effective_limits(&zoom_in_for_press);
+
+                zoom_by(&zoom_in_for_press, ZOOM_STEP, limits);
+                fire_control(zoom_in_handler.get().as_ref());
+            })))
+            .child(icon_element(ControlIcon::ZoomIn))
+            .into_element(),
+    );
+
+    let zoom_out_for_press = scope.clone();
+    let zoom_out_for_gate = scope.clone();
+    let zoom_out_handler = on_zoom_out;
+    let zoom_out_labels = labels;
+    let zoom_out_show = show_zoom;
+
+    buttons.push(
+        nsh_flow_control_button()
+            .label(move || Some(zoom_out_labels.get().zoom_out))
+            .disabled(move || {
+                zoom_at_limit(
+                    &zoom_out_for_gate,
+                    effective_limits(&zoom_out_for_gate),
+                    false,
+                )
+            })
+            .style_when(move || !zoom_out_show.get(), Styled::hidden)
+            .on_press(Some(ControlHandler::native(move || {
+                let limits = effective_limits(&zoom_out_for_press);
+
+                zoom_by(&zoom_out_for_press, 1.0 / ZOOM_STEP, limits);
+                fire_control(zoom_out_handler.get().as_ref());
+            })))
+            .child(icon_element(ControlIcon::ZoomOut))
+            .into_element(),
+    );
+
+    let fit_scope = scope.clone();
+    let fit_handler = on_fit_view;
+    let fit_labels = labels;
+
+    buttons.push(
+        nsh_flow_control_button()
+            .label(move || Some(fit_labels.get().fit_view))
+            .style_when(move || !show_fit_view.get(), Styled::hidden)
+            .on_press(Some(ControlHandler::native(move || {
+                (fit_scope.fit_view)();
+                fire_control(fit_handler.get().as_ref());
+            })))
+            .child(icon_element(ControlIcon::Fit))
+            .into_element(),
+    );
+
+    // One toggle: its name follows the action it takes ("Lock
+    // canvas" while interactive), while its icon follows the
+    // effective state (open padlock while interactive, closed
+    // while locked), so an app that mounts a locked canvas shows
+    // "Unlock canvas" under a closed padlock.
+    let toggle_enabled = scope.interactive;
+    let toggle_effective = scope.input_enabled;
+    let toggle_app = scope.input_prop;
+    let toggle_handler = on_interactive_change;
+    let lock_labels = labels;
+
+    buttons.push(
+        nsh_flow_control_button()
+            .label(move || {
+                let labels = lock_labels.get();
+
+                Some(if toggle_effective.get() {
+                    labels.lock
+                } else {
+                    labels.unlock
+                })
+            })
+            .selected(move || !toggle_effective.get())
+            .style_when(
+                move || !show_interactive.get() || !toggle_app.get(),
+                Styled::hidden,
+            )
+            .on_press(Some(ControlHandler::native(move || {
+                let next = !toggle_effective.get_untracked();
+
+                toggle_enabled.set(next);
+                fire_toggle(toggle_handler.get().as_ref(), next);
+            })))
+            .child(
+                canvas(move || {
+                    paint_icon(if toggle_effective.get() {
+                        ControlIcon::Unlock
+                    } else {
+                        ControlIcon::Lock
+                    })
+                })
+                .w(px(14.0))
+                .h(px(14.0))
+                .pointer_events(PointerEvents::None),
+            )
+            .into_element(),
+    );
+
+    buttons.push(children.get().into_element());
+
+    let toolbar = view()
+        .pointer_events(PointerEvents::Auto)
+        .role(AccessibilityRole::Toolbar)
+        .label(move || labels.get().controls)
+        .gap_1()
+        .p_1()
+        .flex_col()
+        .style_when(
+            move || orientation.get() == ControlOrientation::Horizontal,
+            Styled::flex_row,
+        )
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .shadow_sm()
+        .children(buttons);
+
+    let slot = view()
         .absolute()
         .inset_0()
+        .p_2()
         .pointer_events(PointerEvents::BoxNone)
-        .child(dynamic(move || {
-            let labels = labels.get();
-            let position = position.get();
-            let limits = effective_limits(&scope);
-            let mut buttons: Vec<AnyElement> = Vec::new();
+        .justify_start()
+        .items_start()
+        .style_when(
+            move || position.get().aligns().0 == Align::Center,
+            Styled::justify_center,
+        )
+        .style_when(
+            move || position.get().aligns().0 == Align::End,
+            Styled::justify_end,
+        )
+        .style_when(
+            move || position.get().aligns().1 == Align::Center,
+            Styled::items_center,
+        )
+        .style_when(
+            move || position.get().aligns().1 == Align::End,
+            Styled::items_end,
+        );
 
-            if show_zoom.get() {
-                let zoom_in_scope = scope.clone();
-                let zoom_in_gate = zoom_in_scope.clone();
-                let zoom_in_handler = on_zoom_in;
-                buttons.push(
-                    nsh_flow_control_button()
-                        .label(Some(labels.zoom_in.clone()))
-                        .disabled(move || zoom_at_limit(&zoom_in_gate, limits, true))
-                        .on_press(Some(ControlHandler::native(move || {
-                            zoom_by(&zoom_in_scope, ZOOM_STEP, limits);
-                            fire_control(zoom_in_handler.get().as_ref());
-                        })))
-                        .child(icon_element(ControlIcon::ZoomIn))
-                        .into_element(),
-                );
-
-                let zoom_out_scope = scope.clone();
-                let zoom_out_gate = zoom_out_scope.clone();
-                let zoom_out_handler = on_zoom_out;
-                buttons.push(
-                    nsh_flow_control_button()
-                        .label(Some(labels.zoom_out.clone()))
-                        .disabled(move || zoom_at_limit(&zoom_out_gate, limits, false))
-                        .on_press(Some(ControlHandler::native(move || {
-                            zoom_by(&zoom_out_scope, 1.0 / ZOOM_STEP, limits);
-                            fire_control(zoom_out_handler.get().as_ref());
-                        })))
-                        .child(icon_element(ControlIcon::ZoomOut))
-                        .into_element(),
-                );
-            }
-
-            if show_fit_view.get() {
-                let fit_scope = scope.clone();
-                let fit_handler = on_fit_view;
-                buttons.push(
-                    nsh_flow_control_button()
-                        .label(Some(labels.fit_view.clone()))
-                        .on_press(Some(ControlHandler::native(move || {
-                            (fit_scope.fit_view)();
-                            fire_control(fit_handler.get().as_ref());
-                        })))
-                        .child(icon_element(ControlIcon::Fit))
-                        .into_element(),
-                );
-            }
-
-            if show_interactive.get() {
-                // One toggle: its name follows the action it takes ("Lock
-                // canvas" while interactive), while its icon follows the
-                // effective state (open padlock while interactive, closed
-                // while locked), so an app that mounts a locked canvas shows
-                // "Unlock canvas" under a closed padlock.
-                let toggle_enabled = scope.interactive;
-                let toggle_effective = scope.input_enabled;
-                let toggle_app = scope.input_prop;
-                let toggle_handler = on_interactive_change;
-                let lock = labels.lock.clone();
-                let unlock = labels.unlock.clone();
-
-                buttons.push(
-                    nsh_flow_control_button()
-                        .label(move || {
-                            Some(if toggle_effective.get() {
-                                lock.clone()
-                            } else {
-                                unlock.clone()
-                            })
-                        })
-                        .selected(move || !toggle_effective.get())
-                        .style_when(move || !toggle_app.get(), Styled::hidden)
-                        .on_press(Some(ControlHandler::native(move || {
-                            let next = !toggle_effective.get_untracked();
-                            toggle_enabled.set(next);
-                            fire_toggle(toggle_handler.get().as_ref(), next);
-                        })))
-                        .child(
-                            canvas(move || {
-                                paint_icon(if toggle_effective.get() {
-                                    ControlIcon::Unlock
-                                } else {
-                                    ControlIcon::Lock
-                                })
-                            })
-                            .w(px(14.0))
-                            .h(px(14.0))
-                            .pointer_events(PointerEvents::None),
-                        )
-                        .into_element(),
-                );
-            }
-
-            buttons.push(children.get().into_element());
-
-            let mut toolbar = view()
-                .pointer_events(PointerEvents::Auto)
-                .role(AccessibilityRole::Toolbar)
-                .label(labels.controls)
-                .gap_1()
-                .p_1()
-                .rounded(move || theme().radius)
-                .border_1()
-                .border_color(move || theme().border)
-                .bg(move || theme().popover)
-                .shadow_sm();
-
-            toolbar = if orientation.get() == ControlOrientation::Horizontal {
-                toolbar.flex_row()
-            } else {
-                toolbar.flex_col()
-            };
-
-            let slot = panel_slot(position);
-
-            slot.child(toolbar.children(buttons)).into_element()
-        }))
-        // The island's own frame passes presses through too: only the toolbar
-        // inside it takes them.
+    // The island's own frame passes presses through too: only the toolbar
+    // inside it takes them.
+    slot.child(toolbar)
         .pointer_events(PointerEvents::BoxNone)
         .into_element()
 }
@@ -349,8 +386,8 @@ fn zoom_by(scope: &NshFlowViewScope, factor: f64, limits: ZoomRange) {
 }
 
 /// The range both the zoom step and its disabled gate use: the view props,
-/// tightened by the controller's own range. Resolved once per rebuild so the
-/// per-commit gate never borrows the controller.
+/// tightened by the controller's own range. Resolved at each evaluation, so
+/// a gate or a press always reads the current range.
 fn effective_limits(scope: &NshFlowViewScope) -> ZoomRange {
     let view = ZoomRange::try_new(scope.min_zoom, scope.max_zoom).unwrap_or_default();
     let Some(handle) = scope.controller.as_ref() else {
