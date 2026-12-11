@@ -2,8 +2,8 @@
 //!
 //! Covers `Controller::measure` through the public root API: 1,000 ids read
 //! from a controller holding 2,000 nodes arranged as nested parent chains.
-//! `measure` resolves each id through the sub-flow resolver today, so this
-//! bench records the repeated-resolution cost before it is removed.
+//! `measure` resolves the graph once per call, so this bench records the cost
+//! of reading 1,000 ids from a controller holding 2,000 nodes.
 //!
 //! The controller is a plain Rust value (`Controller::new(ControllerConfig)`)
 //! and needs no NSH harness, so the bench measures the real public entry
