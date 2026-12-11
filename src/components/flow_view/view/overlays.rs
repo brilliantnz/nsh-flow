@@ -17,7 +17,7 @@ use crate::bridge::{
     ConnectionLineRender, EdgeContextMenuEvent, NodeContextMenuEvent, PaneEvent, PanelPosition,
     SelectionContextMenuEvent,
 };
-use crate::components::background::{BackgroundSpec, paint_background};
+use crate::components::background::{BackgroundSpec, paint_background, resolved_pattern_ink};
 use crate::components::geom::px;
 use crate::components::handle::nsh_flow_handle;
 use crate::components::overlays::{default_attribution, nsh_flow_edge_text};
@@ -178,10 +178,7 @@ fn shader_layer(
 
     let pan_total_x = auto_gesture_x.add(&pan_x);
     let pan_total_y = auto_gesture_y.add(&pan_y);
-    let ink = spec.color().map_or_else(
-        || color(tokens::color(tokens::BACKGROUND_PATTERN, || theme().border)),
-        Hsla::from,
-    );
+    let ink = resolved_pattern_ink(spec.color(), spec.variant());
     let fill = spec.bg().map_or(NO_FILL, Hsla::from);
     let pattern = crate::components::background_shader::GridPattern {
         variant: spec.variant(),
