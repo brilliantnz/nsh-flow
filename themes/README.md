@@ -123,20 +123,34 @@ view's `defaultMarkerColor` sits between the two.
 
 | Token                                  | Fallback     | Paints                                                                       |
 | -------------------------------------- | ------------ | ---------------------------------------------------------------------------- |
-| `nshf-handle-fill`                     | `primary`    | Handle dot fill                                                              |
-| `nshf-handle-border`                   | `background` | Handle dot ring                                                              |
-| `nshf-handle-size` (number)            | 8            | Handle dot diameter, in flow points                                          |
+| `nshf-handle-fill`                     | `primary`    | Handle dot fill; ring-variant stroke when set                                |
+| `nshf-handle-border`                   | `background` | Handle dot ring; ring-variant center fill                                    |
+| `nshf-handle-size` (number)            | 8            | Dot-variant handle diameter, in flow points                                  |
+| `nshf-handle-ring-size` (number)       | 8            | Ring-variant handle diameter, in flow points                                 |
 | `nshf-handle-hit-slop` (number)        | 10           | Hit area past the painted dot on every side (a handle's `hitSlop` prop wins) |
 | `nshf-selection-fill`                  | `primary`    | Selection marquee fill                                                       |
 | `nshf-selection-stroke`                | `ring`       | Selection marquee border                                                     |
 | `nshf-selection-fill-opacity` (number) | 0.12         | Selection marquee fill opacity                                               |
 
 Handle rects are captured when a handle registers, so a runtime
-`nshf-handle-size` change applies at the next registration or layout — the
-same cadence as every other registration-time value. The painted dot's size
-binding follows the token live, and the registered rect follows on that
-cadence. A synthetic fallback handle (a node with no registered handles)
-stays zero-size and never reads the token.
+`nshf-handle-size` change (or `nshf-handle-ring-size` for a ring-variant
+handle) applies at the next registration or layout — the same cadence as
+every other registration-time value. The painted handle's size and origin
+bindings follow the tokens and the `variant` live, and the registered rect
+follows on that cadence.
+A synthetic fallback handle (a node with no registered handles) stays
+zero-size and never reads the token.
+
+A handle's `variant` picks how it paints. The default dot variant fills
+the center with the `nshf-handle-fill` ink and rings it with the
+`nshf-handle-border` ink at 1 point. The ring variant swaps those roles
+at the same 1-point border, with one dimming: its center takes the
+border ink, and its stroke takes the connection-state inks while a
+connection is in progress, but while idle it falls back to dimmed
+`muted-foreground` instead of the dot's fill ink — setting
+`nshf-handle-fill` makes the idle ring that ink verbatim. The ring
+paints at the `nshf-handle-ring-size` diameter instead of
+`nshf-handle-size`.
 
 ### Background
 

@@ -6,14 +6,16 @@
 //!
 //! [`NshFlowView`]: crate::NshFlowView
 
+use std::rc::Rc;
+
 use nsh_base::theme;
 use nsh_core::element::EdgeInsets;
 use nsh_core::prelude::*;
 
-use crate::bridge::{ConnectionRule, HandleSide, HandleType};
+use crate::bridge::{ConnectionRule, HandleSide, HandleType, HandleVariant};
 use crate::components::connect::{
-    ConnectionContext, DEFAULT_HANDLE_HIT_SLOP, HANDLE_DOT, RegisteredEntry, handle_key,
-    handle_rect, kind_tag, pan_activation,
+    ConnectionContext, DEFAULT_HANDLE_HIT_SLOP, HANDLE_DOT, HANDLE_RING, RegisteredEntry,
+    handle_key, handle_rect, kind_tag, pan_activation,
 };
 use crate::components::flow_view::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
 use crate::components::geom::px;
@@ -35,6 +37,10 @@ pub struct NshFlowHandleProps {
     /// Which end of an edge the handle serves (default: source).
     #[prop(default)]
     pub kind: Prop<HandleType>,
+
+    /// How the handle is drawn (default: dot).
+    #[prop(default)]
+    pub variant: Prop<HandleVariant>,
 
     /// The node side the handle sits on (default: top).
     #[prop(default)]
@@ -78,6 +84,65 @@ fn resolve_hit_slop(prop: Option<f64>, token: f64) -> f64 {
     match prop {
         Some(value) if value.is_finite() && value >= 0.0 => value,
         _ => token,
+    }
+}
+
+/// The extent a handle paints and registers at for one variant: the dot
+/// size for [`HandleVariant::Dot`], the ring size for
+/// [`HandleVariant::Ring`]. Callers pass the two token values (each
+/// already resolved against its built-in default), so the dot variant's
+/// extent is exactly what it was before the ring variant existed.
+fn variant_extent(variant: HandleVariant, dot_size: f64, ring_size: f64) -> f64 {
+    match variant {
+        HandleVariant::Dot => dot_size,
+        HandleVariant::Ring => ring_size,
+    }
+}
+
+/// How an in-progress connection relates to one handle, for choosing its
+/// ink: the handle is idle, a valid target for the opposite kind, or an
+/// invalid same-kind peer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionInkClass {
+    /// No active connection, or this handle is its source: the variant's
+    /// idle ink applies.
+    Idle,
+
+    /// The connection started at the opposite kind, so this handle is a
+    /// valid drop target.
+    ValidOpposite,
+
+    /// The connection started at this handle's own kind (a different
+    /// handle), so dropping here is invalid.
+    InvalidSameKind,
+}
+
+/// Classifies `from` — the active connection's source handle, when one is
+/// in progress — against the handle named by `node`/`kind`/`id`. The
+/// identity check is the raw field equality the dot's tint has always
+/// used, so the dot variant's ink choice is unchanged by sharing this
+/// classification with the ring variant's stroke.
+fn connection_ink_class(
+    from: Option<&RegisteredHandle>,
+    node: &str,
+    kind: HandleKind,
+    id: Option<&str>,
+) -> ConnectionInkClass {
+    let Some(from) = from else {
+        return ConnectionInkClass::Idle;
+    };
+
+    let same = from.node_id == node && from.kind == kind && from.id.as_deref() == id;
+
+    if same {
+        return ConnectionInkClass::Idle;
+    }
+
+    match (from.kind, kind) {
+        (HandleKind::Source, HandleKind::Target) | (HandleKind::Target, HandleKind::Source) => {
+            ConnectionInkClass::ValidOpposite
+        }
+        _ => ConnectionInkClass::InvalidSameKind,
     }
 }
 
@@ -125,6 +190,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
 
     let node = props.node.get();
     let kind = HandleKind::from(props.kind.get());
+    let variant = props.variant.get();
     let side = FlowPosition::from(props.position.get());
     let offset = props.offset.get();
     let id = props.id.get();
@@ -140,9 +206,10 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
 
     let key = handle_key(&node, kind, id.as_deref());
     // The registered rect is captured here and again at layout, so a runtime
-    // handle-size token change applies on the next registration or layout,
-    // the same cadence as every other registration-time value. The dot's own
-    // size binding below reads the token live.
+    // handle-size token change (the ring-size token for a ring handle)
+    // applies on the next registration or layout, the same cadence as every
+    // other registration-time value. The handle's own size binding below
+    // reads the tokens and the variant live.
     let handle = hub.as_ref().and_then(|hub| {
         hub.node_bounds(&node).map(|bounds| RegisteredHandle {
             node_id: node.clone(),
@@ -153,7 +220,11 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                 bounds,
                 side,
                 offset,
-                tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                variant_extent(
+                    variant,
+                    tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                    tokens::number(tokens::HANDLE_RING_SIZE, HANDLE_RING),
+                ),
             ),
         })
     });
@@ -187,27 +258,41 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let tint_node = node.clone();
     let tint_kind = kind;
     let tint_id = id;
+    let ring_state = hub.as_ref().map(ConnectionContext::state);
+    let ring_node = node.clone();
+    let ring_kind = kind;
+    let ring_id = tint_id.clone();
     let tint = move || {
-        let Some(state) = state else {
-            return tokens::color(tokens::HANDLE_FILL, || theme().primary);
-        };
-        let Some(active) = state.get() else {
-            return tokens::color(tokens::HANDLE_FILL, || theme().primary);
-        };
+        let active = state.as_ref().and_then(|state| state.get());
 
-        let same = active.from.node_id == tint_node
-            && active.from.kind == tint_kind
-            && active.from.id == tint_id;
-
-        if same {
-            return tokens::color(tokens::HANDLE_FILL, || theme().primary);
+        match connection_ink_class(
+            active.as_ref().map(|active| &active.from),
+            &tint_node,
+            tint_kind,
+            tint_id.as_deref(),
+        ) {
+            ConnectionInkClass::Idle => tokens::color(tokens::HANDLE_FILL, || theme().primary),
+            ConnectionInkClass::ValidOpposite => theme().ring,
+            ConnectionInkClass::InvalidSameKind => theme().destructive,
         }
+    };
 
-        match (active.from.kind, tint_kind) {
-            (HandleKind::Source, HandleKind::Target) | (HandleKind::Target, HandleKind::Source) => {
-                theme().ring
-            }
-            _ => theme().destructive,
+    // The ring variant's stroke: dimmed while idle (the fill token when a
+    // theme sets it, else the dimmed fallback in `handle_ring_stroke`),
+    // brightening only to the connection-state inks while a connection
+    // is in progress.
+    let ring_ink = move || {
+        let active = ring_state.as_ref().and_then(|state| state.get());
+
+        match connection_ink_class(
+            active.as_ref().map(|active| &active.from),
+            &ring_node,
+            ring_kind,
+            ring_id.as_deref(),
+        ) {
+            ConnectionInkClass::Idle => tokens::handle_ring_stroke(),
+            ConnectionInkClass::ValidOpposite => theme().ring,
+            ConnectionInkClass::InvalidSameKind => theme().destructive,
         }
     };
 
@@ -230,14 +315,59 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
         }
     };
 
+    // Shared so both paint bindings below can read the ink logics; the
+    // ring variant swaps which one paints the fill vs. the ring, and its
+    // stroke reads `ring_ink` (dim while idle) instead of the dot's tint.
+    let tint: Rc<dyn Fn() -> nsh_core::element::AdaptiveColor> = Rc::new(tint);
+    let border: Rc<dyn Fn() -> nsh_core::element::AdaptiveColor> = Rc::new(border);
+    let ring_ink: Rc<dyn Fn() -> nsh_core::element::AdaptiveColor> = Rc::new(ring_ink);
+
     let hit_slop_prop = props.hit_slop;
 
-    let mut dot = view()
-        .size(move || nsh_core::element::px(px(tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT))))
-        .rounded_full()
-        .border_1()
-        .bg(tint)
-        .border_color(border)
+    let size_variant = props.variant;
+
+    let base = view()
+        .size(move || {
+            nsh_core::element::px(px(variant_extent(
+                size_variant.get(),
+                tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                tokens::number(tokens::HANDLE_RING_SIZE, HANDLE_RING),
+            )))
+        })
+        .rounded_full();
+
+    // Both variants share the 1-point border; the ring variant swaps the
+    // ink assignments (its center takes the border/knockout ink, its
+    // stroke takes the connection-state ink with the dimmed idle stroke
+    // from `ring_ink`). Reading the variant inside the paint closures and
+    // the size/origin bindings lets a live prop change repaint and resize
+    // without rebuilding the handle; only the registered rect follows at
+    // the registration/layout cadence above.
+    let variant_prop = props.variant;
+
+    let bg_fill = Rc::clone(&tint);
+    let bg_border = Rc::clone(&border);
+    let fill = move || {
+        if variant_prop.get() == HandleVariant::Ring {
+            bg_border()
+        } else {
+            bg_fill()
+        }
+    };
+
+    let ring_stroke = Rc::clone(&ring_ink);
+    let ring_border = Rc::clone(&border);
+    let ring = move || {
+        if variant_prop.get() == HandleVariant::Ring {
+            ring_stroke()
+        } else {
+            ring_border()
+        }
+    };
+
+    let mut dot = base.border_1().bg(fill).border_color(ring);
+
+    dot = dot
         .hit_slop(move || {
             EdgeInsets::all(nsh_core::element::px(px(resolve_hit_slop(
                 hit_slop_prop.get(),
@@ -262,8 +392,10 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     if let Some(hub) = &hub {
         let left_hub = hub.clone();
         let left_node = node.clone();
+        let left_variant = props.variant;
         let top_hub = hub.clone();
         let top_node = node;
+        let top_variant = props.variant;
 
         dot = dot
             .absolute()
@@ -273,7 +405,11 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                         bounds,
                         side,
                         offset,
-                        tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                        variant_extent(
+                            left_variant.get(),
+                            tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                            tokens::number(tokens::HANDLE_RING_SIZE, HANDLE_RING),
+                        ),
                         tokens::number(tokens::CHROME_PADDING, NODE_CHROME_PADDING),
                     )
                     .0
@@ -285,7 +421,11 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                         bounds,
                         side,
                         offset,
-                        tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                        variant_extent(
+                            top_variant.get(),
+                            tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                            tokens::number(tokens::HANDLE_RING_SIZE, HANDLE_RING),
+                        ),
                         tokens::number(tokens::CHROME_PADDING, NODE_CHROME_PADDING),
                     )
                     .1
@@ -318,7 +458,11 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                             bounds,
                             layout_handle.position,
                             offset,
-                            tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                            variant_extent(
+                                variant,
+                                tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                                tokens::number(tokens::HANDLE_RING_SIZE, HANDLE_RING),
+                            ),
                         ),
                         ..layout_handle.clone()
                     },
@@ -455,6 +599,73 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn variant_extent_selects_the_size_for_the_variant() {
+        assert_eq!(
+            variant_extent(HandleVariant::Dot, 8.0, 12.0),
+            8.0,
+            "the dot variant takes the dot size",
+        );
+        assert_eq!(
+            variant_extent(HandleVariant::Ring, 8.0, 12.0),
+            12.0,
+            "the ring variant takes the ring size",
+        );
+    }
+
+    #[test]
+    fn connection_ink_classifies_idle_own_valid_and_invalid_sources() {
+        let from = |node: &str, kind: HandleKind, id: Option<&str>| RegisteredHandle {
+            node_id: node.to_owned(),
+            id: id.map(str::to_owned),
+            kind,
+            position: FlowPosition::Right,
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 8.0,
+                height: 8.0,
+            },
+        };
+        let own_id = Some("out".to_owned());
+
+        assert_eq!(
+            connection_ink_class(None, "a", HandleKind::Source, own_id.as_deref()),
+            ConnectionInkClass::Idle,
+            "no active connection is idle",
+        );
+        assert_eq!(
+            connection_ink_class(
+                Some(&from("a", HandleKind::Source, Some("out"))),
+                "a",
+                HandleKind::Source,
+                own_id.as_deref(),
+            ),
+            ConnectionInkClass::Idle,
+            "the connection's own source handle is idle",
+        );
+        assert_eq!(
+            connection_ink_class(
+                Some(&from("b", HandleKind::Target, None)),
+                "a",
+                HandleKind::Source,
+                own_id.as_deref(),
+            ),
+            ConnectionInkClass::ValidOpposite,
+            "an opposite-kind source is a valid target relationship",
+        );
+        assert_eq!(
+            connection_ink_class(
+                Some(&from("b", HandleKind::Source, None)),
+                "a",
+                HandleKind::Source,
+                own_id.as_deref(),
+            ),
+            ConnectionInkClass::InvalidSameKind,
+            "a same-kind source from another handle is invalid",
+        );
     }
 
     #[test]

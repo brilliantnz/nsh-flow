@@ -10,6 +10,11 @@ use crate::core::viewport::Rect;
 /// The diameter of a handle dot in flow points.
 pub(crate) const HANDLE_DOT: f64 = 8.0;
 
+/// The diameter of a ring-variant handle dot in flow points: the outer
+/// diameter, the same visual footprint as the dot by design but
+/// independently tunable.
+pub(crate) const HANDLE_RING: f64 = 8.0;
+
 /// How far a handle dot's hit area extends past the painted dot on every
 /// side, in flow points, when neither the handle's `hit_slop` prop nor
 /// the `nshf-handle-hit-slop` token sets it.
@@ -35,9 +40,10 @@ pub(crate) fn kind_tag(kind: HandleKind) -> &'static str {
 /// The box of a handle anchored at its node's side, moved `offset` flow points
 /// along that side from the midpoint.
 ///
-/// `requested_size` is the dot's diameter: the handle-size token resolved
-/// by the caller. An unusable size keeps [`HANDLE_DOT`], so registration
-/// can never stamp a degenerate box.
+/// `requested_size` is the handle's diameter for its variant: the dot- or
+/// ring-size token resolved by the caller. An unusable size keeps
+/// [`HANDLE_DOT`] (the same built-in value as [`HANDLE_RING`]), so
+/// registration can never stamp a degenerate box.
 pub(crate) fn handle_rect(
     bounds: Rect,
     side: FlowPosition,

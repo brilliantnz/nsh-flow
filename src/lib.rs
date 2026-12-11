@@ -26,7 +26,7 @@ pub use bridge::{
     DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeIdFormat, EdgeKind, EdgeMarker,
     EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent,
     FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide, HandleType,
-    InitEvent, KeySpec, LiveGestureEvent, MarkerType, MoveEvent, NodeConnection,
+    HandleVariant, InitEvent, KeySpec, LiveGestureEvent, MarkerType, MoveEvent, NodeConnection,
     NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodeResizeEvent,
     NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
     ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,

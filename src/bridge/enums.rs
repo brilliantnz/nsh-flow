@@ -22,6 +22,20 @@ pub enum HandleType {
     Target,
 }
 
+/// How a handle dot is drawn.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
+pub enum HandleVariant {
+    /// A filled dot with a thin knockout ring.
+    #[default]
+    Dot,
+
+    /// A ring: the stroke takes the connection-state ink (dimmed while
+    /// idle, or the fill token when set), the center takes the
+    /// knockout/border ink.
+    Ring,
+}
+
 /// The node side a handle sits on.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]

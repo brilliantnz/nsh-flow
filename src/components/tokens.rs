@@ -69,6 +69,9 @@ pub(crate) const HANDLE_BORDER: &str = "nshf-handle-border";
 /// A handle dot's diameter, in flow points.
 pub(crate) const HANDLE_SIZE: &str = "nshf-handle-size";
 
+/// A ring-variant handle's diameter, in flow points.
+pub(crate) const HANDLE_RING_SIZE: &str = "nshf-handle-ring-size";
+
 /// A handle dot's hit slop: how far its hit area extends past the
 /// painted dot, in flow points. May be zero (the dot itself only). The
 /// fallback value lives with the dot geometry as
@@ -255,6 +258,22 @@ pub(crate) fn connection_stroke_with(theme: &Theme) -> AdaptiveColor {
     theme
         .color(CONNECTION_STROKE)
         .unwrap_or(theme.muted_foreground)
+}
+
+/// The ring-variant handle's idle stroke: the `nshf-handle-fill` token
+/// verbatim when set, else the `muted-foreground` role dimmed by
+/// [`EDGE_DEFAULT_OPACITY`](crate::components::flow_view::EDGE_DEFAULT_OPACITY).
+pub(crate) fn handle_ring_stroke() -> AdaptiveColor {
+    handle_ring_stroke_with(&theme())
+}
+
+/// [`handle_ring_stroke`] against one theme.
+pub(crate) fn handle_ring_stroke_with(theme: &Theme) -> AdaptiveColor {
+    theme.color(HANDLE_FILL).unwrap_or_else(|| {
+        theme
+            .muted_foreground
+            .opacity(crate::components::flow_view::EDGE_DEFAULT_OPACITY)
+    })
 }
 
 /// Whether a zero from the theme is a value or a mistake. Zero is kept for
@@ -615,6 +634,72 @@ mod tests {
                 dark: ink("yellow"),
             },
             "a set token wins in both appearances"
+        );
+    }
+
+    #[test]
+    fn the_handle_ring_stroke_is_dimmed_muted_foreground_unless_the_fill_token_is_set() {
+        use nsh_core::element::{Color as Ink, Hsla};
+
+        use crate::components::flow_view::EDGE_DEFAULT_OPACITY;
+
+        let ink = |name: &str| Hsla::from(Ink::parse(name).expect("a named color parses"));
+
+        // No `nshf-handle-fill`: the ring's idle stroke is the
+        // `muted-foreground` role dimmed by `EDGE_DEFAULT_OPACITY` in
+        // each appearance's own value.
+        let plain = theme_of(
+            r#"{
+                "cssVars": {
+                    "light": { "muted-foreground": "red" },
+                    "dark": { "muted-foreground": "blue" }
+                }
+            }"#,
+        );
+
+        assert_eq!(
+            color_opt_with(&plain, HANDLE_FILL),
+            None,
+            "the premise: the token is unset"
+        );
+        assert_eq!(
+            handle_ring_stroke_with(&plain),
+            AdaptiveColor {
+                light: ink("red").opacity(EDGE_DEFAULT_OPACITY),
+                dark: ink("blue").opacity(EDGE_DEFAULT_OPACITY),
+            },
+            "an unset token dims the muted-foreground role in both appearances"
+        );
+        assert_ne!(
+            handle_ring_stroke_with(&plain),
+            color_with(&plain, HANDLE_FILL, || plain.primary),
+            "an unset token keeps the ring's idle stroke dimmer than the dot's idle fill"
+        );
+
+        // A set fill token wins verbatim, at full opacity, over the
+        // dimmed role.
+        let themed = theme_of(
+            r#"{
+                "cssVars": {
+                    "light": {
+                        "muted-foreground": "red",
+                        "nshf-handle-fill": "green"
+                    },
+                    "dark": {
+                        "muted-foreground": "blue",
+                        "nshf-handle-fill": "yellow"
+                    }
+                }
+            }"#,
+        );
+
+        assert_eq!(
+            handle_ring_stroke_with(&themed),
+            AdaptiveColor {
+                light: ink("green"),
+                dark: ink("yellow"),
+            },
+            "a set token is the stroke verbatim, undimmed"
         );
     }
 }

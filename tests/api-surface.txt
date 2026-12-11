@@ -39,6 +39,7 @@ enum FlowErrorCode
 enum FlowPosition
 enum HandleSide
 enum HandleType
+enum HandleVariant
 enum IntersectionMode
 enum MarkerKind
 enum MarkerType
@@ -529,6 +530,8 @@ variant HandleSide.Right
 variant HandleSide.Top
 variant HandleType.Source
 variant HandleType.Target
+variant HandleVariant.Dot
+variant HandleVariant.Ring
 variant IntersectionMode.Contained
 variant IntersectionMode.Partial
 variant MarkerKind.Arrow
