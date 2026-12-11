@@ -20,7 +20,7 @@ use crate::components::flow_view::NshFlowViewEvent;
 use crate::components::flow_view::placement::PlacedNodes;
 use crate::core::edges::FlowPosition;
 use crate::core::hit::{
-    ConnectionRule as CoreConnectionRule, EdgeGraph, HandleKind, RegisteredHandle,
+    ConnectionMode, ConnectionRule as CoreConnectionRule, EdgeGraph, HandleKind, RegisteredHandle,
     connection_valid_in, handle_anchor, normalized_handle, same_handle,
 };
 use crate::core::viewport::{Point, Rect, Viewport};
@@ -54,15 +54,25 @@ pub(crate) struct RegisteredEntry {
     pub connectable_end: bool,
 }
 
+/// Dead registration-order keys kept past the live handles: remounts and
+/// connectable toggles re-register within moments and keep their stable
+/// place, while keys shed past this bound (oldest first) simply take the
+/// back slot if they ever return. Live keys are always kept.
+const MAX_TOMBSTONES: usize = 1024;
+
 /// The view's handle registry, keyed by node, kind, and handle id.
 #[derive(Clone, Default)]
 pub(crate) struct HandleRegistry {
     handles: Rc<RefCell<BTreeMap<String, RegisteredEntry>>>,
 
-    /// Every key in first-registration order, so an id-less lookup can take
-    /// the first registered handle the way the reference takes the first
-    /// handle in a node's bounds. The map alone is key-ordered, not
-    /// registration-ordered.
+    /// Every key ever registered, in first-registration order, so an
+    /// id-less lookup can take the first registered handle the way the
+    /// reference takes the first handle in a node's bounds. The map alone
+    /// is key-ordered, not registration-ordered. Removal keeps the key
+    /// here as a tombstone: a handle that unmounts and re-registers (a
+    /// connectable toggle, a remount) returns to its original place
+    /// instead of silently moving behind handles registered after it, so
+    /// a falsy-id edge keeps anchoring on the same handle across remounts.
     order: Rc<RefCell<Vec<String>>>,
 
     /// Bumped when a handle box changes, so a canvas paint that reads the
@@ -95,25 +105,25 @@ impl HandleRegistry {
 
     /// Registers or replaces one handle, waking the version when it changed.
     ///
-    /// A first registration appends the key to the registration order; a
-    /// replacement keeps its place, so the first-registered handle stays
-    /// first until it unregisters.
+    /// A first-ever registration appends the key to the registration
+    /// order; a replacement keeps its place, and a re-registration after a
+    /// removal returns to its tombstoned place, so the first-registered
+    /// handle stays first across remounts.
     pub(crate) fn insert(&self, key: String, entry: RegisteredEntry) {
-        let first_registration = {
+        let first_ever = {
             let mut handles = self.handles.borrow_mut();
 
             if handles.get(&key) == Some(&entry) {
                 return;
             }
 
-            let first = !handles.contains_key(&key);
-
             handles.insert(key.clone(), entry);
-            first
+            key
         };
 
-        if first_registration {
-            self.order.borrow_mut().push(key);
+        if !self.order.borrow().contains(&first_ever) {
+            self.order.borrow_mut().push(first_ever);
+            self.shed_dead_keys();
         }
 
         if let Some(version) = self.version {
@@ -121,26 +131,53 @@ impl HandleRegistry {
         }
     }
 
+    /// Sheds the oldest dead registration keys once the order grows past
+    /// [`MAX_TOMBSTONES`], so long-lived canvases with node churn do not
+    /// retain every key ever registered. Live keys always survive.
+    fn shed_dead_keys(&self) {
+        let mut order = self.order.borrow_mut();
+
+        if order.len() <= MAX_TOMBSTONES {
+            return;
+        }
+
+        let handles = self.handles.borrow();
+        let mut excess = order.len() - MAX_TOMBSTONES;
+
+        order.retain(|key| {
+            if handles.contains_key(key) {
+                return true;
+            }
+
+            if excess > 0 {
+                excess -= 1;
+                return false;
+            }
+
+            true
+        });
+    }
+
     /// Removes one handle, waking the version when one was present.
+    ///
+    /// The key stays in the registration order as a tombstone (see the
+    /// `order` field), so a later re-registration resumes its place.
     pub(crate) fn remove(&self, key: &str) {
         let removed = self.handles.borrow_mut().remove(key).is_some();
-
-        if removed {
-            self.order
-                .borrow_mut()
-                .retain(|candidate| candidate.as_str() != key);
-        }
 
         if removed && let Some(version) = self.version {
             version.update(|value| *value += 1);
         }
     }
 
-    /// Every registered handle in stable key order.
+    /// Every registered handle in first-registration order.
     pub(crate) fn handles(&self) -> Vec<RegisteredHandle> {
-        self.handles
-            .borrow()
-            .values()
+        let order = self.order.borrow();
+        let handles = self.handles.borrow();
+
+        order
+            .iter()
+            .filter_map(|key| handles.get(key))
             .map(|entry| entry.handle.clone())
             .collect()
     }
@@ -171,26 +208,32 @@ impl HandleRegistry {
 
     /// The entry nearest `point` within `radius`, excluding `from`.
     ///
-    /// Searches the registered entries in place and copies only the winner, so
-    /// a pointer move during a connection does not clone the whole registry.
+    /// Searches the registered entries in first-registration order — the
+    /// same order `first_handle` anchors a falsy id on — so an equidistant
+    /// tie drops onto the handle paint picks. Entries are searched in
+    /// place and only the winner is copied, so a pointer move during a
+    /// connection does not clone the whole registry.
     fn closest_entry(
         &self,
         point: Point,
         radius: f64,
         from: &RegisteredHandle,
     ) -> Option<RegisteredEntry> {
+        let order = self.order.borrow();
         let handles = self.handles.borrow();
         let closest = crate::core::hit::closest_handle_in(
             point,
             radius,
-            handles.values().map(|entry| &entry.handle),
+            order
+                .iter()
+                .filter_map(|key| handles.get(key))
+                .map(|entry| &entry.handle),
             from,
         )?;
 
-        handles
-            .values()
-            .find(|entry| same_handle(&entry.handle, closest))
-            .cloned()
+        let key = handle_key(&closest.node_id, closest.kind, closest.id.as_deref());
+
+        handles.get(&key).cloned()
     }
 
     /// The entry for one handle, when registered.
@@ -235,6 +278,74 @@ impl HandleRegistry {
             .map(|entry| &entry.handle)
             .find(|handle| handle.node_id == node && handle.kind == kind)
             .cloned()
+    }
+}
+
+/// The registered handle one edge end anchors on, or `None` when it
+/// anchors nowhere.
+///
+/// This is the one resolution paint, hit-testing and reconnect share. An
+/// exact id looks the requested kind up first, then — for a target end in
+/// loose mode only — the source kind. A falsy id (absent or empty) never
+/// exact-matches: it takes the first registered eligible handle, targets
+/// before sources for a loose target end. A missing id on a handled node
+/// resolves nowhere; the caller decides the handle-less fallback.
+pub(crate) fn resolve_endpoint_handle(
+    registry: &HandleRegistry,
+    node: &str,
+    kind: HandleKind,
+    id: Option<&str>,
+    mode: ConnectionMode,
+) -> Option<RegisteredHandle> {
+    if normalized_handle(id).is_none() {
+        return match (kind, mode) {
+            (HandleKind::Target, ConnectionMode::Loose) => registry
+                .first_handle(node, HandleKind::Target)
+                .or_else(|| registry.first_handle(node, HandleKind::Source)),
+            _ => registry.first_handle(node, kind),
+        };
+    }
+
+    registry.handle(node, kind, id).or_else(|| {
+        if matches!((kind, mode), (HandleKind::Target, ConnectionMode::Loose)) {
+            registry.handle(node, HandleKind::Source, id)
+        } else {
+            None
+        }
+    })
+}
+
+/// The synthetic handle for an end on a node with no registered handles:
+/// the node's declared side for the end, else source-right / target-left,
+/// at that side's midpoint.
+pub(crate) fn synthetic_handle(
+    node: &str,
+    kind: HandleKind,
+    id: Option<&str>,
+    bounds: Rect,
+    declared: Option<FlowPosition>,
+) -> RegisteredHandle {
+    let side = declared.unwrap_or(match kind {
+        HandleKind::Source => FlowPosition::Right,
+        HandleKind::Target => FlowPosition::Left,
+    });
+
+    // Zero-size at the midpoint, so `handle_anchor` (the perimeter
+    // point) coincides with the painted fallback midpoint in
+    // `edge_endpoint` instead of floating 3 points outside the border.
+    let midpoint = bounds.side_midpoint(side);
+
+    RegisteredHandle {
+        node_id: node.to_owned(),
+        id: id.map(str::to_owned),
+        kind,
+        position: side,
+        rect: Rect {
+            x: midpoint.x,
+            y: midpoint.y,
+            width: 0.0,
+            height: 0.0,
+        },
     }
 }
 
@@ -839,31 +950,49 @@ impl ConnectionContext {
         self.0.state.set(None);
     }
 
-    /// The registered entry for a reconnect endpoint, or a synthetic one at
-    /// the node's side midpoint when the view never registered it.
+    /// The handle a reconnect drag starts from for one edge end.
+    ///
+    /// Resolution is the paint path's ([`resolve_endpoint_handle`]) under
+    /// the view's current connection mode: exact id, then a falsy id's
+    /// first eligible handle (a loose target end may land on a source
+    /// handle). The returned handle's kind is the requested end's, so the
+    /// fixed end keeps the edge's direction when the resolved handle
+    /// serves the other kind. A missing id on a handled node resolves
+    /// nowhere — paint draws no edge there, so no dot either. Only a node
+    /// with no registered handles at all falls back to a synthetic handle
+    /// at its declared (else default) side midpoint.
     pub(crate) fn reconnect_endpoint(
         &self,
         node: &str,
         kind: HandleKind,
         id: Option<&str>,
     ) -> Option<RegisteredHandle> {
-        if let Some(entry) = self.0.registry.find(node, kind, id) {
-            return Some(entry.handle);
+        let mode = self
+            .0
+            .rule_prop
+            .get_untracked()
+            .unwrap_or_default()
+            .to_core()
+            .mode;
+
+        if let Some(handle) = resolve_endpoint_handle(&self.0.registry, node, kind, id, mode) {
+            return Some(RegisteredHandle { kind, ..handle });
         }
 
         let bounds = self.node_bounds_untracked(node)?;
-        let side = match kind {
-            HandleKind::Source => FlowPosition::Right,
-            HandleKind::Target => FlowPosition::Left,
-        };
+        let declared = self
+            .0
+            .nodes
+            .get_untracked()
+            .iter()
+            .find(|candidate| candidate.id == node)
+            .and_then(|candidate| match kind {
+                HandleKind::Source => candidate.source_position,
+                HandleKind::Target => candidate.target_position,
+            })
+            .map(FlowPosition::from);
 
-        Some(RegisteredHandle {
-            node_id: node.to_owned(),
-            id: id.map(str::to_owned),
-            kind,
-            position: side,
-            rect: handle_rect(bounds, side, 0.0, HANDLE_DOT),
-        })
+        Some(synthetic_handle(node, kind, id, bounds, declared))
     }
 }
 
@@ -1094,7 +1223,57 @@ mod tests {
     }
 
     #[test]
-    fn registration_order_survives_replacement_and_tracks_reregistration() {
+    fn dead_registration_keys_are_shed_past_the_bound() {
+        let registry = HandleRegistry::default();
+
+        for index in 0..(MAX_TOMBSTONES + 8) {
+            let node = format!("node-{index}");
+
+            registry.insert(
+                handle_key(&node, HandleKind::Source, None),
+                entry(&handle(&node, HandleKind::Source, 0.0, 0.0)),
+            );
+        }
+
+        // The eight oldest handles die; their keys sit dead at the front
+        // of the order until the next first-ever registration sheds them.
+        for index in 0..8 {
+            registry.remove(&handle_key(
+                &format!("node-{index}"),
+                HandleKind::Source,
+                None,
+            ));
+        }
+
+        registry.insert(
+            handle_key("node-new", HandleKind::Source, None),
+            entry(&handle("node-new", HandleKind::Source, 0.0, 0.0)),
+        );
+
+        assert!(
+            !registry
+                .order
+                .borrow()
+                .contains(&handle_key("node-0", HandleKind::Source, None)),
+            "the oldest dead key is shed past the bound",
+        );
+        assert!(
+            registry
+                .order
+                .borrow()
+                .contains(&handle_key("node-8", HandleKind::Source, None)),
+            "live keys always survive shedding",
+        );
+        assert!(
+            registry
+                .first_handle("node-9", HandleKind::Source)
+                .is_some(),
+            "a live handle still resolves after shedding",
+        );
+    }
+
+    #[test]
+    fn registration_order_survives_replacement_and_reregistration() {
         let registry = HandleRegistry::default();
         let first = RegisteredHandle {
             id: Some("first".to_owned()),
@@ -1143,8 +1322,7 @@ mod tests {
             "an identical re-insert leaves the order unchanged",
         );
 
-        // Removing the first handle promotes the second; re-registering
-        // the first appends it behind.
+        // Removing the first handle promotes the second while it is gone.
         registry.remove(&first_key);
 
         assert_eq!(
@@ -1153,13 +1331,233 @@ mod tests {
             "the second handle becomes first once the first unregisters",
         );
 
+        // Re-registering the first handle (a remount, a connectable
+        // toggle) returns it to its original place: the order is a
+        // tombstone order, so a falsy-id edge keeps anchoring on the
+        // first-registered-ever handle across remounts instead of
+        // silently re-anchoring on whichever handle stayed mounted.
         registry.insert(first_key, entry(&first));
 
         assert_eq!(
             registry.first_handle("a", HandleKind::Source),
-            Some(second),
-            "a re-registered handle joins the back of the order",
+            Some(first.clone()),
+            "a re-registered handle resumes its first-registered place",
         );
+        assert_eq!(
+            registry.handles(),
+            vec![first, second],
+            "the ordered registry view follows the same tombstone order",
+        );
+    }
+
+    #[test]
+    fn a_registry_tie_among_same_kind_handles_picks_the_first_registered() {
+        let registry = HandleRegistry::default();
+        let from = handle("a", HandleKind::Source, 0.0, 0.0);
+        // Both candidates are 10 points from the origin. Key order would
+        // take "b" before "z"; registration order took "z" first.
+        let first = handle("z", HandleKind::Target, 10.0, 0.0);
+        let second = handle("b", HandleKind::Target, -10.0, 0.0);
+
+        for candidate in [&from, &first, &second] {
+            registry.insert(
+                handle_key(&candidate.node_id, candidate.kind, None),
+                entry(candidate),
+            );
+        }
+
+        let found = registry
+            .closest_entry(Point { x: 0.0, y: 0.0 }, 100.0, &from)
+            .expect("an equally near handle must be found");
+
+        assert_eq!(
+            found.handle.node_id, "z",
+            "a same-kind tie drops on the first-registered handle, the one paint anchors to",
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one parity table over every id case reads clearest together"
+    )]
+    fn endpoint_resolution_matches_paint_for_every_id_case() {
+        let registry = HandleRegistry::default();
+        let named = |node: &str, kind: HandleKind, id: &str, x: f64| RegisteredHandle {
+            id: Some(id.to_owned()),
+            ..handle(node, kind, x, 0.0)
+        };
+        let out = named("n", HandleKind::Source, "out", 10.0);
+        let inbound = named("n", HandleKind::Target, "in", 20.0);
+        let only_source = named("m", HandleKind::Source, "only-src", 30.0);
+
+        for registered in [&out, &inbound, &only_source] {
+            registry.insert(
+                handle_key(
+                    &registered.node_id,
+                    registered.kind,
+                    registered.id.as_deref(),
+                ),
+                entry(registered),
+            );
+        }
+
+        // Exact ids resolve their own handle in both modes.
+        for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
+            assert_eq!(
+                resolve_endpoint_handle(&registry, "n", HandleKind::Source, Some("out"), mode),
+                Some(out.clone()),
+                "an exact source id resolves its handle in {mode:?} mode",
+            );
+            assert_eq!(
+                resolve_endpoint_handle(&registry, "n", HandleKind::Target, Some("in"), mode),
+                Some(inbound.clone()),
+                "an exact target id resolves its handle in {mode:?} mode",
+            );
+        }
+
+        // A falsy id takes the first registered eligible handle.
+        assert_eq!(
+            resolve_endpoint_handle(
+                &registry,
+                "n",
+                HandleKind::Source,
+                None,
+                ConnectionMode::Strict,
+            ),
+            Some(out),
+            "a falsy source id takes the first source handle",
+        );
+        assert_eq!(
+            resolve_endpoint_handle(
+                &registry,
+                "n",
+                HandleKind::Target,
+                Some(""),
+                ConnectionMode::Strict,
+            ),
+            Some(inbound),
+            "an empty target id is falsy too",
+        );
+        assert_eq!(
+            resolve_endpoint_handle(
+                &registry,
+                "m",
+                HandleKind::Target,
+                None,
+                ConnectionMode::Loose,
+            ),
+            Some(only_source.clone()),
+            "a falsy loose target falls through to the first source handle",
+        );
+
+        // A target naming a source handle resolves only in loose mode.
+        assert_eq!(
+            resolve_endpoint_handle(
+                &registry,
+                "m",
+                HandleKind::Target,
+                Some("only-src"),
+                ConnectionMode::Strict,
+            ),
+            None,
+            "strict mode never anchors a target end on a source handle",
+        );
+        assert_eq!(
+            resolve_endpoint_handle(
+                &registry,
+                "m",
+                HandleKind::Target,
+                Some("only-src"),
+                ConnectionMode::Loose,
+            ),
+            Some(only_source),
+            "loose mode anchors a target end on the named source handle",
+        );
+
+        // A missing id on a handled node resolves nowhere, so neither
+        // paint nor a reconnect dot draws there.
+        assert_eq!(
+            resolve_endpoint_handle(
+                &registry,
+                "n",
+                HandleKind::Source,
+                Some("nope"),
+                ConnectionMode::Loose,
+            ),
+            None,
+            "an unknown id on a handled node resolves nowhere",
+        );
+        assert!(registry.has_any_handle("n"), "node n has handles");
+        assert!(
+            !registry.has_any_handle("ghost"),
+            "an unhandled node has no handles",
+        );
+
+        // A node with no handles at all takes the synthetic midpoint
+        // handle, at its declared side when it carries one.
+        let bounds = Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let fallback = synthetic_handle("ghost", HandleKind::Target, None, bounds, None);
+
+        assert_eq!(fallback.position, FlowPosition::Left);
+        assert_eq!(
+            fallback.rect,
+            Rect {
+                x: 100.0,
+                y: 78.0,
+                width: 0.0,
+                height: 0.0
+            },
+            "the synthetic box is zero-size at the painted fallback midpoint",
+        );
+
+        let declared = synthetic_handle(
+            "ghost",
+            HandleKind::Source,
+            Some("missing"),
+            bounds,
+            Some(FlowPosition::Bottom),
+        );
+
+        assert_eq!(declared.position, FlowPosition::Bottom);
+        assert_eq!(
+            declared.rect,
+            Rect {
+                x: 175.0,
+                y: 106.0,
+                width: 0.0,
+                height: 0.0
+            },
+            "a declared side also anchors zero-size at its midpoint",
+        );
+    }
+
+    #[test]
+    fn synthetic_fallback_anchor_equals_the_painted_midpoint() {
+        let bounds = Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        for (kind, side) in [
+            (HandleKind::Source, FlowPosition::Right),
+            (HandleKind::Target, FlowPosition::Left),
+        ] {
+            let synthetic = synthetic_handle("ghost", kind, None, bounds, None);
+
+            assert_eq!(
+                crate::core::hit::handle_anchor(&synthetic),
+                bounds.side_midpoint(side),
+                "the synthetic anchor coincides with the painted midpoint",
+            );
+        }
     }
 
     /// A handle box whose center is `(x, y)`.

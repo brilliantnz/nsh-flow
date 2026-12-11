@@ -326,38 +326,16 @@ fn edge_endpoint(
     connection_mode: ConnectionMode,
     offsets: Option<NodeOffsets<'_>>,
 ) -> Option<EdgeEndpoint> {
-    // A falsy id never exact-matches: it anchors on the first registered
-    // eligible handle below, as the reference takes the first bound.
-    let falsy_id = handle_id.is_none_or(str::is_empty);
-
-    // The exact-id lookup, in eligible order: the requested kind first,
-    // then — for a target end in loose mode only — the source kind.
-    let mut handle = if falsy_id {
-        None
-    } else {
-        registry.handle(edge_node, kind, handle_id)
-    };
-
-    if handle.is_none()
-        && !falsy_id
-        && matches!(
-            (kind, connection_mode),
-            (HandleKind::Target, ConnectionMode::Loose)
-        )
-    {
-        handle = registry.handle(edge_node, HandleKind::Source, handle_id);
-    }
-
-    // A falsy id takes the first registered eligible handle, targets
-    // before sources in loose mode.
-    if handle.is_none() && falsy_id {
-        handle = match (kind, connection_mode) {
-            (HandleKind::Target, ConnectionMode::Loose) => registry
-                .first_handle(edge_node, HandleKind::Target)
-                .or_else(|| registry.first_handle(edge_node, HandleKind::Source)),
-            _ => registry.first_handle(edge_node, kind),
-        };
-    }
+    // The shared resolution (see `connect::resolve_endpoint_handle`): a
+    // falsy id never exact-matches, it anchors on the first registered
+    // eligible handle, as the reference takes the first bound.
+    let handle = crate::components::connect::resolve_endpoint_handle(
+        registry,
+        edge_node,
+        kind,
+        handle_id,
+        connection_mode,
+    );
 
     let mut endpoint = if let Some(handle) = handle {
         EdgeEndpoint {

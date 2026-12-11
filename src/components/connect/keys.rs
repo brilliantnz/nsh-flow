@@ -9,6 +9,7 @@ use crate::core::viewport::Rect;
 
 /// The diameter of a handle dot in flow points.
 pub(crate) const HANDLE_DOT: f64 = 6.0;
+
 /// How far a handle dot's hit area extends past the painted dot on every
 /// side, in flow points, when neither the handle's `hit_slop` prop nor
 /// the `nshf-handle-hit-slop` token sets it.
@@ -33,6 +34,10 @@ pub(crate) fn kind_tag(kind: HandleKind) -> &'static str {
 
 /// The box of a handle anchored at its node's side, moved `offset` flow points
 /// along that side from the midpoint.
+///
+/// `requested_size` is the dot's diameter: the handle-size token resolved
+/// by the caller. An unusable size keeps [`HANDLE_DOT`], so registration
+/// can never stamp a degenerate box.
 pub(crate) fn handle_rect(
     bounds: Rect,
     side: FlowPosition,
@@ -64,34 +69,6 @@ pub(crate) fn handle_rect(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn handle_rect_takes_the_callers_size_and_keeps_the_default_when_unusable() {
-        let bounds = Rect {
-            x: 10.0,
-            y: 20.0,
-            width: 150.0,
-            height: 56.0,
-        };
-
-        assert_eq!(
-            handle_rect(bounds, FlowPosition::Right, 0.0, 10.0),
-            Rect {
-                x: 155.0,
-                y: 43.0,
-                width: 10.0,
-                height: 10.0,
-            },
-            "a 10-point dot centers on the side midpoint",
-        );
-        for size in [0.0, -4.0, f64::NAN, f64::INFINITY] {
-            assert_eq!(
-                handle_rect(bounds, FlowPosition::Right, 0.0, size).width,
-                HANDLE_DOT,
-                "size {size} keeps the default dot"
-            );
-        }
-    }
 
     #[test]
     fn handle_rect_moves_along_its_side_from_the_midpoint() {
@@ -132,5 +109,33 @@ mod tests {
             },
             "a bottom handle offset moves right",
         );
+    }
+
+    #[test]
+    fn handle_rect_takes_the_callers_size_and_keeps_the_default_when_unusable() {
+        let bounds = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        assert_eq!(
+            handle_rect(bounds, FlowPosition::Right, 0.0, 10.0),
+            Rect {
+                x: 155.0,
+                y: 43.0,
+                width: 10.0,
+                height: 10.0,
+            },
+            "a 10-point dot centers on the side midpoint",
+        );
+        for size in [0.0, -4.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                handle_rect(bounds, FlowPosition::Right, 0.0, size).width,
+                HANDLE_DOT,
+                "size {size} keeps the default dot"
+            );
+        }
     }
 }

@@ -44,6 +44,7 @@ pub struct NshFlowHandleProps {
     /// positive to the right or down (default: 0).
     #[prop(default)]
     pub offset: Prop<f64>,
+
     /// How far the dot's hit area extends past the painted dot on every
     /// side, in flow points. Absent uses the `nshf-handle-hit-slop`
     /// token, then the built-in default (10).
@@ -138,6 +139,10 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     );
 
     let key = handle_key(&node, kind, id.as_deref());
+    // The registered rect is captured here and again at layout, so a runtime
+    // handle-size token change applies on the next registration or layout,
+    // the same cadence as every other registration-time value. The dot's own
+    // size binding below reads the token live.
     let handle = hub.as_ref().and_then(|hub| {
         hub.node_bounds(&node).map(|bounds| RegisteredHandle {
             node_id: node.clone(),
