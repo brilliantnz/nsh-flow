@@ -470,7 +470,14 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 // nothing; a selected node keeps its selected border.
                 .hover(|style| {
                     style.border_color(move || {
-                        if built_in == BuiltInKind::Group {
+                        if built_in == BuiltInKind::Group
+                            && selection.get().nodes.contains(&hover_selected)
+                        {
+                            crate::components::tokens::color(
+                                crate::components::tokens::NODE_BORDER_SELECTED,
+                                || theme().primary,
+                            )
+                        } else if built_in == BuiltInKind::Group {
                             crate::components::tokens::chain_color(
                                 &[
                                     crate::components::tokens::NODE_BORDER_HOVER,
