@@ -762,12 +762,12 @@ impl From<Edge<JsonValue>> for ControllerEdge {
 }
 
 patch_object! {
-    #[doc = "Partial node update: an absent field keeps its value, a value writes it, and `null` clears it.\n\nCleared fields take their empty value: `None` where the field is optional (a parent link, an extent, a size), `false` for flags, and the default for specs. `data` is the exception: `null` is a payload value, so it writes a `null` payload instead of clearing it."]
+    #[doc = "Partial node update: an absent field keeps its value, a value writes it, and `null` clears it.\n\nCleared fields take their empty value: `None` where the field is optional (a parent link, an extent, a size), `false` for flags, `0` for the `x`/`y` position axes, and the default for specs. `data` is the exception: `null` is a payload value, so it writes a `null` payload instead of clearing it."]
     pub struct ControllerNodePatch {
-        /// Horizontal position to write, when set.
-        x: "x" => Option<f64>,
-        /// Vertical position to write, when set.
-        y: "y" => Option<f64>,
+        /// Horizontal position to write, when set; `null` writes 0.
+        x: "x" => PatchField<f64>,
+        /// Vertical position to write, when set; `null` writes 0.
+        y: "y" => PatchField<f64>,
         /// Explicit width to write, when set.
         width: "width" => PatchField<f64>,
         /// Explicit height to write, when set.
@@ -825,14 +825,23 @@ patch_object! {
 
 impl ControllerNodePatch {
     /// Builds the core patch, combining `x` and `y` over `origin` so a
-    /// single-axis update keeps the other coordinate.
+    /// single-axis update keeps the other coordinate. A cleared axis writes
+    /// 0 and leaves the other axis alone.
     pub(crate) fn into_node_patch(self, origin: Point) -> NodePatch<JsonValue> {
-        let position = if self.x.is_none() && self.y.is_none() {
+        let position = if self.x.is_keep() && self.y.is_keep() {
             PatchField::Keep
         } else {
             PatchField::Set(Point {
-                x: self.x.unwrap_or(origin.x),
-                y: self.y.unwrap_or(origin.y),
+                x: match self.x {
+                    PatchField::Set(value) => value,
+                    PatchField::Clear => 0.0,
+                    PatchField::Keep => origin.x,
+                },
+                y: match self.y {
+                    PatchField::Set(value) => value,
+                    PatchField::Clear => 0.0,
+                    PatchField::Keep => origin.y,
+                },
             })
         };
 
@@ -1011,6 +1020,76 @@ pub struct Snapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn into_node_patch_clears_axes_to_zero() {
+        let origin = Point { x: 10.0, y: 20.0 };
+
+        let patch = ControllerNodePatch {
+            x: PatchField::Clear,
+            ..ControllerNodePatch::default()
+        }
+        .into_node_patch(origin);
+        assert_eq!(
+            patch.position,
+            PatchField::Set(Point { x: 0.0, y: 20.0 }),
+            "a cleared x writes 0 and keeps y",
+        );
+
+        let patch = ControllerNodePatch {
+            y: PatchField::Clear,
+            ..ControllerNodePatch::default()
+        }
+        .into_node_patch(origin);
+        assert_eq!(
+            patch.position,
+            PatchField::Set(Point { x: 10.0, y: 0.0 }),
+            "a cleared y writes 0 and keeps x",
+        );
+
+        let patch = ControllerNodePatch {
+            x: PatchField::Clear,
+            y: PatchField::Clear,
+            ..ControllerNodePatch::default()
+        }
+        .into_node_patch(origin);
+        assert_eq!(
+            patch.position,
+            PatchField::Set(Point { x: 0.0, y: 0.0 }),
+            "both axes cleared write 0",
+        );
+
+        let patch = ControllerNodePatch {
+            x: 50.0.into(),
+            y: PatchField::Clear,
+            ..ControllerNodePatch::default()
+        }
+        .into_node_patch(origin);
+        assert_eq!(
+            patch.position,
+            PatchField::Set(Point { x: 50.0, y: 0.0 }),
+            "a set x writes its value while a cleared y writes 0",
+        );
+
+        let patch = ControllerNodePatch {
+            x: PatchField::Clear,
+            y: 60.0.into(),
+            ..ControllerNodePatch::default()
+        }
+        .into_node_patch(origin);
+        assert_eq!(
+            patch.position,
+            PatchField::Set(Point { x: 0.0, y: 60.0 }),
+            "a cleared x writes 0 while a set y writes its value",
+        );
+
+        let patch = ControllerNodePatch::default().into_node_patch(origin);
+        assert_eq!(
+            patch.position,
+            PatchField::Keep,
+            "both axes kept leave the position alone",
+        );
+    }
 
     #[test]
     fn doc_comment_reads_stringified_doc_attributes() {

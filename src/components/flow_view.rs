@@ -680,8 +680,8 @@ pub(crate) fn commit_boxes(
                 flow.update_node(
                     id.clone(),
                     crate::bridge::ControllerNodePatch {
-                        x: Some(position.x),
-                        y: Some(position.y),
+                        x: position.x.into(),
+                        y: position.y.into(),
                         width: commit.width.into(),
                         height: commit.height.into(),
                         ..crate::bridge::ControllerNodePatch::default()
