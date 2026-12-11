@@ -114,9 +114,6 @@ const SELECTION_GAP: Points = Points(2.0);
 const CONNECTION_DASH: Points = Points(6.0);
 const CONNECTION_GAP: Points = Points(4.0);
 
-/// Width of an open marker's arms, in screen points.
-const MARKER_ARM_WIDTH: f32 = 2.0_f32;
-
 /// Dash pattern of an animated edge, in flow points.
 const ANIMATED_DASH: Points = Points(6.0);
 const ANIMATED_DASH_GAP: Points = Points(4.0);

@@ -227,6 +227,7 @@ field EdgeContextMenuEvent.position: Point
 field EdgeMarker.color: Option<String>
 field EdgeMarker.height: Option<f64>
 field EdgeMarker.kind: MarkerType
+field EdgeMarker.stroke_width: Option<f64>
 field EdgeMarker.width: Option<f64>
 field EdgePathOptions.border_radius: Option<f64>
 field EdgePathOptions.center: Option<Point>

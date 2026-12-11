@@ -13,9 +13,9 @@ use super::{
     AnimatedNode, AnimatedValue, AnyElement, BoxGesture, CONNECTION_CURVATURE_FRACTION,
     CONNECTION_DASH, CONNECTION_GAP, CanvasArg, ConnectionContext, ConnectionLineKind,
     ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
-    Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, Memo, Painter, PanEvent, Rect,
-    RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal,
-    Styled, color, handle_anchor, marker_triangle, theme, tokens, view,
+    Interactive, IntoElement, MarkerType, Memo, Painter, PanEvent, Rect, RegisteredHandle,
+    RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal, Styled, color,
+    handle_anchor, marker_triangle, theme, tokens, view,
 };
 use crate::bridge::HandleType;
 use crate::components::connect::pan_activation;
@@ -132,6 +132,7 @@ pub(super) fn paint_edge_set(
             &routed,
             paint.marker_fallback,
             paint.default_marker_color,
+            width,
         );
     }
 
@@ -151,20 +152,46 @@ fn marker_ink(marker: &EdgeMarker, default_marker_color: Option<&str>, fallback:
 
 /// Paints one edge's marker at `tip`, pointing along `direction`.
 ///
-/// An open arrow strokes its two arms; a closed arrow fills the triangle.
+/// The reference draws the symbol in a 20-unit viewBox scaled into a
+/// `width` × `height` viewport measured in stroke widths (12.5 each by
+/// default) with a meet fit, its tip at the path end and its wings
+/// 5 units back and 4 units out — so the default arrow renders
+/// 3.125pt long and 5pt wide per point of edge stroke, not 12.5pt.
+/// `edge_width` is the edge's stroke width in flow points. Markers
+/// always paint after (above) their edge's path stroke.
+///
+/// An open arrow strokes its two arms (round cap and join); a closed
+/// arrow fills its triangle and strokes its outline in the same ink.
 fn paint_marker(
     painter: Painter,
     marker: &EdgeMarker,
     tip: Point,
     direction: Point,
     ink: Ink,
+    edge_width: f32,
 ) -> Painter {
-    let width = marker.width.unwrap_or(12.5);
-    let height = marker.height.unwrap_or(12.5);
+    let scale = marker
+        .width
+        .filter(|width| width.is_finite())
+        .unwrap_or(12.5)
+        .min(
+            marker
+                .height
+                .filter(|height| height.is_finite())
+                .unwrap_or(12.5),
+        )
+        / 20.0
+        * f64::from(edge_width);
 
-    let Some([tip, left, right]) = marker_triangle(tip, direction, width, height) else {
+    let Some([tip, left, right]) = marker_triangle(tip, direction, 5.0 * scale, 8.0 * scale) else {
         return painter;
     };
+
+    let stroke = marker
+        .stroke_width
+        .filter(|width| width.is_finite() && *width > 0.0)
+        .unwrap_or(1.0)
+        * scale;
 
     match marker.kind {
         MarkerType::Arrow => painter
@@ -173,16 +200,29 @@ fn paint_marker(
             .line_to(px(tip.x), px(tip.y))
             .line_to(px(right.x), px(right.y))
             .stroke_style(ink)
-            .line_width(MARKER_ARM_WIDTH)
+            .line_width(px(stroke))
+            .line_cap(nsh_core::canvas::LineCap::Round)
+            .line_join(nsh_core::canvas::LineJoin::Round)
             .stroke(),
-        MarkerType::ArrowClosed => painter
-            .begin_path()
-            .move_to(px(tip.x), px(tip.y))
-            .line_to(px(left.x), px(left.y))
-            .line_to(px(right.x), px(right.y))
-            .close_path()
-            .fill_style(ink)
-            .fill(),
+        MarkerType::ArrowClosed => {
+            let trace = |painter: Painter| {
+                painter
+                    .begin_path()
+                    .move_to(px(tip.x), px(tip.y))
+                    .line_to(px(left.x), px(left.y))
+                    .line_to(px(right.x), px(right.y))
+                    .close_path()
+            };
+
+            let painter = trace(painter).fill_style(ink).fill();
+
+            trace(painter)
+                .stroke_style(ink)
+                .line_width(px(stroke))
+                .line_cap(nsh_core::canvas::LineCap::Round)
+                .line_join(nsh_core::canvas::LineJoin::Round)
+                .stroke()
+        }
     }
 }
 
@@ -194,6 +234,7 @@ fn paint_edge_markers(
     routed: &RoutedPath,
     fallback: Ink,
     default_marker_color: Option<&str>,
+    edge_width: f32,
 ) -> Painter {
     let mut painter = painter;
 
@@ -204,6 +245,7 @@ fn paint_edge_markers(
             routed.points.first().copied().unwrap_or_default(),
             routed.source_tangent,
             marker_ink(marker, default_marker_color, fallback),
+            edge_width,
         );
     }
 
@@ -214,6 +256,7 @@ fn paint_edge_markers(
             routed.points.last().copied().unwrap_or_default(),
             routed.target_tangent,
             marker_ink(marker, default_marker_color, fallback),
+            edge_width,
         );
     }
 
@@ -590,6 +633,118 @@ mod tests {
             marker_ink(&colored, Some("red"), border),
             own,
             "the marker's own color wins",
+        );
+    }
+
+    #[test]
+    fn a_default_marker_renders_at_the_reference_size() {
+        use nsh_core::canvas::{CanvasOp, Num, PathOp};
+
+        // The reference draws its symbol in a 20-unit viewBox scaled into
+        // a 12.5x12.5 stroke-width viewport: at an edge width of 1 the
+        // open arrow's wings sit 3.125pt behind the tip and 2.5pt out,
+        // not the full 12.5pt the viewport size naively suggests.
+        let ink = Ink::parse("red").expect("a named color parses");
+        let marker = EdgeMarker {
+            kind: MarkerType::Arrow,
+            ..EdgeMarker::default()
+        };
+        let drawing = paint_marker(
+            Painter::new(),
+            &marker,
+            Point { x: 100.0, y: 50.0 },
+            Point { x: 1.0, y: 0.0 },
+            ink,
+            1.0,
+        )
+        .finish();
+        let points: Vec<(f32, f32)> = drawing
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                CanvasOp::Path(
+                    PathOp::MoveTo(Num::Const(x), Num::Const(y))
+                    | PathOp::LineTo(Num::Const(x), Num::Const(y)),
+                ) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(points.len(), 3, "the open arrow strokes wing, tip, wing");
+        let expected = [(96.875, 52.5), (100.0, 50.0), (96.875, 47.5)];
+
+        for (point, expected) in points.iter().zip(expected) {
+            assert!(
+                (point.0 - expected.0).abs() < 1e-4 && (point.1 - expected.1).abs() < 1e-4,
+                "point {point:?} is the scaled ({expected:?})",
+            );
+        }
+    }
+
+    #[test]
+    fn a_closed_marker_fills_and_strokes_the_reference_triangle() {
+        use nsh_core::canvas::{CanvasOp, Num, PathOp};
+
+        let ink = Ink::parse("red").expect("a named color parses");
+        let marker = EdgeMarker {
+            kind: MarkerType::ArrowClosed,
+            stroke_width: Some(2.0),
+            ..EdgeMarker::default()
+        };
+        let drawing = paint_marker(
+            Painter::new(),
+            &marker,
+            Point { x: 100.0, y: 50.0 },
+            Point { x: 1.0, y: 0.0 },
+            ink,
+            2.0,
+        )
+        .finish();
+
+        // Scale is 12.5/20 × edge width 2 = 1.25: length 6.25, span 10,
+        // outline stroke 2 × 1.25 = 2.5. The fill traces the triangle,
+        // then the stroke re-traces the same three points.
+        let points: Vec<(f32, f32)> = drawing
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                CanvasOp::Path(
+                    PathOp::MoveTo(Num::Const(x), Num::Const(y))
+                    | PathOp::LineTo(Num::Const(x), Num::Const(y)),
+                ) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            points,
+            vec![
+                (100.0, 50.0),
+                (93.75, 55.0),
+                (93.75, 45.0),
+                (100.0, 50.0),
+                (93.75, 55.0),
+                (93.75, 45.0),
+            ],
+            "fill traces the triangle, then the stroke re-traces it",
+        );
+        assert!(
+            drawing
+                .ops
+                .iter()
+                .any(|op| matches!(op, CanvasOp::FillStyle(_)))
+                && drawing
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, CanvasOp::StrokeStyle(_))),
+            "the closed arrow both fills and strokes",
+        );
+        assert!(
+            drawing
+                .ops
+                .iter()
+                .any(|op| matches!(op, CanvasOp::LineWidth(Num::Const(width)) if (*width - 2.5).abs() < 1e-4)),
+            "the outline stroke is the strokeWidth param times the meet scale",
         );
     }
 
