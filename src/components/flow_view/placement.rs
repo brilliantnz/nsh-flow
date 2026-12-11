@@ -571,7 +571,12 @@ mod tests {
                     id: Some("out".to_owned()),
                     kind: HandleKind::Source,
                     position: FlowPosition::Right,
-                    rect: handle_rect(bounds, FlowPosition::Right, 20.0),
+                    rect: handle_rect(
+                        bounds,
+                        FlowPosition::Right,
+                        20.0,
+                        crate::components::connect::HANDLE_DOT,
+                    ),
                 },
                 rule: None,
                 connectable: true,

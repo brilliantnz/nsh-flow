@@ -34,12 +34,19 @@ pub(crate) const EDGE_STROKE_SELECTED: &str = "nshf-edge-stroke-selected";
 
 /// An edge's stroke width, in flow points.
 pub(crate) const EDGE_WIDTH: &str = "nshf-edge-width";
+/// A handle dot's hit slop: how far its hit area extends past the
+/// painted dot, in flow points. May be zero (the dot itself only). The
+/// fallback value lives with the dot geometry as
+/// `DEFAULT_HANDLE_HIT_SLOP` in `connect/keys.rs`.
+pub(crate) const HANDLE_HIT_SLOP: &str = "nshf-handle-hit-slop";
 
 /// A handle's fill.
 pub(crate) const HANDLE_FILL: &str = "nshf-handle-fill";
 
 /// A handle's border.
 pub(crate) const HANDLE_BORDER: &str = "nshf-handle-border";
+/// A handle dot's diameter, in flow points.
+pub(crate) const HANDLE_SIZE: &str = "nshf-handle-size";
 
 /// The selection box's fill.
 pub(crate) const SELECTION_FILL: &str = "nshf-selection-fill";
@@ -117,6 +124,13 @@ pub(crate) fn edge_stroke_with(theme: &Theme) -> AdaptiveColor {
     })
 }
 
+/// Whether a zero from the theme is a value or a mistake. Zero is kept
+/// for a handle's hit slop (the dot itself only) here; wider surfaces
+/// join this set as their tokens land.
+fn may_be_zero(name: &str) -> bool {
+    matches!(name, HANDLE_HIT_SLOP)
+}
+
 /// The number named `name`, else `default`.
 ///
 /// A non-finite or non-positive theme value falls back too, so a malformed
@@ -134,7 +148,13 @@ pub(crate) fn number(name: &str, default: f64) -> f64 {
 
 /// [`number`] against one theme, without the positivity check.
 pub(crate) fn number_with(theme: &Theme, name: &str, default: f64) -> f64 {
-    theme.number(name).map_or(default, f64::from)
+    let value = theme.number(name).map_or(default, f64::from);
+
+    if value.is_finite() && (value > 0.0 || (may_be_zero(name) && value >= 0.0)) {
+        value
+    } else {
+        default
+    }
 }
 
 /// The number named `name`, or `None` when the theme does not set it or sets
@@ -148,7 +168,7 @@ pub(crate) fn number_opt_with(theme: &Theme, name: &str) -> Option<f64> {
     theme
         .number(name)
         .map(f64::from)
-        .filter(|value| value.is_finite() && *value > 0.0)
+        .filter(|value| value.is_finite() && (*value > 0.0 || (may_be_zero(name) && *value >= 0.0)))
 }
 
 #[cfg(test)]
@@ -218,6 +238,28 @@ mod tests {
                 dark: ink("yellow"),
             },
             "a set token is the stroke verbatim, undimmed"
+        );
+    }
+
+    #[test]
+    fn a_zero_hit_slop_token_stands() {
+        let themed = theme_of(
+            r#"{
+                "cssVars": {
+                    "theme": { "nshf-handle-hit-slop": "0px" }
+                }
+            }"#,
+        );
+
+        assert_eq!(
+            number_with(&themed, HANDLE_HIT_SLOP, 10.0),
+            0.0,
+            "zero hit slop stands (the dot itself only)"
+        );
+        assert_eq!(
+            number_opt_with(&themed, HANDLE_HIT_SLOP),
+            Some(0.0),
+            "the optional reader agrees on a kept zero"
         );
     }
 

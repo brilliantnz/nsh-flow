@@ -29,6 +29,7 @@ use super::super::payload::{
 };
 use super::super::placement::{BuiltInKind, node_visible, rect_has_area, sort_nodes_for_paint};
 use super::super::selection::{Selection, apply_selection, toggle_id};
+use super::super::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
 use super::super::{NshFlowViewEvent, input_allowed};
 use super::State;
 use super::node_drag::node_drag_start;
@@ -409,7 +410,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             // text child would win hit testing on the desktop and keep the
             // pan from starting on the node.
             let mut inner = view().absolute().inset_0().p(nsh_core::element::px(px(
-                crate::components::tokens::number(crate::components::tokens::CHROME_PADDING, 10.0),
+                crate::components::tokens::number(
+                    crate::components::tokens::CHROME_PADDING,
+                    NODE_CHROME_PADDING,
+                ),
             )));
 
             if node_renderer.is_none() && built_in != BuiltInKind::Group {
@@ -434,7 +438,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         f64::from(theme().radius.0),
                     )))
                 })
-                .border_1()
+                .border(nsh_core::element::px(px(NODE_BORDER_WIDTH)))
                 .border_color(move || {
                     if built_in == BuiltInKind::Group {
                         AdaptiveColor::from(Ink::TRANSPARENT)
@@ -713,7 +717,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             // on its right edge and a target on its left, at their midpoints.
             // The built-in kinds use one of them, or none.
             if node_renderer.is_none() {
-                for dot in super::overlays::fallback_handles(bounds, handle_node, built_in) {
+                for dot in super::overlays::fallback_handles(handle_node, built_in) {
                     node_box = node_box.child(dot);
                 }
             }

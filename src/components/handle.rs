@@ -12,14 +12,14 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{ConnectionRule, HandleSide, HandleType};
 use crate::components::connect::{
-    ConnectionContext, HANDLE_DOT, RegisteredEntry, handle_key, handle_rect, kind_tag,
-    pan_activation,
+    ConnectionContext, DEFAULT_HANDLE_HIT_SLOP, HANDLE_DOT, RegisteredEntry, handle_key,
+    handle_rect, kind_tag, pan_activation,
 };
+use crate::components::flow_view::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
 use crate::components::geom::px;
 use crate::components::tokens;
 use crate::core::hit::{HandleKind, RegisteredHandle, same_handle};
-use crate::core::viewport::FlowPosition;
-use crate::core::viewport::Point;
+use crate::core::viewport::{FlowPosition, Point, Rect};
 
 /// The props of [`NshFlowHandle`].
 ///
@@ -44,6 +44,10 @@ pub struct NshFlowHandleProps {
     /// positive to the right or down (default: 0).
     #[prop(default)]
     pub offset: Prop<f64>,
+    /// How far the dot's hit area extends past the painted dot on every
+    /// side, in flow points. Absent uses the `nshf-handle-hit-slop`
+    /// token, then the built-in default (10).
+    pub hit_slop: Prop<Option<f64>>,
 
     /// The handle's id within its node and kind, when it has one.
     pub id: Prop<Option<String>>,
@@ -64,9 +68,49 @@ pub struct NshFlowHandleProps {
     pub rule: Prop<Option<ConnectionRule>>,
 }
 
+/// The dot's hit slop in flow points: the `hit_slop` prop when finite
+/// and non-negative (zero stands: the dot itself only), else the
+/// caller's token value — pass
+/// `tokens::number(HANDLE_HIT_SLOP, DEFAULT_HANDLE_HIT_SLOP)` so the
+/// built-in default is already applied.
+fn resolve_hit_slop(prop: Option<f64>, token: f64) -> f64 {
+    match prop {
+        Some(value) if value.is_finite() && value >= 0.0 => value,
+        _ => token,
+    }
+}
+
+/// The dot's absolute origin inside the node content root, in points.
+///
+/// The content root starts at the node bounds plus the border width plus
+/// the chrome padding (the padded inner box sits inside the bordered
+/// node box), so both are subtracted from the handle rect's node-relative
+/// origin: the dot's center then lands exactly on the rect center, which
+/// sits on the border line.
+fn dot_origin(
+    bounds: Rect,
+    side: FlowPosition,
+    offset: f64,
+    extent: f64,
+    padding: f64,
+) -> (f64, f64) {
+    let rect = handle_rect(bounds, side, offset, extent);
+
+    (
+        rect.x - bounds.x - padding - NODE_BORDER_WIDTH,
+        rect.y - bounds.y - padding - NODE_BORDER_WIDTH,
+    )
+}
+
 /// A connection point on a node.
 ///
-/// Place it inside the node's content with the node's id:
+/// Place it directly under the node's content root with the node's id —
+/// the dot positions itself from the placed node bounds minus the node's
+/// content padding and border width, so app handles must be direct
+/// children of the content root (the built-in fallback instead wraps its
+/// dot in a view parked at that same origin): a handle nested in an
+/// offset container (or wrapped in its own absolutely positioned view)
+/// measures from the wrong origin and sits off the border:
 ///
 /// ```ignore
 /// <NshFlowHandle node={node.id} kind="source" position="right" id="out" />
@@ -100,7 +144,12 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
             id: id.clone(),
             kind,
             position: side,
-            rect: handle_rect(bounds, side, offset),
+            rect: handle_rect(
+                bounds,
+                side,
+                offset,
+                tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+            ),
         })
     });
 
@@ -130,7 +179,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
 
     let state = hub.as_ref().map(ConnectionContext::state);
     let this = handle.clone();
-    let tint_node = node;
+    let tint_node = node.clone();
     let tint_kind = kind;
     let tint_id = id;
     let tint = move || {
@@ -176,16 +225,68 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
         }
     };
 
+    let hit_slop_prop = props.hit_slop;
+
     let mut dot = view()
-        .size(nsh_core::element::px(px(HANDLE_DOT)))
+        .size(move || nsh_core::element::px(px(tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT))))
         .rounded_full()
         .border_2()
         .bg(tint)
         .border_color(border)
-        .hit_slop(EdgeInsets::all(nsh_core::element::px(19.0)))
+        .hit_slop(move || {
+            EdgeInsets::all(nsh_core::element::px(px(resolve_hit_slop(
+                hit_slop_prop.get(),
+                tokens::number(tokens::HANDLE_HIT_SLOP, DEFAULT_HANDLE_HIT_SLOP),
+            ))))
+        })
         .role(AccessibilityRole::Button)
         .label(label.clone())
         .test_id(label.as_str());
+
+    // The dot sits on the node border at the registered anchor, wherever
+    // the app placed the handle in its content: absolute, out of flow, so
+    // siblings never jump. Node content lives inside the node's padded
+    // inner box, itself inside the bordered node box, so the dot offsets
+    // read node-relative minus that padding and border width (see
+    // `dot_origin`); a handle nested in an offset sub-container (or
+    // wrapped in its own absolutely positioned view) instead sits
+    // relative to that container — place handles directly under the node
+    // content root. The bindings read the placed bounds live; with no
+    // bounds yet the dot parks at its parent's origin until the node is
+    // placed.
+    if let Some(hub) = &hub {
+        let left_hub = hub.clone();
+        let left_node = node.clone();
+        let top_hub = hub.clone();
+        let top_node = node;
+
+        dot = dot
+            .absolute()
+            .left(move || {
+                nsh_core::element::px(px(left_hub.node_bounds(&left_node).map_or(0.0, |bounds| {
+                    dot_origin(
+                        bounds,
+                        side,
+                        offset,
+                        tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                        tokens::number(tokens::CHROME_PADDING, NODE_CHROME_PADDING),
+                    )
+                    .0
+                })))
+            })
+            .top(move || {
+                nsh_core::element::px(px(top_hub.node_bounds(&top_node).map_or(0.0, |bounds| {
+                    dot_origin(
+                        bounds,
+                        side,
+                        offset,
+                        tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                        tokens::number(tokens::CHROME_PADDING, NODE_CHROME_PADDING),
+                    )
+                    .1
+                })))
+            });
+    }
 
     if let (Some(hub), Some(handle)) = (hub, handle) {
         let layout_hub = hub.clone();
@@ -208,7 +309,12 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                 layout_key.clone(),
                 RegisteredEntry {
                     handle: RegisteredHandle {
-                        rect: handle_rect(bounds, layout_handle.position, offset),
+                        rect: handle_rect(
+                            bounds,
+                            layout_handle.position,
+                            offset,
+                            tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                        ),
                         ..layout_handle.clone()
                     },
                     rule: layout_rule.clone(),
@@ -276,4 +382,95 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     }
 
     dot
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dot_center_sits_on_the_border_line_on_every_side() {
+        let bounds = Rect {
+            x: 215.0,
+            y: 95.0,
+            width: 170.0,
+            height: 84.0,
+        };
+        let sides = [
+            (FlowPosition::Left, "left"),
+            (FlowPosition::Right, "right"),
+            (FlowPosition::Top, "top"),
+            (FlowPosition::Bottom, "bottom"),
+        ];
+
+        // The algebra must hold for any extent and padding the tokens can
+        // supply, not only the built-in dot size and padding fallback.
+        for (side, name) in sides {
+            for offset in [0.0, -22.0, 22.0] {
+                for extent in [HANDLE_DOT, 10.0] {
+                    for padding in [10.0, 14.0] {
+                        let rect = handle_rect(bounds, side, offset, extent);
+                        let (left, top) = dot_origin(bounds, side, offset, extent, padding);
+
+                        // The painted center: node origin + border +
+                        // padding (the inner box inside the bordered box)
+                        // + dot origin + half the dot. It must equal the
+                        // rect center, on the border.
+                        let center_x = bounds.x + NODE_BORDER_WIDTH + padding + left + extent * 0.5;
+                        let center_y = bounds.y + NODE_BORDER_WIDTH + padding + top + extent * 0.5;
+
+                        assert_eq!(
+                            center_x,
+                            rect.x + extent * 0.5,
+                            "a {name} dot at offset {offset} centers on its rect in x",
+                        );
+                        assert_eq!(
+                            center_y,
+                            rect.y + extent * 0.5,
+                            "a {name} dot at offset {offset} centers on its rect in y",
+                        );
+
+                        let epsilon = 1e-9;
+                        let on_border = match side {
+                            FlowPosition::Left | FlowPosition::Right => {
+                                (center_x - bounds.x).abs() < epsilon
+                                    || (center_x - (bounds.x + bounds.width)).abs() < epsilon
+                            }
+                            FlowPosition::Top | FlowPosition::Bottom => {
+                                (center_y - bounds.y).abs() < epsilon
+                                    || (center_y - (bounds.y + bounds.height)).abs() < epsilon
+                            }
+                        };
+
+                        assert!(
+                            on_border,
+                            "a {name} dot at offset {offset} sits on the border"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hit_slop_prefers_a_usable_prop_then_the_token() {
+        assert_eq!(resolve_hit_slop(Some(4.0), 10.0), 4.0, "a set prop wins");
+        assert_eq!(resolve_hit_slop(Some(0.0), 10.0), 0.0, "a zero prop stands");
+        assert_eq!(resolve_hit_slop(None, 7.0), 7.0, "no prop reads the token");
+        assert_eq!(
+            resolve_hit_slop(Some(-1.0), 7.0),
+            7.0,
+            "a negative prop falls back to the token",
+        );
+        assert_eq!(
+            resolve_hit_slop(Some(f64::NAN), 7.0),
+            7.0,
+            "a NaN prop falls back to the token",
+        );
+        assert_eq!(
+            resolve_hit_slop(Some(f64::INFINITY), 7.0),
+            7.0,
+            "an infinite prop falls back to the token",
+        );
+    }
 }

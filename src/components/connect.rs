@@ -862,7 +862,7 @@ impl ConnectionContext {
             id: id.map(str::to_owned),
             kind,
             position: side,
-            rect: handle_rect(bounds, side, 0.0),
+            rect: handle_rect(bounds, side, 0.0, HANDLE_DOT),
         })
     }
 }

@@ -24,8 +24,9 @@ use crate::components::overlays::{default_attribution, nsh_flow_edge_text};
 use crate::components::resizer::{ResizeLayerParts, resize_layer};
 use crate::components::tokens;
 use crate::core::hit::HandleKind;
-use crate::core::viewport::{Point, Rect, Viewport};
+use crate::core::viewport::{Point, Viewport};
 
+use super::super::NODE_CHROME_PADDING;
 use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::paint::{paint_marquee, reconnect_endpoint_view, resolved_connection_line};
@@ -694,23 +695,38 @@ pub(super) fn node_halo(state: &State, halo_group: bool, halo_selected: String) 
 ///
 /// A source on the box's right edge and a target on its left, at their
 /// midpoints. The built-in kinds use one of them, or none.
-pub(super) fn fallback_handles(
-    bounds: Rect,
-    handle_node: String,
-    built_in: BuiltInKind,
-) -> Vec<AnyElement> {
+pub(super) fn fallback_handles(handle_node: String, built_in: BuiltInKind) -> Vec<AnyElement> {
     use crate::bridge::{HandleSide, HandleType};
 
     let mut dots = Vec::new();
+
+    // A fallback handle positions its own dot on the border (see
+    // `NshFlowHandle`), relative to its parent's origin. This wrapper
+    // parks at the node's padded content origin — the origin custom
+    // content also starts from — so the dot's border offsets land on the
+    // border here too. The wrapper itself draws nothing; its offsets
+    // re-read the padding token live, like the dot's own.
+    let pad = move || {
+        nsh_core::element::px(px(tokens::number(
+            tokens::CHROME_PADDING,
+            NODE_CHROME_PADDING,
+        )))
+    };
+    let handle_size = move || {
+        nsh_core::element::px(px(tokens::number(
+            tokens::HANDLE_SIZE,
+            crate::components::connect::HANDLE_DOT,
+        )))
+    };
 
     if built_in.has_source() {
         dots.push(
             view()
                 .absolute()
-                .right(nsh_core::element::px(px(-3.0)))
-                .top(nsh_core::element::px(px(bounds.height * 0.5 - 3.0)))
-                .w(nsh_core::element::px(px(6.0)))
-                .h(nsh_core::element::px(px(6.0)))
+                .left(pad)
+                .top(pad)
+                .w(handle_size)
+                .h(handle_size)
                 .child(
                     nsh_flow_handle()
                         .node(handle_node.clone())
@@ -725,10 +741,10 @@ pub(super) fn fallback_handles(
         dots.push(
             view()
                 .absolute()
-                .left(nsh_core::element::px(px(-3.0)))
-                .top(nsh_core::element::px(px(bounds.height * 0.5 - 3.0)))
-                .w(nsh_core::element::px(px(6.0)))
-                .h(nsh_core::element::px(px(6.0)))
+                .left(pad)
+                .top(pad)
+                .w(handle_size)
+                .h(handle_size)
                 .child(
                     nsh_flow_handle()
                         .node(handle_node)

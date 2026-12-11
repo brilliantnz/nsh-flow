@@ -113,6 +113,16 @@ const DEFAULT_EDGE_INTERACTION_WIDTH: f64 = 10.0;
 /// quieter than a selected, hovered or focused edge. A set
 /// `nshf-edge-stroke` token always wins verbatim at full strength.
 pub(crate) const EDGE_DEFAULT_OPACITY: f32 = 0.55;
+/// The built-in node border width in points: the bordered box (driven
+/// from this const in nodes.rs) holds the padded inner box, so handle
+/// dots subtract it together with the chrome padding to sit on the
+/// border line instead of a point past it.
+pub(crate) const NODE_BORDER_WIDTH: f64 = 1.0;
+
+/// The fallback chrome padding in flow points, shared by the node inner
+/// box, the fallback-handle wrapper and the handle dots: all three must
+/// agree on the padding fallback or the dots leave the border.
+pub(crate) const NODE_CHROME_PADDING: f64 = 10.0;
 
 /// The dash pattern of the selection marquee's border, in points.
 /// The marquee's dotted border: one point of ink, two of gap.
