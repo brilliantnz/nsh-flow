@@ -208,12 +208,18 @@ impl<'a> Resolver<'a> {
 
     /// Resolves every node's declared box, parents before children.
     fn resolve_placements(&mut self) {
+        // One walk stack reused across roots: the inner loop always drains
+        // it, so `clear` only preserves capacity, which grows to the deepest
+        // chain once instead of allocating per unfinished root.
+        let mut stack: Vec<usize> = Vec::new();
+
         for start in 0..self.nodes.len() {
             if self.state[start] == State::Done {
                 continue;
             }
 
-            let mut stack = vec![start];
+            stack.clear();
+            stack.push(start);
 
             while let Some(&top) = stack.last() {
                 if self.state[top] == State::Done {
@@ -284,12 +290,43 @@ impl<'a> Resolver<'a> {
     /// Node indices in the legacy expansion order: deepest first, ties by
     /// input position.
     fn expansion_order(&self) -> Vec<usize> {
-        let depths = self.depths();
-        let mut order: Vec<usize> = (0..self.nodes.len()).collect();
+        let count = self.nodes.len();
 
-        // The position tiebreak is spelled out instead of relying on the
-        // sort's stability: a cyclic graph ties every cycle-reacher.
-        order.sort_by_key(|position| (std::cmp::Reverse(depths[*position]), *position));
+        let depths = self.depths();
+
+        debug_assert!(
+            depths.iter().all(|&depth| depth <= count),
+            "depths saturate at the node count, got {depths:?}",
+        );
+
+        // Counting sort by depth, deepest first. `depths` saturates at the
+        // node count, so `count + 1` slots cover every possible depth
+        // without a comparison sort or a vector per depth.
+        let mut offsets = vec![0; count + 1];
+
+        for &depth in &depths {
+            offsets[depth] += 1;
+        }
+
+        // Turn the per-depth frequencies into each depth's starting slot in
+        // the output, walking deepest first so deeper nodes land first.
+        let mut next_slot = 0;
+
+        for depth in (0..=count).rev() {
+            let frequency = offsets[depth];
+
+            offsets[depth] = next_slot;
+            next_slot += frequency;
+        }
+
+        let mut order = vec![0; count];
+
+        // Placing nodes in input order fills each depth's slots from low to
+        // high, so ties stay in input-position order as the sort required.
+        for (position, &depth) in depths.iter().enumerate() {
+            order[offsets[depth]] = position;
+            offsets[depth] += 1;
+        }
 
         order
     }
@@ -659,6 +696,88 @@ mod tests {
         let boxes = absolute_boxes(&placements, Point::default());
 
         assert_eq!(boxes.len(), 1001, "every chain node resolves");
+    }
+
+    /// Asserts the counting sort in `expansion_order` reproduces the sorted
+    /// reference exactly: deepest first, ties by input position.
+    ///
+    /// Returns the depths it compared, so a case can pin them directly.
+    fn assert_expansion_order_matches_sorted_reference(
+        nodes: &[Placement<'_>],
+        case: &str,
+    ) -> Vec<usize> {
+        let resolver = Resolver::new(nodes, Point::default());
+        let depths = resolver.depths();
+
+        assert!(
+            depths.iter().all(|&depth| depth <= nodes.len()),
+            "{case}: depths saturate at count, got {depths:?}",
+        );
+
+        let mut expected: Vec<usize> = (0..nodes.len()).collect();
+        expected.sort_by_key(|position| (std::cmp::Reverse(depths[*position]), *position));
+
+        assert_eq!(
+            resolver.expansion_order(),
+            expected,
+            "{case}: depths {depths:?}"
+        );
+
+        depths
+    }
+
+    #[test]
+    fn expansion_order_matches_the_sorted_reference() {
+        let flat_roots = [
+            placement("a", 0.0, 0.0, None),
+            placement("b", 0.0, 0.0, None),
+            placement("c", 0.0, 0.0, None),
+        ];
+
+        let chain = [
+            placement("root", 0.0, 0.0, None),
+            placement("child", 0.0, 0.0, Some("root")),
+            placement("grandchild", 0.0, 0.0, Some("child")),
+            placement("great_grandchild", 0.0, 0.0, Some("grandchild")),
+        ];
+
+        let mixed_depths = [
+            placement("root", 0.0, 0.0, None),
+            placement("first_child", 0.0, 0.0, Some("root")),
+            placement("second_child", 0.0, 0.0, Some("root")),
+            placement("first_grandchild", 0.0, 0.0, Some("first_child")),
+            placement("second_grandchild", 0.0, 0.0, Some("second_child")),
+            placement("other_root", 0.0, 0.0, None),
+        ];
+
+        let cycle = [
+            placement("root", 0.0, 0.0, None),
+            placement("d", 0.0, 0.0, Some("c")),
+            placement("c", 0.0, 0.0, Some("a")),
+            placement("b", 0.0, 0.0, Some("a")),
+            placement("a", 0.0, 0.0, Some("b")),
+        ];
+
+        let empty: [Placement<'_>; 0] = [];
+        let single = [placement("only", 0.0, 0.0, None)];
+
+        assert_expansion_order_matches_sorted_reference(&empty, "empty graph");
+        assert_expansion_order_matches_sorted_reference(&single, "single node");
+        assert_expansion_order_matches_sorted_reference(&flat_roots, "flat roots");
+        assert_expansion_order_matches_sorted_reference(&chain, "chain");
+        assert_expansion_order_matches_sorted_reference(
+            &mixed_depths,
+            "mixed depths with sibling ties",
+        );
+
+        let cycle_depths =
+            assert_expansion_order_matches_sorted_reference(&cycle, "cycle with a saturated tail");
+
+        assert_eq!(
+            cycle_depths,
+            vec![0, 5, 5, 5, 5],
+            "the cycle tail saturates at the node count",
+        );
     }
 
     #[test]
