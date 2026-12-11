@@ -378,12 +378,11 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 .map(|entry| entry.renderer.clone())
                 .or_else(|| renderer.clone());
 
-            // The built-in kinds only matter when no renderer draws the node.
-            let built_in = if node_renderer.is_none() {
-                BuiltInKind::of(node.kind.as_deref())
-            } else {
-                BuiltInKind::Default
-            };
+            // The built-in kind drives the frame's chrome (group tokens,
+            // halo suppression) whether or not a renderer draws the
+            // content; the renderer only replaces the content and the
+            // fallback handles.
+            let built_in = BuiltInKind::of(node.kind.as_deref());
 
             let content = match node_renderer.as_ref() {
                 Some(renderer) => renderer
