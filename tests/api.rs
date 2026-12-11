@@ -26,9 +26,14 @@
 //! every name the root re-exports. Items reachable only through a public
 //! submodule path are not listed; the `pub mod` entries are what keeps those
 //! paths stable. A builder emitted by `#[component]` has no declaration of its
-//! own, so it is recorded as a `fn`. While the crate is 0.1.x the list only
-//! grows; the reviewed removals are the one exception, listed in
-//! `ALIGNMENT_REMOVALS`. Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
+//! own, so it is recorded as a `fn`. It also pins the `pub` fields of every
+//! `JsObject` struct and every `patch_object!` struct
+//! (`field <Struct>.<name>: <type>`) and every variant of every public enum
+//! (`variant <Enum>.<Variant>`, payload ignored), so a field rename, a field
+//! type change, or a variant change fails here instead of passing behind an
+//! unchanged item name. While the crate is 0.1.x the list only grows; the
+//! reviewed removals are the one exception, listed in `ALIGNMENT_REMOVALS`.
+//! Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -748,6 +753,218 @@ fn parse_field(rest: &str) -> Option<(String, String)> {
     Some((name, ty.to_owned()))
 }
 
+/// `ty` trimmed, with every run of whitespace collapsed to one space.
+///
+/// A type reflowed across lines then snapshots as the same words instead of
+/// as a formatting accident.
+fn normalize_type(ty: &str) -> String {
+    ty.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The declaration starting at `start`, joined across wrapped lines until its
+/// terminating comma, as `(text, last line consumed)`.
+fn joined_declaration(source: &ScannedSource, start: usize, end: usize) -> (String, usize) {
+    let mut text = without_line_comment(&source.lines[start]);
+    let mut cursor = start;
+
+    while !declaration_is_complete(&text) && cursor + 1 < end {
+        cursor += 1;
+
+        text.push(' ');
+        text.push_str(without_line_comment(&source.lines[cursor]).trim());
+    }
+
+    (text, cursor)
+}
+
+/// Whether `text` ends at a field's terminating comma with every bracket
+/// closed, so a wrapped type is read whole rather than line by line.
+fn declaration_is_complete(text: &str) -> bool {
+    if !text.trim_end().ends_with(',') {
+        return false;
+    }
+
+    // The `>` of `=>` (a patch field) and of `->` (a function type) is not a
+    // generic close, so blank those arrows out before counting. Field types
+    // carry no shift or comparison operators, so every remaining `<`/`>` is a
+    // generic bracket.
+    let code = sanitized(text).replace("=>", " ").replace("->", " ");
+    let mut angle = 0i32;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut brace = 0i32;
+
+    for byte in code.bytes() {
+        match byte {
+            b'<' => angle += 1,
+            b'>' => angle -= 1,
+            b'(' => paren += 1,
+            b')' => paren -= 1,
+            b'[' => bracket += 1,
+            b']' => bracket -= 1,
+            b'{' => brace += 1,
+            b'}' => brace -= 1,
+            _ => {}
+        }
+    }
+
+    angle == 0 && paren == 0 && bracket == 0 && brace == 0
+}
+
+/// Every `pub` field of a `JsObject` struct in `source`.
+///
+/// The derive writes the struct's JS shape from these fields, so a rename or
+/// a type change is a TSX-facing change even though the struct's own line in
+/// the snapshot does not move.
+fn tsx_struct_fields(source: &ScannedSource) -> Vec<Field> {
+    let mut fields = Vec::new();
+
+    for item in pub_items(source) {
+        if item.kind != ItemKind::Struct {
+            continue;
+        }
+
+        if !contains_identifier(&source.attributes_above(item.line), "JsObject") {
+            continue;
+        }
+
+        // A tuple struct has no named fields to pin.
+        if !sanitized(&source.lines[item.line]).contains('{') {
+            continue;
+        }
+
+        let end = block_end(&source.lines, item.line);
+        let mut cursor = item.line + 1;
+
+        while cursor < end {
+            if source.test[cursor] || !source.lines[cursor].trim_start().starts_with("pub ") {
+                cursor += 1;
+                continue;
+            }
+
+            let (declaration, last) = joined_declaration(source, cursor, end);
+
+            if let Some(rest) = declaration.trim_start().strip_prefix("pub ")
+                && let Some((name, ty)) = parse_field(rest)
+            {
+                fields.push(Field {
+                    struct_name: item.name.clone(),
+                    name,
+                    ty,
+                    line: cursor,
+                });
+            }
+
+            cursor = last + 1;
+        }
+    }
+
+    fields
+}
+
+/// The name and type of a `name: "jsName" => Type,` patch field body.
+///
+/// The JS key is skipped rather than leaked into the type: the snapshot pins
+/// the Rust field the macro generates (`pub name: Type`), not the key.
+fn parse_patch_field(trimmed: &str) -> Option<(String, String)> {
+    let name = identifier(trimmed)?;
+    let rest = trimmed[name.len()..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let rest = &rest[rest.find('"')? + 1..];
+    let ty = rest.trim_start().strip_prefix("=>")?.trim();
+    let ty = ty.strip_suffix(',').unwrap_or(ty).trim();
+
+    Some((name, ty.to_owned()))
+}
+
+/// The struct a `patch_object!` block starting at `start` declares.
+fn patch_object_struct_name(source: &ScannedSource, start: usize, end: usize) -> Option<String> {
+    (start + 1..end).find_map(|cursor| {
+        if source.test[cursor] {
+            return None;
+        }
+
+        source.lines[cursor]
+            .trim_start()
+            .strip_prefix("pub struct ")
+            .and_then(identifier)
+    })
+}
+
+/// Every field declared inside a `patch_object!` block in `source`.
+///
+/// The macro generates a `pub` field per entry, so these are pinned exactly
+/// like the fields of a `JsObject` struct even though they never carry the
+/// derive.
+fn patch_object_fields(source: &ScannedSource) -> Vec<Field> {
+    let mut fields = Vec::new();
+    let mut index = 0;
+
+    while index < source.lines.len() {
+        let code = sanitized(&source.lines[index]);
+
+        if source.test[index] || !contains_identifier(&code, "patch_object!") {
+            index += 1;
+            continue;
+        }
+
+        let end = block_end(&source.lines, index);
+
+        let Some(struct_name) = patch_object_struct_name(source, index, end) else {
+            index = end + 1;
+            continue;
+        };
+
+        let mut cursor = index + 1;
+
+        while cursor < end {
+            if source.test[cursor] {
+                cursor += 1;
+                continue;
+            }
+
+            // Only a line that already parses as a patch field may join the
+            // lines after it; a doc line must not swallow the field below.
+            let first = without_line_comment(&source.lines[cursor]);
+
+            if parse_patch_field(first.trim()).is_none() {
+                cursor += 1;
+                continue;
+            }
+
+            let (declaration, last) = joined_declaration(source, cursor, end);
+
+            if let Some((name, ty)) = parse_patch_field(declaration.trim()) {
+                fields.push(Field {
+                    struct_name: struct_name.clone(),
+                    name,
+                    ty,
+                    line: cursor,
+                });
+            }
+
+            cursor = last + 1;
+        }
+
+        index = end + 1;
+    }
+
+    fields
+}
+
+/// Every TSX-facing field in `source`: the `pub` fields of its `JsObject`
+/// structs and of its `patch_object!` structs.
+///
+/// Component `*Props` structs stay out on purpose: the props rules cover
+/// their fields, while this snapshot pins the wire shape the derives generate.
+fn tsx_facing_fields(source: &ScannedSource) -> Vec<Field> {
+    let mut fields = tsx_struct_fields(source);
+
+    fields.extend(patch_object_fields(source));
+    fields
+}
+
 /// Whether `name` has no uppercase letters.
 fn is_snake_case(name: &str) -> bool {
     !name.chars().any(char::is_uppercase)
@@ -875,6 +1092,118 @@ fn variant_name(trimmed: &str) -> Option<String> {
     } else {
         None
     }
+}
+
+/// The variant a line at an enum's own level declares, if it declares one.
+///
+/// `variant_name` covers the tuple, struct, and comma-terminated shapes. The
+/// fallback covers a unit variant that omits its trailing comma (the last
+/// variant) or carries a discriminant (`Variant = 1`).
+fn enum_variant_at(trimmed: &str) -> Option<String> {
+    if let Some(name) = variant_name(trimmed) {
+        return Some(name);
+    }
+
+    let name = identifier(trimmed)?;
+
+    if !name
+        .chars()
+        .next()
+        .is_some_and(|ch| ch.is_ascii_uppercase())
+    {
+        return None;
+    }
+
+    let rest = trimmed[name.len()..].trim_start();
+
+    if rest.is_empty() || rest.starts_with('=') {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+/// Every variant of every public enum in `source`, as `(enum, variant)` pairs.
+///
+/// Only lines at the enum's own level count: the fields of a struct variant
+/// and the payload lines of a wrapped tuple variant sit deeper and are not
+/// variants of their own. Payloads are ignored, so a payload change alone
+/// does not move the snapshot.
+fn public_enum_variants(source: &ScannedSource) -> Vec<(String, String)> {
+    let mut variants = Vec::new();
+
+    for item in pub_items(source) {
+        if item.kind != ItemKind::Enum {
+            continue;
+        }
+
+        let end = block_end(&source.lines, item.line);
+        let mut brace_depth = 0i32;
+        let mut paren_depth = 0i32;
+
+        for cursor in item.line..=end {
+            if cursor > item.line
+                && !source.test[cursor]
+                && brace_depth == 1
+                && paren_depth == 0
+                && let Some(name) =
+                    enum_variant_at(without_line_comment(&source.lines[cursor]).trim_start())
+            {
+                variants.push((item.name.clone(), name));
+            }
+
+            for byte in sanitized(&source.lines[cursor]).bytes() {
+                match byte {
+                    b'{' => brace_depth += 1,
+                    b'}' => brace_depth -= 1,
+                    b'(' => paren_depth += 1,
+                    b')' => paren_depth -= 1,
+                    _ => {}
+                }
+            }
+
+            brace_depth = brace_depth.max(0);
+            paren_depth = paren_depth.max(0);
+        }
+    }
+
+    variants
+}
+
+#[test]
+fn wrapped_field_types_join_into_one_declaration() {
+    let source = ScannedSource::new(
+        PathBuf::from("src/x.rs"),
+        "#[derive(JsObject)]\npub struct Wrapped {\n    pub value: Vec<\n        Option<String>,\n    >,\n}\n",
+    );
+
+    let fields = tsx_struct_fields(&source);
+
+    assert_eq!(fields.len(), 1, "the wrapped field is one field");
+    assert_eq!(normalize_type(&fields[0].ty), "Vec< Option<String>, >");
+}
+
+#[test]
+fn enum_variants_ignore_struct_variant_fields() {
+    let source = ScannedSource::new(
+        PathBuf::from("src/x.rs"),
+        "pub enum Shape {\n    Rect(Rect),\n    Corners { min: Rect, max: Rect },\n    Tagged = 1,\n    Legacy // retired\n}\n",
+    );
+
+    let variants: Vec<String> = public_enum_variants(&source)
+        .into_iter()
+        .map(|(_, variant)| variant)
+        .collect();
+
+    assert_eq!(variants, ["Rect", "Corners", "Tagged", "Legacy"]);
+}
+
+#[test]
+fn patch_fields_pin_the_rust_name_not_the_js_key() {
+    assert_eq!(
+        parse_patch_field("z_index: \"zIndex\" => PatchField<i32>,"),
+        Some(("z_index".to_owned(), "PatchField<i32>".to_owned())),
+    );
 }
 
 /// Whether `text` contains `name` as a whole identifier.
@@ -1066,7 +1395,9 @@ fn reexport_kind(
         })
 }
 
-/// The item lines of the crate's root export surface, sorted.
+/// The crate's public surface, sorted: the item lines of the root export
+/// surface, plus one `field` line per TSX-facing field and one `variant` line
+/// per public enum variant.
 fn public_surface() -> BTreeSet<String> {
     let sources = scanned_sources();
     let lib = source(&sources, Path::new("src/lib.rs"));
@@ -1085,6 +1416,24 @@ fn public_surface() -> BTreeSet<String> {
         surface.insert(format!("{} {}", kind.label(), reexport.name));
     }
 
+    // The field and variant lines pin what an item line cannot: renaming a
+    // field, changing its type, or renaming a variant leaves every item line
+    // above untouched, so without these lines such a change passes unnoticed.
+    for source in &sources {
+        for field in tsx_facing_fields(source) {
+            surface.insert(format!(
+                "field {}.{}: {}",
+                field.struct_name,
+                field.name,
+                normalize_type(&field.ty),
+            ));
+        }
+
+        for (enum_name, variant) in public_enum_variants(source) {
+            surface.insert(format!("variant {enum_name}.{variant}"));
+        }
+    }
+
     surface
 }
 
@@ -1093,6 +1442,9 @@ fn snapshot_text(surface: &BTreeSet<String>) -> String {
     let mut text = String::new();
 
     text.push_str("# nsh-flow public surface: one item per line, sorted.\n");
+    text.push_str(
+        "# `field` lines pin the `pub` fields of `JsObject` structs and `patch_object!` structs; `variant` lines pin a public enum's variants (payload ignored).\n",
+    );
     text.push_str(
         "# While the crate is 0.1.x this list only grows: append items, never remove them.\n# Removals are limited to the reviewed list in `ALIGNMENT_REMOVALS`.\n",
     );
@@ -1556,6 +1908,10 @@ fn field_has_default(source: &ScannedSource, field: &Field) -> bool {
         .is_some_and(|sentence| sentence.eq_ignore_ascii_case("required"))
 }
 
+/// How many surface lines a failure message shows per section: a large
+/// rename can drift hundreds of lines, and the CI log should stay readable.
+const SHOWN_SURFACE_LINES: usize = 30;
+
 #[test]
 fn public_surface_matches_the_snapshot() {
     let path = snapshot_path();
@@ -1615,20 +1971,32 @@ fn public_surface_matches_the_snapshot() {
     if !missing.is_empty() {
         message.push_str("\nmissing from the snapshot:\n");
 
-        for item in &missing {
+        for item in missing.iter().take(SHOWN_SURFACE_LINES) {
             message.push_str("  + ");
             message.push_str(item);
             message.push('\n');
+        }
+
+        if missing.len() > SHOWN_SURFACE_LINES {
+            message.push_str("  ... and ");
+            message.push_str(&(missing.len() - SHOWN_SURFACE_LINES).to_string());
+            message.push_str(" more\n");
         }
     }
 
     if !unexpected.is_empty() {
         message.push_str("\nno longer exported:\n");
 
-        for item in &unexpected {
+        for item in unexpected.iter().take(SHOWN_SURFACE_LINES) {
             message.push_str("  - ");
             message.push_str(item);
             message.push('\n');
+        }
+
+        if unexpected.len() > SHOWN_SURFACE_LINES {
+            message.push_str("  ... and ");
+            message.push_str(&(unexpected.len() - SHOWN_SURFACE_LINES).to_string());
+            message.push_str(" more\n");
         }
     }
 
