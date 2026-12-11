@@ -354,13 +354,19 @@ pub(super) fn end_dot(state: &State) -> impl IntoElement {
         .sub(&state.viewport.auto_y)
         .div(&state.viewport.zoom_display);
     let has_custom_line = state.gestures.connection_line_component.is_some();
+    // The dot shares the line's resolved fallback: the connection token when
+    // the theme sets it, else the `primary` role the line falls back to.
+    let dot_fallback = color(tokens::color(tokens::CONNECTION_STROKE, || theme().primary)).into();
     let dot_ink = resolved_connection_line(
         state.gestures.connection_line_style.as_ref(),
-        color(theme().primary).into(),
+        dot_fallback,
+        tokens::number(tokens::CONNECTION_WIDTH, 2.0),
     )
     .0;
     let dot_hub = state.gestures.hub.clone();
+    let opacity_hub = dot_hub.clone();
     let live_pointer = state.gestures.live_pointer;
+    let opacity_pointer = live_pointer;
     let connection_state = state.gestures.connection_state;
     // The dot is its own decoration, not the line's width: a 2-point styled
     // line would otherwise leave a 2-point dot that reads as part of the
@@ -394,7 +400,15 @@ pub(super) fn end_dot(state: &State) -> impl IntoElement {
         .bind_translate_x(&end_offset_x)
         .bind_translate_y(&end_offset_y)
         .opacity(move || {
-            if connection_state.get().is_some() && !has_custom_line {
+            // A snapped line ends on the target handle's own dot, so the
+            // pointer dot would only float beside it: hide it while the
+            // snap holds, and show it at the pointer otherwise.
+            let snapped = opacity_pointer
+                .get()
+                .and_then(|point| opacity_hub.live_connection_at(point))
+                .is_some_and(|live| live.valid && live.snap.is_some());
+
+            if connection_state.get().is_some() && !has_custom_line && !snapped {
                 1.0_f32
             } else {
                 0.0_f32

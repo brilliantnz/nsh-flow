@@ -8,6 +8,7 @@ use crate::bridge::{
     ControlHandler, ControlHandlerInner, PanelPosition, ToggleHandler, ToggleHandlerInner,
 };
 use crate::components::flow_view::NshFlowViewScope;
+use crate::components::tokens;
 use crate::controller::Controller;
 use crate::core::viewport::{Point, Viewport, ZOOM_STEP, ZoomRange};
 
@@ -101,8 +102,25 @@ pub fn NshFlowControlButton(props: NshFlowControlButtonProps) -> impl IntoElemen
         .items_center()
         .justify_center()
         .rounded(move || theme().radius)
-        .bg(move || theme().card)
-        .hover(|style| style.bg(move || theme().muted))
+        .bg(move || tokens::color(tokens::CONTROLS_BUTTON_BACKGROUND, || theme().card))
+        // The button has no border by default; setting the border token to
+        // a painting ink adds a 1-point edge, so an unset (or transparent)
+        // token keeps today's borderless card.
+        .border(move || {
+            px(
+                if tokens::color_opt(tokens::CONTROLS_BUTTON_BORDER).is_some_and(tokens::paints) {
+                    1.0
+                } else {
+                    0.0
+                },
+            )
+        })
+        .border_color(move || tokens::color(tokens::CONTROLS_BUTTON_BORDER, || theme().border))
+        .hover(|style| {
+            style.bg(move || {
+                tokens::color(tokens::CONTROLS_BUTTON_BACKGROUND_HOVER, || theme().muted)
+            })
+        })
         .active(|style| style.scale(0.97))
         .disabled(disabled)
         .selected(selected)
@@ -430,7 +448,11 @@ fn zoomed_by(
 /// box by 14/24 (see `u` in [`paint_icon_path`]): every coordinate and
 /// radius goes through `u`.
 fn paint_icon(icon: ControlIcon) -> Painter {
-    let ink = color(theme().foreground);
+    // The icon reads the button-color token at paint time; no hover variant
+    // exists because no hover state reaches this canvas (see themes/README).
+    let ink = color(tokens::color(tokens::CONTROLS_BUTTON_COLOR, || {
+        theme().foreground
+    }));
 
     let painter = Painter::new()
         .stroke_color(ink)

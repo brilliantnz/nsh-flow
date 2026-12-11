@@ -76,7 +76,7 @@ function refreshFlagEdgeReadout(): void {
       `labelBg ${booleanText(edge.labelShowBg ?? true)}`,
       `padding ${edge.labelBgPadding ?? 4}`,
       `radius ${edge.labelBgRadius ?? 2}`,
-      `interaction ${edge.interactionWidth ?? 20}`,
+      `interaction ${edge.interactionWidth ?? 10}`,
       `z ${edge.zIndex ?? 0}`,
       `aria ${edge.ariaLabel ?? '-'}`,
       `role ${edge.ariaRole ?? '-'}`,

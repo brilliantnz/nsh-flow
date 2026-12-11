@@ -176,7 +176,10 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
         })
         .bg(move || {
             if show_bg.get() {
-                theme().card
+                crate::components::tokens::color(
+                    crate::components::tokens::EDGE_LABEL_BACKGROUND,
+                    || theme().card,
+                )
             } else {
                 AdaptiveColor::from(Color::TRANSPARENT)
             }
@@ -201,9 +204,17 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
             });
         })
         .child(text(move || label.get()).text_sm().text_color(move || {
-            color
-                .get()
-                .map_or_else(|| theme().card_foreground, AdaptiveColor::from)
+            // The `color` prop wins; unset, the label token reads over the
+            // `card-foreground` role the label has always used.
+            color.get().map_or_else(
+                || {
+                    crate::components::tokens::color(
+                        crate::components::tokens::EDGE_LABEL_COLOR,
+                        || theme().card_foreground,
+                    )
+                },
+                AdaptiveColor::from,
+            )
         }));
 
     let positioned = view()
@@ -678,23 +689,44 @@ pub fn NshFlowAttribution(props: NshFlowAttributionProps) -> impl IntoElement {
     let label = props.label;
     let caption = move || label.get().unwrap_or_else(|| "nsh-flow".to_owned());
 
-    panel_slot(props.position.get_untracked()).child(
-        text(caption)
-            .text_xs()
-            .text_color(move || theme().muted_foreground)
-            .pointer_events(PointerEvents::None),
-    )
+    panel_slot(props.position.get_untracked()).child(attribution_mark(caption))
 }
 
 /// The default attribution [`NshFlowView`](crate::NshFlowView) shows unless turned
 /// off.
 pub(crate) fn default_attribution(position: PanelPosition) -> View {
-    panel_slot(position).child(
-        text("nsh-flow")
-            .text_xs()
-            .text_color(move || theme().muted_foreground)
-            .pointer_events(PointerEvents::None),
-    )
+    panel_slot(position).child(attribution_mark(|| "nsh-flow".to_owned()))
+}
+
+/// The attribution mark both entry points show: `muted-foreground` text whose
+/// size reads the attribution token over the `text-xs` preset (12 points,
+/// kept as the fallback so an unset token is pixel-identical), inside a
+/// padded background box that exists only when the theme sets a painting
+/// background token. Unset, the box is transparent with no padding: no box,
+/// no layout change.
+fn attribution_mark(caption: impl Fn() -> String + 'static) -> View {
+    let background = move || {
+        crate::components::tokens::color_opt(crate::components::tokens::ATTRIBUTION_BACKGROUND)
+            .filter(|ink| crate::components::tokens::paints(*ink))
+    };
+
+    view()
+        .bg(move || background().unwrap_or(AdaptiveColor::TRANSPARENT))
+        .px(move || nsh_core::element::px(px(if background().is_some() { 3.0 } else { 0.0 })))
+        .py(move || nsh_core::element::px(px(if background().is_some() { 2.0 } else { 0.0 })))
+        .pointer_events(PointerEvents::None)
+        .child(
+            text(caption)
+                .text_xs()
+                .text_size(move || {
+                    nsh_core::element::px(px(crate::components::tokens::number(
+                        crate::components::tokens::ATTRIBUTION_TEXT_SIZE,
+                        12.0,
+                    )))
+                })
+                .text_color(move || theme().muted_foreground)
+                .pointer_events(PointerEvents::None),
+        )
 }
 
 /// The two points and sides a painted edge uses: the dominant axis picks the

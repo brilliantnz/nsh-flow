@@ -43,6 +43,14 @@ pub(crate) const EDGE_STROKE_SELECTED: &str = "nshf-edge-stroke-selected";
 
 /// An edge's stroke width, in flow points.
 pub(crate) const EDGE_WIDTH: &str = "nshf-edge-width";
+/// An edge label's text ink.
+pub(crate) const EDGE_LABEL_COLOR: &str = "nshf-edge-label-color";
+/// An edge label's background box fill.
+pub(crate) const EDGE_LABEL_BACKGROUND: &str = "nshf-edge-label-background";
+/// The in-progress connection line's stroke.
+pub(crate) const CONNECTION_STROKE: &str = "nshf-connection-stroke";
+/// The in-progress connection line's stroke width, in flow points.
+pub(crate) const CONNECTION_WIDTH: &str = "nshf-connection-width";
 
 /// A handle's fill.
 pub(crate) const HANDLE_FILL: &str = "nshf-handle-fill";
@@ -79,6 +87,14 @@ pub(crate) const BACKGROUND_LINES: &str = "nshf-background-lines";
 
 /// The cross pattern's ink; falls back through [`BACKGROUND_PATTERN`].
 pub(crate) const BACKGROUND_CROSS: &str = "nshf-background-cross";
+/// A control button's background.
+pub(crate) const CONTROLS_BUTTON_BACKGROUND: &str = "nshf-controls-button-background";
+/// A hovered control button's background.
+pub(crate) const CONTROLS_BUTTON_BACKGROUND_HOVER: &str = "nshf-controls-button-background-hover";
+/// A control button's icon ink.
+pub(crate) const CONTROLS_BUTTON_COLOR: &str = "nshf-controls-button-color";
+/// A control button's border; the border appears only when this token is set.
+pub(crate) const CONTROLS_BUTTON_BORDER: &str = "nshf-controls-button-border";
 /// A resize handle's edge and a resize line's stroke.
 pub(crate) const RESIZE_BACKGROUND: &str = "nshf-resize-background";
 /// A resize handle's fill.
@@ -121,6 +137,13 @@ pub(crate) const MINIMAP_MASK_STROKE: &str = "nshf-minimap-mask-stroke";
 
 /// The minimap viewport rectangle's stroke width, in picture points.
 pub(crate) const MINIMAP_MASK_STROKE_WIDTH: &str = "nshf-minimap-mask-stroke-width";
+/// The attribution mark's background; a padded box draws only when set. A
+/// token set in only one appearance still pads the mark in both (the
+/// visibility gate reads either appearance; there is no per-appearance
+/// padding binding).
+pub(crate) const ATTRIBUTION_BACKGROUND: &str = "nshf-attribution-background";
+/// The attribution mark's text size, in points.
+pub(crate) const ATTRIBUTION_TEXT_SIZE: &str = "nshf-attribution-text-size";
 
 /// The built-in node's padding and the chrome's, in flow points.
 pub(crate) const CHROME_PADDING: &str = "nshf-chrome-padding";
@@ -220,6 +243,13 @@ fn may_be_zero(name: &str) -> bool {
     )
 }
 
+/// Whether `ink` paints in at least one appearance. Gated surfaces (the
+/// controls border, the attribution box) share this one notion, so a
+/// transparent token behaves exactly like an unset one everywhere.
+pub(crate) fn paints(ink: AdaptiveColor) -> bool {
+    !ink.light.is_transparent() || !ink.dark.is_transparent()
+}
+
 /// The number named `name`, else `default`.
 pub(crate) fn number(name: &str, default: f64) -> f64 {
     number_with(&theme(), name, default)
@@ -260,6 +290,37 @@ mod tests {
         Theme::from_json_lenient(json)
             .expect("the test theme parses")
             .0
+    }
+
+    #[test]
+    fn paints_reads_either_appearance() {
+        use nsh_core::element::{Color as Ink, Hsla};
+
+        let red = Hsla::from(Ink::parse("red").expect("a named color parses"));
+        let clear = Hsla::from(Ink::TRANSPARENT);
+
+        assert!(
+            !paints(AdaptiveColor::TRANSPARENT),
+            "transparent in both appearances paints nothing"
+        );
+        assert!(
+            paints(AdaptiveColor {
+                light: red,
+                dark: clear,
+            }),
+            "a painting light ink paints"
+        );
+        assert!(
+            paints(AdaptiveColor {
+                light: clear,
+                dark: red,
+            }),
+            "a painting dark ink paints"
+        );
+        assert!(
+            paints(AdaptiveColor::from(red)),
+            "a painting ink in both appearances paints"
+        );
     }
 
     #[test]
@@ -328,6 +389,16 @@ mod tests {
             chain_color_with(&themed, &[BACKGROUND_LINES, BACKGROUND_PATTERN], role),
             color_with(&themed, BACKGROUND_PATTERN, role),
             "an unset variant token falls through to the general pattern token"
+        );
+        assert_eq!(
+            chain_color_with(&themed, &[NODE_BORDER_HOVER, NODE_BORDER], role),
+            color_with(&themed, NODE_BORDER_HOVER, role),
+            "a set hover token wins over the plain border token"
+        );
+        assert_eq!(
+            chain_color_with(&themed, &[EDGE_LABEL_COLOR, "nshf-unset"], role),
+            AdaptiveColor::TRANSPARENT,
+            "no set token in the chain keeps the role"
         );
         assert_eq!(
             color_opt_with(&themed, BACKGROUND_PATTERN),

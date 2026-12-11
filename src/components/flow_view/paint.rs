@@ -355,18 +355,23 @@ pub(super) fn reconnect_endpoint_view(
 }
 
 /// The in-progress line's resolved ink, width, and dash.
+///
+/// A style prop wins per field; an absent or unusable prop falls back to the
+/// caller's resolved fallback (the connection tokens over the `primary` role
+/// and the 2-point default, read in [`paint_connection`]).
 pub(super) fn resolved_connection_line(
     style: Option<&ConnectionLineStyle>,
-    primary: Ink,
+    fallback_ink: Ink,
+    fallback_width: f64,
 ) -> (Ink, f64, bool) {
     let ink = style
         .and_then(|style| style.color.as_deref())
         .and_then(Ink::parse)
-        .unwrap_or(primary);
+        .unwrap_or(fallback_ink);
     let width = style
         .and_then(|style| style.width)
         .filter(|width| width.is_finite() && *width >= 0.0)
-        .unwrap_or(2.0);
+        .unwrap_or(fallback_width);
     let dashed = style.is_some_and(|style| style.dashed);
 
     (ink, width, dashed)
@@ -397,7 +402,11 @@ pub(super) fn paint_connection(
     style: Option<&ConnectionLineStyle>,
     correction: Option<Point>,
 ) -> Painter {
-    let (ink, width, dashed) = resolved_connection_line(style, color(theme().primary).into());
+    // The fallback ink and width read the connection tokens first, so a
+    // theme can restyle the preview line without touching committed edges.
+    let fallback_ink = color(tokens::color(tokens::CONNECTION_STROKE, || theme().primary)).into();
+    let fallback_width = tokens::number(tokens::CONNECTION_WIDTH, 2.0);
+    let (ink, width, dashed) = resolved_connection_line(style, fallback_ink, fallback_width);
     let anchor = handle_anchor(&active.from);
     let ax = px(anchor.x);
     let ay = px(anchor.y);
@@ -872,12 +881,47 @@ mod tests {
     }
 
     #[test]
+    fn connection_line_props_win_over_the_token_fallbacks() {
+        let token_ink = Ink::parse("blue").expect("a named color parses");
+
+        // No props: the caller's token-resolved fallback stands.
+        assert_eq!(
+            resolved_connection_line(None, token_ink, 3.0),
+            (token_ink, 3.0, false),
+            "an absent style keeps the token ink and width",
+        );
+
+        // Props win per field; an unusable prop width keeps the fallback.
+        let style = ConnectionLineStyle {
+            color: Some("red".to_owned()),
+            width: Some(f64::NAN),
+            dashed: false,
+        };
+        assert_eq!(
+            resolved_connection_line(Some(&style), token_ink, 3.0),
+            (Ink::parse("red").expect("a named color parses"), 3.0, false),
+            "the color prop wins while an unusable width keeps the token width",
+        );
+
+        let uncolored = ConnectionLineStyle {
+            color: None,
+            width: Some(0.0),
+            dashed: true,
+        };
+        assert_eq!(
+            resolved_connection_line(Some(&uncolored), token_ink, 3.0),
+            (token_ink, 0.0, true),
+            "an absent color keeps the token ink while a zero width prop stands",
+        );
+    }
+
+    #[test]
     fn connection_line_style_keeps_the_defaults_and_applies_overrides() {
         let primary = Ink::parse("green").expect("a named color parses");
         assert_eq!(
-            resolved_connection_line(None, primary),
+            resolved_connection_line(None, primary, 2.0),
             (primary, 2.0, false),
-            "absent style keeps the primary ink, 2 points, solid",
+            "absent style keeps the fallback ink, 2 points, solid",
         );
 
         let style = ConnectionLineStyle {
@@ -886,7 +930,7 @@ mod tests {
             dashed: true,
         };
         assert_eq!(
-            resolved_connection_line(Some(&style), primary),
+            resolved_connection_line(Some(&style), primary, 2.0),
             (Ink::parse("red").expect("a named color parses"), 4.0, true),
         );
     }
