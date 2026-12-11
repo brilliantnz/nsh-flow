@@ -101,6 +101,7 @@ const WHEEL_END_DEBOUNCE: Duration = Duration::from_millis(150);
 /// The reference's wheel-delta normalization for line-mode events, in points
 /// per line.
 const WHEEL_LINE_POINTS: f64 = 20.0;
+
 /// How near a press must be to a painted edge to select it, in points.
 /// Deliberately narrower than the reference default (20): hover and
 /// click engage only near the painted line (see DIVERGENT G12); an app
@@ -113,6 +114,7 @@ const DEFAULT_EDGE_INTERACTION_WIDTH: f64 = 10.0;
 /// quieter than a selected, hovered or focused edge. A set
 /// `nshf-edge-stroke` token always wins verbatim at full strength.
 pub(crate) const EDGE_DEFAULT_OPACITY: f32 = 0.55;
+
 /// The built-in node border width in points: the bordered box (driven
 /// from this const in nodes.rs) holds the padded inner box, so handle
 /// dots subtract it together with the chrome padding to sit on the

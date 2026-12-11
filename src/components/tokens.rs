@@ -34,19 +34,21 @@ pub(crate) const EDGE_STROKE_SELECTED: &str = "nshf-edge-stroke-selected";
 
 /// An edge's stroke width, in flow points.
 pub(crate) const EDGE_WIDTH: &str = "nshf-edge-width";
-/// A handle dot's hit slop: how far its hit area extends past the
-/// painted dot, in flow points. May be zero (the dot itself only). The
-/// fallback value lives with the dot geometry as
-/// `DEFAULT_HANDLE_HIT_SLOP` in `connect/keys.rs`.
-pub(crate) const HANDLE_HIT_SLOP: &str = "nshf-handle-hit-slop";
 
 /// A handle's fill.
 pub(crate) const HANDLE_FILL: &str = "nshf-handle-fill";
 
 /// A handle's border.
 pub(crate) const HANDLE_BORDER: &str = "nshf-handle-border";
+
 /// A handle dot's diameter, in flow points.
 pub(crate) const HANDLE_SIZE: &str = "nshf-handle-size";
+
+/// A handle dot's hit slop: how far its hit area extends past the
+/// painted dot, in flow points. May be zero (the dot itself only). The
+/// fallback value lives with the dot geometry as
+/// `DEFAULT_HANDLE_HIT_SLOP` in `connect/keys.rs`.
+pub(crate) const HANDLE_HIT_SLOP: &str = "nshf-handle-hit-slop";
 
 /// The selection box's fill.
 pub(crate) const SELECTION_FILL: &str = "nshf-selection-fill";
@@ -54,8 +56,23 @@ pub(crate) const SELECTION_FILL: &str = "nshf-selection-fill";
 /// The selection box's stroke.
 pub(crate) const SELECTION_STROKE: &str = "nshf-selection-stroke";
 
+/// The selection fill's opacity, as a fraction (clamped to at most 1).
+pub(crate) const SELECTION_FILL_OPACITY: &str = "nshf-selection-fill-opacity";
+
 /// The background pattern's ink.
 pub(crate) const BACKGROUND_PATTERN: &str = "nshf-background-pattern";
+
+/// The dot pattern's ink; falls back through [`BACKGROUND_PATTERN`].
+pub(crate) const BACKGROUND_DOTS: &str = "nshf-background-dots";
+
+/// The line pattern's ink; falls back through [`BACKGROUND_PATTERN`].
+pub(crate) const BACKGROUND_LINES: &str = "nshf-background-lines";
+
+/// The cross pattern's ink; falls back through [`BACKGROUND_PATTERN`].
+pub(crate) const BACKGROUND_CROSS: &str = "nshf-background-cross";
+
+/// A resize handle's corner radius, in flow points; may be zero.
+pub(crate) const RESIZE_HANDLE_RADIUS: &str = "nshf-resize-handle-radius";
 
 /// The background pattern's gap, in flow points.
 pub(crate) const GRID_GAP: &str = "nshf-grid-gap";
@@ -72,8 +89,23 @@ pub(crate) const MARKER: &str = "nshf-marker";
 /// A node's fill in the minimap.
 pub(crate) const MINIMAP_NODE: &str = "nshf-minimap-node";
 
+/// A node's stroke in the minimap; absent means no stroke.
+pub(crate) const MINIMAP_NODE_STROKE: &str = "nshf-minimap-node-stroke";
+
+/// A node's stroke width in the minimap, in picture points.
+pub(crate) const MINIMAP_NODE_STROKE_WIDTH: &str = "nshf-minimap-node-stroke-width";
+
 /// The minimap's mask.
 pub(crate) const MINIMAP_MASK: &str = "nshf-minimap-mask";
+
+/// The minimap picture's background.
+pub(crate) const MINIMAP_BACKGROUND: &str = "nshf-minimap-background";
+
+/// The minimap viewport rectangle's stroke.
+pub(crate) const MINIMAP_MASK_STROKE: &str = "nshf-minimap-mask-stroke";
+
+/// The minimap viewport rectangle's stroke width, in picture points.
+pub(crate) const MINIMAP_MASK_STROKE_WIDTH: &str = "nshf-minimap-mask-stroke-width";
 
 /// The built-in node's padding and the chrome's, in flow points.
 pub(crate) const CHROME_PADDING: &str = "nshf-chrome-padding";
@@ -101,6 +133,38 @@ pub(crate) fn color_with(
     theme.color(name).unwrap_or_else(fallback)
 }
 
+/// The first set token of `names`, else the role `fallback` picks.
+///
+/// A surface with a specific token and a general one (a hover border over the
+/// plain border, a pattern variant over the pattern) reads through here, so
+/// an unset specific token keeps the general look.
+pub(crate) fn chain_color(
+    names: &[&str],
+    fallback: impl FnOnce() -> AdaptiveColor,
+) -> AdaptiveColor {
+    chain_color_with(&theme(), names, fallback)
+}
+
+/// [`chain_color`] against one theme.
+pub(crate) fn chain_color_with(
+    theme: &Theme,
+    names: &[&str],
+    fallback: impl FnOnce() -> AdaptiveColor,
+) -> AdaptiveColor {
+    for name in names {
+        if let Some(ink) = theme.color(name) {
+            return ink;
+        }
+    }
+
+    fallback()
+}
+
+/// The ink named `name`, or `None` when the theme does not set it.
+pub(crate) fn color_opt(name: &str) -> Option<AdaptiveColor> {
+    color_opt_with(&theme(), name)
+}
+
 /// [`color_opt`] against one theme.
 pub(crate) fn color_opt_with(theme: &Theme, name: &str) -> Option<AdaptiveColor> {
     theme.color(name)
@@ -117,36 +181,37 @@ pub(crate) fn edge_stroke() -> AdaptiveColor {
 
 /// [`edge_stroke`] against one theme.
 pub(crate) fn edge_stroke_with(theme: &Theme) -> AdaptiveColor {
-    color_opt_with(theme, EDGE_STROKE).unwrap_or_else(|| {
+    theme.color(EDGE_STROKE).unwrap_or_else(|| {
         theme
             .muted_foreground
             .opacity(crate::components::flow_view::EDGE_DEFAULT_OPACITY)
     })
 }
 
-/// Whether a zero from the theme is a value or a mistake. Zero is kept
-/// for a handle's hit slop (the dot itself only) here; wider surfaces
-/// join this set as their tokens land.
+/// Whether a zero from the theme is a value or a mistake. Zero is kept for
+/// padding (dense nodes), fill opacity (fill off, ring kept), radii
+/// (square corners) and a handle's hit slop (the dot itself only);
+/// widths, gaps and sizes stay positive by design, so a
+/// malformed theme cannot make a stroke or a gap disappear — set the
+/// corresponding component prop to 0 to hide that stroke deliberately.
 fn may_be_zero(name: &str) -> bool {
-    matches!(name, HANDLE_HIT_SLOP)
+    matches!(
+        name,
+        CHROME_RADIUS
+            | RESIZE_HANDLE_RADIUS
+            | CHROME_PADDING
+            | SELECTION_FILL_OPACITY
+            | HANDLE_HIT_SLOP
+    )
 }
 
 /// The number named `name`, else `default`.
-///
-/// A non-finite or non-positive theme value falls back too, so a malformed
-/// theme cannot make a stroke, padding or text size invalid. A radius token
-/// may be zero (square corners).
 pub(crate) fn number(name: &str, default: f64) -> f64 {
-    let value = number_with(&theme(), name, default);
-
-    if value.is_finite() && (value > 0.0 || (name == CHROME_RADIUS && value >= 0.0)) {
-        value
-    } else {
-        default
-    }
+    number_with(&theme(), name, default)
 }
 
-/// [`number`] against one theme, without the positivity check.
+/// [`number`] against one theme. A non-finite value, or a non-positive
+/// one outside [`may_be_zero`]'s set, falls back to `default`.
 pub(crate) fn number_with(theme: &Theme, name: &str, default: f64) -> f64 {
     let value = theme.number(name).map_or(default, f64::from);
 
@@ -163,7 +228,8 @@ pub(crate) fn number_opt(name: &str) -> Option<f64> {
     number_opt_with(&theme(), name)
 }
 
-/// [`number_opt`] against one theme.
+/// [`number_opt`] against one theme, under the same zero policy as
+/// [`number_with`].
 pub(crate) fn number_opt_with(theme: &Theme, name: &str) -> Option<f64> {
     theme
         .number(name)
@@ -179,6 +245,143 @@ mod tests {
         Theme::from_json_lenient(json)
             .expect("the test theme parses")
             .0
+    }
+
+    #[test]
+    fn a_token_restyles_and_a_role_is_the_fallback() {
+        let themed = theme_of(
+            r#"{
+                "cssVars": {
+                    "theme": { "nshf-edge-width": "3px" },
+                    "light": { "nshf-node-background": "red" }
+                }
+            }"#,
+        );
+
+        assert_ne!(
+            color_with(&themed, NODE_BACKGROUND, || AdaptiveColor::TRANSPARENT),
+            AdaptiveColor::TRANSPARENT,
+            "the token replaces the role"
+        );
+        assert_eq!(
+            color_with(&themed, EDGE_STROKE, || AdaptiveColor::TRANSPARENT),
+            AdaptiveColor::TRANSPARENT,
+            "an unset token keeps the role"
+        );
+        assert!(
+            (number_with(&themed, EDGE_WIDTH, 1.0) - 3.0).abs() < 1e-6,
+            "a numeric token is read"
+        );
+        assert!(
+            (number_with(&themed, GRID_GAP, 20.0) - 20.0).abs() < 1e-6,
+            "an unset number keeps its default"
+        );
+        assert_eq!(
+            number_opt_with(&themed, GRID_GAP),
+            None,
+            "an unset number has no option"
+        );
+        assert_eq!(
+            number_opt_with(&themed, EDGE_WIDTH),
+            Some(3.0),
+            "a set number is an option"
+        );
+    }
+
+    #[test]
+    fn a_chain_reads_the_first_set_token_then_the_role() {
+        let themed = theme_of(
+            r#"{
+                "cssVars": {
+                    "light": {
+                        "nshf-background-pattern": "red",
+                        "nshf-background-dots": "green",
+                        "nshf-node-border": "blue",
+                        "nshf-node-border-hover": "yellow"
+                    }
+                }
+            }"#,
+        );
+        let role = || AdaptiveColor::TRANSPARENT;
+
+        assert_eq!(
+            chain_color_with(&themed, &[BACKGROUND_DOTS, BACKGROUND_PATTERN], role),
+            color_with(&themed, BACKGROUND_DOTS, role),
+            "the variant token wins over the general pattern token"
+        );
+        assert_eq!(
+            chain_color_with(&themed, &[BACKGROUND_LINES, BACKGROUND_PATTERN], role),
+            color_with(&themed, BACKGROUND_PATTERN, role),
+            "an unset variant token falls through to the general pattern token"
+        );
+        assert_eq!(
+            color_opt_with(&themed, BACKGROUND_PATTERN),
+            Some(color_with(&themed, BACKGROUND_PATTERN, role)),
+            "a set token is an option with its ink"
+        );
+        assert_eq!(
+            color_opt_with(&themed, BACKGROUND_CROSS),
+            None,
+            "an unset token has no option"
+        );
+    }
+
+    #[test]
+    fn zero_valued_tokens_follow_the_named_policy() {
+        let themed = theme_of(
+            r#"{
+                "cssVars": {
+                    "theme": {
+                        "nshf-chrome-padding": "0px",
+                        "nshf-selection-fill-opacity": "0px",
+                        "nshf-resize-handle-radius": "0px",
+                        "nshf-handle-hit-slop": "0px",
+                        "nshf-edge-width": "0px"
+                    }
+                }
+            }"#,
+        );
+
+        assert_eq!(
+            number_with(&themed, CHROME_PADDING, 10.0),
+            0.0,
+            "zero padding stands (dense nodes)"
+        );
+        assert_eq!(
+            number_with(&themed, SELECTION_FILL_OPACITY, 0.12),
+            0.0,
+            "zero opacity stands (fill off, ring kept)"
+        );
+        assert_eq!(
+            number_with(&themed, RESIZE_HANDLE_RADIUS, 2.0),
+            0.0,
+            "zero radius stands (square corners)"
+        );
+        assert_eq!(
+            number_with(&themed, HANDLE_HIT_SLOP, 10.0),
+            0.0,
+            "zero hit slop stands (the dot itself only)"
+        );
+        assert_eq!(
+            number_with(&themed, EDGE_WIDTH, 1.0),
+            1.0,
+            "a zero width falls back: widths stay positive"
+        );
+        assert_eq!(
+            number_opt_with(&themed, HANDLE_HIT_SLOP),
+            Some(0.0),
+            "the optional reader agrees on a kept zero"
+        );
+        assert_eq!(
+            number_opt_with(&themed, CHROME_PADDING),
+            Some(0.0),
+            "the optional reader agrees on a kept zero"
+        );
+        assert_eq!(
+            number_opt_with(&themed, EDGE_WIDTH),
+            None,
+            "the optional reader agrees on a rejected zero"
+        );
     }
 
     #[test]
@@ -238,69 +441,6 @@ mod tests {
                 dark: ink("yellow"),
             },
             "a set token is the stroke verbatim, undimmed"
-        );
-    }
-
-    #[test]
-    fn a_zero_hit_slop_token_stands() {
-        let themed = theme_of(
-            r#"{
-                "cssVars": {
-                    "theme": { "nshf-handle-hit-slop": "0px" }
-                }
-            }"#,
-        );
-
-        assert_eq!(
-            number_with(&themed, HANDLE_HIT_SLOP, 10.0),
-            0.0,
-            "zero hit slop stands (the dot itself only)"
-        );
-        assert_eq!(
-            number_opt_with(&themed, HANDLE_HIT_SLOP),
-            Some(0.0),
-            "the optional reader agrees on a kept zero"
-        );
-    }
-
-    #[test]
-    fn a_token_restyles_and_a_role_is_the_fallback() {
-        let themed = theme_of(
-            r#"{
-                "cssVars": {
-                    "theme": { "nshf-edge-width": "3px" },
-                    "light": { "nshf-node-background": "red" }
-                }
-            }"#,
-        );
-
-        assert_ne!(
-            color_with(&themed, NODE_BACKGROUND, || AdaptiveColor::TRANSPARENT),
-            AdaptiveColor::TRANSPARENT,
-            "the token replaces the role"
-        );
-        assert_eq!(
-            color_with(&themed, EDGE_STROKE, || AdaptiveColor::TRANSPARENT),
-            AdaptiveColor::TRANSPARENT,
-            "an unset token keeps the role"
-        );
-        assert!(
-            (number_with(&themed, EDGE_WIDTH, 1.0) - 3.0).abs() < 1e-6,
-            "a numeric token is read"
-        );
-        assert!(
-            (number_with(&themed, GRID_GAP, 20.0) - 20.0).abs() < 1e-6,
-            "an unset number keeps its default"
-        );
-        assert_eq!(
-            number_opt_with(&themed, GRID_GAP),
-            None,
-            "an unset number has no option"
-        );
-        assert_eq!(
-            number_opt_with(&themed, EDGE_WIDTH),
-            Some(3.0),
-            "a set number is an option"
         );
     }
 }

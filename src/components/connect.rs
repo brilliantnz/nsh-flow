@@ -1557,6 +1557,29 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_fallback_anchor_equals_the_painted_midpoint() {
+        let bounds = Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        for (kind, side) in [
+            (HandleKind::Source, FlowPosition::Right),
+            (HandleKind::Target, FlowPosition::Left),
+        ] {
+            let synthetic = synthetic_handle("ghost", kind, None, bounds, None);
+
+            assert_eq!(
+                crate::core::hit::handle_anchor(&synthetic),
+                bounds.side_midpoint(side),
+                "the synthetic anchor coincides with the painted midpoint",
+            );
+        }
+    }
+
+    #[test]
     fn snap_correction_moves_the_endpoint_onto_a_valid_snap_only() {
         let pointer = Point { x: 10.0, y: 20.0 };
         let snap = Point { x: 13.0, y: 17.0 };
@@ -1588,29 +1611,6 @@ mod tests {
             None,
             "an invalid candidate never snaps the line",
         );
-    }
-
-    #[test]
-    fn synthetic_fallback_anchor_equals_the_painted_midpoint() {
-        let bounds = Rect {
-            x: 100.0,
-            y: 50.0,
-            width: 150.0,
-            height: 56.0,
-        };
-
-        for (kind, side) in [
-            (HandleKind::Source, FlowPosition::Right),
-            (HandleKind::Target, FlowPosition::Left),
-        ] {
-            let synthetic = synthetic_handle("ghost", kind, None, bounds, None);
-
-            assert_eq!(
-                crate::core::hit::handle_anchor(&synthetic),
-                bounds.side_midpoint(side),
-                "the synthetic anchor coincides with the painted midpoint",
-            );
-        }
     }
 
     /// A handle box whose center is `(x, y)`.
