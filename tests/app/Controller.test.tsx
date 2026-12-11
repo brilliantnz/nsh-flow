@@ -435,3 +435,20 @@ test('a patch keeps, sets and clears fields', async () => {
   flow.updateEdge('e', { data: null });
   expect(flow.getEdge('e')?.data).toBeNull();
 });
+
+test('updateNode applies a label to the new data payload', async () => {
+  await open('./App.tsx');
+
+  const flow = new Controller({
+    initialNodes: [
+      { id: 'a', x: 0, y: 0, selected: false, label: 'Old', data: { stale: 1, label: 'Old' } },
+    ],
+    initialEdges: [],
+  });
+
+  // One patch carrying both fields: the label lands on the new payload, and
+  // no keys from the old payload survive.
+  flow.updateNode('a', { data: { fresh: true }, label: 'New' });
+  expect(flow.getNode('a')?.data).toEqual({ fresh: true, label: 'New' });
+  expect(flow.getNode('a')?.label).toBe('New');
+});

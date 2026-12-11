@@ -241,6 +241,44 @@ where
     }
 }
 
+/// The payload one `update_node` patch writes, resolved exactly once.
+///
+/// The label lives in the payload's `label` key, so a label write applies to
+/// the payload the same patch writes (`Set`, or `null` for `Clear`), never to
+/// the payload being replaced. The current payload is cloned only when the
+/// patch keeps `data` but writes the label. `None` means the patch touches
+/// neither field, so no data change is pushed at all.
+#[must_use]
+fn resolve_data(
+    data: PatchField<JsonValue>,
+    label: PatchField<String>,
+    current: &JsonValue,
+) -> Option<JsonValue> {
+    match (data, label) {
+        (PatchField::Keep, PatchField::Keep) => None,
+        (PatchField::Keep, PatchField::Set(label)) => {
+            Some(crate::bridge::with_data_label(current.clone(), &label))
+        }
+        (PatchField::Keep, PatchField::Clear) => {
+            Some(crate::bridge::without_data_label(current.clone()))
+        }
+        (PatchField::Set(payload), PatchField::Keep) => Some(payload),
+        (PatchField::Set(payload), PatchField::Set(label)) => {
+            Some(crate::bridge::with_data_label(payload, &label))
+        }
+        (PatchField::Set(payload), PatchField::Clear) => {
+            Some(crate::bridge::without_data_label(payload))
+        }
+        (PatchField::Clear, PatchField::Keep) => Some(JsonValue::Null),
+        (PatchField::Clear, PatchField::Set(label)) => {
+            Some(crate::bridge::with_data_label(JsonValue::Null, &label))
+        }
+        (PatchField::Clear, PatchField::Clear) => {
+            Some(crate::bridge::without_data_label(JsonValue::Null))
+        }
+    }
+}
+
 /// Reference spread semantics: an object patch merges key-wise (patch wins);
 /// anything else replaces.
 impl ElementData for JsonValue {
@@ -749,28 +787,30 @@ impl Controller {
         };
 
         let origin = current.position;
-        let current_data = current.data.clone();
-        let label = patch.label.clone();
+
+        // Take the payload fields out before building the core patch, so the
+        // final payload is resolved once below instead of twice: the core
+        // patch must not also write `data`, or a label change built from the
+        // old payload would overwrite the new one.
+        let mut patch = patch;
+        let data = std::mem::take(&mut patch.data);
+        let label = std::mem::take(&mut patch.label);
+        let kind = std::mem::take(&mut patch.kind);
         let draggable = patch.draggable;
-        let kind = patch.kind.clone();
         let node_patch = patch.into_node_patch(origin);
 
-        let label = match &label {
-            PatchField::Keep => None,
-            PatchField::Set(label) => Some(crate::bridge::with_data_label(current_data, label)),
-            PatchField::Clear => Some(crate::bridge::without_data_label(current_data)),
-        };
+        let resolved_data = resolve_data(data, label, &current.data);
 
         let mut changes = vec![NodeChange::Update {
             id: id.clone(),
             patch: node_patch,
         }];
 
-        if let Some(data) = label {
-            // The label lives in the node's data, so an explicit label patch
-            // writes (or removes) the `label` key on the node's current
-            // payload. A non-object payload has no keys to write, so it stays
-            // as it is instead of being replaced by the label object.
+        if let Some(data) = resolved_data {
+            // The label lives in the node's data, so a data or label patch
+            // writes the one resolved payload. A non-object payload has no
+            // keys to write, so a label patch leaves it as it is instead of
+            // replacing it with the label object.
             changes.push(NodeChange::Data {
                 id: id.clone(),
                 data,
@@ -1738,6 +1778,20 @@ mod tests {
         })
     }
 
+    fn controller_with_data(data: JsonValue) -> Controller {
+        controller(
+            vec![ControllerNode {
+                data,
+                ..node("a", 0.0, 0.0)
+            }],
+            vec![],
+        )
+    }
+
+    fn node_data(flow: &Controller, id: &str) -> JsonValue {
+        flow.get_node(id.to_owned()).expect("the node exists").data
+    }
+
     /// A small deterministic property runner: fixed seed, limited cases.
     fn property_runner() -> proptest::test_runner::TestRunner {
         use proptest::test_runner::{Config, RngAlgorithm, TestRng};
@@ -2332,6 +2386,258 @@ mod tests {
         assert_eq!(
             updated.label, None,
             "a scalar payload has no label key to read",
+        );
+    }
+
+    #[test]
+    fn update_node_data_and_label_set_applies_the_label_to_the_new_payload() {
+        let mut flow = controller_with_data(object(&[
+            ("kind", JsonValue::from("start")),
+            ("label", JsonValue::from("Old")),
+            ("stale", JsonValue::from(1)),
+        ]));
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                data: object(&[("fresh", JsonValue::from(true))]).into(),
+                label: "New".to_owned().into(),
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        let updated = flow.get_node("a".to_owned()).expect("the node exists");
+
+        assert_eq!(
+            updated.data,
+            object(&[
+                ("fresh", JsonValue::from(true)),
+                ("label", JsonValue::from("New")),
+            ]),
+            "the label must land on the new payload, with no keys from the old one",
+        );
+        assert_eq!(updated.label.as_deref(), Some("New"));
+    }
+
+    #[test]
+    fn update_node_data_set_and_label_clear_removes_the_label_from_the_new_payload() {
+        let mut flow = controller_with_data(object(&[
+            ("label", JsonValue::from("Old")),
+            ("stale", JsonValue::from(9)),
+        ]));
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                data: object(&[
+                    ("keep", JsonValue::from(1)),
+                    ("label", JsonValue::from("ToClear")),
+                ])
+                .into(),
+                label: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        let updated = flow.get_node("a".to_owned()).expect("the node exists");
+
+        assert_eq!(
+            updated.data,
+            object(&[("keep", JsonValue::from(1))]),
+            "clearing the label must remove only its key from the new payload",
+        );
+        assert_eq!(updated.label, None);
+    }
+
+    #[test]
+    fn update_node_data_clear_and_label_set_writes_only_the_label() {
+        let mut flow = controller_with_data(object(&[
+            ("keep", JsonValue::from(1)),
+            ("label", JsonValue::from("Old")),
+        ]));
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                data: PatchField::Clear,
+                label: "New".to_owned().into(),
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        let updated = flow.get_node("a".to_owned()).expect("the node exists");
+
+        assert_eq!(
+            updated.data,
+            object(&[("label", JsonValue::from("New"))]),
+            "a cleared payload starts from null, so only the label object remains",
+        );
+        assert_eq!(updated.label.as_deref(), Some("New"));
+    }
+
+    #[test]
+    fn update_node_data_clear_and_label_clear_writes_null() {
+        let mut flow = controller_with_data(object(&[
+            ("keep", JsonValue::from(1)),
+            ("label", JsonValue::from("Old")),
+        ]));
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                data: PatchField::Clear,
+                label: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        assert_eq!(
+            node_data(&flow, "a"),
+            JsonValue::Null,
+            "clearing both fields writes a null payload",
+        );
+    }
+
+    #[test]
+    fn update_node_data_clear_alone_writes_null() {
+        let mut flow = controller_with_data(object(&[("keep", JsonValue::from(1))]));
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                data: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        assert_eq!(
+            node_data(&flow, "a"),
+            JsonValue::Null,
+            "a cleared data field writes a null payload",
+        );
+    }
+
+    #[test]
+    fn update_node_data_set_alone_writes_the_payload_exactly() {
+        let mut flow = controller_with_data(object(&[("stale", JsonValue::from(1))]));
+        let payload = object(&[
+            ("label", JsonValue::from("Given")),
+            ("only", JsonValue::from(true)),
+        ]);
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                data: payload.clone().into(),
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        assert_eq!(
+            node_data(&flow, "a"),
+            payload,
+            "a data-only patch writes the payload exactly as given",
+        );
+    }
+
+    #[test]
+    fn update_node_label_clear_alone_removes_only_the_label() {
+        let mut flow = controller_with_data(object(&[
+            ("keep", JsonValue::from(1)),
+            ("label", JsonValue::from("Old")),
+        ]));
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                label: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        let updated = flow.get_node("a".to_owned()).expect("the node exists");
+
+        assert_eq!(
+            updated.data,
+            object(&[("keep", JsonValue::from(1))]),
+            "clearing the label alone keeps the other payload keys",
+        );
+        assert_eq!(updated.label, None);
+    }
+
+    #[test]
+    fn update_node_label_set_alone_writes_only_the_label() {
+        let mut flow = controller_with_data(object(&[("keep", JsonValue::from(1))]));
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                label: "New".to_owned().into(),
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        let updated = flow.get_node("a".to_owned()).expect("the node exists");
+
+        assert_eq!(
+            updated.data,
+            object(&[
+                ("keep", JsonValue::from(1)),
+                ("label", JsonValue::from("New")),
+            ]),
+            "setting the label alone keeps the other payload keys",
+        );
+        assert_eq!(updated.label.as_deref(), Some("New"));
+    }
+
+    #[test]
+    fn update_node_data_set_scalar_and_label_set_keeps_the_scalar() {
+        let mut flow = controller_with_data(object(&[("keep", JsonValue::from(1))]));
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                data: JsonValue::from("scalar payload").into(),
+                label: "Named".to_owned().into(),
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        let updated = flow.get_node("a".to_owned()).expect("the node exists");
+
+        assert_eq!(
+            updated.data,
+            JsonValue::from("scalar payload"),
+            "a label patch must not replace a scalar payload with an object",
+        );
+        assert_eq!(
+            updated.label, None,
+            "a scalar payload has no label key to read",
+        );
+    }
+
+    #[test]
+    fn update_node_selected_only_patch_leaves_the_payload_untouched() {
+        let payload = object(&[
+            ("keep", JsonValue::from(1)),
+            ("label", JsonValue::from("Kept")),
+        ]);
+        let mut flow = controller_with_data(payload.clone());
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                selected: true.into(),
+                ..ControllerNodePatch::default()
+            },
+        );
+
+        let updated = flow.get_node("a".to_owned()).expect("the node exists");
+
+        assert!(updated.selected, "the set selection flag is written");
+        assert_eq!(
+            updated.data, payload,
+            "a patch that sets neither data nor label leaves the payload untouched",
         );
     }
 
