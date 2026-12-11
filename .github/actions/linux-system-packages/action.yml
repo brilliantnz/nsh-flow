@@ -16,6 +16,7 @@ runs:
         packages=(
           clang
           libclang-dev
+          mold
         )
 
         retry() {
