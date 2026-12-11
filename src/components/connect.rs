@@ -75,6 +75,10 @@ pub(crate) struct HandleRegistry {
     /// a falsy-id edge keeps anchoring on the same handle across remounts.
     order: Rc<RefCell<Vec<String>>>,
 
+    /// O(1) membership mirror of `order`; rebuilt from the surviving
+    /// order when dead keys are shed.
+    order_keys: Rc<RefCell<HashSet<String>>>,
+
     /// Bumped when a handle box changes, so a canvas paint that reads the
     /// registry re-runs after the handles measure.
     version: Option<Signal<u64>>,
@@ -94,6 +98,7 @@ impl HandleRegistry {
         Self {
             handles: Rc::new(RefCell::new(BTreeMap::new())),
             order: Rc::new(RefCell::new(Vec::new())),
+            order_keys: Rc::new(RefCell::new(HashSet::new())),
             version: Some(version),
         }
     }
@@ -121,7 +126,13 @@ impl HandleRegistry {
             key
         };
 
-        if !self.order.borrow().contains(&first_ever) {
+        let first_ever_registered = {
+            let mut order_keys = self.order_keys.borrow_mut();
+
+            order_keys.insert(first_ever.clone())
+        };
+
+        if first_ever_registered {
             self.order.borrow_mut().push(first_ever);
             self.shed_dead_keys();
         }
@@ -135,27 +146,33 @@ impl HandleRegistry {
     /// [`MAX_TOMBSTONES`], so long-lived canvases with node churn do not
     /// retain every key ever registered. Live keys always survive.
     fn shed_dead_keys(&self) {
-        let mut order = self.order.borrow_mut();
+        let survivors = {
+            let mut order = self.order.borrow_mut();
 
-        if order.len() <= MAX_TOMBSTONES {
-            return;
-        }
-
-        let handles = self.handles.borrow();
-        let mut excess = order.len() - MAX_TOMBSTONES;
-
-        order.retain(|key| {
-            if handles.contains_key(key) {
-                return true;
+            if order.len() <= MAX_TOMBSTONES {
+                return;
             }
 
-            if excess > 0 {
-                excess -= 1;
-                return false;
-            }
+            let handles = self.handles.borrow();
+            let mut excess = order.len() - MAX_TOMBSTONES;
 
-            true
-        });
+            order.retain(|key| {
+                if handles.contains_key(key) {
+                    return true;
+                }
+
+                if excess > 0 {
+                    excess -= 1;
+                    return false;
+                }
+
+                true
+            });
+
+            order.clone()
+        };
+
+        *self.order_keys.borrow_mut() = survivors.into_iter().collect();
     }
 
     /// Removes one handle, waking the version when one was present.
@@ -188,8 +205,6 @@ impl HandleRegistry {
         point: Point,
         mut accept: impl FnMut(&RegisteredEntry) -> bool,
     ) -> bool {
-        const HANDLE_SLOP: f64 = 19.0;
-
         let handles = self.handles.borrow();
 
         handles.values().any(|entry| {
@@ -199,10 +214,10 @@ impl HandleRegistry {
 
             let rect = entry.handle.rect;
 
-            point.x >= rect.x - HANDLE_SLOP
-                && point.x <= rect.x + rect.width + HANDLE_SLOP
-                && point.y >= rect.y - HANDLE_SLOP
-                && point.y <= rect.y + rect.height + HANDLE_SLOP
+            point.x >= rect.x - HANDLE_CONNECTION_SLOP
+                && point.x <= rect.x + rect.width + HANDLE_CONNECTION_SLOP
+                && point.y >= rect.y - HANDLE_CONNECTION_SLOP
+                && point.y <= rect.y + rect.height + HANDLE_CONNECTION_SLOP
         })
     }
 
@@ -598,11 +613,6 @@ impl ConnectionContext {
     /// The in-progress connection, for bindings.
     pub(crate) fn state(&self) -> Signal<Option<ActiveConnection>> {
         self.0.state
-    }
-
-    /// Whether a press arms and completes connections.
-    pub(crate) fn connect_on_click(&self) -> bool {
-        self.0.connect_on_click
     }
 
     /// Whether the canvas currently accepts input.

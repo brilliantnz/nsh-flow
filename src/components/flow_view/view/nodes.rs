@@ -439,7 +439,16 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 })
                 .border(nsh_core::element::px(px(NODE_BORDER_WIDTH)))
                 .border_color(move || {
-                    if built_in == BuiltInKind::Group {
+                    // A selected group keeps a visible selection: its group
+                    // border is transparent by default.
+                    if built_in == BuiltInKind::Group
+                        && selection.get().nodes.contains(&border_selected)
+                    {
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_BORDER_SELECTED,
+                            || theme().primary,
+                        )
+                    } else if built_in == BuiltInKind::Group {
                         crate::components::tokens::color(
                             crate::components::tokens::NODE_GROUP_BORDER,
                             || AdaptiveColor::TRANSPARENT,

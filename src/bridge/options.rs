@@ -27,7 +27,8 @@ pub struct EdgeMarker {
     /// The marker viewport height in stroke-width units (default: 20).
     pub height: Option<f64>,
 
-    /// The marker outline stroke width in marker units (default: 1).
+    /// The marker outline stroke width in marker units (default: 1). A
+    /// non-finite or non-positive value falls back to 1.
     pub stroke_width: Option<f64>,
 }
 

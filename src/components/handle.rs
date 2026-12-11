@@ -20,7 +20,7 @@ use crate::components::connect::{
 use crate::components::flow_view::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
 use crate::components::geom::px;
 use crate::components::tokens;
-use crate::core::hit::{HandleKind, RegisteredHandle, same_handle};
+use crate::core::hit::{HandleKind, RegisteredHandle, normalized_handle, same_handle};
 use crate::core::viewport::{FlowPosition, Point, Rect};
 
 /// The props of [`NshFlowHandle`].
@@ -118,10 +118,9 @@ enum ConnectionInkClass {
 }
 
 /// Classifies `from` — the active connection's source handle, when one is
-/// in progress — against the handle named by `node`/`kind`/`id`. The
-/// identity check is the raw field equality the dot's tint has always
-/// used, so the dot variant's ink choice is unchanged by sharing this
-/// classification with the ring variant's stroke.
+/// in progress — against the handle named by `node`/`kind`/`id`. Identity
+/// is normalized exactly like the press path (`same_handle`), so an
+/// explicit empty id is its own handle's peer, not a stranger.
 fn connection_ink_class(
     from: Option<&RegisteredHandle>,
     node: &str,
@@ -132,7 +131,9 @@ fn connection_ink_class(
         return ConnectionInkClass::Idle;
     };
 
-    let same = from.node_id == node && from.kind == kind && from.id.as_deref() == id;
+    let same = from.node_id == node
+        && from.kind == kind
+        && normalized_handle(from.id.as_deref()) == normalized_handle(id);
 
     if same {
         return ConnectionInkClass::Idle;
@@ -237,7 +238,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                 key.clone(),
                 RegisteredEntry {
                     handle: handle.clone(),
-                    rule: rule.clone(),
+                    rule,
                     connectable,
                     connectable_start,
                     connectable_end,
@@ -393,9 +394,11 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
         let left_hub = hub.clone();
         let left_node = node.clone();
         let left_variant = props.variant;
+        let left_offset = props.offset;
         let top_hub = hub.clone();
         let top_node = node;
         let top_variant = props.variant;
+        let top_offset = props.offset;
 
         dot = dot
             .absolute()
@@ -404,7 +407,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                     dot_origin(
                         bounds,
                         side,
-                        offset,
+                        left_offset.get(),
                         variant_extent(
                             left_variant.get(),
                             tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
@@ -420,7 +423,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                     dot_origin(
                         bounds,
                         side,
-                        offset,
+                        top_offset.get(),
                         variant_extent(
                             top_variant.get(),
                             tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
@@ -437,9 +440,16 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
         let layout_hub = hub.clone();
         let layout_handle = handle.clone();
         let layout_key = key;
-        let layout_rule = rule.clone();
-        // A layout write is intentionally last-render-wins: a prop change
-        // rebuilds the handle (and this closure) before the next layout.
+        let layout_variant = props.variant;
+        let layout_offset = props.offset;
+        let layout_connectable = props.connectable;
+        let layout_connectable_start = props.connectable_start;
+        let layout_connectable_end = props.connectable_end;
+        let layout_rule = props.rule;
+        // A layout write is intentionally last-render-wins. The closure
+        // reads props live because prop changes repaint through bindings
+        // without rebuilding the component; registration follows at layout
+        // cadence.
         dot = dot.on_layout(move |_bounds: &Bounds<Points>| {
             let Some(bounds) = layout_hub.node_bounds_untracked(&layout_handle.node_id) else {
                 return;
@@ -450,6 +460,9 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                 return;
             }
 
+            let live_variant = layout_variant.get_untracked();
+            let live_offset = layout_offset.get_untracked();
+
             layout_hub.registry().insert(
                 layout_key.clone(),
                 RegisteredEntry {
@@ -457,77 +470,100 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                         rect: handle_rect(
                             bounds,
                             layout_handle.position,
-                            offset,
+                            live_offset,
                             variant_extent(
-                                variant,
+                                live_variant,
                                 tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
                                 tokens::number(tokens::HANDLE_RING_SIZE, HANDLE_RING),
                             ),
                         ),
                         ..layout_handle.clone()
                     },
-                    rule: layout_rule.clone(),
-                    connectable,
-                    connectable_start,
-                    connectable_end,
+                    rule: layout_rule.get_untracked().map(|rule| rule.to_core()),
+                    connectable: layout_connectable.get_untracked(),
+                    connectable_start: layout_connectable_start.get_untracked(),
+                    connectable_end: layout_connectable_end.get_untracked(),
                 },
             );
         });
 
-        if connectable {
-            let conn_x = hub.conn_x();
-            let conn_y = hub.conn_y();
-            let pan_hub = hub.clone();
+        let conn_x = hub.conn_x();
+        let conn_y = hub.conn_y();
+        let pan_hub = hub.clone();
+        let pan_connectable = props.connectable;
 
-            dot = dot
-                .pan_values(Some(&conn_x), Some(&conn_y))
-                // A locked canvas must not have the handle swallow the
-                // gesture: no pan values, no claimed press.
-                .pan_enabled(move || pan_hub.input_allowed())
-                .pan_activation(pan_activation(hub.drag_threshold()));
+        dot = dot
+            .pan_values(Some(&conn_x), Some(&conn_y))
+            // A locked canvas must not have the handle swallow the
+            // gesture: no pan values, no claimed press.
+            .pan_enabled(move || pan_hub.input_allowed() && pan_connectable.get())
+            .pan_activation(pan_activation(hub.drag_threshold()));
 
-            if connectable_start {
-                let start_hub = hub.clone();
-                let start_handle = handle.clone();
-                dot = dot.on_pan_start(move |event: &PanEvent| {
-                    if !start_hub.input_allowed() {
-                        return;
-                    }
-
-                    let start = crate::core::hit::handle_anchor(&start_handle);
-                    let origin = Point {
-                        x: f64::from(event.origin.x.0),
-                        y: f64::from(event.origin.y.0),
-                    };
-                    start_hub.begin_pan(start_handle.clone(), start, origin, None);
-                });
+        let start_hub = hub.clone();
+        let start_handle = handle.clone();
+        let start_connectable = props.connectable;
+        let start_connectable_start = props.connectable_start;
+        dot = dot.on_pan_start(move |event: &PanEvent| {
+            if !start_hub.input_allowed()
+                || !start_connectable.get_untracked()
+                || !start_connectable_start.get_untracked()
+            {
+                return;
             }
 
-            let end_hub = hub.clone();
-            dot = dot.on_pan_end(move |event: &PanEvent| {
-                if event.cancelled || !end_hub.input_allowed() {
-                    end_hub.cancel_pan();
-                } else {
-                    end_hub.finish_pan(event.value_x.unwrap_or(0.0), event.value_y.unwrap_or(0.0));
-                }
-            });
+            let freshest = start_hub.registry().handle(
+                &start_handle.node_id,
+                start_handle.kind,
+                start_handle.id.as_deref(),
+            );
+            let handle = freshest.unwrap_or_else(|| start_handle.clone());
 
-            if hub.connect_on_click() {
-                let press_hub = hub;
-                let press_entry = RegisteredEntry {
-                    handle,
-                    rule,
-                    connectable,
-                    connectable_start,
-                    connectable_end,
-                };
-                dot = dot.on_press(move || {
-                    if press_hub.input_allowed() {
-                        press_hub.press(&press_entry);
-                    }
-                });
+            let start = crate::core::hit::handle_anchor(&handle);
+            let origin = Point {
+                x: f64::from(event.origin.x.0),
+                y: f64::from(event.origin.y.0),
+            };
+
+            start_hub.begin_pan(handle, start, origin, None);
+        });
+
+        let end_hub = hub.clone();
+        let end_connectable = props.connectable;
+        dot = dot.on_pan_end(move |event: &PanEvent| {
+            if event.cancelled || !end_hub.input_allowed() || !end_connectable.get_untracked() {
+                end_hub.cancel_pan();
+            } else {
+                end_hub.finish_pan(event.value_x.unwrap_or(0.0), event.value_y.unwrap_or(0.0));
             }
-        }
+        });
+
+        let press_hub = hub;
+        let press_handle = handle;
+        let press_connectable = props.connectable;
+        let press_connectable_start = props.connectable_start;
+        let press_connectable_end = props.connectable_end;
+        let press_rule = props.rule;
+        dot = dot.on_press(move || {
+            if !press_hub.input_allowed() {
+                return;
+            }
+
+            let freshest = press_hub.registry().handle(
+                &press_handle.node_id,
+                press_handle.kind,
+                press_handle.id.as_deref(),
+            );
+
+            let entry = RegisteredEntry {
+                handle: freshest.unwrap_or_else(|| press_handle.clone()),
+                rule: press_rule.get_untracked().map(|rule| rule.to_core()),
+                connectable: press_connectable.get_untracked(),
+                connectable_start: press_connectable_start.get_untracked(),
+                connectable_end: press_connectable_end.get_untracked(),
+            };
+
+            press_hub.press(&entry);
+        });
     }
 
     dot
@@ -665,6 +701,33 @@ mod tests {
             ),
             ConnectionInkClass::InvalidSameKind,
             "a same-kind source from another handle is invalid",
+        );
+    }
+
+    #[test]
+    fn connection_ink_treats_an_empty_id_and_no_id_as_the_same_handle() {
+        let from = |id: Option<&str>| RegisteredHandle {
+            node_id: "a".to_owned(),
+            id: id.map(str::to_owned),
+            kind: HandleKind::Source,
+            position: FlowPosition::Right,
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 8.0,
+                height: 8.0,
+            },
+        };
+
+        assert_eq!(
+            connection_ink_class(Some(&from(Some(""))), "a", HandleKind::Source, None),
+            ConnectionInkClass::Idle,
+            "an explicit empty id is idle against an absent id on the same handle",
+        );
+        assert_eq!(
+            connection_ink_class(Some(&from(None)), "a", HandleKind::Source, Some("")),
+            ConnectionInkClass::Idle,
+            "an absent id is idle against an explicit empty id on the same handle",
         );
     }
 

@@ -15,7 +15,7 @@ use crate::components::flow_view::{
     LiveDrag, NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
 use crate::components::geom::{bounds_of, points, px};
-use crate::components::overlays::panel_slot;
+use crate::components::overlays::panel_slot_live;
 use crate::components::tokens;
 use crate::core::viewport::{Point, Rect, Viewport, ZoomRange};
 
@@ -330,7 +330,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         .get_untracked()
         .filter(|padding| padding.is_finite() && *padding >= 0.0)
         .unwrap_or(DEFAULT_PADDING);
-    let position = props.position.get_untracked();
+    let position = props.position;
     let pannable = props.pannable;
     let zoomable = props.zoomable;
     let labels = scope.labels;
@@ -673,7 +673,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             (wheel_scope.set_viewport)(next);
         });
 
-    let slot = panel_slot(position);
+    let slot = panel_slot_live(position);
 
     slot.child(
         view()

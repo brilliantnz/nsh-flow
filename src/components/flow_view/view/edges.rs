@@ -365,7 +365,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                         let live_x = pan_x.add(&auto_x).add(&gesture_x);
                         let live_y = pan_y.add(&auto_y).add(&gesture_y);
                         let painter = Painter::new()
-                            .line_width(2.0)
+                            .line_width(width)
                             .stroke_color(stroke)
                             .translate(&live_x, &live_y)
                             .scale(&zoom_display, &zoom_display);

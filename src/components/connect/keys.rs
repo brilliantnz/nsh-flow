@@ -20,6 +20,11 @@ pub(crate) const HANDLE_RING: f64 = 8.0;
 /// the `nshf-handle-hit-slop` token sets it.
 pub(crate) const DEFAULT_HANDLE_HIT_SLOP: f64 = 10.0;
 
+/// The drag-hover tolerance around an accepted handle, in flow points: a
+/// pointer within it of a handle's box counts as hovering that handle
+/// mid-drag.
+pub(crate) const HANDLE_CONNECTION_SLOP: f64 = 19.0;
+
 /// The registry key of a handle.
 pub(crate) fn handle_key(node: &str, kind: HandleKind, id: Option<&str>) -> String {
     format!(
