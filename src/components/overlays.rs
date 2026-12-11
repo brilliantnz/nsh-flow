@@ -163,6 +163,10 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
     let scope = use_context::<NshFlowViewScope>();
 
     let content = view()
+        // A label never wraps: in this shrink-to-fit box the text would
+        // otherwise break at its narrowest width and stack one glyph per
+        // line instead of sizing the box to the whole string.
+        .whitespace_nowrap()
         .rounded(move || {
             nsh_core::element::px(px(if show_bg.get() {
                 bg_radius.get().max(0.0)
