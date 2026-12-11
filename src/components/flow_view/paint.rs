@@ -123,6 +123,7 @@ pub(super) fn paint_edge_set(
             painter = painter
                 .stroke_color(ring)
                 .line_width(paint.width + 0.5)
+                .line_dash(&[])
                 .stroke_svg(&routed.path.path)
                 .stroke_color(stroke)
                 .line_width(paint.width);
@@ -196,6 +197,11 @@ fn paint_marker(
         .filter(|width| width.is_finite() && *width > 0.0)
         .unwrap_or(1.0)
         * scale;
+
+    // Markers always paint solid: an animated edge's dash pattern and
+    // marching offset belong to the path stroke only and must not clip
+    // the marker arms as the dashes move along the edge.
+    let painter = painter.line_dash(&[]);
 
     match marker.kind {
         MarkerType::Arrow => painter
@@ -880,6 +886,42 @@ mod tests {
                 .iter()
                 .any(|op| matches!(op, CanvasOp::LineWidth(Num::Const(width)) if (*width - 4.0).abs() < 1e-4)),
             "the outline stroke is the strokeWidth param times the meet scale",
+        );
+    }
+
+    #[test]
+    fn a_marker_paints_solid_despite_an_animated_dash_pattern() {
+        use nsh_core::canvas::CanvasOp;
+
+        use super::super::{ANIMATED_DASH, ANIMATED_DASH_GAP};
+
+        let ink = Ink::parse("red").expect("a named color parses");
+        let marker = EdgeMarker {
+            kind: MarkerType::ArrowClosed,
+            ..EdgeMarker::default()
+        };
+
+        // The painter arrives carrying the animated edge's dash pattern,
+        // as it does after stroking an animated path.
+        let drawing = paint_marker(
+            Painter::new().line_dash(&[ANIMATED_DASH, ANIMATED_DASH_GAP]),
+            &marker,
+            Point { x: 100.0, y: 50.0 },
+            Point { x: 1.0, y: 0.0 },
+            ink,
+            1.0,
+        )
+        .finish();
+
+        let last_dash = drawing
+            .ops
+            .iter()
+            .rposition(|op| matches!(op, CanvasOp::LineDash(_)))
+            .expect("the marker sets a dash pattern");
+
+        assert!(
+            matches!(&drawing.ops[last_dash], CanvasOp::LineDash(segments) if segments.is_empty()),
+            "the marker clears the inherited dash pattern so it paints solid",
         );
     }
 
