@@ -476,6 +476,25 @@ pub(crate) struct LiveConnection {
     pub snap: Option<Point>,
 }
 
+/// The flow-space correction that moves the built-in connection line's
+/// animated endpoint onto a valid snap target: `snap - pointer`, or `None`
+/// when the line keeps ending at the pointer.
+///
+/// The built-in line is built from animated values, so it cannot jump to a
+/// constant per tick; adding this correction keeps its animated shape and
+/// lands its end on the snap anchor, recomputed each paint from the live
+/// pointer.
+pub(crate) fn snap_correction(live: &LiveConnection) -> Option<Point> {
+    if !live.valid {
+        return None;
+    }
+
+    live.snap.map(|snap| Point {
+        x: snap.x - live.pointer.x,
+        y: snap.y - live.pointer.y,
+    })
+}
+
 pub(crate) struct ConnectionParts {
     pub registry: HandleRegistry,
     pub conn_x: AnimatedValue,
@@ -1534,6 +1553,40 @@ mod tests {
                 height: 0.0
             },
             "a declared side also anchors zero-size at its midpoint",
+        );
+    }
+
+    #[test]
+    fn snap_correction_moves_the_endpoint_onto_a_valid_snap_only() {
+        let pointer = Point { x: 10.0, y: 20.0 };
+        let snap = Point { x: 13.0, y: 17.0 };
+
+        assert_eq!(
+            snap_correction(&LiveConnection {
+                valid: true,
+                pointer,
+                snap: Some(snap),
+            }),
+            Some(Point { x: 3.0, y: -3.0 }),
+            "a valid snap corrects the animated endpoint by snap minus pointer",
+        );
+        assert_eq!(
+            snap_correction(&LiveConnection {
+                valid: true,
+                pointer,
+                snap: None,
+            }),
+            None,
+            "no snap target keeps the endpoint at the pointer",
+        );
+        assert_eq!(
+            snap_correction(&LiveConnection {
+                valid: false,
+                pointer,
+                snap: Some(snap),
+            }),
+            None,
+            "an invalid candidate never snaps the line",
         );
     }
 

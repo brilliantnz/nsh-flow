@@ -379,7 +379,14 @@ pub(super) fn resolved_connection_line(
 /// natively while the pointer moves. The bezier control points are a fraction
 /// of the current offset rather than the reference's sqrt-distance curvature:
 /// animated arithmetic has no square root, and the line must follow without a
-/// per-frame callback.
+/// per-frame callback. `correction` carries a valid snap target's offset
+/// from the pointer (see `connect::snap_correction`): added to the animated
+/// endpoint, it lands the line's end on the snap handle's anchor while the
+/// shape stays animated.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "anchor, animated endpoint, transform, kind, style and snap correction ride together"
+)]
 pub(super) fn paint_connection(
     mut painter: Painter,
     active: &ActiveConnection,
@@ -388,14 +395,16 @@ pub(super) fn paint_connection(
     zoom: AnimatedNode,
     kind: ConnectionLineKind,
     style: Option<&ConnectionLineStyle>,
+    correction: Option<Point>,
 ) -> Painter {
     let (ink, width, dashed) = resolved_connection_line(style, color(theme().primary).into());
     let anchor = handle_anchor(&active.from);
     let ax = px(anchor.x);
     let ay = px(anchor.y);
+    let (correct_x, correct_y) = correction.map_or((0.0, 0.0), |point| (point.x, point.y));
 
-    let to_x = conn_x.div(&zoom).add(ax);
-    let to_y = conn_y.div(&zoom).add(ay);
+    let to_x = conn_x.div(&zoom).add(ax).add(px(correct_x));
+    let to_y = conn_y.div(&zoom).add(ay).add(px(correct_y));
 
     painter = painter.stroke_style(ink).line_width(px(width)).begin_path();
 
