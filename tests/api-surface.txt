@@ -1,4 +1,5 @@
 # nsh-flow public surface: one item per line, sorted.
+# `field` lines pin the `pub` fields of `JsObject` structs and `patch_object!` structs; `variant` lines pin a public enum's variants (payload ignored).
 # While the crate is 0.1.x this list only grows: append items, never remove them.
 # Removals are limited to the reviewed list in `ALIGNMENT_REMOVALS`.
 # Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
@@ -54,6 +55,293 @@ enum ResizePosition
 enum SelectionMode
 enum ToolbarPosition
 enum ZIndexMode
+field AriaLabelConfig.controls: Option<String>
+field AriaLabelConfig.deletion: Option<String>
+field AriaLabelConfig.edge: Option<String>
+field AriaLabelConfig.edge_labels: Option<String>
+field AriaLabelConfig.edge_toolbar: Option<String>
+field AriaLabelConfig.fit_view: Option<String>
+field AriaLabelConfig.flow: Option<String>
+field AriaLabelConfig.lock: Option<String>
+field AriaLabelConfig.minimap: Option<String>
+field AriaLabelConfig.move_: Option<String>
+field AriaLabelConfig.node: Option<String>
+field AriaLabelConfig.node_toolbar: Option<String>
+field AriaLabelConfig.nothing: Option<String>
+field AriaLabelConfig.selection: Option<String>
+field AriaLabelConfig.unlock: Option<String>
+field AriaLabelConfig.viewport_overlay: Option<String>
+field AriaLabelConfig.zoom_in: Option<String>
+field AriaLabelConfig.zoom_out: Option<String>
+field ClickConnectEndEvent.connection: Option<Connection>
+field ConnectEndEvent.connection: Option<Connection>
+field ConnectEndEvent.position: Point
+field ConnectStartEvent.handle: Option<String>
+field ConnectStartEvent.kind: HandleType
+field ConnectStartEvent.node: String
+field Connection.source: String
+field Connection.source_handle: Option<String>
+field Connection.target: String
+field Connection.target_handle: Option<String>
+field ConnectionLineRender.from: Point
+field ConnectionLineRender.kind: ConnectionLineKind
+field ConnectionLineRender.to: Point
+field ConnectionLineRender.valid: bool
+field ConnectionLineStyle.color: Option<String>
+field ConnectionLineStyle.dashed: bool
+field ConnectionLineStyle.width: Option<f64>
+field ConnectionRule.allow_cycles: Option<bool>
+field ConnectionRule.max_connections: Option<u32>
+field ConnectionRule.mode: Option<ConnectionMode>
+field ConnectionRule.source_kinds: Option<Vec<String>>
+field ConnectionRule.target_kinds: Option<Vec<String>>
+field ControllerConfig.edge_id_format: EdgeIdFormat
+field ControllerConfig.initial_edges: Vec<ControllerEdge>
+field ControllerConfig.initial_nodes: Vec<ControllerNode>
+field ControllerConfig.max_zoom: Option<f64>
+field ControllerConfig.min_zoom: Option<f64>
+field ControllerConfig.node_origin: Option<Point>
+field ControllerConfig.translate_extent: Option<Extent>
+field ControllerConfig.viewport: Option<Viewport>
+field ControllerEdge.animated: bool
+field ControllerEdge.aria_label: Option<String>
+field ControllerEdge.aria_role: Option<String>
+field ControllerEdge.data: JsonValue
+field ControllerEdge.deletable: Option<bool>
+field ControllerEdge.edge_type: Option<String>
+field ControllerEdge.focusable: Option<bool>
+field ControllerEdge.hidden: bool
+field ControllerEdge.id: String
+field ControllerEdge.interaction_width: Option<f64>
+field ControllerEdge.kind: Option<EdgeKind>
+field ControllerEdge.label: Option<String>
+field ControllerEdge.label_bg_padding: Option<f64>
+field ControllerEdge.label_bg_radius: Option<f64>
+field ControllerEdge.label_show_bg: Option<bool>
+field ControllerEdge.marker_end: Option<EdgeMarker>
+field ControllerEdge.marker_start: Option<EdgeMarker>
+field ControllerEdge.path_options: Option<EdgePathOptions>
+field ControllerEdge.reconnectable: Option<bool>
+field ControllerEdge.selectable: Option<bool>
+field ControllerEdge.selected: bool
+field ControllerEdge.source: String
+field ControllerEdge.source_handle: Option<String>
+field ControllerEdge.target: String
+field ControllerEdge.target_handle: Option<String>
+field ControllerEdge.z_index: Option<i32>
+field ControllerEdgePatch.animated: PatchField<bool>
+field ControllerEdgePatch.aria_label: PatchField<String>
+field ControllerEdgePatch.aria_role: PatchField<String>
+field ControllerEdgePatch.data: PatchField<JsonValue>
+field ControllerEdgePatch.deletable: PatchField<bool>
+field ControllerEdgePatch.edge_type: PatchField<String>
+field ControllerEdgePatch.focusable: PatchField<bool>
+field ControllerEdgePatch.hidden: PatchField<bool>
+field ControllerEdgePatch.interaction_width: PatchField<f64>
+field ControllerEdgePatch.kind: PatchField<EdgeKind>
+field ControllerEdgePatch.label: PatchField<String>
+field ControllerEdgePatch.label_bg_padding: PatchField<f64>
+field ControllerEdgePatch.label_bg_radius: PatchField<f64>
+field ControllerEdgePatch.label_show_bg: PatchField<bool>
+field ControllerEdgePatch.marker_end: PatchField<EdgeMarker>
+field ControllerEdgePatch.marker_start: PatchField<EdgeMarker>
+field ControllerEdgePatch.path_options: PatchField<EdgePathOptions>
+field ControllerEdgePatch.reconnectable: PatchField<bool>
+field ControllerEdgePatch.selectable: PatchField<bool>
+field ControllerEdgePatch.selected: PatchField<bool>
+field ControllerEdgePatch.source: PatchField<String>
+field ControllerEdgePatch.source_handle: PatchField<String>
+field ControllerEdgePatch.target: PatchField<String>
+field ControllerEdgePatch.target_handle: PatchField<String>
+field ControllerEdgePatch.z_index: PatchField<i32>
+field ControllerNode.aria_label: Option<String>
+field ControllerNode.aria_role: Option<String>
+field ControllerNode.connectable: Option<bool>
+field ControllerNode.data: JsonValue
+field ControllerNode.deletable: Option<bool>
+field ControllerNode.draggable: Option<bool>
+field ControllerNode.dragging: bool
+field ControllerNode.expand_parent: bool
+field ControllerNode.extent: Option<NodeExtent>
+field ControllerNode.focusable: Option<bool>
+field ControllerNode.height: Option<f64>
+field ControllerNode.hidden: bool
+field ControllerNode.id: String
+field ControllerNode.initial_height: Option<f64>
+field ControllerNode.initial_width: Option<f64>
+field ControllerNode.kind: Option<String>
+field ControllerNode.label: Option<String>
+field ControllerNode.origin: Option<Point>
+field ControllerNode.parent_id: Option<String>
+field ControllerNode.resizing: bool
+field ControllerNode.selectable: Option<bool>
+field ControllerNode.selected: bool
+field ControllerNode.source_position: Option<HandleSide>
+field ControllerNode.target_position: Option<HandleSide>
+field ControllerNode.width: Option<f64>
+field ControllerNode.x: f64
+field ControllerNode.y: f64
+field ControllerNode.z_index: Option<i32>
+field ControllerNodePatch.aria_label: PatchField<String>
+field ControllerNodePatch.aria_role: PatchField<String>
+field ControllerNodePatch.connectable: PatchField<bool>
+field ControllerNodePatch.data: PatchField<JsonValue>
+field ControllerNodePatch.deletable: PatchField<bool>
+field ControllerNodePatch.draggable: PatchField<bool>
+field ControllerNodePatch.dragging: PatchField<bool>
+field ControllerNodePatch.expand_parent: PatchField<bool>
+field ControllerNodePatch.extent: PatchField<NodeExtent>
+field ControllerNodePatch.focusable: PatchField<bool>
+field ControllerNodePatch.height: PatchField<f64>
+field ControllerNodePatch.hidden: PatchField<bool>
+field ControllerNodePatch.initial_height: PatchField<f64>
+field ControllerNodePatch.initial_width: PatchField<f64>
+field ControllerNodePatch.kind: PatchField<String>
+field ControllerNodePatch.label: PatchField<String>
+field ControllerNodePatch.origin: PatchField<Point>
+field ControllerNodePatch.parent_id: PatchField<String>
+field ControllerNodePatch.resizing: PatchField<bool>
+field ControllerNodePatch.selectable: PatchField<bool>
+field ControllerNodePatch.selected: PatchField<bool>
+field ControllerNodePatch.source_position: PatchField<HandleSide>
+field ControllerNodePatch.target_position: PatchField<HandleSide>
+field ControllerNodePatch.width: PatchField<f64>
+field ControllerNodePatch.x: PatchField<f64>
+field ControllerNodePatch.y: PatchField<f64>
+field ControllerNodePatch.z_index: PatchField<i32>
+field DefaultEdgeOptions.animated: Option<bool>
+field DefaultEdgeOptions.deletable: Option<bool>
+field DefaultEdgeOptions.kind: Option<EdgeKind>
+field DefaultEdgeOptions.marker_end: Option<EdgeMarker>
+field DefaultEdgeOptions.marker_start: Option<EdgeMarker>
+field DefaultEdgeOptions.path_options: Option<EdgePathOptions>
+field DefaultEdgeOptions.selectable: Option<bool>
+field DeleteEvent.edges: Vec<EdgeRender>
+field DeleteEvent.nodes: Vec<NodeRender>
+field DeleteSet.edges: Vec<EdgeRender>
+field DeleteSet.nodes: Vec<NodeRender>
+field Deletion.deleted_edges: Vec<ControllerEdge>
+field Deletion.deleted_nodes: Vec<ControllerNode>
+field EdgeContextMenuEvent.edge: EdgeRender
+field EdgeContextMenuEvent.position: Point
+field EdgeMarker.color: Option<String>
+field EdgeMarker.height: Option<f64>
+field EdgeMarker.kind: MarkerType
+field EdgeMarker.width: Option<f64>
+field EdgePathOptions.border_radius: Option<f64>
+field EdgePathOptions.center: Option<Point>
+field EdgePathOptions.curvature: Option<f64>
+field EdgePathOptions.offset: Option<f64>
+field EdgePathOptions.step_position: Option<f64>
+field EdgePointerEvent.edge: EdgeRender
+field EdgeRender.animated: bool
+field EdgeRender.aria_label: Option<String>
+field EdgeRender.aria_role: Option<String>
+field EdgeRender.data: JsonValue
+field EdgeRender.deletable: Option<bool>
+field EdgeRender.edge_type: Option<String>
+field EdgeRender.focusable: Option<bool>
+field EdgeRender.hidden: bool
+field EdgeRender.id: String
+field EdgeRender.interaction_width: Option<f64>
+field EdgeRender.kind: Option<EdgeKind>
+field EdgeRender.label: Option<String>
+field EdgeRender.label_bg_padding: Option<f64>
+field EdgeRender.label_bg_radius: Option<f64>
+field EdgeRender.label_show_bg: Option<bool>
+field EdgeRender.marker_end: Option<EdgeMarker>
+field EdgeRender.marker_start: Option<EdgeMarker>
+field EdgeRender.path_options: Option<EdgePathOptions>
+field EdgeRender.reconnectable: Option<bool>
+field EdgeRender.selectable: Option<bool>
+field EdgeRender.selected: bool
+field EdgeRender.source: String
+field EdgeRender.source_handle: Option<String>
+field EdgeRender.target: String
+field EdgeRender.target_handle: Option<String>
+field EdgeRender.z_index: Option<i32>
+field EdgesDeleteEvent.edges: Vec<EdgeRender>
+field FitViewOptions.animate: Option<bool>
+field FitViewOptions.include_hidden_nodes: Option<bool>
+field FitViewOptions.max_zoom: Option<f64>
+field FitViewOptions.min_zoom: Option<f64>
+field FitViewOptions.padding: Option<f64>
+field FlowError.code: FlowErrorCode
+field FlowError.id: String
+field FlowError.message: String
+field InitEvent.viewport: Viewport
+field LiveGestureEvent.delta: Point
+field LiveGestureEvent.point: Point
+field MoveEvent.viewport: Viewport
+field NodeConnection.edge_id: String
+field NodeConnection.source: String
+field NodeConnection.source_handle: Option<String>
+field NodeConnection.target: String
+field NodeConnection.target_handle: Option<String>
+field NodeContextMenuEvent.node: NodeRender
+field NodeContextMenuEvent.position: Point
+field NodeDragEvent.node: NodeRender
+field NodeDragEvent.nodes: Vec<NodeRender>
+field NodePointerEvent.node: NodeRender
+field NodeRender.aria_label: Option<String>
+field NodeRender.aria_role: Option<String>
+field NodeRender.connectable: Option<bool>
+field NodeRender.data: JsonValue
+field NodeRender.deletable: Option<bool>
+field NodeRender.draggable: Option<bool>
+field NodeRender.dragging: bool
+field NodeRender.expand_parent: bool
+field NodeRender.extent: Option<NodeExtent>
+field NodeRender.focusable: Option<bool>
+field NodeRender.height: Option<f64>
+field NodeRender.hidden: bool
+field NodeRender.id: String
+field NodeRender.initial_height: Option<f64>
+field NodeRender.initial_width: Option<f64>
+field NodeRender.kind: Option<String>
+field NodeRender.label: String
+field NodeRender.origin: Option<Point>
+field NodeRender.parent_id: Option<String>
+field NodeRender.resizing: bool
+field NodeRender.selectable: Option<bool>
+field NodeRender.selected: bool
+field NodeRender.source_position: Option<HandleSide>
+field NodeRender.target_position: Option<HandleSide>
+field NodeRender.width: Option<f64>
+field NodeRender.x: f64
+field NodeRender.y: f64
+field NodeRender.z_index: Option<i32>
+field NodeResizeEvent.node: NodeRender
+field NodeResizeEvent.nodes: Vec<NodeRender>
+field NodeResizeEvent.params: ResizeParams
+field NodesDeleteEvent.nodes: Vec<NodeRender>
+field PaneEvent.position: Point
+field PaneScrollEvent.delta: Point
+field PaneScrollEvent.position: Point
+field ReconnectEndEvent.connection: Option<Connection>
+field ReconnectEndEvent.edge: EdgeRender
+field ReconnectEvent.connection: Connection
+field ReconnectEvent.old_edge: EdgeRender
+field ReconnectOptions.should_replace_id: bool
+field ReconnectStartEvent.edge: EdgeRender
+field ReconnectStartEvent.side: HandleType
+field ResizeParams.height: f64
+field ResizeParams.width: f64
+field ResizeParams.x: f64
+field ResizeParams.y: f64
+field ResizeParamsWithDirection.direction: Vec<f64>
+field ResizeParamsWithDirection.height: f64
+field ResizeParamsWithDirection.width: f64
+field ResizeParamsWithDirection.x: f64
+field ResizeParamsWithDirection.y: f64
+field SelectionContextMenuEvent.nodes: Vec<NodeRender>
+field SelectionContextMenuEvent.position: Point
+field SelectionDragEvent.nodes: Vec<NodeRender>
+field SelectionEvent.edges: Vec<EdgeRender>
+field SelectionEvent.nodes: Vec<NodeRender>
+field Snapshot.edges: Vec<ControllerEdge>
+field Snapshot.nodes: Vec<ControllerNode>
+field Snapshot.viewport: Viewport
 fn bezier_control_points
 fn bezier_path
 fn closest_edge
@@ -193,3 +481,156 @@ trait ElementData
 type ConnectionLineKind
 type DeleteRequest
 type ToolbarAlign
+variant BackgroundVariant.Cross
+variant BackgroundVariant.Dots
+variant BackgroundVariant.Lines
+variant ConnectionMode.Loose
+variant ConnectionMode.Strict
+variant ControlOrientation.Horizontal
+variant ControlOrientation.Vertical
+variant DeleteDecision.Allow
+variant DeleteDecision.Deny
+variant DeleteDecision.Substitute
+variant DimensionAttribute.Both
+variant DimensionAttribute.Height
+variant DimensionAttribute.Width
+variant Direction.Down
+variant Direction.Left
+variant Direction.Right
+variant Direction.Up
+variant EdgeChange.Add
+variant EdgeChange.Data
+variant EdgeChange.Remove
+variant EdgeChange.Replace
+variant EdgeChange.Select
+variant EdgeChange.Update
+variant EdgeIdFormat.Injective
+variant EdgeIdFormat.Legacy
+variant EdgeKind.Bezier
+variant EdgeKind.SimpleBezier
+variant EdgeKind.SmoothStep
+variant EdgeKind.Step
+variant EdgeKind.Straight
+variant Extent.Corners
+variant Extent.Rect
+variant FlowErrorCode.ParentExtentWithoutParent
+variant FlowErrorCode.UnknownEdgeType
+variant FlowErrorCode.UnknownNodeType
+variant FlowPosition.Bottom
+variant FlowPosition.Left
+variant FlowPosition.Right
+variant FlowPosition.Top
+variant HandleKind.Source
+variant HandleKind.Target
+variant HandleSide.Bottom
+variant HandleSide.Left
+variant HandleSide.Right
+variant HandleSide.Top
+variant HandleType.Source
+variant HandleType.Target
+variant IntersectionMode.Contained
+variant IntersectionMode.Partial
+variant MarkerKind.Arrow
+variant MarkerKind.ArrowClosed
+variant MarkerType.Arrow
+variant MarkerType.ArrowClosed
+variant NodeChange.Add
+variant NodeChange.Data
+variant NodeChange.Dimensions
+variant NodeChange.Position
+variant NodeChange.Remove
+variant NodeChange.Replace
+variant NodeChange.Select
+variant NodeChange.Update
+variant NodeExtent.Parent
+variant NodeExtent.Rect
+variant NshFlowViewEvent.ClickConnectEnd
+variant NshFlowViewEvent.ClickConnectStart
+variant NshFlowViewEvent.Connect
+variant NshFlowViewEvent.ConnectEnd
+variant NshFlowViewEvent.ConnectStart
+variant NshFlowViewEvent.Delete
+variant NshFlowViewEvent.EdgeClick
+variant NshFlowViewEvent.EdgeContextMenu
+variant NshFlowViewEvent.EdgeDoubleClick
+variant NshFlowViewEvent.EdgeMouseEnter
+variant NshFlowViewEvent.EdgeMouseLeave
+variant NshFlowViewEvent.EdgeMouseMove
+variant NshFlowViewEvent.EdgesChange
+variant NshFlowViewEvent.EdgesDelete
+variant NshFlowViewEvent.Init
+variant NshFlowViewEvent.LiveGesture
+variant NshFlowViewEvent.Move
+variant NshFlowViewEvent.MoveEnd
+variant NshFlowViewEvent.MoveStart
+variant NshFlowViewEvent.NodeClick
+variant NshFlowViewEvent.NodeContextMenu
+variant NshFlowViewEvent.NodeDoubleClick
+variant NshFlowViewEvent.NodeDrag
+variant NshFlowViewEvent.NodeDragStart
+variant NshFlowViewEvent.NodeDragStop
+variant NshFlowViewEvent.NodeMouseEnter
+variant NshFlowViewEvent.NodeMouseLeave
+variant NshFlowViewEvent.NodeMouseMove
+variant NshFlowViewEvent.NodeResize
+variant NshFlowViewEvent.NodeResizeEnd
+variant NshFlowViewEvent.NodeResizeStart
+variant NshFlowViewEvent.NodesChange
+variant NshFlowViewEvent.NodesDelete
+variant NshFlowViewEvent.PaneContextMenu
+variant NshFlowViewEvent.PaneMouseEnter
+variant NshFlowViewEvent.PaneMouseLeave
+variant NshFlowViewEvent.PaneMouseMove
+variant NshFlowViewEvent.PanePress
+variant NshFlowViewEvent.PaneScroll
+variant NshFlowViewEvent.Reconnect
+variant NshFlowViewEvent.ReconnectEnd
+variant NshFlowViewEvent.ReconnectStart
+variant NshFlowViewEvent.SelectionChange
+variant NshFlowViewEvent.SelectionContextMenu
+variant NshFlowViewEvent.SelectionDrag
+variant NshFlowViewEvent.SelectionDragStart
+variant NshFlowViewEvent.SelectionDragStop
+variant NshFlowViewEvent.SelectionEnd
+variant NshFlowViewEvent.SelectionStart
+variant NshFlowViewEvent.ViewportChange
+variant PanOnScrollMode.Free
+variant PanOnScrollMode.Horizontal
+variant PanOnScrollMode.Vertical
+variant PanelPosition.BottomCenter
+variant PanelPosition.BottomLeft
+variant PanelPosition.BottomRight
+variant PanelPosition.CenterLeft
+variant PanelPosition.CenterRight
+variant PanelPosition.TopCenter
+variant PanelPosition.TopLeft
+variant PanelPosition.TopRight
+variant PatchField.Clear
+variant PatchField.Keep
+variant PatchField.Set
+variant PathKind.Bezier
+variant PathKind.SimpleBezier
+variant PathKind.SmoothStep
+variant PathKind.Step
+variant PathKind.Straight
+variant ResizeControlVariant.Handle
+variant ResizeControlVariant.Line
+variant ResizeDirection.Horizontal
+variant ResizeDirection.Vertical
+variant ResizePosition.Bottom
+variant ResizePosition.BottomLeft
+variant ResizePosition.BottomRight
+variant ResizePosition.Left
+variant ResizePosition.Right
+variant ResizePosition.Top
+variant ResizePosition.TopLeft
+variant ResizePosition.TopRight
+variant SelectionMode.Full
+variant SelectionMode.Partial
+variant ToolbarPosition.Bottom
+variant ToolbarPosition.Left
+variant ToolbarPosition.Right
+variant ToolbarPosition.Top
+variant ZIndexMode.Auto
+variant ZIndexMode.Basic
+variant ZIndexMode.Manual
