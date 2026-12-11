@@ -666,6 +666,109 @@ mod tests {
     }
 
     #[test]
+    fn a_bright_edge_is_the_selected_hovered_or_focused_one() {
+        assert!(
+            edge_is_bright(true, None, None, "e1"),
+            "a selected edge paints bright",
+        );
+        assert!(
+            edge_is_bright(false, Some("e1"), None, "e1"),
+            "the hovered edge paints bright",
+        );
+        assert!(
+            edge_is_bright(false, None, Some("e1"), "e1"),
+            "the keyboard-focused edge paints bright",
+        );
+        assert!(
+            !edge_is_bright(false, Some("e2"), Some("e3"), "e1"),
+            "another edge's hover or focus does not brighten this one",
+        );
+        assert!(
+            !edge_is_bright(false, None, None, "e1"),
+            "a plain edge keeps the dim default ink",
+        );
+    }
+
+    #[test]
+    fn a_hovered_edge_paints_with_the_selected_ink() {
+        use nsh_core::canvas::CanvasOp;
+
+        use nsh_core::element::Hsla;
+
+        use super::super::placement::EdgeLayer;
+        use crate::bridge::NodeRender;
+        use crate::components::flow_view::placement::place_nodes;
+
+        // Explicit inks, so the test never reads the ambient theme.
+        let dim = Hsla::from(Ink::parse("red").expect("a named color parses"));
+        let bright = Hsla::from(Ink::parse("blue").expect("a named color parses"));
+
+        let nodes = vec![
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let placed = place_nodes(std::rc::Rc::new(nodes), Point::default());
+        let registry = crate::components::connect::HandleRegistry::default();
+        let selected_nodes = std::collections::BTreeSet::new();
+        let mut plain_edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+
+        // The first stroke style a paint pass emits is the edge's stroke:
+        // the dimmed default, or the selected ink when bright.
+        let stroke_of = |edge: &EdgeRender, hovered: Option<&str>| {
+            let drawing = paint_edge_set(
+                Painter::new(),
+                std::slice::from_ref(edge),
+                &placed,
+                None,
+                EdgePaint {
+                    hub: &registry,
+                    defaults: None,
+                    stroke: dim,
+                    width: 1.0,
+                    selected_stroke: bright,
+                    marker_fallback: Ink::TRANSPARENT,
+                    default_marker_color: None,
+                    focused: None,
+                    hovered,
+                    dash_offset: 0.0,
+                    connection_mode: crate::core::hit::ConnectionMode::Strict,
+                    elevate: false,
+                    mode: crate::bridge::ZIndexMode::default(),
+                    selected: &selected_nodes,
+                    layer: EdgeLayer::BelowNodes,
+                    offsets: None,
+                },
+            )
+            .finish();
+
+            drawing.ops.iter().find_map(|op| match op {
+                CanvasOp::StrokeStyle(ink) => Some(ink.clone()),
+                _ => None,
+            })
+        };
+
+        let plain = stroke_of(&plain_edge, None);
+        let hovered = stroke_of(&plain_edge, Some("e1"));
+
+        plain_edge.selected = true;
+        let selected = stroke_of(&plain_edge, None);
+
+        assert_eq!(
+            hovered, selected,
+            "a hovered edge takes the selected ink, not the dim default",
+        );
+        assert_ne!(
+            plain, selected,
+            "a plain edge keeps the dim default ink, distinct from the bright one",
+        );
+    }
+
+    #[test]
     fn a_default_marker_renders_at_the_reference_size() {
         use nsh_core::canvas::{CanvasOp, Num, PathOp};
 
@@ -778,105 +881,80 @@ mod tests {
     }
 
     #[test]
-    fn a_hovered_edge_paints_with_the_selected_ink() {
-        use nsh_core::canvas::CanvasOp;
+    fn a_marker_tip_stops_at_the_perimeter_anchor() {
+        use crate::core::edges::{PathOptions, routed_path};
+        use crate::core::hit::{HandleKind, handle_anchor};
 
-        use nsh_core::element::Hsla;
-
-        use super::super::placement::EdgeLayer;
-        use crate::bridge::NodeRender;
-        use crate::components::flow_view::placement::place_nodes;
-
-        // Explicit inks, so the test never reads the ambient theme.
-        let dim = Hsla::from(Ink::parse("red").expect("a named color parses"));
-        let bright = Hsla::from(Ink::parse("blue").expect("a named color parses"));
-
-        let nodes = vec![
-            NodeRender::new("a", 0.0, 0.0, "A"),
-            NodeRender::new("b", 200.0, 0.0, "B"),
-        ];
-        let placed = place_nodes(std::rc::Rc::new(nodes), Point::default());
-        let registry = crate::components::connect::HandleRegistry::default();
-        let selected_nodes = std::collections::BTreeSet::new();
-        let mut plain_edge = EdgeRender {
-            id: "e1".to_owned(),
-            source: "a".to_owned(),
-            target: "b".to_owned(),
-            ..EdgeRender::default()
+        // A left target handle whose box straddles the node border: its
+        // perimeter anchor is the box's left edge, 3 points left of the
+        // box center the edge used to end on.
+        let target = RegisteredHandle {
+            node_id: "b".to_owned(),
+            id: Some("in".to_owned()),
+            kind: HandleKind::Target,
+            position: FlowPosition::Left,
+            rect: Rect {
+                x: 197.0,
+                y: 15.0,
+                width: 6.0,
+                height: 6.0,
+            },
         };
-
-        // The first stroke style a paint pass emits is the edge's stroke:
-        // the dimmed default, or the selected ink when bright.
-        let stroke_of = |edge: &EdgeRender, hovered: Option<&str>| {
-            let drawing = paint_edge_set(
-                Painter::new(),
-                std::slice::from_ref(edge),
-                &placed,
-                None,
-                EdgePaint {
-                    hub: &registry,
-                    defaults: None,
-                    stroke: dim,
-                    width: 1.0,
-                    selected_stroke: bright,
-                    marker_fallback: Ink::TRANSPARENT,
-                    default_marker_color: None,
-                    focused: None,
-                    hovered,
-                    dash_offset: 0.0,
-                    connection_mode: crate::core::hit::ConnectionMode::Strict,
-                    elevate: false,
-                    mode: crate::bridge::ZIndexMode::default(),
-                    selected: &selected_nodes,
-                    layer: EdgeLayer::BelowNodes,
-                    offsets: None,
-                },
-            )
-            .finish();
-
-            drawing.ops.iter().find_map(|op| match op {
-                CanvasOp::StrokeStyle(ink) => Some(ink.clone()),
-                _ => None,
-            })
-        };
-
-        let plain = stroke_of(&plain_edge, None);
-        let hovered = stroke_of(&plain_edge, Some("e1"));
-
-        plain_edge.selected = true;
-        let selected = stroke_of(&plain_edge, None);
+        let anchor = handle_anchor(&target);
 
         assert_eq!(
-            hovered, selected,
-            "a hovered edge takes the selected ink, not the dim default",
+            anchor,
+            Point { x: 197.0, y: 18.0 },
+            "the anchor is the handle box's outer edge",
         );
-        assert_ne!(
-            plain, selected,
-            "a plain edge keeps the dim default ink, distinct from the bright one",
+
+        let routed = routed_path(
+            PathKind::Straight,
+            EdgeEndpoint {
+                point: Point { x: 153.0, y: 48.0 },
+                side: FlowPosition::Right,
+            },
+            EdgeEndpoint {
+                point: anchor,
+                side: FlowPosition::Left,
+            },
+            PathOptions::default(),
+        );
+        let [tip, ..] = marker_triangle(
+            routed
+                .points
+                .last()
+                .copied()
+                .expect("a straight route has points"),
+            routed.target_tangent,
+            12.5,
+            12.5,
+        )
+        .expect("a positive marker size draws");
+
+        assert_eq!(
+            tip, anchor,
+            "the closed-arrow tip sits exactly at the routed endpoint, on the handle's outer edge",
         );
     }
 
     #[test]
-    fn a_bright_edge_is_the_selected_hovered_or_focused_one() {
-        assert!(
-            edge_is_bright(true, None, None, "e1"),
-            "a selected edge paints bright",
+    fn connection_line_style_keeps_the_defaults_and_applies_overrides() {
+        let primary = Ink::parse("green").expect("a named color parses");
+        assert_eq!(
+            resolved_connection_line(None, primary, 2.0),
+            (primary, 2.0, false),
+            "absent style keeps the fallback ink, 2 points, solid",
         );
-        assert!(
-            edge_is_bright(false, Some("e1"), None, "e1"),
-            "the hovered edge paints bright",
-        );
-        assert!(
-            edge_is_bright(false, None, Some("e1"), "e1"),
-            "the keyboard-focused edge paints bright",
-        );
-        assert!(
-            !edge_is_bright(false, Some("e2"), Some("e3"), "e1"),
-            "another edge's hover or focus does not brighten this one",
-        );
-        assert!(
-            !edge_is_bright(false, None, None, "e1"),
-            "a plain edge keeps the dim default ink",
+
+        let style = ConnectionLineStyle {
+            color: Some("red".to_owned()),
+            width: Some(4.0),
+            dashed: true,
+        };
+        assert_eq!(
+            resolved_connection_line(Some(&style), primary, 2.0),
+            (Ink::parse("red").expect("a named color parses"), 4.0, true),
         );
     }
 
@@ -912,26 +990,6 @@ mod tests {
             resolved_connection_line(Some(&uncolored), token_ink, 3.0),
             (token_ink, 0.0, true),
             "an absent color keeps the token ink while a zero width prop stands",
-        );
-    }
-
-    #[test]
-    fn connection_line_style_keeps_the_defaults_and_applies_overrides() {
-        let primary = Ink::parse("green").expect("a named color parses");
-        assert_eq!(
-            resolved_connection_line(None, primary, 2.0),
-            (primary, 2.0, false),
-            "absent style keeps the fallback ink, 2 points, solid",
-        );
-
-        let style = ConnectionLineStyle {
-            color: Some("red".to_owned()),
-            width: Some(4.0),
-            dashed: true,
-        };
-        assert_eq!(
-            resolved_connection_line(Some(&style), primary, 2.0),
-            (Ink::parse("red").expect("a named color parses"), 4.0, true),
         );
     }
 }

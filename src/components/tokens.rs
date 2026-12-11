@@ -16,19 +16,23 @@ pub(crate) const NODE_FOREGROUND: &str = "nshf-node-foreground";
 
 /// A node's border.
 pub(crate) const NODE_BORDER: &str = "nshf-node-border";
+
 /// A hovered node's border; falls back through [`NODE_BORDER`] to the
 /// `border` role, so hovering changes nothing until a theme sets it.
 pub(crate) const NODE_BORDER_HOVER: &str = "nshf-node-border-hover";
 
 /// A selected node's border.
 pub(crate) const NODE_BORDER_SELECTED: &str = "nshf-node-border-selected";
+
 /// A group node's fill.
 pub(crate) const NODE_GROUP_BACKGROUND: &str = "nshf-node-group-background";
+
 /// A group node's border.
 pub(crate) const NODE_GROUP_BORDER: &str = "nshf-node-group-border";
 
 /// The halo around a selected node.
 pub(crate) const NODE_HALO: &str = "nshf-node-halo";
+
 /// The halo's width, in flow points.
 pub(crate) const HALO_WIDTH: &str = "nshf-halo-width";
 
@@ -43,12 +47,16 @@ pub(crate) const EDGE_STROKE_SELECTED: &str = "nshf-edge-stroke-selected";
 
 /// An edge's stroke width, in flow points.
 pub(crate) const EDGE_WIDTH: &str = "nshf-edge-width";
+
 /// An edge label's text ink.
 pub(crate) const EDGE_LABEL_COLOR: &str = "nshf-edge-label-color";
+
 /// An edge label's background box fill.
 pub(crate) const EDGE_LABEL_BACKGROUND: &str = "nshf-edge-label-background";
+
 /// The in-progress connection line's stroke.
 pub(crate) const CONNECTION_STROKE: &str = "nshf-connection-stroke";
+
 /// The in-progress connection line's stroke width, in flow points.
 pub(crate) const CONNECTION_WIDTH: &str = "nshf-connection-width";
 
@@ -87,18 +95,25 @@ pub(crate) const BACKGROUND_LINES: &str = "nshf-background-lines";
 
 /// The cross pattern's ink; falls back through [`BACKGROUND_PATTERN`].
 pub(crate) const BACKGROUND_CROSS: &str = "nshf-background-cross";
+
 /// A control button's background.
 pub(crate) const CONTROLS_BUTTON_BACKGROUND: &str = "nshf-controls-button-background";
+
 /// A hovered control button's background.
 pub(crate) const CONTROLS_BUTTON_BACKGROUND_HOVER: &str = "nshf-controls-button-background-hover";
+
 /// A control button's icon ink.
 pub(crate) const CONTROLS_BUTTON_COLOR: &str = "nshf-controls-button-color";
+
 /// A control button's border; the border appears only when this token is set.
 pub(crate) const CONTROLS_BUTTON_BORDER: &str = "nshf-controls-button-border";
+
 /// A resize handle's edge and a resize line's stroke.
 pub(crate) const RESIZE_BACKGROUND: &str = "nshf-resize-background";
+
 /// A resize handle's fill.
 pub(crate) const RESIZE_HANDLE_BACKGROUND: &str = "nshf-resize-handle-background";
+
 /// A resize handle's side, in flow points.
 pub(crate) const RESIZE_HANDLE_SIZE: &str = "nshf-resize-handle-size";
 
@@ -137,11 +152,13 @@ pub(crate) const MINIMAP_MASK_STROKE: &str = "nshf-minimap-mask-stroke";
 
 /// The minimap viewport rectangle's stroke width, in picture points.
 pub(crate) const MINIMAP_MASK_STROKE_WIDTH: &str = "nshf-minimap-mask-stroke-width";
+
 /// The attribution mark's background; a padded box draws only when set. A
 /// token set in only one appearance still pads the mark in both (the
 /// visibility gate reads either appearance; there is no per-appearance
 /// padding binding).
 pub(crate) const ATTRIBUTION_BACKGROUND: &str = "nshf-attribution-background";
+
 /// The attribution mark's text size, in points.
 pub(crate) const ATTRIBUTION_TEXT_SIZE: &str = "nshf-attribution-text-size";
 
@@ -293,37 +310,6 @@ mod tests {
     }
 
     #[test]
-    fn paints_reads_either_appearance() {
-        use nsh_core::element::{Color as Ink, Hsla};
-
-        let red = Hsla::from(Ink::parse("red").expect("a named color parses"));
-        let clear = Hsla::from(Ink::TRANSPARENT);
-
-        assert!(
-            !paints(AdaptiveColor::TRANSPARENT),
-            "transparent in both appearances paints nothing"
-        );
-        assert!(
-            paints(AdaptiveColor {
-                light: red,
-                dark: clear,
-            }),
-            "a painting light ink paints"
-        );
-        assert!(
-            paints(AdaptiveColor {
-                light: clear,
-                dark: red,
-            }),
-            "a painting dark ink paints"
-        );
-        assert!(
-            paints(AdaptiveColor::from(red)),
-            "a painting ink in both appearances paints"
-        );
-    }
-
-    #[test]
     fn a_token_restyles_and_a_role_is_the_fallback() {
         let themed = theme_of(
             r#"{
@@ -467,6 +453,37 @@ mod tests {
             number_opt_with(&themed, EDGE_WIDTH),
             None,
             "the optional reader agrees on a rejected zero"
+        );
+    }
+
+    #[test]
+    fn paints_reads_either_appearance() {
+        use nsh_core::element::{Color as Ink, Hsla};
+
+        let red = Hsla::from(Ink::parse("red").expect("a named color parses"));
+        let clear = Hsla::from(Ink::TRANSPARENT);
+
+        assert!(
+            !paints(AdaptiveColor::TRANSPARENT),
+            "transparent in both appearances paints nothing"
+        );
+        assert!(
+            paints(AdaptiveColor {
+                light: red,
+                dark: clear,
+            }),
+            "a painting light ink paints"
+        );
+        assert!(
+            paints(AdaptiveColor {
+                light: clear,
+                dark: red,
+            }),
+            "a painting dark ink paints"
+        );
+        assert!(
+            paints(AdaptiveColor::from(red)),
+            "a painting ink in both appearances paints"
         );
     }
 
