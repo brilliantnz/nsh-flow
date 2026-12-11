@@ -157,6 +157,7 @@ pub(super) fn build_hub(
         placed: core.placed,
         edges: core.edges,
         viewport: viewport.viewport,
+        page_origin,
         rule_prop: core.props.connection_rule,
         radius: connection_radius,
         drag_threshold: core.connection_drag_threshold.get_untracked(),

@@ -355,9 +355,12 @@ pub(crate) struct ActiveConnection {
     /// The fixed end of the line.
     pub from: RegisteredHandle,
 
-    /// The flow point the pointer went down at; the line's far end is this
-    /// point plus the gesture's offset.
+    /// The anchor (start) point reported on cancel.
     pub start: Point,
+
+    /// The flow point the pointer went down at; the free end's base. Click
+    /// gestures have no surface origin, so there `press` is the start anchor.
+    pub press: Point,
 
     /// The edge being reconnected, when the gesture moves one end of it.
     pub reconnect: Option<EdgeRender>,
@@ -438,6 +441,7 @@ struct ConnectionInner {
     )]
     edges: Signal<Rc<Vec<EdgeRender>>>,
     viewport: Signal<Viewport>,
+    page_origin: Stored<Point>,
 
     /// The view's connection rule prop, read live at each validation so a
     /// runtime rule change reaches gestures as it reaches rendering.
@@ -512,6 +516,7 @@ pub(crate) struct ConnectionParts {
     )]
     pub edges: Signal<Rc<Vec<EdgeRender>>>,
     pub viewport: Signal<Viewport>,
+    pub page_origin: Stored<Point>,
     /// The view's connection-rule prop, read live at each validation.
     pub rule_prop: Prop<Option<ConnectionRule>>,
     pub radius: Option<f64>,
@@ -542,6 +547,7 @@ impl ConnectionContext {
             placed: parts.placed,
             edges: parts.edges,
             viewport: parts.viewport,
+            page_origin: parts.page_origin,
             rule_prop: parts.rule_prop,
             radius: parts.radius.unwrap_or(DEFAULT_CONNECTION_RADIUS),
             drag_threshold: parts.drag_threshold,
@@ -624,6 +630,7 @@ impl ConnectionContext {
         &self,
         from: RegisteredHandle,
         start: Point,
+        press: Point,
         reconnect: Option<&EdgeRender>,
         click: bool,
     ) {
@@ -646,6 +653,7 @@ impl ConnectionContext {
         self.0.state.set(Some(ActiveConnection {
             from: from.clone(),
             start,
+            press,
             reconnect: reconnect.cloned(),
             click,
             validation,
@@ -673,10 +681,14 @@ impl ConnectionContext {
         origin: Point,
         reconnect: Option<&EdgeRender>,
     ) {
-        self.begin(from, start, reconnect, false);
+        let viewport = self.0.viewport.get_untracked();
+        let page_origin = self.0.page_origin.with(|page| *page);
+        let press = press_flow_point(origin, page_origin, viewport);
+
+        self.begin(from, start, press, reconnect, false);
 
         if self.0.state.get_untracked().is_some() {
-            (self.0.auto_pan_start)(origin, start);
+            (self.0.auto_pan_start)(origin, press);
         }
     }
 
@@ -733,7 +745,7 @@ impl ConnectionContext {
         }
 
         let start = crate::core::hit::handle_anchor(&entry.handle);
-        self.begin(entry.handle.clone(), start, None, true);
+        self.begin(entry.handle.clone(), start, start, None, true);
 
         self.emit_later(NshFlowViewEvent::ClickConnectStart(ConnectStartEvent {
             node: entry.handle.node_id.clone(),
@@ -751,7 +763,7 @@ impl ConnectionContext {
         };
 
         self.finish(connection_end_point(
-            active.start,
+            active.press,
             (screen_x, screen_y),
             offset,
             self.zoom(),
@@ -1058,6 +1070,29 @@ fn connections_from(
         .count()
 }
 
+/// The flow point the pointer went down at, from its surface point.
+///
+/// `origin` is in surface coordinates; subtracting `page_origin` gives the
+/// canvas-local point, and the viewport's translation and zoom turn that
+/// into flow coordinates. A non-finite or non-positive zoom falls back to
+/// 1.0, mirroring [`connection_end_point`]. `page_origin` is measured on
+/// layout and defaults to `(0, 0)` before the first measure, so a gesture
+/// that starts in that window biases `press` by the canvas offset.
+fn press_flow_point(origin: Point, page_origin: Point, viewport: Viewport) -> Point {
+    let zoom = if viewport.zoom.is_finite() && viewport.zoom > 0.0 {
+        viewport.zoom
+    } else {
+        1.0
+    };
+
+    let local = Point {
+        x: origin.x - page_origin.x,
+        y: origin.y - page_origin.y,
+    };
+
+    Viewport { zoom, ..viewport }.screen_to_flow(local)
+}
+
 /// The flow point a connection gesture ends at.
 ///
 /// The screen translation is measured from the gesture's start, so the
@@ -1136,6 +1171,39 @@ mod tests {
             "a zero zoom leaves the start point alone",
         );
     }
+
+    #[test]
+    fn a_press_flow_point_maps_the_surface_origin_through_the_viewport() {
+        let origin = Point { x: 110.0, y: 60.0 };
+        let page_origin = Point { x: 10.0, y: 10.0 };
+        let viewport = Viewport {
+            x: 20.0,
+            y: 5.0,
+            zoom: 2.0,
+        };
+
+        assert_eq!(
+            press_flow_point(origin, page_origin, viewport),
+            Point { x: 40.0, y: 22.5 },
+            "local (100, 50) minus the viewport translation, divided by the zoom",
+        );
+
+        for zoom in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let unzoomed = Viewport { zoom, ..viewport };
+
+            assert_eq!(
+                press_flow_point(origin, page_origin, unzoomed),
+                Point { x: 80.0, y: 45.0 },
+                "zoom {zoom} is unusable and falls back to dividing by 1.0",
+            );
+        }
+    }
+
+    // No plain unit test builds a ConnectionContext to pin the press
+    // wiring end to end: its animated values need the engine's
+    // executor, which only a running surface installs. The mapping
+    // test above pins the math; the headless drop test in lib.rs pins
+    // the finish wiring through the engine.
 
     #[test]
     fn the_registry_finds_the_same_handle_as_the_slice_search() {

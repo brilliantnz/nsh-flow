@@ -1,8 +1,8 @@
 //! The overlay layers of the flow view.
 //!
 //! This module draws what floats above the graph: the grid behind it, the
-//! reconnect dots of selected edges, the in-progress connection line and its
-//! end dot, the selection marquee, the edge labels, and the attribution.
+//! reconnect dots of selected edges, the in-progress connection line, the
+//! selection marquee, the edge labels, and the attribution.
 //! The node layer pulls the reconnect dots in; the composition root places
 //! the rest.
 
@@ -29,7 +29,7 @@ use crate::core::viewport::{Point, Viewport};
 use super::super::NODE_CHROME_PADDING;
 use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
-use super::super::paint::{paint_marquee, reconnect_endpoint_view, resolved_connection_line};
+use super::super::paint::{paint_marquee, reconnect_endpoint_view};
 use super::super::payload::{edge_hidden, edge_label, edge_reconnectable};
 use super::super::placement::{
     BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, parented_ids, rect_has_area,
@@ -330,127 +330,11 @@ pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
     dots
 }
 
-/// The connection line's end dot.
-///
-/// The line's end dot: its position is the fixed anchor, kept current by a
-/// style binding of the gesture state, plus the animated offset. It floats
-/// over the handle it left; a press there belongs to the handle, not this
-/// decoration.
-pub(super) fn end_dot(state: &State) -> impl IntoElement {
-    // The line's end dot: its position is the fixed anchor, kept current by
-    // a style binding of the gesture state, plus the animated offset. The
-    // divisor is the displayed zoom, matching the layer's scale.
-    let end_offset_x = state
-        .gestures
-        .conn_x
-        .sub(&state.viewport.auto_x)
-        .div(&state.viewport.zoom_display);
-    let end_offset_y = state
-        .gestures
-        .conn_y
-        .sub(&state.viewport.auto_y)
-        .div(&state.viewport.zoom_display);
-    let has_custom_line = state.gestures.connection_line_component.is_some();
-    // The dot shares the line's resolved fallback: the connection token when
-    // the theme sets it, else the `primary` role the line falls back to.
-    let dot_fallback = color(tokens::color(tokens::CONNECTION_STROKE, || theme().primary)).into();
-    let dot_ink = resolved_connection_line(
-        state.gestures.connection_line_style.as_ref(),
-        dot_fallback,
-        tokens::number(tokens::CONNECTION_WIDTH, 2.0),
-    )
-    .0;
-    let dot_hub = state.gestures.hub.clone();
-    let opacity_hub = dot_hub.clone();
-    let live_pointer = state.gestures.live_pointer;
-    let opacity_pointer = live_pointer;
-    let connection_state = state.gestures.connection_state;
-    // The dot is its own decoration, not the line's width: a 2-point styled
-    // line would otherwise leave a 2-point dot that reads as part of the
-    // dash. The reference marks the pointer end with a 6-point dot.
-    let dot_size = CONNECTION_END_DOT;
-
-    view()
-        .absolute()
-        .size(nsh_core::element::px(px(dot_size)))
-        .rounded_full()
-        .bg(move || {
-            let valid = live_pointer
-                .get()
-                .and_then(|point| dot_hub.live_connection_at(point));
-
-            match valid {
-                Some(live) if !live.valid => AdaptiveColor::from(color(theme().ring)),
-                _ => AdaptiveColor::from(dot_ink),
-            }
-        })
-        .left(move || {
-            nsh_core::element::px(connection_state.get().map_or(0.0, |active| {
-                px(crate::core::hit::handle_anchor(&active.from).x - dot_size * 0.5)
-            }))
-        })
-        .top(move || {
-            nsh_core::element::px(connection_state.get().map_or(0.0, |active| {
-                px(crate::core::hit::handle_anchor(&active.from).y - dot_size * 0.5)
-            }))
-        })
-        .bind_translate_x(&end_offset_x)
-        .bind_translate_y(&end_offset_y)
-        .opacity(move || {
-            // A snapped line ends on the target handle's own dot, so the
-            // pointer dot would only float beside it: hide it while the
-            // snap holds, and show it at the pointer otherwise.
-            let snapped = opacity_pointer
-                .get()
-                .and_then(|point| opacity_hub.live_connection_at(point))
-                .is_some_and(|live| live.valid && live.snap.is_some());
-
-            if connection_state.get().is_some() && !has_custom_line && !snapped {
-                1.0_f32
-            } else {
-                0.0_f32
-            }
-        })
-        // It floats over the handle it left; a press there belongs to the
-        // handle, not this decoration.
-        .pointer_events(PointerEvents::None)
-        .into_element()
-}
-
-/// The diameter of the dot marking a connection's pointer end, in points.
-const CONNECTION_END_DOT: f64 = 6.0;
-
-/// The connection's end dot, above every layer.
-///
-/// The built-in line paints on the root preview canvas, so the dot rides the
-/// same flow transform on its own root layer: it never sits under a container
-/// or a node while the line is above them.
-pub(super) fn end_dot_layer(state: &State) -> impl IntoElement {
-    let pan_x = state.viewport.pan_x;
-    let pan_y = state.viewport.pan_y;
-    let auto_x = state.viewport.auto_x;
-    let auto_y = state.viewport.auto_y;
-    let gesture_x = state.viewport.gesture_offset_x;
-    let gesture_y = state.viewport.gesture_offset_y;
-    let zoom_display = state.viewport.zoom_display;
-
-    view()
-        .absolute()
-        .left(nsh_core::element::px(0.0))
-        .top(nsh_core::element::px(0.0))
-        .origin_top_left()
-        .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
-        .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
-        .bind_scale(&zoom_display)
-        .pointer_events(PointerEvents::None)
-        .child(end_dot(state))
-}
-
 /// The custom connection line layer.
 ///
-/// When the app renders the in-progress line itself, the built-in line and
-/// end dot stay hidden; the renderer draws in flow coordinates inside the
-/// canvas transform.
+/// When the app renders the in-progress line itself, the built-in line
+/// stays hidden; the renderer draws in flow coordinates inside the canvas
+/// transform.
 pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
     state
         .gestures
@@ -490,7 +374,7 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
                         .and_then(|point| hub.live_connection_at(point));
                     let to = match live {
                         Some(live) => live.snap.unwrap_or(live.pointer),
-                        None => active.start,
+                        None => active.press,
                     };
                     let render = ConnectionLineRender {
                         from,

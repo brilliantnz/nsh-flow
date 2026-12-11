@@ -279,6 +279,9 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
             .as_ref()
             .and_then(crate::components::connect::snap_correction);
 
+        // `live_pointer` divides by the committed zoom, the painted
+        // endpoint by the animated display zoom: mid-animation the snap
+        // trails by that delta and settles at rest.
         let live_x = pan_x.add(&auto_x).add(&gesture_x);
         let live_y = pan_y.add(&auto_y).add(&gesture_y);
         let painter = Painter::new()

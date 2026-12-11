@@ -397,7 +397,7 @@ impl GestureState {
 
         // The connection gesture's screen-space offset, shared by every handle
         // and reconnect endpoint. Dividing it by the zoom gives the flow-space
-        // offset the line and its end dot follow.
+        // offset the line follows.
         let conn_x = animated_value(0.0);
         let conn_y = animated_value(0.0);
         let connection_state = signal(None::<ActiveConnection>);

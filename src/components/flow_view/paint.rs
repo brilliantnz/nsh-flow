@@ -357,8 +357,9 @@ pub(super) fn reconnect_endpoint_view(
 /// The in-progress line's resolved ink, width, and dash.
 ///
 /// A style prop wins per field; an absent or unusable prop falls back to the
-/// caller's resolved fallback (the connection tokens over the `primary` role
-/// and the 2-point default, read in [`paint_connection`]).
+/// caller's resolved fallback (the connection tokens over the
+/// `muted-foreground` role and the 1-point default, read in
+/// [`paint_connection`]).
 pub(super) fn resolved_connection_line(
     style: Option<&ConnectionLineStyle>,
     fallback_ink: Ink,
@@ -380,10 +381,12 @@ pub(super) fn resolved_connection_line(
 /// Draws the in-progress connection from its fixed anchor to the animated
 /// pointer offset, in the chosen line kind.
 ///
-/// The endpoint is a derived animated value, so the canvas redraws it
-/// natively while the pointer moves. The bezier control points are a fraction
-/// of the current offset rather than the reference's sqrt-distance curvature:
-/// animated arithmetic has no square root, and the line must follow without a
+/// The endpoint's base is the press flow point, so the end sits at the
+/// cursor; the animated offset carries it from there. The endpoint is a
+/// derived animated value, so the canvas redraws it natively while the
+/// pointer moves. The bezier control points are a fraction of the current
+/// offset rather than the reference's sqrt-distance curvature: animated
+/// arithmetic has no square root, and the line must follow without a
 /// per-frame callback. `correction` carries a valid snap target's offset
 /// from the pointer (see `connect::snap_correction`): added to the animated
 /// endpoint, it lands the line's end on the snap handle's anchor while the
@@ -404,16 +407,16 @@ pub(super) fn paint_connection(
 ) -> Painter {
     // The fallback ink and width read the connection tokens first, so a
     // theme can restyle the preview line without touching committed edges.
-    let fallback_ink = color(tokens::color(tokens::CONNECTION_STROKE, || theme().primary)).into();
-    let fallback_width = tokens::number(tokens::CONNECTION_WIDTH, 2.0);
+    let fallback_ink = color(tokens::connection_stroke()).into();
+    let fallback_width = tokens::number(tokens::CONNECTION_WIDTH, 1.0);
     let (ink, width, dashed) = resolved_connection_line(style, fallback_ink, fallback_width);
     let anchor = handle_anchor(&active.from);
     let ax = px(anchor.x);
     let ay = px(anchor.y);
     let (correct_x, correct_y) = correction.map_or((0.0, 0.0), |point| (point.x, point.y));
 
-    let to_x = conn_x.div(&zoom).add(ax).add(px(correct_x));
-    let to_y = conn_y.div(&zoom).add(ay).add(px(correct_y));
+    let to_x = conn_x.div(&zoom).add(px(active.press.x)).add(px(correct_x));
+    let to_y = conn_y.div(&zoom).add(px(active.press.y)).add(px(correct_y));
 
     painter = painter.stroke_style(ink).line_width(px(width)).begin_path();
 
@@ -940,11 +943,11 @@ mod tests {
 
     #[test]
     fn connection_line_style_keeps_the_defaults_and_applies_overrides() {
-        let primary = Ink::parse("green").expect("a named color parses");
+        let fallback = Ink::parse("green").expect("a named color parses");
         assert_eq!(
-            resolved_connection_line(None, primary, 2.0),
-            (primary, 2.0, false),
-            "absent style keeps the fallback ink, 2 points, solid",
+            resolved_connection_line(None, fallback, 2.0),
+            (fallback, 2.0, false),
+            "absent style keeps the caller-supplied fallback ink and width, solid",
         );
 
         let style = ConnectionLineStyle {
@@ -953,7 +956,7 @@ mod tests {
             dashed: true,
         };
         assert_eq!(
-            resolved_connection_line(Some(&style), primary, 2.0),
+            resolved_connection_line(Some(&style), fallback, 2.0),
             (Ink::parse("red").expect("a named color parses"), 4.0, true),
         );
     }

@@ -107,12 +107,12 @@ token. A group node paints transparent until its two tokens are set.
 | `nshf-edge-width` (number)       | 1                         | Edge line width, in flow points            |
 | `nshf-edge-label-color`          | `card-foreground`         | Edge label text                            |
 | `nshf-edge-label-background`     | `card`                    | Edge label background box                  |
-| `nshf-connection-stroke`         | `primary`                 | In-progress connection line while dragging |
-| `nshf-connection-width` (number) | 2                         | Connection line width, in flow points      |
+| `nshf-connection-stroke`         | `muted-foreground`        | In-progress connection line while dragging |
+| `nshf-connection-width` (number) | 1                         | Connection line width, in flow points      |
 | `nshf-marker`                    | `muted-foreground`        | Default marker ink (full opacity)          |
 
 The in-progress connection line reads its style prop first, then these
-tokens, then the `primary` role at 2 points. Selected, hovered and
+tokens, then the `muted-foreground` role at 1 point. Selected, hovered and
 keyboard-focused edges share the bright `nshf-edge-stroke-selected` ink;
 every other edge paints the dim default above. An edge label's `color` prop
 wins over `nshf-edge-label-color`, and `showBg={false}` still forces the

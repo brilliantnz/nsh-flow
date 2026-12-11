@@ -250,12 +250,12 @@ pub struct NshFlowViewProps {
     pub default_marker_color: Prop<Option<String>>,
 
     /// The in-progress line's ink, width and dash pattern; absent keeps the
-    /// `primary` 2-point solid line.
+    /// `muted-foreground` 1-point solid line.
     pub connection_line_style: Prop<Option<ConnectionLineStyle>>,
 
     /// An app renderer for the in-progress line layer. When present the
-    /// built-in line and end dot are not drawn; the renderer draws in flow
-    /// coordinates inside the canvas transform.
+    /// built-in line is not drawn; the renderer draws in flow coordinates
+    /// inside the canvas transform.
     pub connection_line_component: Prop<Option<Renderer<ConnectionLineRender>>>,
 
     /// Tailwind classes for the custom connection line's container.

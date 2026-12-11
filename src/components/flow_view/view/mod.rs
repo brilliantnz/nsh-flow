@@ -778,7 +778,6 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
             .inset_0()
             .pointer_events(PointerEvents::None),
     )
-    .child(overlays::end_dot_layer(&state))
     // The marquee paints at the root, in screen points, so no zoom or
     // canvas transform can cut it short of the pointer.
     .child(overlays::marquee_canvas(&state))

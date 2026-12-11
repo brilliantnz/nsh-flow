@@ -243,6 +243,20 @@ pub(crate) fn edge_stroke_with(theme: &Theme) -> AdaptiveColor {
     })
 }
 
+/// The in-progress connection stroke against the app's theme: the
+/// `nshf-connection-stroke` token verbatim when set, else the
+/// `muted-foreground` role at full opacity.
+pub(crate) fn connection_stroke() -> AdaptiveColor {
+    connection_stroke_with(&theme())
+}
+
+/// [`connection_stroke`] against one theme.
+pub(crate) fn connection_stroke_with(theme: &Theme) -> AdaptiveColor {
+    theme
+        .color(CONNECTION_STROKE)
+        .unwrap_or(theme.muted_foreground)
+}
+
 /// Whether a zero from the theme is a value or a mistake. Zero is kept for
 /// padding (dense nodes), fill opacity (fill off, ring kept), radii
 /// (square corners) and a handle's hit slop (the dot itself only);
@@ -544,6 +558,63 @@ mod tests {
                 dark: ink("yellow"),
             },
             "a set token is the stroke verbatim, undimmed"
+        );
+    }
+
+    #[test]
+    fn the_connection_stroke_is_muted_foreground_unless_the_token_is_set() {
+        use nsh_core::element::{Color as Ink, Hsla};
+
+        let ink = |name: &str| Hsla::from(Ink::parse(name).expect("a named color parses"));
+
+        // No `nshf-connection-stroke`: the fallback is the
+        // `muted-foreground` role at full opacity in each appearance.
+        let plain = theme_of(
+            r#"{
+                "cssVars": {
+                    "light": { "muted-foreground": "red" },
+                    "dark": { "muted-foreground": "blue" }
+                }
+            }"#,
+        );
+
+        assert_eq!(
+            color_opt_with(&plain, CONNECTION_STROKE),
+            None,
+            "the premise: the token is unset"
+        );
+        assert_eq!(
+            connection_stroke_with(&plain),
+            AdaptiveColor {
+                light: ink("red"),
+                dark: ink("blue"),
+            },
+            "an unset token keeps the muted-foreground role at full opacity in both appearances"
+        );
+
+        // A set token wins verbatim in both appearances.
+        let themed = theme_of(
+            r#"{
+                "cssVars": {
+                    "light": {
+                        "muted-foreground": "red",
+                        "nshf-connection-stroke": "green"
+                    },
+                    "dark": {
+                        "muted-foreground": "blue",
+                        "nshf-connection-stroke": "yellow"
+                    }
+                }
+            }"#,
+        );
+
+        assert_eq!(
+            connection_stroke_with(&themed),
+            AdaptiveColor {
+                light: ink("green"),
+                dark: ink("yellow"),
+            },
+            "a set token wins in both appearances"
         );
     }
 }

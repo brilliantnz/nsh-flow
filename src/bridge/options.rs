@@ -131,15 +131,14 @@ pub struct DefaultEdgeOptions {
 
 /// The ink and width of the in-progress connection line.
 ///
-/// Absent fields keep the canvas look: the `primary` ink, a 2-point stroke,
-/// and a solid line.
+/// Absent fields keep the canvas look: the `muted-foreground` ink, a
+/// 1-point stroke, and a solid line.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct ConnectionLineStyle {
-    /// The line's and end dot's ink; `primary` when absent or unreadable.
+    /// The line's ink; `muted-foreground` when absent or unreadable.
     pub color: Option<String>,
 
-    /// The line's width in flow points, and the end dot's diameter when set;
-    /// 2 points / 6 points otherwise.
+    /// The line's width in flow points; 1 point otherwise.
     pub width: Option<f64>,
 
     /// Whether the line paints as dashes (default: false).
