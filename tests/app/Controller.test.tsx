@@ -431,6 +431,14 @@ test('a patch keeps, sets and clears fields', async () => {
   flow.updateNode('child', { label: null });
   expect(flow.getNode('child')?.label ?? null).toBeNull();
 
+  // Null clears one position axis to 0 and leaves the other alone.
+  flow.updateNode('child', { x: null });
+  expect(flow.getNode('child')?.x).toBe(0);
+  expect(flow.getNode('child')?.y).toBe(5);
+  flow.updateNode('child', { y: null });
+  expect(flow.getNode('child')?.x).toBe(0);
+  expect(flow.getNode('child')?.y).toBe(0);
+
   // For data, null is a payload value rather than a clear.
   flow.updateEdge('e', { data: null });
   expect(flow.getEdge('e')?.data).toBeNull();

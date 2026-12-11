@@ -2084,7 +2084,7 @@ mod tests {
         flow.update_node(
             "missing".to_owned(),
             ControllerNodePatch {
-                x: Some(99.0),
+                x: 99.0.into(),
                 label: "Ghost".to_owned().into(),
                 ..ControllerNodePatch::default()
             },
@@ -2315,7 +2315,7 @@ mod tests {
         flow.update_node(
             "a".to_owned(),
             ControllerNodePatch {
-                x: Some(50.0),
+                x: 50.0.into(),
                 selected: true.into(),
                 label: "A2".to_owned().into(),
                 ..ControllerNodePatch::default()
@@ -2346,7 +2346,7 @@ mod tests {
         flow.update_node(
             "a".to_owned(),
             ControllerNodePatch {
-                y: Some(80.0),
+                y: 80.0.into(),
                 ..ControllerNodePatch::default()
             },
         );
@@ -2355,6 +2355,65 @@ mod tests {
             .expect("the node still exists");
         assert_close(moved.x, 50.0, "a y-only update keeps x");
         assert_close(moved.y, 80.0, "a y-only update writes y");
+    }
+
+    #[test]
+    fn update_node_clears_axes_to_zero() {
+        let mut flow = controller(vec![node("a", 10.0, 20.0)], vec![]);
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                x: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+        let cleared = flow.get_node("a".to_owned()).expect("the node exists");
+        assert_close(cleared.x, 0.0, "a cleared x writes 0");
+        assert_close(cleared.y, 20.0, "a cleared x leaves y alone");
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                y: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+        let cleared = flow.get_node("a".to_owned()).expect("the node exists");
+        assert_close(cleared.x, 0.0, "a cleared y leaves x alone");
+        assert_close(cleared.y, 0.0, "a cleared y writes 0");
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                x: 30.0.into(),
+                y: 40.0.into(),
+                ..ControllerNodePatch::default()
+            },
+        );
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                x: PatchField::Clear,
+                y: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+        let cleared = flow.get_node("a".to_owned()).expect("the node exists");
+        assert_close(cleared.x, 0.0, "both axes cleared write 0 for x");
+        assert_close(cleared.y, 0.0, "both axes cleared write 0 for y");
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                x: 50.0.into(),
+                y: PatchField::Clear,
+                ..ControllerNodePatch::default()
+            },
+        );
+        let moved = flow.get_node("a".to_owned()).expect("the node exists");
+        assert_close(moved.x, 50.0, "a set x writes its value");
+        assert_close(moved.y, 0.0, "a cleared y writes 0 alongside a set x");
     }
 
     #[test]
