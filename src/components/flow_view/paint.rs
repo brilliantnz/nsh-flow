@@ -526,6 +526,13 @@ pub(super) fn paint_marquee(
     // Canvas paints take packed colors, not the adaptive pair.
     let base = color(tokens::color(tokens::SELECTION_FILL, || theme().primary));
     let ring = color(tokens::color(tokens::SELECTION_STROKE, || theme().ring));
+    // The fill's opacity is a token number clamped to a fraction; the
+    // constant stays the fallback the token reads over.
+    let fill_opacity = px(tokens::number(
+        tokens::SELECTION_FILL_OPACITY,
+        f64::from(SELECTION_FILL_OPACITY),
+    )
+    .min(1.0));
 
     painter
         .begin_path()
@@ -534,7 +541,7 @@ pub(super) fn paint_marquee(
         .line_to(right, bottom.clone())
         .line_to(&left, bottom)
         .close_path()
-        .fill_style(base.opacity(SELECTION_FILL_OPACITY))
+        .fill_style(base.opacity(fill_opacity))
         .fill()
         .stroke_color(ring)
         .line_width(1.0)

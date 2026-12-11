@@ -8,22 +8,32 @@ use crate::core::viewport::{Point, Rect};
 
 use super::ResizeControlSpec;
 
-/// The side of a corner handle, in flow points.
-const HANDLE_SIZE: f64 = 8.0;
+/// The side of a corner handle, in flow points, when no token overrides it.
+pub(crate) const DEFAULT_HANDLE_SIZE: f64 = 8.0;
 
 /// The thickness of a side line, in flow points.
 const LINE_WIDTH: f64 = 1.5;
 
 /// The flow rectangle a control occupies on the node's box.
-pub(crate) fn control_rect(bounds: Rect, control: ResizeControlSpec) -> Rect {
+///
+/// `handle_size` is the token-resolved handle side; a line ignores it and
+/// keeps [`LINE_WIDTH`].
+pub(crate) fn control_rect(bounds: Rect, control: ResizeControlSpec, handle_size: f64) -> Rect {
     match control.variant {
-        ResizeControlVariant::Handle => handle_rect(bounds, control.position),
+        ResizeControlVariant::Handle => handle_rect(bounds, control.position, handle_size),
         ResizeControlVariant::Line => line_rect(bounds, control.position),
     }
 }
 
-/// A handle's box: `HANDLE_SIZE` square, centered on its corner or side.
-fn handle_rect(bounds: Rect, position: ResizePosition) -> Rect {
+/// A handle's box: a square of `size`, centered on its corner or side.
+///
+/// An unusable size keeps [`DEFAULT_HANDLE_SIZE`].
+fn handle_rect(bounds: Rect, position: ResizePosition, size: f64) -> Rect {
+    let size = if size.is_finite() && size > 0.0 {
+        size
+    } else {
+        DEFAULT_HANDLE_SIZE
+    };
     let center = match position {
         ResizePosition::TopLeft => Point {
             x: bounds.x,
@@ -60,10 +70,10 @@ fn handle_rect(bounds: Rect, position: ResizePosition) -> Rect {
     };
 
     Rect {
-        x: center.x - HANDLE_SIZE / 2.0,
-        y: center.y - HANDLE_SIZE / 2.0,
-        width: HANDLE_SIZE,
-        height: HANDLE_SIZE,
+        x: center.x - size / 2.0,
+        y: center.y - size / 2.0,
+        width: size,
+        height: size,
     }
 }
 
@@ -168,4 +178,68 @@ pub(crate) fn usable_box(bounds: Rect) -> bool {
         && bounds.height.is_finite()
         && bounds.width >= 0.0
         && bounds.height >= 0.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bounds() -> Rect {
+        Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 200.0,
+            height: 80.0,
+        }
+    }
+
+    #[test]
+    fn a_handle_takes_the_callers_size_centered_on_its_corner() {
+        let control = ResizeControlSpec {
+            position: ResizePosition::BottomRight,
+            variant: ResizeControlVariant::Handle,
+            direction: None,
+        };
+
+        assert_eq!(
+            control_rect(bounds(), control, DEFAULT_HANDLE_SIZE),
+            Rect {
+                x: 296.0,
+                y: 126.0,
+                width: DEFAULT_HANDLE_SIZE,
+                height: DEFAULT_HANDLE_SIZE,
+            },
+            "the default handle is 8 points square on the corner"
+        );
+        assert_eq!(
+            control_rect(bounds(), control, 12.0),
+            Rect {
+                x: 294.0,
+                y: 124.0,
+                width: 12.0,
+                height: 12.0,
+            },
+            "a token-sized handle stays centered on the corner"
+        );
+        assert_eq!(
+            control_rect(bounds(), control, f64::NAN),
+            control_rect(bounds(), control, DEFAULT_HANDLE_SIZE),
+            "an unusable size keeps the default"
+        );
+    }
+
+    #[test]
+    fn a_line_ignores_the_handle_size() {
+        let control = ResizeControlSpec {
+            position: ResizePosition::Right,
+            variant: ResizeControlVariant::Line,
+            direction: None,
+        };
+
+        assert_eq!(
+            control_rect(bounds(), control, 99.0),
+            control_rect(bounds(), control, DEFAULT_HANDLE_SIZE),
+            "a line keeps its own width whatever the handle size"
+        );
+    }
 }

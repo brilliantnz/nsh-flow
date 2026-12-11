@@ -668,18 +668,27 @@ pub(super) fn node_halo(state: &State, halo_group: bool, halo_selected: String) 
 
     view()
         .absolute()
-        .inset(nsh_core::element::px(px(
-            -crate::components::tokens::DEFAULT_HALO_WIDTH,
-        )))
+        .inset(move || {
+            nsh_core::element::px(px(-crate::components::tokens::number(
+                crate::components::tokens::HALO_WIDTH,
+                crate::components::tokens::DEFAULT_HALO_WIDTH,
+            )))
+        })
         .rounded(move || {
             nsh_core::element::px(px(crate::components::tokens::number(
                 crate::components::tokens::CHROME_RADIUS,
                 f64::from(theme().radius.0),
-            ) + crate::components::tokens::DEFAULT_HALO_WIDTH))
+            ) + crate::components::tokens::number(
+                crate::components::tokens::HALO_WIDTH,
+                crate::components::tokens::DEFAULT_HALO_WIDTH,
+            )))
         })
-        .border(nsh_core::element::px(px(
-            crate::components::tokens::DEFAULT_HALO_WIDTH,
-        )))
+        .border(move || {
+            nsh_core::element::px(px(crate::components::tokens::number(
+                crate::components::tokens::HALO_WIDTH,
+                crate::components::tokens::DEFAULT_HALO_WIDTH,
+            )))
+        })
         .border_color(move || {
             crate::components::tokens::color(crate::components::tokens::NODE_HALO, || theme().ring)
         })

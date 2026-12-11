@@ -16,12 +16,21 @@ pub(crate) const NODE_FOREGROUND: &str = "nshf-node-foreground";
 
 /// A node's border.
 pub(crate) const NODE_BORDER: &str = "nshf-node-border";
+/// A hovered node's border; falls back through [`NODE_BORDER`] to the
+/// `border` role, so hovering changes nothing until a theme sets it.
+pub(crate) const NODE_BORDER_HOVER: &str = "nshf-node-border-hover";
 
 /// A selected node's border.
 pub(crate) const NODE_BORDER_SELECTED: &str = "nshf-node-border-selected";
+/// A group node's fill.
+pub(crate) const NODE_GROUP_BACKGROUND: &str = "nshf-node-group-background";
+/// A group node's border.
+pub(crate) const NODE_GROUP_BORDER: &str = "nshf-node-group-border";
 
 /// The halo around a selected node.
 pub(crate) const NODE_HALO: &str = "nshf-node-halo";
+/// The halo's width, in flow points.
+pub(crate) const HALO_WIDTH: &str = "nshf-halo-width";
 
 /// An edge's stroke. Unset, the built-in default is the
 /// `muted-foreground` role dimmed by
@@ -70,6 +79,12 @@ pub(crate) const BACKGROUND_LINES: &str = "nshf-background-lines";
 
 /// The cross pattern's ink; falls back through [`BACKGROUND_PATTERN`].
 pub(crate) const BACKGROUND_CROSS: &str = "nshf-background-cross";
+/// A resize handle's edge and a resize line's stroke.
+pub(crate) const RESIZE_BACKGROUND: &str = "nshf-resize-background";
+/// A resize handle's fill.
+pub(crate) const RESIZE_HANDLE_BACKGROUND: &str = "nshf-resize-handle-background";
+/// A resize handle's side, in flow points.
+pub(crate) const RESIZE_HANDLE_SIZE: &str = "nshf-resize-handle-size";
 
 /// A resize handle's corner radius, in flow points; may be zero.
 pub(crate) const RESIZE_HANDLE_RADIUS: &str = "nshf-resize-handle-radius";

@@ -26,6 +26,7 @@ use crate::components::flow_view::{
     NshFlowViewEvent, NshFlowViewScope, Selection, extent_box, input_allowed,
 };
 use crate::components::geom::px;
+use crate::components::tokens;
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
 use crate::core::viewport::{DEFAULT_SNAP_GRID, Point, Rect, Viewport, ZoomRange, snap_to};
@@ -468,6 +469,17 @@ fn resolve_target<'a>(
     placed.get(id)
 }
 
+/// The ink a resize control paints with: the `color` prop when set, else the
+/// resize-background token when set, else the surface's role fallback (the
+/// `primary` edge of a handle, the `border` stroke of a line).
+fn resolved_resize_ink(
+    prop: Option<AdaptiveColor>,
+    token: Option<AdaptiveColor>,
+    fallback: AdaptiveColor,
+) -> AdaptiveColor {
+    prop.or(token).unwrap_or(fallback)
+}
+
 /// The cursor a control shows: its side or corner, narrowed to its axis when
 /// the control may resize on one axis only.
 fn resize_cursor(position: ResizePosition, direction: Option<ResizeDirection>) -> Cursor {
@@ -490,11 +502,16 @@ fn resize_cursor(position: ResizePosition, direction: Option<ResizeDirection>) -
 /// and the dragged control needs no pan translation: the rect already reaches
 /// the pointer. Without live gestures the box stays committed, so the control
 /// keeps its built rect and the pan moves it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "geometry follows the node, control, rect, size and live pan together"
+)]
 fn control_geometry(
     parts: &ResizeLayerParts,
     node: super::flow_view::placement::PlacedNode<'_>,
     control: ResizeControlSpec,
     rect: Rect,
+    handle_size: f64,
     follow_x: &AnimatedNode,
     follow_y: &AnimatedNode,
     placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
@@ -515,7 +532,7 @@ fn control_geometry(
                 .get(&node_id)
                 .copied()
                 .filter(|bounds| usable_box(*bounds))
-                .map_or(rect, |bounds| control_rect(bounds, control));
+                .map_or(rect, |bounds| control_rect(bounds, control, handle_size));
 
             Rect {
                 x: rect.x + offset.x,
@@ -547,6 +564,10 @@ fn control_geometry(
 }
 
 /// Draws one control of one registration, with its own pan claim.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one control's handle and line forms read clearest together"
+)]
 fn control_view(
     parts: &ResizeLayerParts,
     spec: &Rc<ResizeSpec>,
@@ -555,7 +576,11 @@ fn control_view(
     bounds: Rect,
     placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
 ) -> AnyElement {
-    let rect = control_rect(bounds, control);
+    // The handle size reads the token when the layer builds this control;
+    // the layer rebuilds on every settle, so a runtime token change lands
+    // with the next settle.
+    let handle_size = tokens::number(tokens::RESIZE_HANDLE_SIZE, DEFAULT_HANDLE_SIZE);
+    let rect = control_rect(bounds, control, handle_size);
     let pan_x = animated_value(0.0);
     let pan_y = animated_value(0.0);
     let follow_x = pan_x.div(&parts.zoom_display);
@@ -594,6 +619,7 @@ fn control_view(
         node,
         control,
         rect,
+        handle_size,
         &follow_x,
         &follow_y,
         placed_bounds,
@@ -633,10 +659,21 @@ fn control_view(
             let handle = view()
                 .absolute()
                 .inset_0()
-                .rounded(nsh_core::element::px(HANDLE_RADIUS))
+                .rounded(move || {
+                    nsh_core::element::px(px(tokens::number(
+                        tokens::RESIZE_HANDLE_RADIUS,
+                        f64::from(HANDLE_RADIUS),
+                    )))
+                })
                 .border_1()
-                .bg(move || theme().card)
-                .border_color(move || edge.map_or_else(|| theme().primary, AdaptiveColor::from))
+                .bg(move || tokens::color(tokens::RESIZE_HANDLE_BACKGROUND, || theme().card))
+                .border_color(move || {
+                    resolved_resize_ink(
+                        edge.map(AdaptiveColor::from),
+                        tokens::color_opt(tokens::RESIZE_BACKGROUND),
+                        theme().primary,
+                    )
+                })
                 .scale(scale);
 
             control_view.child(handle)
@@ -644,7 +681,13 @@ fn control_view(
         ResizeControlVariant::Line => {
             let stroke = spec.color;
 
-            control_view.bg(move || stroke.map_or_else(|| theme().border, AdaptiveColor::from))
+            control_view.bg(move || {
+                resolved_resize_ink(
+                    stroke.map(AdaptiveColor::from),
+                    tokens::color_opt(tokens::RESIZE_BACKGROUND),
+                    theme().border,
+                )
+            })
         }
     };
 
@@ -1288,6 +1331,31 @@ mod tests {
         for (position, cursor) in cases {
             assert_eq!(resize_cursor(position, None), cursor);
         }
+    }
+
+    #[test]
+    fn a_resize_ink_prop_wins_then_the_token_then_the_role() {
+        use nsh_core::element::Color as Ink;
+
+        let prop = AdaptiveColor::TRANSPARENT;
+        let token = AdaptiveColor::from(Ink::parse("red").expect("a named color parses"));
+        let role = AdaptiveColor::from(Ink::parse("blue").expect("a named color parses"));
+
+        assert_eq!(
+            resolved_resize_ink(Some(prop), Some(token), role),
+            prop,
+            "the color prop wins over the token"
+        );
+        assert_eq!(
+            resolved_resize_ink(None, Some(token), role),
+            token,
+            "the token wins over the role fallback"
+        );
+        assert_eq!(
+            resolved_resize_ink(None, None, role),
+            role,
+            "neither set keeps the role fallback"
+        );
     }
 
     #[test]

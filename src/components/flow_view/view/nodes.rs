@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use nsh_base::theme;
-use nsh_core::element::Color as Ink;
 use nsh_core::prelude::*;
 
 use crate::bridge::{NodePointerEvent, NodeRender};
@@ -421,6 +420,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             }
 
             let border_selected = node_id.clone();
+            let hover_selected = node_id.clone();
             let press = node_id.clone();
             let press_entry_selection = press_selection;
             let press_entry_controller = press_controller.clone();
@@ -441,7 +441,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 .border(nsh_core::element::px(px(NODE_BORDER_WIDTH)))
                 .border_color(move || {
                     if built_in == BuiltInKind::Group {
-                        AdaptiveColor::from(Ink::TRANSPARENT)
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_GROUP_BORDER,
+                            || AdaptiveColor::TRANSPARENT,
+                        )
                     } else if selection.get().nodes.contains(&border_selected) {
                         crate::components::tokens::color(
                             crate::components::tokens::NODE_BORDER_SELECTED,
@@ -454,9 +457,41 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         )
                     }
                 })
+                // The hover border reads its own token first, then the idle
+                // border's resolution, so an unset hover token changes
+                // nothing; a selected node keeps its selected border.
+                .hover(|style| {
+                    style.border_color(move || {
+                        if built_in == BuiltInKind::Group {
+                            crate::components::tokens::chain_color(
+                                &[
+                                    crate::components::tokens::NODE_BORDER_HOVER,
+                                    crate::components::tokens::NODE_GROUP_BORDER,
+                                ],
+                                || AdaptiveColor::TRANSPARENT,
+                            )
+                        } else if selection.get().nodes.contains(&hover_selected) {
+                            crate::components::tokens::color(
+                                crate::components::tokens::NODE_BORDER_SELECTED,
+                                || theme().primary,
+                            )
+                        } else {
+                            crate::components::tokens::chain_color(
+                                &[
+                                    crate::components::tokens::NODE_BORDER_HOVER,
+                                    crate::components::tokens::NODE_BORDER,
+                                ],
+                                || theme().border,
+                            )
+                        }
+                    })
+                })
                 .bg(move || {
                     if built_in == BuiltInKind::Group {
-                        AdaptiveColor::from(Ink::TRANSPARENT)
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_GROUP_BACKGROUND,
+                            || AdaptiveColor::TRANSPARENT,
+                        )
                     } else {
                         crate::components::tokens::color(
                             crate::components::tokens::NODE_BACKGROUND,
