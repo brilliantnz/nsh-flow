@@ -50,9 +50,9 @@ function PaletteDragLayer() {
                 top: drag().point.y + 12,
               }}
             >
-              <View class="flex-row items-center gap-1 rounded-(--radius) border border-primary bg-popover px-2 py-1 shadow-md">
+              <View class="flex-row items-center gap-1 rounded-(--radius) border border-primary bg-card px-3 py-1.5 shadow-sm">
                 <Icon icon={kindSpec(drag().kind).icon} size={12} class="text-primary" />
-                <Text class="text-xs text-popover-foreground">{kindSpec(drag().kind).label}</Text>
+                <Text class="text-xs text-foreground">{kindSpec(drag().kind).label}</Text>
               </View>
             </View>
           </View>
@@ -64,7 +64,7 @@ function PaletteDragLayer() {
 
 export function Shell() {
   // A module-level setTheme runs before the app exists and is lost; the
-  // shell applies the studio theme once the reactive runtime is up.
+  // shell applies the selected theme once the reactive runtime is up.
   applyTheme(themeName(), {
     radius: themeRadius(),
     edgeWidth: themeEdgeWidth(),

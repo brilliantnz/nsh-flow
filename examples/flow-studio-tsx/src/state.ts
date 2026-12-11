@@ -14,9 +14,13 @@ import {
   type DeleteDecision,
   type DeleteSet,
   type EdgeKind,
+  type EdgeMarker,
   type EdgeRender,
+  type HandleSide,
   type MarkerType,
   type NodeRender,
+  type PanelPosition,
+  type PanOnScrollMode,
   type NodeDragEvent,
   type Point,
   type ReconnectEvent,
@@ -164,13 +168,15 @@ export function noteViewportGesture(): void {
 function scheduleSettleFit(): void {
   for (const timer of settleFitTimers) clearTimeout(timer);
 
-  // The controller learns the new view size on its next paint, so fit again
-  // after it has landed.
-  settleFitTimers = [80, 320].map((delay) =>
+  // One settle fit, re-armed by every pristine resize. The controller learns
+  // the new view size on its next paint and the window frame is restored
+  // after the first layout, so fitting once 320ms after the last resize
+  // frames the graph in the space the app finally has.
+  settleFitTimers = [
     setTimeout(() => {
       if (viewportPristine) fitGraph();
-    }, delay),
-  );
+    }, 320),
+  ];
 }
 
 export function setCanvasSize(width: number, height: number): void {
@@ -185,20 +191,24 @@ export function setCanvasSize(width: number, height: number): void {
 }
 
 // A node's box follows its content: the library has no DOM measurement pass,
-// so the app estimates the text line and writes an explicit width.
-const NODE_MIN_WIDTH = 120;
+// so the app estimates the text lines and writes an explicit width. The
+// per-character estimates match the studio chrome text sizes (11px label,
+// 11px muted note); the chrome allowance is the icon tile (20), its gap (6)
+// and the frame padding on both sides (12). Overlong text truncates in the
+// card instead of stretching the box without bound.
+const NODE_MIN_WIDTH = 132;
 const NODE_MAX_WIDTH = 420;
-const NODE_CHAR_WIDTH = 7.2;
-const NODE_CHROME_WIDTH = 90;
+const NODE_LABEL_CHAR_WIDTH = 7.0;
+const NODE_NOTE_CHAR_WIDTH = 7.8;
+// Icon tile (20) + gaps (12) + frame padding (12) + the running
+// spinner's slot (14), so a running node never truncates its note.
+const NODE_CHROME_WIDTH = 58;
 
-/** The width one line of a node's label or note needs, within the bounds. */
+/** The width a node's label and note lines need, within the bounds. */
 export function fittedNodeWidth(label: string, note: string): number {
-  const characters = Math.max(label.length, note.length);
+  const text = Math.max(label.length * NODE_LABEL_CHAR_WIDTH, note.length * NODE_NOTE_CHAR_WIDTH);
 
-  return Math.min(
-    NODE_MAX_WIDTH,
-    Math.max(NODE_MIN_WIDTH, Math.round(characters * NODE_CHAR_WIDTH + NODE_CHROME_WIDTH)),
-  );
+  return Math.min(NODE_MAX_WIDTH, Math.max(NODE_MIN_WIDTH, Math.round(text + NODE_CHROME_WIDTH)));
 }
 
 /** Rewrites one node's width from its current label and note. */
@@ -216,10 +226,16 @@ export function fitNodeWidth(id: string): void {
 // The flow point at the middle of the canvas, where palette presses place a
 // node when no pointer position is known. The wrapper's layout size wins; the
 // window arithmetic is the fallback before the first layout report.
-const PALETTE_WIDTH = 184;
-const INSPECTOR_WIDTH = 252;
-const TOPBAR_HEIGHT = 36;
-const WIRETAP_HEIGHT = 116;
+export const PALETTE_WIDTH = 184;
+export const INSPECTOR_WIDTH = 252;
+export const TOPBAR_HEIGHT = 36;
+export const WIRETAP_HEIGHT = 116;
+
+// The one fit padding for the mount fit and `fitGraph`. The seed graph spans
+// roughly x 40-1200 by y 100-610, so at the studio's canvas (about 924px wide
+// at the default 1360px window) the fit is width-constrained and 8% per side
+// leaves breathing room without shrinking the graph much.
+export const FIT_PADDING = 0.08;
 
 function effectiveCanvasSize(): { width: number; height: number } {
   const measured = canvasSize();
@@ -494,12 +510,44 @@ export function cancelPaletteDrag(): void {
   paletteDrag.set(null);
 }
 
-/** Removes the selected nodes and edges through the controller. */
+/**
+ * Removes the selected nodes and edges through the controller, through
+ * the same guard the keyboard path uses: non-deletable items stay, a
+ * deleted group's descendants go with it, and the protected start node
+ * vetoes the whole delete (as `decideDelete` does for Backspace).
+ */
 export function deleteSelected(): void {
-  const nodeIds = selectedNodes().map((node) => node.id);
-  const edgeIds = selectedEdges().map((edge) => edge.id);
+  const included = new Set(
+    selectedNodes()
+      .filter((node) => node.deletable ?? true)
+      .map((node) => node.id),
+  );
 
-  if (nodeIds.length === 0 && edgeIds.length === 0) return;
+  let grew = true;
+
+  while (grew) {
+    grew = false;
+    for (const node of nodes()) {
+      if (node.parentId && included.has(node.parentId) && !included.has(node.id)) {
+        included.add(node.id);
+        grew = true;
+      }
+    }
+  }
+
+  if (included.size === 0 && selectedEdges().length === 0) return;
+
+  if (startIsProtected(included)) {
+    recordEvent('app', 'delete blocked', 'start protected');
+    return;
+  }
+
+  const nodeIds = nodes()
+    .filter((node) => included.has(node.id))
+    .map((node) => node.id);
+  const edgeIds = selectedEdges()
+    .filter((edge) => edge.deletable ?? true)
+    .map((edge) => edge.id);
 
   flow.deleteElements(nodeIds, edgeIds);
   recordEvent('app', 'delete selection', `${nodeIds.length} nodes · ${edgeIds.length} edges`);
@@ -709,6 +757,54 @@ export function replaceEdge(id: string, changes: Partial<ControllerEdge>): void 
   flow.setEdges(flow.getEdges().map((edge) => (edge.id === id ? { ...edge, ...changes } : edge)));
 }
 
+export type HandlePositionKind = 'source' | 'target';
+
+/**
+ * The handle side a node's views draw, from `sourcePosition`/`targetPosition`
+ * in its data (falling back to the node's own field, then the catalog
+ * defaults: source right, target left).
+ */
+export function nodeHandlePosition(
+  node: ControllerNode | null | undefined,
+  kind: HandlePositionKind,
+): HandleSide {
+  const fallback: HandleSide = kind === 'source' ? 'right' : 'left';
+
+  if (!node) return fallback;
+
+  const data = (node.data ?? {}) as {
+    sourcePosition?: HandleSide | null;
+    targetPosition?: HandleSide | null;
+  };
+  const written =
+    kind === 'source'
+      ? (data.sourcePosition ?? node.sourcePosition)
+      : (data.targetPosition ?? node.targetPosition);
+
+  return written ?? fallback;
+}
+
+/**
+ * Writes a handle side into the node's data through a full replacement, so a
+ * duplicated node (which copies the data wholesale) keeps the position.
+ */
+export function setNodeHandlePosition(
+  id: string,
+  kind: HandlePositionKind,
+  value: HandleSide,
+): void {
+  const node = flow.getNode(id);
+
+  if (!node) return;
+
+  const data = {
+    ...((node.data ?? {}) as Record<string, unknown>),
+    [kind === 'source' ? 'sourcePosition' : 'targetPosition']: value,
+  };
+
+  replaceNode(id, { data });
+}
+
 /** Reverses an edge's endpoints, clearing its handles. */
 export function reverseEdge(id: string): void {
   const edge = flow.getEdge(id);
@@ -743,11 +839,12 @@ export function cycleMarker(id: string, end: 'start' | 'end'): void {
 
   if (!edge) return;
 
-  const current = end === 'start' ? edge.markerStart?.kind : edge.markerEnd?.kind;
+  const currentMarker = end === 'start' ? edge.markerStart : edge.markerEnd;
+  const current = currentMarker?.kind;
   const next = current
     ? MARKER_ORDER[(MARKER_ORDER.indexOf(current) + 1) % MARKER_ORDER.length]
     : 'arrowClosed';
-  const marker = { kind: next };
+  const marker: EdgeMarker = { ...(currentMarker ?? {}), kind: next };
 
   flow.updateEdge(id, end === 'start' ? { markerStart: marker } : { markerEnd: marker });
 }
@@ -755,6 +852,87 @@ export function cycleMarker(id: string, end: 'start' | 'end'): void {
 /** Removes both markers, which a patch cannot clear. */
 export function clearMarkers(id: string): void {
   replaceEdge(id, { markerStart: null, markerEnd: null });
+}
+
+export type MarkerEnd = 'start' | 'end';
+export type MarkerDimension = 'width' | 'height' | 'strokeWidth';
+
+/**
+ * Writes one marker dimension through a full replacement, keeping the
+ * marker's kind and other dimensions. A `null` value restores the unset
+ * field the library defaults; editing a dimension with no marker adds a
+ * closed-arrow marker with that dimension, like `cycleMarker` adds one.
+ */
+export function setMarkerDimension(
+  id: string,
+  end: MarkerEnd,
+  field: MarkerDimension,
+  value: number | null,
+): void {
+  const edge = flow.getEdge(id);
+
+  if (!edge) return;
+
+  const current = end === 'start' ? edge.markerStart : edge.markerEnd;
+
+  if (!current && value === null) return;
+
+  const marker: EdgeMarker = { ...(current ?? { kind: 'arrowClosed' as const }) };
+
+  marker[field] = value;
+  replaceEdge(id, end === 'start' ? { markerStart: marker } : { markerEnd: marker });
+}
+
+/**
+ * Writes one marker's color through a full replacement, keeping its kind
+ * and dimensions. An empty value restores the unset (token/default) ink;
+ * coloring a markerless edge adds a closed-arrow marker, like the
+ * dimension setters do.
+ */
+export function setMarkerColor(id: string, end: MarkerEnd, value: string | null): void {
+  const edge = flow.getEdge(id);
+
+  if (!edge) return;
+
+  const current = end === 'start' ? edge.markerStart : edge.markerEnd;
+  const color = value?.trim() ? value.trim() : null;
+
+  if (!current && color === null) return;
+
+  const marker: EdgeMarker = { ...(current ?? { kind: 'arrowClosed' as const }) };
+
+  marker.color = color;
+  replaceEdge(id, end === 'start' ? { markerStart: marker } : { markerEnd: marker });
+}
+
+/**
+ * Writes one axis of the route's center override through a full
+ * replacement. Clearing either axis clears the whole center (the
+ * override needs both coordinates or neither); setting one axis keeps
+ * the other's current value, defaulting it to 0.
+ */
+export function setEdgeCenterAxis(id: string, axis: 'x' | 'y', value: number | null): void {
+  const edge = flow.getEdge(id);
+
+  if (!edge) return;
+
+  const options = { ...(edge.pathOptions ?? {}) };
+  const center = edge.pathOptions?.center ?? null;
+
+  if (value === null) {
+    replaceEdge(id, { pathOptions: { ...options, center: null } });
+    return;
+  }
+
+  replaceEdge(id, {
+    pathOptions: {
+      ...options,
+      center: {
+        x: axis === 'x' ? value : (center?.x ?? 0),
+        y: axis === 'y' ? value : (center?.y ?? 0),
+      },
+    },
+  });
 }
 
 // Canvas options the Canvas tab controls. Values that can only be read at
@@ -788,13 +966,36 @@ export const showMinimapEdges = signal(true);
 export const protectStart = signal(true);
 export const verboseEvents = signal(false);
 export const logLiveGestures = signal(false);
+export const showZoomButtons = signal(true);
+export const showFitButton = signal(true);
+export const showInteractiveButton = signal(true);
+export const connectionRadius = signal(20);
+export const reconnectRadius = signal(10);
+export const allowCycles = signal(false);
+export const maxConnections = signal(3);
+export const customConnectionLine = signal(false);
+export const showResizeControls = signal(false);
+export const minimapInversePan = signal(false);
+export const minimapZoomStep = signal(0.1);
+export const statusPanelPosition = signal<PanelPosition>('topLeft');
+export const translateExtentOn = signal(false);
+export const panOnScrollMode = signal<PanOnScrollMode>('free');
+export const deleteKeyCode = signal('');
+export const selectionKeyCode = signal('');
+export const multiSelectionKeyCode = signal('');
+export const demoViewport = signal<Viewport>({ x: 0, y: 0, zoom: 1 });
 
 /** The flow-space rectangle dragged nodes stay inside. */
 export const NODE_EXTENT: Rect = { x: -200, y: -200, width: 1800, height: 1400 };
 
+/** Whether the protected start node is among `ids` and the toggle is on. */
+function startIsProtected(ids: Iterable<string>): boolean {
+  return protectStart() && [...ids].includes('start');
+}
+
 /** The canvas's delete guard: allows everything unless the start node is protected. */
 export function decideDelete(set: DeleteSet): DeleteDecision {
-  return !protectStart() || !set.nodes.some((node) => node.id === 'start');
+  return !startIsProtected(set.nodes.map((node) => node.id));
 }
 
 /** Records a high-frequency event only when the Canvas tab asks for it. */
@@ -836,7 +1037,7 @@ export function restoreSnapshot(): void {
 
 /** Fits the graph into the view. */
 export function fitGraph(): void {
-  flow.fitView({ padding: 0.08, maxZoom: 1.2 });
+  flow.fitView({ padding: FIT_PADDING, maxZoom: 1.2 });
 }
 
 /** Reloads the seed graph and fits it. */
@@ -861,7 +1062,9 @@ export function updateNodeData(id: string, key: string, value: unknown): void {
   flow.updateNodeData(id, { [key]: value });
 }
 
-// Theme Lab values, applied over a preset.
+// Theme Lab values. `studio` is this app's default theme; `neutral` is
+// the NSH built-in with no library overrides, and tuning applies to
+// studio, blueprint and ember only.
 export const themeName = signal<ThemeName>('studio');
 export const themeRadius = signal('0.375rem');
 export const themeEdgeWidth = signal('1.5px');

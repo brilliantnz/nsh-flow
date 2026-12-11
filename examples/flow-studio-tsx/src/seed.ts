@@ -1,13 +1,21 @@
 // The graph the studio opens with: a small workflow with every route kind,
 // labelled branch edges, a custom edge type, and one subflow group.
+//
+// Layout: five columns on shared spines (start; filter/transform; branch;
+// notify/ticket; merge with Archive directly below it) across three rows.
+// Column pitch accounts for the fitted widths loadSeed writes (the
+// widest node needs ~200), so neighbours keep a clear gap instead of
+// crowding. Below the main story, a dispatcher cluster shows anchors on
+// all four sides: a schedule dropping in from the top, a manual start
+// from the left, and exits right and down to warehouse and audit log.
 import type { ControllerEdge, ControllerNode } from 'nsh-flow';
 
 export const SEED_NODES: ControllerNode[] = [
   {
     id: 'start',
-    x: 40,
-    y: 240,
-    width: 136,
+    x: 0,
+    y: 96,
+    width: 198,
     height: 44,
     selected: false,
     label: 'Webhook',
@@ -15,9 +23,9 @@ export const SEED_NODES: ControllerNode[] = [
   },
   {
     id: 'filter',
-    x: 230,
-    y: 120,
-    width: 140,
+    x: 224,
+    y: 0,
+    width: 175,
     height: 44,
     selected: false,
     label: 'Rate limit',
@@ -25,9 +33,9 @@ export const SEED_NODES: ControllerNode[] = [
   },
   {
     id: 'transform',
-    x: 230,
-    y: 360,
-    width: 140,
+    x: 224,
+    y: 192,
+    width: 152,
     height: 44,
     selected: false,
     label: 'Normalize',
@@ -35,9 +43,9 @@ export const SEED_NODES: ControllerNode[] = [
   },
   {
     id: 'branch',
-    x: 440,
-    y: 220,
-    width: 144,
+    x: 448,
+    y: 96,
+    width: 159,
     height: 52,
     selected: false,
     label: 'Route by team',
@@ -45,9 +53,9 @@ export const SEED_NODES: ControllerNode[] = [
   },
   {
     id: 'notify',
-    x: 650,
-    y: 100,
-    width: 140,
+    x: 672,
+    y: 0,
+    width: 142,
     height: 44,
     selected: false,
     label: 'Notify Slack',
@@ -55,9 +63,9 @@ export const SEED_NODES: ControllerNode[] = [
   },
   {
     id: 'ticket',
-    x: 650,
-    y: 340,
-    width: 140,
+    x: 672,
+    y: 192,
+    width: 149,
     height: 44,
     selected: false,
     label: 'Create ticket',
@@ -65,9 +73,9 @@ export const SEED_NODES: ControllerNode[] = [
   },
   {
     id: 'merge',
-    x: 860,
-    y: 210,
-    width: 144,
+    x: 896,
+    y: 96,
+    width: 142,
     height: 52,
     selected: false,
     label: 'Join results',
@@ -75,9 +83,9 @@ export const SEED_NODES: ControllerNode[] = [
   },
   {
     id: 'done',
-    x: 1060,
-    y: 210,
-    width: 140,
+    x: 896,
+    y: 192,
+    width: 136,
     height: 44,
     selected: false,
     label: 'Archive',
@@ -85,8 +93,8 @@ export const SEED_NODES: ControllerNode[] = [
   },
   {
     id: 'group-1',
-    x: 230,
-    y: 470,
+    x: 672,
+    y: 288,
     width: 300,
     height: 140,
     selected: false,
@@ -97,7 +105,7 @@ export const SEED_NODES: ControllerNode[] = [
     id: 'retry',
     x: 24,
     y: 40,
-    width: 140,
+    width: 136,
     height: 44,
     selected: false,
     label: 'Retry',
@@ -105,6 +113,59 @@ export const SEED_NODES: ControllerNode[] = [
     extent: 'parent',
     expandParent: true,
     data: { studioKind: 'action', note: 'max 3 tries' },
+  },
+  // Four-sided anchor showcase: the hub takes entries from above and the
+  // left, and exits right and down. Satellites name their handle sides in
+  // data so the demo edges leave and enter through the intended faces.
+  {
+    id: 'schedule',
+    x: 423,
+    y: 380,
+    width: 136,
+    height: 44,
+    selected: false,
+    label: 'Schedule',
+    data: { studioKind: 'trigger', note: 'cron 09:00', sourcePosition: 'bottom' },
+  },
+  {
+    id: 'manual',
+    x: 180,
+    y: 524,
+    width: 149,
+    height: 44,
+    selected: false,
+    label: 'Manual',
+    data: { studioKind: 'action', note: 'form submit' },
+  },
+  {
+    id: 'hub',
+    x: 404,
+    y: 520,
+    width: 175,
+    height: 52,
+    selected: false,
+    label: 'Dispatcher',
+    data: { studioKind: 'hub', note: '4-sided anchors' },
+  },
+  {
+    id: 'warehouse',
+    x: 628,
+    y: 524,
+    width: 152,
+    height: 44,
+    selected: false,
+    label: 'Warehouse',
+    data: { studioKind: 'action', note: 'queue: stock' },
+  },
+  {
+    id: 'audit',
+    x: 412,
+    y: 632,
+    width: 159,
+    height: 44,
+    selected: false,
+    label: 'Audit log',
+    data: { studioKind: 'action', note: 'log every run', targetPosition: 'top' },
   },
 ];
 
@@ -197,6 +258,8 @@ export const SEED_EDGES: ControllerEdge[] = [
     kind: 'step',
     data: null,
   },
+  // The one explicitly sized marker: 28x28 shows the per-edge sizing the
+  // inspector edits, against the kind-only defaults everywhere else.
   {
     id: 'merge-done',
     source: 'merge',
@@ -206,7 +269,7 @@ export const SEED_EDGES: ControllerEdge[] = [
     selected: false,
     kind: 'smoothStep',
     animated: true,
-    markerEnd: { kind: 'arrowClosed' },
+    markerEnd: { kind: 'arrowClosed', width: 28, height: 28, strokeWidth: 1.5 },
     data: null,
   },
   {
@@ -216,7 +279,51 @@ export const SEED_EDGES: ControllerEdge[] = [
     target: 'retry',
     targetHandle: 'in',
     selected: false,
-    kind: 'simpleBezier',
+    kind: 'bezier',
+    data: null,
+  },
+  {
+    id: 'sched-hub',
+    source: 'schedule',
+    sourceHandle: 'out',
+    target: 'hub',
+    targetHandle: 'in-top',
+    selected: false,
+    kind: 'bezier',
+    markerEnd: { kind: 'arrowClosed', color: '#f472b6' },
+    data: null,
+  },
+  {
+    id: 'manual-hub',
+    source: 'manual',
+    sourceHandle: 'out',
+    target: 'hub',
+    targetHandle: 'in',
+    selected: false,
+    kind: 'straight',
+    markerEnd: { kind: 'arrowClosed' },
+    data: null,
+  },
+  {
+    id: 'hub-warehouse',
+    source: 'hub',
+    sourceHandle: 'out',
+    target: 'warehouse',
+    targetHandle: 'in',
+    selected: false,
+    kind: 'bezier',
+    markerEnd: { kind: 'arrow' },
+    data: null,
+  },
+  {
+    id: 'hub-audit',
+    source: 'hub',
+    sourceHandle: 'out-bottom',
+    target: 'audit',
+    targetHandle: 'in',
+    selected: false,
+    kind: 'step',
+    markerEnd: { kind: 'arrowClosed' },
     data: null,
   },
 ];

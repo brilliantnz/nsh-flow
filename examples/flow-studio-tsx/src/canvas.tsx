@@ -1,6 +1,6 @@
 // The canvas: one NshFlowView with every overlay the library ships, the
 // node/edge registries, and the full event wiretap.
-import { Text, View, token } from 'nsh';
+import { Text, View } from 'nsh';
 import {
   NshFlowAttribution,
   NshFlowBackground,
@@ -10,29 +10,35 @@ import {
   NshFlowEdgeToolbar,
   NshFlowEdgeType,
   NshFlowMiniMap,
+  NshFlowNodeResizeControl,
   NshFlowNodeResizer,
   NshFlowNodeToolbar,
   NshFlowNodeType,
   NshFlowPanel,
   NshFlowView,
-  NshFlowViewportPortal,
+  type ConnectionLineRender,
   type EdgeRender,
 } from 'nsh-flow';
 import { ArrowRightLeft, Copy, Grid3x3, Play, Route, Trash2 } from 'nsh-icon-lucide';
+import { nodeKind } from './catalog';
 import { recordEvent } from './events';
 import { NodeCard } from './node-views';
-import { runCurrentNode, runOrder, runStatus, runStep, startRun } from './run';
+import { runOrder, runStatus, runStep, startRun } from './run';
 import {
   autoPanOnConnect,
+  allowCycles,
   autoPanOnNodeDrag,
   autoPanOnSelection,
   connectionLineKind,
+  connectionRadius,
+  customConnectionLine,
   connectionMode,
   connectOnClick,
   connectEdge,
   culling,
   decideDelete,
   deleteSelected,
+  deleteKeyCode,
   duplicateSelected,
   edgesReconnectable,
   elevateEdges,
@@ -41,6 +47,7 @@ import {
   extentEnabled,
   finishConnect,
   fitGraph,
+  FIT_PADDING,
   flow,
   formatViewport,
   gridVariant,
@@ -48,6 +55,10 @@ import {
   liveDrag,
   liveTracking,
   loadSeed,
+  maxConnections,
+  minimapInversePan,
+  minimapZoomStep,
+  multiSelectionKeyCode,
   nodeById,
   NODE_EXTENT,
   nodesConnectable,
@@ -56,19 +67,29 @@ import {
   noteNodeDrag,
   panOnDrag,
   panOnScroll,
+  panOnScrollMode,
   reconnectEdge,
+  reconnectRadius,
   recordLiveGesture,
   recordVerbose,
   reverseEdge,
   selectedEdge,
   selectedGroupId,
+  selectionMode,
   selectionOnDrag,
+  selectionKeyCode,
   noteViewportGesture,
   selectedNode,
   setCanvasSize,
   showMinimapEdges,
+  showFitButton,
+  showInteractiveButton,
+  showResizeControls,
+  showZoomButtons,
+  statusPanelPosition,
   snapEnabled,
   stats,
+  translateExtentOn,
   viewport,
   zIndexMode,
   zoomOnDoubleClick,
@@ -117,32 +138,11 @@ function EdgeAnnotation() {
   );
 }
 
-// The run's travelling dot, in flow coordinates above the nodes.
-function RunPulse() {
-  const left = () => {
-    const node = runCurrentNode();
-
-    return node ? node.x + (node.width ?? 150) + 8 : 0;
-  };
-  const top = () => {
-    const node = runCurrentNode();
-
-    return node ? node.y + (node.height ?? 56) / 2 - 6 : 0;
-  };
-
-  return (
-    <If when={runCurrentNode()}>
-      <View style={{ position: 'absolute', left: left(), top: top() }}>
-        <View class="size-3 rounded-full border-2 border-primary bg-primary/30" />
-      </View>
-    </If>
-  );
-}
-
 function CanvasStatus() {
+  // Bare row: the library panel paints the surface around it.
   return (
-    <View class="flex-row items-center gap-2 rounded-(--radius) border border-border bg-popover/95 px-2 py-1 shadow-sm">
-      <Text class="text-xs text-popover-foreground tabular-nums">
+    <View class="flex-row items-center gap-2">
+      <Text class="text-xs text-foreground tabular-nums">
         {stats().nodes} n · {stats().edges} e
       </Text>
       <View class="h-3 w-px bg-border" />
@@ -155,8 +155,10 @@ function CanvasStatus() {
 }
 
 function NodeQuickActions() {
+  // Bare row: the library toolbar surface already paints the popover
+  // card, border, radius and padding around its children.
   return (
-    <View class="flex-row items-center gap-0.5 rounded-(--radius) border border-border bg-popover p-0.5 shadow-md">
+    <View class="flex-row items-center gap-1">
       <IconButton icon={Copy} label="Duplicate node" onPress={duplicateSelected} tooltip={false} />
       <IconButton
         icon={Play}
@@ -181,7 +183,7 @@ function NodeQuickActions() {
 
 function EdgeQuickActions() {
   return (
-    <View class="flex-row items-center gap-0.5 rounded-(--radius) border border-border bg-popover p-0.5 shadow-md">
+    <View class="flex-row items-center gap-1">
       <IconButton
         icon={ArrowRightLeft}
         label="Reverse edge"
@@ -218,6 +220,37 @@ function EdgeQuickActions() {
   );
 }
 
+// A custom connection-preview renderer for the demo toggle: a dotted
+// trail from the source anchor to the live pointer, straight regardless
+// of the configured line kind, with a ring at the pointer end whose ink
+// follows whether a drop there would connect.
+function CustomPreviewLine(render: ConnectionLineRender) {
+  const dots = Array.from({ length: 25 }, (_, index) => {
+    const t = index / 24;
+
+    return {
+      x: render.from.x + (render.to.x - render.from.x) * t,
+      y: render.from.y + (render.to.y - render.from.y) * t,
+    };
+  });
+  const ink = render.valid ? 'bg-primary' : 'bg-muted-foreground';
+
+  return (
+    <>
+      {dots.map((point) => (
+        <View
+          style={{ position: 'absolute', left: point.x - 3, top: point.y - 3 }}
+          class={`size-1.5 rounded-full ${ink}`}
+        />
+      ))}
+      <View
+        style={{ position: 'absolute', left: render.to.x - 6, top: render.to.y - 6 }}
+        class={`size-3 rounded-full border-2 ${render.valid ? 'border-primary bg-primary/30' : 'border-muted-foreground'}`}
+      />
+    </>
+  );
+}
+
 export function Canvas() {
   return (
     <View
@@ -229,7 +262,7 @@ export function Canvas() {
         controller={flow}
         class="flex-1 min-h-0"
         fitView
-        fitViewOptions={{ padding: 0.1, minZoom: 0.2, maxZoom: 1.4 }}
+        fitViewOptions={{ padding: FIT_PADDING, minZoom: 0.2, maxZoom: 1.4 }}
         liveGestures
         renderNode={(node) => <NodeCard node={node} />}
         snapToGrid={snapEnabled()}
@@ -241,6 +274,7 @@ export function Canvas() {
         nodesConnectable={nodesConnectable()}
         elementsSelectable={elementsSelectable()}
         panOnDrag={panOnDrag()}
+        selectionMode={selectionMode()}
         selectionOnDrag={selectionOnDrag()}
         panOnScroll={panOnScroll()}
         zoomOnScroll={zoomOnScroll()}
@@ -248,7 +282,18 @@ export function Canvas() {
         zIndexMode={zIndexMode()}
         elevateNodesOnSelect={elevateNodes()}
         elevateEdgesOnSelect={elevateEdges()}
-        connectionRule={{ mode: connectionMode(), maxConnections: 3 }}
+        connectionRule={{
+          mode: connectionMode(),
+          maxConnections: maxConnections(),
+          allowCycles: allowCycles(),
+        }}
+        connectionRadius={connectionRadius()}
+        reconnectRadius={reconnectRadius()}
+        panOnScrollMode={panOnScrollMode()}
+        translateExtent={translateExtentOn() ? NODE_EXTENT : undefined}
+        deleteKeyCode={deleteKeyCode() || undefined}
+        selectionKeyCode={selectionKeyCode() || undefined}
+        multiSelectionKeyCode={multiSelectionKeyCode() || undefined}
         connectOnClick={connectOnClick()}
         edgesReconnectable={edgesReconnectable()}
         liveTracking={liveTracking()}
@@ -256,9 +301,9 @@ export function Canvas() {
         autoPanOnConnect={autoPanOnConnect()}
         autoPanOnSelection={autoPanOnSelection()}
         connectionLineKind={connectionLineKind()}
-        connectionLineStyle={{ color: token('primary'), width: 2, dashed: true }}
+        connectionLineStyle={{ dashed: true }}
+        connectionLineComponent={customConnectionLine() ? CustomPreviewLine : undefined}
         defaultEdgeOptions={{ markerEnd: { kind: 'arrowClosed' } }}
-        defaultMarkerColor={token('border')}
         ariaLabelConfig={{
           flow: 'Flow Studio canvas',
           nodeToolbar: 'Node actions',
@@ -447,6 +492,9 @@ export function Canvas() {
         <NshFlowControls
           position="topRight"
           orientation="vertical"
+          showZoom={showZoomButtons()}
+          showFitView={showFitButton()}
+          showInteractive={showInteractiveButton()}
           onZoomIn={() => {
             noteViewportGesture();
             recordEvent('viewport', 'controls', 'zoom in');
@@ -483,6 +531,8 @@ export function Canvas() {
           pannable
           zoomable
           showEdges={showMinimapEdges()}
+          zoomStep={minimapZoomStep()}
+          inversePan={minimapInversePan()}
           offsetScale={6}
           ariaLabel="Flow minimap"
           onNodePress={(node) =>
@@ -492,7 +542,7 @@ export function Canvas() {
 
         <NshFlowAttribution position="bottomLeft" label="Flow Studio · nsh-flow" />
 
-        <NshFlowPanel position="topLeft" label="Canvas status">
+        <NshFlowPanel position={statusPanelPosition()} label="Canvas status">
           <CanvasStatus />
         </NshFlowPanel>
 
@@ -517,7 +567,6 @@ export function Canvas() {
               nodeId={id()}
               minWidth={160}
               minHeight={96}
-              color={token('primary')}
               onResizeStart={(event) =>
                 recordEvent(
                   'resize',
@@ -543,15 +592,21 @@ export function Canvas() {
           )}
         </If>
 
+        <If
+          when={
+            showResizeControls() && selectedNode() && nodeKind(selectedNode()!) !== 'group'
+              ? selectedNode()!.id
+              : null
+          }
+        >
+          {(id) => <NshFlowNodeResizeControl nodeId={id()} minWidth={160} minHeight={96} />}
+        </If>
+
         <NshFlowEdgeLabelRenderer label="Edge annotations" class="pointer-events-none">
           <If when={selectedEdge()}>
             <EdgeAnnotation />
           </If>
         </NshFlowEdgeLabelRenderer>
-
-        <NshFlowViewportPortal label="Run overlay" class="pointer-events-none">
-          <RunPulse />
-        </NshFlowViewportPortal>
       </NshFlowView>
     </View>
   );

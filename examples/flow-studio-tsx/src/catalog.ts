@@ -1,5 +1,6 @@
 // The node vocabulary: one spec per kind drives the palette, node content,
 // handles and inspector readouts.
+import type { HandleSide } from 'nsh-flow';
 import {
   Boxes,
   Filter,
@@ -8,6 +9,7 @@ import {
   Send,
   SlidersHorizontal,
   Sparkles,
+  Waypoints,
   Zap,
 } from 'nsh-icon-lucide';
 
@@ -19,7 +21,8 @@ export type NodeKind =
   | 'merge'
   | 'action'
   | 'group'
-  | 'badge';
+  | 'badge'
+  | 'hub';
 
 export interface KindSpec {
   kind: NodeKind;
@@ -86,6 +89,17 @@ export const NODE_KINDS: KindSpec[] = [
     width: 140,
     height: 44,
   },
+  // Four-sided anchor demo: targets on top and left, sources on right and
+  // bottom (see node-views HubHandles).
+  {
+    kind: 'hub',
+    label: 'Hub',
+    hint: 'Four-sided anchors',
+    icon: Waypoints,
+    group: 'Logic',
+    width: 160,
+    height: 52,
+  },
   {
     kind: 'group',
     label: 'Group',
@@ -95,6 +109,9 @@ export const NODE_KINDS: KindSpec[] = [
     width: 260,
     height: 140,
   },
+  // The registry demo kind: node-views renders it as a centered label pill
+  // with no icon tile or note line, so it reads differently from the
+  // workflow nodes inside the same library frame. Size unchanged.
   {
     kind: 'badge',
     label: 'Registry',
@@ -117,6 +134,60 @@ export interface StudioNodeData {
   note?: string;
   running?: boolean;
   runs?: number;
+  /** Per-node handle hit slop override; absent uses the token/default. */
+  hitSlop?: number;
+  // Handle sides may also ride in data; the inspector's primary write is the
+  // node's top-level sourcePosition/targetPosition payload fields, which the
+  // resolvers below read first.
+  sourcePosition?: HandleSide;
+  targetPosition?: HandleSide;
+}
+
+/** The handle side a source handle uses when a node names none. */
+export const DEFAULT_SOURCE_SIDE: HandleSide = 'right';
+
+/** The handle side a target handle uses when a node names none. */
+export const DEFAULT_TARGET_SIDE: HandleSide = 'left';
+
+/** Whether a value names a node side a handle can sit on. */
+export function isHandleSide(value: unknown): value is HandleSide {
+  return value === 'left' || value === 'right' || value === 'top' || value === 'bottom';
+}
+
+interface SideCarrier {
+  sourcePosition?: unknown;
+  targetPosition?: unknown;
+  data?: unknown;
+}
+
+function dataSide(node: SideCarrier, key: 'sourcePosition' | 'targetPosition'): unknown {
+  return ((node.data ?? {}) as StudioNodeData)[key];
+}
+
+/**
+ * A node's source-handle side: its top-level payload field first, then the
+ * same key in its data, else the catalog default.
+ */
+export function sourceSideOf(node: SideCarrier | null | undefined): HandleSide {
+  if (!node) return DEFAULT_SOURCE_SIDE;
+  if (isHandleSide(node.sourcePosition)) return node.sourcePosition;
+
+  const fromData = dataSide(node, 'sourcePosition');
+
+  return isHandleSide(fromData) ? fromData : DEFAULT_SOURCE_SIDE;
+}
+
+/**
+ * A node's target-handle side: its top-level payload field first, then the
+ * same key in its data, else the catalog default.
+ */
+export function targetSideOf(node: SideCarrier | null | undefined): HandleSide {
+  if (!node) return DEFAULT_TARGET_SIDE;
+  if (isHandleSide(node.targetPosition)) return node.targetPosition;
+
+  const fromData = dataSide(node, 'targetPosition');
+
+  return isHandleSide(fromData) ? fromData : DEFAULT_TARGET_SIDE;
 }
 
 /** Whether a string names one of the studio's kinds. */

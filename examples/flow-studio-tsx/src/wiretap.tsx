@@ -13,6 +13,7 @@ import {
   wireFilter,
   wirePaused,
 } from './events';
+import { WIRETAP_HEIGHT } from './state';
 import { Badge, Chip, Empty, IconButton } from './ui';
 
 function EventRows() {
@@ -27,7 +28,9 @@ function EventRows() {
           <Text class="w-24 text-xs text-foreground">{event().name}</Text>
           <View class="min-w-0 flex-1">
             <View selectable>
-              <Text class="truncate font-mono text-xs text-muted-foreground">{event().detail}</Text>
+              <Text class="truncate font-mono text-xs text-muted-foreground tabular-nums">
+                {event().detail}
+              </Text>
             </View>
           </View>
         </View>
@@ -39,7 +42,8 @@ function EventRows() {
 export function Wiretap() {
   return (
     <View
-      class={`${wireCollapsed() ? 'h-7' : 'h-[116px]'} shrink-0 flex-col border-t border-border bg-card`}
+      class={`${wireCollapsed() ? 'h-7' : ''} shrink-0 flex-col border-t border-border bg-card`}
+      style={wireCollapsed() ? undefined : { height: WIRETAP_HEIGHT }}
     >
       <View class="h-7 flex-row items-center gap-1 px-2">
         <IconButton

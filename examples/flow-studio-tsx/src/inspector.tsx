@@ -2,7 +2,21 @@
 // capability demos. It is the product's control surface for the whole library.
 import { colorScheme, Scroll, setColorScheme, Text, View, type JSX } from 'nsh';
 import type { HandleSide } from 'nsh-flow';
-import { EDGE_ROUTE_OPTIONS, NODE_KINDS, kindSpec, nodeKind, type EdgeRoute } from './catalog';
+import {
+  NshFlowView,
+  type EdgeRender,
+  type NodeRender,
+  type PanelPosition,
+  type PanOnScrollMode,
+} from 'nsh-flow';
+import {
+  EDGE_ROUTE_OPTIONS,
+  NODE_KINDS,
+  kindSpec,
+  nodeKind,
+  type EdgeRoute,
+  type StudioNodeData,
+} from './catalog';
 import { clearEvents } from './events';
 import { runStatus, runStep, startRun, stepRun, stopRun } from './run';
 import {
@@ -16,8 +30,13 @@ import {
   canvasCenterText,
   clearMarkers,
   connectOnClick,
+  allowCycles,
+  connectionRadius,
+  customConnectionLine,
   connectionLineKind,
   connectionMode,
+  deleteKeyCode,
+  demoViewport,
   culling,
   cycleMarker,
   deleteSelected,
@@ -34,31 +53,50 @@ import {
   gridVariant,
   groupSelected,
   inspectorTab,
+  INSPECTOR_WIDTH,
   interactive,
   liveTracking,
+  maxConnections,
+  minimapInversePan,
+  minimapZoomStep,
+  multiSelectionKeyCode,
   logLiveGestures,
   liveDrag,
   nodeById,
+  nodeHandlePosition,
   noteViewportGesture,
   nodesConnectable,
   nodesDraggable,
   panOnDrag,
   panOnScroll,
+  panOnScrollMode,
   probeController,
   probeText,
   protectStart,
   restoreSnapshot,
   resetGraph,
   reverseEdge,
+  reconnectRadius,
   selectEdge,
   selectedEdge,
   selectedNode,
   selectionMode,
   selectionOnDrag,
+  selectionKeyCode,
   selectionText,
   seedSubflow,
+  setEdgeCenterAxis,
   setEdgePathOption,
+  setMarkerDimension,
+  setMarkerColor,
+  setNodeHandlePosition,
   showMinimapEdges,
+  showFitButton,
+  showInteractiveButton,
+  showResizeControls,
+  showZoomButtons,
+  statusPanelPosition,
+  translateExtentOn,
   snapEnabled,
   snapshotText,
   spreadEdgeRoutes,
@@ -86,6 +124,7 @@ import {
   ListItem,
   Metric,
   NumberField,
+  Section,
   Segmented,
   SelectField,
   TabBar,
@@ -160,7 +199,7 @@ function FieldRow(props: { label: string; children?: JSX.Element }) {
   return (
     <View class="flex-row items-center gap-2">
       <Text class="w-14 shrink-0 text-xs text-muted-foreground">{props.label}</Text>
-      <View class="min-w-0 flex-1 flex-row items-center gap-1">{props.children}</View>
+      <View class="min-w-0 flex-1 flex-row items-center gap-2">{props.children}</View>
     </View>
   );
 }
@@ -170,22 +209,12 @@ function Value(props: { label: string; value: string; mono?: boolean }) {
     <View class="flex-row items-center gap-2">
       <Text class="w-14 shrink-0 text-xs text-muted-foreground">{props.label}</Text>
       <View selectable class="min-w-0 flex-1">
-        <Text class={`truncate text-xs text-foreground ${props.mono ? 'font-mono' : ''}`}>
+        <Text
+          class={`truncate text-xs text-foreground tabular-nums ${props.mono ? 'font-mono' : ''}`}
+        >
           {props.value}
         </Text>
       </View>
-    </View>
-  );
-}
-
-function Block(props: { title: string; hint?: string; children?: JSX.Element }) {
-  return (
-    <View class="gap-1.5">
-      <View class="flex-row items-center gap-2">
-        <Text class="text-xs font-semibold text-foreground">{props.title}</Text>
-        {props.hint ? <Text class="text-xs text-muted-foreground">{props.hint}</Text> : null}
-      </View>
-      {props.children}
     </View>
   );
 }
@@ -212,27 +241,27 @@ function NodeInspector() {
   };
 
   return (
-    <View class="gap-3">
+    <View class="gap-4">
       <View class="flex-row items-center gap-2">
         <View class="size-6 items-center justify-center rounded-sm bg-muted">
           <Icon
             icon={kindSpec(node() ? nodeKind(node()!) : null).icon}
-            size={13}
+            size={12}
             class="text-muted-foreground"
           />
         </View>
         <View class="min-w-0 flex-1 flex-col">
-          <Text class="truncate text-xs font-semibold text-foreground">
+          <Text class="truncate text-sm font-semibold text-foreground">
             {node()?.label ?? 'Node'}
           </Text>
-          <Text class="truncate font-mono text-xs text-muted-foreground">
+          <Text class="truncate font-mono text-xs text-muted-foreground tabular-nums">
             {id()} · {node() ? nodeKind(node()!) : '-'}
           </Text>
         </View>
         <Badge label="node" tone="primary" />
       </View>
 
-      <Block title="Content">
+      <Section title="Content">
         <FieldRow label="Label">
           <TextInput
             value={node()?.label ?? ''}
@@ -259,9 +288,9 @@ function NodeInspector() {
             class="flex-1"
           />
         </FieldRow>
-      </Block>
+      </Section>
 
-      <Block title="Box" hint="flow points">
+      <Section title="Box" hint="flow points">
         <FieldRow label="X / Y">
           <NumberField
             value={position()?.x ?? 0}
@@ -303,28 +332,46 @@ function NodeInspector() {
             accessibilityLabel="Node z index"
           />
         </FieldRow>
-      </Block>
+      </Section>
 
-      <Block title="Handles">
-        <FieldRow label="Source">
-          <SelectField
-            value={(node()?.sourcePosition ?? 'right') as HandleSide}
-            items={SIDE_OPTIONS}
+      <Section title="Handles">
+        {node() && nodeKind(node()!) === 'hub' ? null : (
+          <>
+            <FieldRow label="Source">
+              <SelectField
+                value={nodeHandlePosition(node(), 'source')}
+                items={SIDE_OPTIONS}
+                onChange={(value) => {
+                  if (id()) setNodeHandlePosition(id(), 'source', value);
+                }}
+                accessibilityLabel="Source handle side"
+                class="flex-1"
+              />
+            </FieldRow>
+            <FieldRow label="Target">
+              <SelectField
+                value={nodeHandlePosition(node(), 'target')}
+                items={SIDE_OPTIONS}
+                onChange={(value) => {
+                  if (id()) setNodeHandlePosition(id(), 'target', value);
+                }}
+                accessibilityLabel="Target handle side"
+                class="flex-1"
+              />
+            </FieldRow>
+          </>
+        )}
+        <FieldRow label="Hit slop">
+          <NumberField
+            value={((node()?.data ?? {}) as StudioNodeData).hitSlop ?? null}
+            placeholder="10"
             onChange={(value) => {
-              if (id()) flow.updateNode(id(), { sourcePosition: value });
+              if (id()) flow.updateNodeData(id(), { hitSlop: value });
             }}
-            accessibilityLabel="Source handle side"
-            class="flex-1"
-          />
-        </FieldRow>
-        <FieldRow label="Target">
-          <SelectField
-            value={(node()?.targetPosition ?? 'left') as HandleSide}
-            items={SIDE_OPTIONS}
-            onChange={(value) => {
-              if (id()) flow.updateNode(id(), { targetPosition: value });
+            onClear={() => {
+              if (id()) flow.updateNodeData(id(), { hitSlop: null });
             }}
-            accessibilityLabel="Target handle side"
+            accessibilityLabel="Handle hit slop"
             class="flex-1"
           />
         </FieldRow>
@@ -332,9 +379,9 @@ function NodeInspector() {
           label="Edges"
           value={`${nodeById(id()) ? 'connected' : 'unknown'} · ${flow.getNodeConnections(id()).length} links`}
         />
-      </Block>
+      </Section>
 
-      <Block title="Flags">
+      <Section title="Flags">
         <Toggle
           label="Draggable"
           checked={node()?.draggable ?? true}
@@ -377,10 +424,10 @@ function NodeInspector() {
             if (id()) flow.updateNode(id(), { hidden: value });
           }}
         />
-      </Block>
+      </Section>
 
       <If when={node()?.parentId}>
-        <Block title="Subflow">
+        <Section title="Subflow">
           <FieldRow label="Parent">
             <Text class="flex-1 font-mono text-xs text-foreground">{node()?.parentId}</Text>
             <Button
@@ -397,17 +444,17 @@ function NodeInspector() {
               }}
             />
           </FieldRow>
-        </Block>
+        </Section>
       </If>
 
-      <Block title="Actions">
-        <View class="flex-row flex-wrap gap-1">
+      <Section title="Actions">
+        <View class="flex-row flex-wrap gap-2">
           <Button label="Duplicate" onPress={duplicateSelected} />
           <Button label="Run from" onPress={() => startRun(id())} />
           <Button label="Center" onPress={() => flow.setCenter(node()?.x ?? 0, node()?.y ?? 0)} />
           <Button label="Delete" variant="danger" onPress={deleteSelected} />
         </View>
-      </Block>
+      </Section>
     </View>
   );
 }
@@ -417,21 +464,21 @@ function EdgeInspector() {
   const id = () => edge()?.id ?? '';
 
   return (
-    <View class="gap-3">
+    <View class="gap-4">
       <View class="flex-row items-center gap-2">
         <View class="size-6 items-center justify-center rounded-sm bg-muted">
-          <Icon icon={kindSpec('branch').icon} size={13} class="text-muted-foreground" />
+          <Icon icon={kindSpec('branch').icon} size={12} class="text-muted-foreground" />
         </View>
         <View class="min-w-0 flex-1 flex-col">
-          <Text class="truncate text-xs font-semibold text-foreground">{id()}</Text>
-          <Text class="truncate font-mono text-xs text-muted-foreground">
+          <Text class="truncate text-sm font-semibold text-foreground">{id()}</Text>
+          <Text class="truncate font-mono text-xs text-muted-foreground tabular-nums">
             {edge()?.source ?? '-'} → {edge()?.target ?? '-'}
           </Text>
         </View>
         <Badge label="edge" tone="primary" />
       </View>
 
-      <Block title="Route">
+      <Section title="Route">
         <FieldRow label="Kind">
           <SelectField
             value={(edge()?.kind ?? 'bezier') as EdgeRoute}
@@ -486,24 +533,118 @@ function EdgeInspector() {
             if (id()) flow.updateEdge(id(), { labelShowBg: value });
           }}
         />
-      </Block>
+        <FieldRow label="Label padding">
+          <NumberField
+            value={edge()?.labelBgPadding ?? null}
+            placeholder="4"
+            onChange={(value) => {
+              if (id()) flow.updateEdge(id(), { labelBgPadding: value });
+            }}
+            accessibilityLabel="Label background padding"
+            class="flex-1"
+          />
+        </FieldRow>
+        <FieldRow label="Label radius">
+          <NumberField
+            value={edge()?.labelBgRadius ?? null}
+            placeholder="2"
+            onChange={(value) => {
+              if (id()) flow.updateEdge(id(), { labelBgRadius: value });
+            }}
+            accessibilityLabel="Label background radius"
+            class="flex-1"
+          />
+        </FieldRow>
+      </Section>
 
-      <Block title="Markers">
+      <Section title="Markers">
         <FieldRow label="Start">
           <Button
             label={edge()?.markerStart?.kind ?? 'none'}
+            class="shrink-0"
             onPress={() => {
               if (id()) cycleMarker(id(), 'start');
             }}
           />
-          <FieldRow label="End">
-            <Button
-              label={edge()?.markerEnd?.kind ?? 'none'}
-              onPress={() => {
-                if (id()) cycleMarker(id(), 'end');
-              }}
-            />
-          </FieldRow>
+          <NumberField
+            value={edge()?.markerStart?.width ?? null}
+            placeholder="20"
+            onChange={(value) => setMarkerDimension(id(), 'start', 'width', value)}
+            onClear={() => setMarkerDimension(id(), 'start', 'width', null)}
+            accessibilityLabel="Start marker width"
+            class="min-w-0"
+          />
+          <NumberField
+            value={edge()?.markerStart?.height ?? null}
+            placeholder="20"
+            onChange={(value) => setMarkerDimension(id(), 'start', 'height', value)}
+            onClear={() => setMarkerDimension(id(), 'start', 'height', null)}
+            accessibilityLabel="Start marker height"
+            class="min-w-0"
+          />
+          <NumberField
+            value={edge()?.markerStart?.strokeWidth ?? null}
+            placeholder="1"
+            onChange={(value) => setMarkerDimension(id(), 'start', 'strokeWidth', value)}
+            onClear={() => setMarkerDimension(id(), 'start', 'strokeWidth', null)}
+            accessibilityLabel="Start marker stroke width"
+            class="min-w-0"
+          />
+        </FieldRow>
+        <FieldRow label="Start color">
+          <TextInput
+            value={edge()?.markerStart?.color ?? ''}
+            onChange={(value) => {
+              if (id()) setMarkerColor(id(), 'start', value);
+            }}
+            placeholder="token default"
+            accessibilityLabel="Start marker color"
+            class="flex-1"
+          />
+        </FieldRow>
+        <FieldRow label="End">
+          <Button
+            label={edge()?.markerEnd?.kind ?? 'none'}
+            class="shrink-0"
+            onPress={() => {
+              if (id()) cycleMarker(id(), 'end');
+            }}
+          />
+          <NumberField
+            value={edge()?.markerEnd?.width ?? null}
+            placeholder="20"
+            onChange={(value) => setMarkerDimension(id(), 'end', 'width', value)}
+            onClear={() => setMarkerDimension(id(), 'end', 'width', null)}
+            accessibilityLabel="End marker width"
+            class="min-w-0"
+          />
+          <NumberField
+            value={edge()?.markerEnd?.height ?? null}
+            placeholder="20"
+            onChange={(value) => setMarkerDimension(id(), 'end', 'height', value)}
+            onClear={() => setMarkerDimension(id(), 'end', 'height', null)}
+            accessibilityLabel="End marker height"
+            class="min-w-0"
+          />
+          <NumberField
+            value={edge()?.markerEnd?.strokeWidth ?? null}
+            placeholder="1"
+            onChange={(value) => setMarkerDimension(id(), 'end', 'strokeWidth', value)}
+            onClear={() => setMarkerDimension(id(), 'end', 'strokeWidth', null)}
+            accessibilityLabel="End marker stroke width"
+            class="min-w-0"
+          />
+        </FieldRow>
+        <FieldRow label="End color">
+          <TextInput
+            value={edge()?.markerEnd?.color ?? ''}
+            onChange={(value) => {
+              if (id()) setMarkerColor(id(), 'end', value);
+            }}
+            placeholder="token default"
+            accessibilityLabel="End marker color"
+            class="flex-1"
+          />
         </FieldRow>
         <Button
           label="Clear markers"
@@ -511,9 +652,9 @@ function EdgeInspector() {
             if (id()) clearMarkers(id());
           }}
         />
-      </Block>
+      </Section>
 
-      <Block title="Path options" hint="kind-dependent">
+      <Section title="Path options" hint="kind-dependent">
         <FieldRow label="Offset">
           <NumberField
             value={edge()?.pathOptions?.offset ?? 20}
@@ -542,12 +683,30 @@ function EdgeInspector() {
             accessibilityLabel="Smooth step position"
           />
         </FieldRow>
-      </Block>
+        <FieldRow label="Center X">
+          <NumberField
+            value={edge()?.pathOptions?.center?.x ?? null}
+            placeholder="auto"
+            onChange={(value) => setEdgeCenterAxis(id(), 'x', value)}
+            accessibilityLabel="Path center x"
+            class="flex-1"
+          />
+        </FieldRow>
+        <FieldRow label="Center Y">
+          <NumberField
+            value={edge()?.pathOptions?.center?.y ?? null}
+            placeholder="auto"
+            onChange={(value) => setEdgeCenterAxis(id(), 'y', value)}
+            accessibilityLabel="Path center y"
+            class="flex-1"
+          />
+        </FieldRow>
+      </Section>
 
-      <Block title="Hit and paint">
+      <Section title="Hit and paint">
         <FieldRow label="Hit width">
           <NumberField
-            value={edge()?.interactionWidth ?? 20}
+            value={edge()?.interactionWidth ?? 10}
             onChange={(value) => {
               if (id()) flow.updateEdge(id(), { interactionWidth: value });
             }}
@@ -563,9 +722,9 @@ function EdgeInspector() {
             accessibilityLabel="Edge z index"
           />
         </FieldRow>
-      </Block>
+      </Section>
 
-      <Block title="Flags">
+      <Section title="Flags">
         <Toggle
           label="Selectable"
           checked={edge()?.selectable ?? true}
@@ -601,10 +760,10 @@ function EdgeInspector() {
             if (id()) flow.updateEdge(id(), { hidden: value });
           }}
         />
-      </Block>
+      </Section>
 
-      <Block title="Actions">
-        <View class="flex-row flex-wrap gap-1">
+      <Section title="Actions">
+        <View class="flex-row flex-wrap gap-2">
           <Button
             label="Reverse"
             onPress={() => {
@@ -613,34 +772,34 @@ function EdgeInspector() {
           />
           <Button label="Delete" variant="danger" onPress={deleteSelected} />
         </View>
-      </Block>
+      </Section>
     </View>
   );
 }
 
 function GraphSummary() {
   return (
-    <View class="gap-3">
-      <View class="flex-row gap-1">
+    <View class="gap-4">
+      <View class="flex-row gap-2">
         <Metric label="Nodes" value={String(stats().nodes)} />
         <Metric label="Edges" value={String(stats().edges)} />
         <Metric label="Groups" value={String(stats().groups)} />
       </View>
-      <View class="flex-row gap-1">
+      <View class="flex-row gap-2">
         <Metric label="Zoom" value={`${stats().zoom.toFixed(2)}×`} />
         <Metric label="Selected" value={String(stats().selected)} />
       </View>
 
       <Divider />
 
-      <Block title="Viewport">
+      <Section title="Viewport">
         <Value
           label="Now"
           value={`${Math.round(viewport().x)}, ${Math.round(viewport().y)} · ${viewport().zoom.toFixed(2)}×`}
           mono
         />
         <Value label="Center" value={canvasCenterText()} mono />
-        <View class="flex-row gap-1">
+        <View class="flex-row gap-2">
           <Button label="Fit graph" onPress={fitGraph} />
           <Button
             label="Identity"
@@ -650,18 +809,18 @@ function GraphSummary() {
             }}
           />
         </View>
-      </Block>
+      </Section>
 
-      <Block title="Snapshot" hint="controller.toSnapshot()">
-        <Text class="text-xs text-muted-foreground">{snapshotText()}</Text>
-        <View class="flex-row gap-1">
+      <Section title="Snapshot" hint="controller.toSnapshot()">
+        <Text class="text-xs text-muted-foreground tabular-nums">{snapshotText()}</Text>
+        <View class="flex-row gap-2">
           <Button label="Capture" onPress={captureSnapshot} />
           <Button label="Restore" onPress={restoreSnapshot} />
         </View>
-      </Block>
+      </Section>
 
-      <Block title="Controller probes" hint="read-only">
-        <View class="flex-row flex-wrap gap-1">
+      <Section title="Controller probes" hint="read-only">
+        <View class="flex-row flex-wrap gap-2">
           <Button label="Bounds" onPress={() => probeController('bounds')} />
           <Button label="Measure" onPress={() => probeController('measure')} />
           <Button label="Links" onPress={() => probeController('connections')} />
@@ -669,19 +828,19 @@ function GraphSummary() {
           <Button label="Geometry" onPress={() => probeController('geometry')} />
         </View>
         <View selectable>
-          <Text class="font-mono text-xs text-muted-foreground">{probeText()}</Text>
+          <Text class="font-mono text-xs text-muted-foreground tabular-nums">{probeText()}</Text>
         </View>
-      </Block>
+      </Section>
 
-      <Block title="Selection">
-        <Text class="text-xs text-muted-foreground">{selectionText()}</Text>
+      <Section title="Selection">
+        <Text class="text-xs text-muted-foreground tabular-nums">{selectionText()}</Text>
         <Empty
           title="Nothing selected"
           hint="Press a node or an edge; the inspector follows the selection."
         />
-      </Block>
+      </Section>
 
-      <Block title="Edges" hint="select to inspect">
+      <Section title="Edges" hint="select to inspect">
         <Each of={edges()} key={(edge) => edge.id}>
           {(edge) => (
             <ListItem
@@ -691,7 +850,7 @@ function GraphSummary() {
             >
               <View class="min-w-0 flex-1 flex-col items-start">
                 <Text class="truncate text-xs text-foreground">{edge().id}</Text>
-                <Text class="truncate font-mono text-xs text-muted-foreground">
+                <Text class="truncate font-mono text-xs text-muted-foreground tabular-nums">
                   {edge().source} → {edge().target}
                 </Text>
               </View>
@@ -701,11 +860,11 @@ function GraphSummary() {
         <If when={edges().length === 0}>
           <Empty title="No edges" hint="Connect two handles to add one." />
         </If>
-      </Block>
+      </Section>
 
-      <Block title="Danger">
+      <Section title="Danger">
         <Button label="Reset graph to seed" variant="danger" onPress={resetGraph} />
-      </Block>
+      </Section>
     </View>
   );
 }
@@ -728,7 +887,7 @@ function InspectPane() {
 function CanvasPane() {
   return (
     <View class="gap-4">
-      <Block title="Interaction">
+      <Section title="Interaction">
         <Toggle label="Interactive" checked={interactive()} onChange={interactive.set} />
         <Toggle label="Nodes draggable" checked={nodesDraggable()} onChange={nodesDraggable.set} />
         <Toggle
@@ -770,9 +929,32 @@ function CanvasPane() {
           checked={autoPanOnSelection()}
           onChange={autoPanOnSelection.set}
         />
-      </Block>
+        <Toggle
+          label="Limit pan to extent"
+          checked={translateExtentOn()}
+          onChange={translateExtentOn.set}
+        />
+        <Toggle
+          label="Node resize controls"
+          checked={showResizeControls()}
+          onChange={showResizeControls.set}
+        />
+        <FieldRow label="Pan mode">
+          <Segmented
+            value={panOnScrollMode()}
+            options={[
+              { value: 'free', label: 'Free' },
+              { value: 'vertical', label: 'Vertical' },
+              { value: 'horizontal', label: 'Horizontal' },
+            ]}
+            onChange={panOnScrollMode.set}
+            accessibilityLabel="Pan on scroll mode"
+            class="flex-1"
+          />
+        </FieldRow>
+      </Section>
 
-      <Block title="Layout">
+      <Section title="Layout">
         <Toggle label="Snap to grid" checked={snapEnabled()} onChange={snapEnabled.set} />
         <Toggle label="Node extent" checked={extentEnabled()} onChange={extentEnabled.set} />
         <Toggle label="Cull offscreen" checked={culling()} onChange={culling.set} />
@@ -811,9 +993,9 @@ function CanvasPane() {
             class="flex-1"
           />
         </FieldRow>
-      </Block>
+      </Section>
 
-      <Block title="Connect">
+      <Section title="Connect">
         <FieldRow label="Mode">
           <Segmented
             value={connectionMode()}
@@ -841,9 +1023,45 @@ function CanvasPane() {
           checked={edgesReconnectable()}
           onChange={edgesReconnectable.set}
         />
-      </Block>
+        <Toggle
+          label="Custom preview line"
+          checked={customConnectionLine()}
+          onChange={customConnectionLine.set}
+        />
+        <Toggle label="Allow cycles" checked={allowCycles()} onChange={allowCycles.set} />
+        <FieldRow label="Max links">
+          <NumberField
+            value={maxConnections()}
+            onChange={(value) => {
+              if (value !== null) maxConnections.set(value);
+            }}
+            accessibilityLabel="Max connections"
+            class="flex-1"
+          />
+        </FieldRow>
+        <FieldRow label="Snap radius">
+          <NumberField
+            value={connectionRadius()}
+            onChange={(value) => {
+              if (value !== null) connectionRadius.set(value);
+            }}
+            accessibilityLabel="Connection radius"
+            class="flex-1"
+          />
+        </FieldRow>
+        <FieldRow label="Re-link radius">
+          <NumberField
+            value={reconnectRadius()}
+            onChange={(value) => {
+              if (value !== null) reconnectRadius.set(value);
+            }}
+            accessibilityLabel="Reconnect radius"
+            class="flex-1"
+          />
+        </FieldRow>
+      </Section>
 
-      <Block title="Chrome">
+      <Section title="Chrome">
         <FieldRow label="Grid">
           <Segmented
             value={gridVariant()}
@@ -877,14 +1095,84 @@ function CanvasPane() {
           checked={logLiveGestures()}
           onChange={logLiveGestures.set}
         />
-      </Block>
+        <Toggle label="Zoom buttons" checked={showZoomButtons()} onChange={showZoomButtons.set} />
+        <Toggle label="Fit button" checked={showFitButton()} onChange={showFitButton.set} />
+        <Toggle
+          label="Lock button"
+          checked={showInteractiveButton()}
+          onChange={showInteractiveButton.set}
+        />
+        <Toggle
+          label="Minimap inverse pan"
+          checked={minimapInversePan()}
+          onChange={minimapInversePan.set}
+        />
+        <FieldRow label="Map zoom step">
+          <NumberField
+            value={minimapZoomStep()}
+            onChange={(value) => {
+              if (value !== null) minimapZoomStep.set(value);
+            }}
+            accessibilityLabel="Minimap zoom step"
+            class="flex-1"
+          />
+        </FieldRow>
+        <FieldRow label="Status panel">
+          <SelectField
+            value={statusPanelPosition()}
+            items={[
+              { value: 'topLeft', label: 'Top left' },
+              { value: 'topCenter', label: 'Top center' },
+              { value: 'topRight', label: 'Top right' },
+              { value: 'centerLeft', label: 'Left center' },
+              { value: 'centerRight', label: 'Right center' },
+              { value: 'bottomLeft', label: 'Bottom left' },
+              { value: 'bottomCenter', label: 'Bottom center' },
+              { value: 'bottomRight', label: 'Bottom right' },
+            ]}
+            onChange={statusPanelPosition.set}
+            accessibilityLabel="Status panel position"
+            class="flex-1"
+          />
+        </FieldRow>
+      </Section>
 
-      <Block title="Read once at mount" hint="fixed for this session">
+      <Section title="Keyboard" hint="empty = library default">
+        <FieldRow label="Delete key">
+          <TextInput
+            value={deleteKeyCode()}
+            onChange={deleteKeyCode.set}
+            placeholder="Backspace"
+            accessibilityLabel="Delete key code"
+            class="flex-1"
+          />
+        </FieldRow>
+        <FieldRow label="Selection key">
+          <TextInput
+            value={selectionKeyCode()}
+            onChange={selectionKeyCode.set}
+            placeholder="Shift"
+            accessibilityLabel="Selection key code"
+            class="flex-1"
+          />
+        </FieldRow>
+        <FieldRow label="Multi-select key">
+          <TextInput
+            value={multiSelectionKeyCode()}
+            onChange={multiSelectionKeyCode.set}
+            placeholder="Meta"
+            accessibilityLabel="Multi-select key code"
+            class="flex-1"
+          />
+        </FieldRow>
+      </Section>
+
+      <Section title="Read once at mount" hint="fixed for this session">
         <Value label="Zoom" value="0.2 – 2.5" />
         <Value label="Origin" value="0, 0" />
         <Value label="Gestures" value="live samples on" />
         <Value label="Delete" value="Backspace / Delete" />
-      </Block>
+      </Section>
     </View>
   );
 }
@@ -892,7 +1180,7 @@ function CanvasPane() {
 function ThemePane() {
   return (
     <View class="gap-4">
-      <Block title="Preset" hint="setTheme at runtime">
+      <Section title="Preset" hint="setTheme at runtime">
         <Segmented
           value={themeName()}
           options={[
@@ -904,9 +1192,9 @@ function ThemePane() {
           onChange={chooseTheme}
           accessibilityLabel="Theme preset"
         />
-      </Block>
+      </Section>
 
-      <Block title="Appearance" hint="overrides the system">
+      <Section title="Appearance" hint="overrides the system">
         <Segmented
           value={colorScheme()}
           options={[
@@ -916,9 +1204,9 @@ function ThemePane() {
           onChange={(value) => setColorScheme(value)}
           accessibilityLabel="Appearance"
         />
-      </Block>
+      </Section>
 
-      <Block title="Compact tuning">
+      <Section title="Compact tuning" hint="Not for Neutral">
         <FieldRow label="Radius">
           <SelectField
             value={themeRadius()}
@@ -946,9 +1234,9 @@ function ThemePane() {
             class="flex-1"
           />
         </FieldRow>
-      </Block>
+      </Section>
 
-      <Block title="Tokens" hint="semantic roles">
+      <Section title="Tokens" hint="semantic roles">
         <View class="flex-row flex-wrap gap-2">
           <Each of={SWATCHES} key={(swatch) => swatch.label}>
             {(swatch) => (
@@ -962,9 +1250,9 @@ function ThemePane() {
             )}
           </Each>
         </View>
-      </Block>
+      </Section>
 
-      <Text class="text-xs leading-5 text-muted-foreground">
+      <Text class="text-xs leading-snug text-muted-foreground">
         Flow surfaces read nshf-* tokens first and semantic roles second, so the canvas can be
         restyled without changing the app around it.
       </Text>
@@ -990,115 +1278,198 @@ function DemoAction(props: {
   );
 }
 
+// The uncontrolled mini canvas: no controller, built-in node chrome and
+// fallback handles, seeded once from props with a local viewport signal.
+const DEMO_NODES: NodeRender[] = [
+  {
+    id: 'demo-a',
+    x: 16,
+    y: 20,
+    width: 132,
+    height: 44,
+    selected: false,
+    label: 'Built-in A',
+    data: null,
+  },
+  {
+    id: 'demo-b',
+    x: 150,
+    y: 96,
+    width: 132,
+    height: 44,
+    selected: false,
+    label: 'Built-in B',
+    data: null,
+  },
+  {
+    id: 'demo-c',
+    x: 60,
+    y: 168,
+    width: 132,
+    height: 44,
+    selected: false,
+    label: 'Built-in C',
+    data: null,
+  },
+];
+
+const DEMO_EDGES: EdgeRender[] = [
+  { id: 'demo-ab', source: 'demo-a', target: 'demo-b', selected: false, data: null },
+  { id: 'demo-bc', source: 'demo-b', target: 'demo-c', selected: false, data: null },
+];
+
 function DemosPane() {
   return (
-    <View class="gap-2">
-      <Text class="pb-1 text-xs leading-5 text-muted-foreground">
+    <View class="gap-4">
+      <Text class="text-xs leading-snug text-muted-foreground">
         Each action sets up one capability so you can inspect it on the canvas, in the wiretap, or
         in this inspector.
       </Text>
 
-      <DemoAction
-        title="All five edge routes"
-        testID="demo-routes"
-        hint="Spreads bezier, straight, step, smooth step and simple bezier across the graph."
-        onPress={spreadEdgeRoutes}
-      />
-      <DemoAction
-        title="One of each node kind"
-        testID="demo-kinds"
-        hint="Places every kind the palette offers around the canvas center."
-        onPress={addAllKinds}
-      />
-      <DemoAction
-        title="Subflow group"
-        testID="demo-subflow"
-        hint="Adds a resizable group with one child inside its extent."
-        onPress={seedSubflow}
-      />
-      <DemoAction
-        title="Group the selection"
-        testID="demo-group"
-        hint="Wraps selected top-level nodes in a group; select a few first."
-        onPress={groupSelected}
-      />
-      <DemoAction
-        title="Inspect an edge"
-        testID="demo-inspect-edge"
-        hint="Selects a seeded edge with a marker and a label."
-        onPress={() => {
-          flow.updateEdge('notify-merge', { selected: true });
-          inspectorTab.set('inspect');
-        }}
-      />
-      <DemoAction
-        title="Inspect a group"
-        testID="demo-inspect-group"
-        hint="Selects the seeded subflow group and shows its resizer."
-        onPress={() => {
-          flow.updateNode('group-1', { selected: true });
-          inspectorTab.set('inspect');
-        }}
-      />
-      <DemoAction
-        title="Wire edge tag"
-        testID="demo-wire-edge"
-        hint="Adds an edge whose content comes from NshFlowEdgeType."
-        onPress={addWireEdge}
-      />
-      <DemoAction
-        title="Run from start"
-        testID="demo-run"
-        hint="Marks nodes in order and marches their outgoing edges."
-        actionLabel="Run"
-        onPress={() => startRun('start')}
-      />
-      <DemoAction
-        title="Step once"
-        testID="demo-step"
-        hint="Advances one node without a timer."
-        actionLabel="Step"
-        onPress={() => stepRun('start')}
-      />
-      <DemoAction
-        title="Stop the run"
-        testID="demo-stop"
-        hint="Clears the marks and restores the edges."
-        actionLabel="Stop"
-        onPress={() => stopRun()}
-      />
-      <DemoAction
-        title="Blueprint theme"
-        testID="demo-theme"
-        hint="Switches the whole app to the cool preset."
-        actionLabel="Apply"
-        onPress={() => chooseTheme('blueprint')}
-      />
-      <DemoAction
-        title="Wiretap"
-        testID="demo-clear-events"
-        hint="Clears the event log so the next interaction is easy to read."
-        actionLabel="Clear"
-        onPress={clearEvents}
-      />
-      <DemoAction
-        title="Snapshot"
-        testID="demo-snapshot"
-        hint="Captures the graph and viewport for a later restore."
-        actionLabel="Capture"
-        onPress={captureSnapshot}
-      />
-      <DemoAction
-        title="Unused kinds"
-        testID="demo-add-branch"
-        hint={`Palette holds ${NODE_KINDS.length} kinds; every one has a renderer registered.`}
-        actionLabel="Add"
-        onPress={() => addNode('branch')}
-      />
+      <View class="gap-2">
+        <DemoAction
+          title="All five edge routes"
+          testID="demo-routes"
+          hint="Spreads bezier, straight, step, smooth step and simple bezier across the graph."
+          onPress={spreadEdgeRoutes}
+        />
+        <DemoAction
+          title="One of each node kind"
+          testID="demo-kinds"
+          hint="Places every kind the palette offers around the canvas center."
+          onPress={addAllKinds}
+        />
+        <DemoAction
+          title="Subflow group"
+          testID="demo-subflow"
+          hint="Adds a resizable group with one child inside its extent."
+          onPress={seedSubflow}
+        />
+        <DemoAction
+          title="Group the selection"
+          testID="demo-group"
+          hint="Wraps selected top-level nodes in a group; select a few first."
+          onPress={groupSelected}
+        />
+        <DemoAction
+          title="Inspect an edge"
+          testID="demo-inspect-edge"
+          hint="Selects a seeded edge with a marker and a label."
+          onPress={() => {
+            flow.updateEdge('notify-merge', { selected: true });
+            inspectorTab.set('inspect');
+          }}
+        />
+        <DemoAction
+          title="Inspect a group"
+          testID="demo-inspect-group"
+          hint="Selects the seeded subflow group and shows its resizer."
+          onPress={() => {
+            flow.updateNode('group-1', { selected: true });
+            inspectorTab.set('inspect');
+          }}
+        />
+        <DemoAction
+          title="Wire edge tag"
+          testID="demo-wire-edge"
+          hint="Adds an edge whose content comes from NshFlowEdgeType."
+          onPress={addWireEdge}
+        />
+        <DemoAction
+          title="Run from start"
+          testID="demo-run"
+          hint="Marks nodes in order and marches their outgoing edges."
+          actionLabel="Run"
+          onPress={() => startRun('start')}
+        />
+        <DemoAction
+          title="Step once"
+          testID="demo-step"
+          hint="Advances one node without a timer."
+          actionLabel="Step"
+          onPress={() => stepRun('start')}
+        />
+        <DemoAction
+          title="Stop the run"
+          testID="demo-stop"
+          hint="Clears the marks and restores the edges."
+          actionLabel="Stop"
+          onPress={() => stopRun()}
+        />
+        <DemoAction
+          title="Blueprint theme"
+          testID="demo-theme"
+          hint="Switches the whole app to the cool preset."
+          actionLabel="Apply"
+          onPress={() => chooseTheme('blueprint')}
+        />
+        <DemoAction
+          title="Wiretap"
+          testID="demo-clear-events"
+          hint="Clears the event log so the next interaction is easy to read."
+          actionLabel="Clear"
+          onPress={clearEvents}
+        />
+        <DemoAction
+          title="Snapshot"
+          testID="demo-snapshot"
+          hint="Captures the graph and viewport for a later restore."
+          actionLabel="Capture"
+          onPress={captureSnapshot}
+        />
+        <DemoAction
+          title="Unused kinds"
+          testID="demo-add-branch"
+          hint={`Palette holds ${NODE_KINDS.length} kinds; every one has a renderer registered.`}
+          actionLabel="Add"
+          onPress={() => addNode('branch')}
+        />
+      </View>
 
       <Divider />
 
-      <View class="flex-row items-center gap-1">
+      <Section title="Uncontrolled canvas" hint="built-in chrome, no controller">
+        <View class="flex-row gap-2">
+          <Button
+            label="Pan"
+            size="sm"
+            onPress={() =>
+              demoViewport.update((current) => ({
+                x: current.x + 40,
+                y: current.y + 20,
+                zoom: current.zoom,
+              }))
+            }
+          />
+          <Button
+            label="Zoom"
+            size="sm"
+            onPress={() =>
+              demoViewport.update((current) => ({
+                ...current,
+                zoom: current.zoom === 1 ? 1.2 : 1,
+              }))
+            }
+          />
+          <Button
+            label="Reset"
+            size="sm"
+            onPress={() => demoViewport.set({ x: 0, y: 0, zoom: 1 })}
+          />
+        </View>
+        <View class="h-60 flex-col overflow-hidden rounded-(--radius) border border-border bg-background">
+          <NshFlowView
+            defaultNodes={DEMO_NODES}
+            defaultEdges={DEMO_EDGES}
+            viewport={demoViewport()}
+            onViewportChange={(event) => demoViewport.set(event.viewport)}
+            fitView
+            class="flex-1 min-h-0"
+          />
+        </View>
+      </Section>
+
+      <View class="flex-row items-center gap-2">
         <Badge
           label={`run ${runStatus()}`}
           tone={runStatus() === 'running' ? 'primary' : 'neutral'}
@@ -1112,10 +1483,13 @@ function DemosPane() {
 
 export function Inspector() {
   return (
-    <View class="w-[252px] shrink-0 flex-col border-l border-border bg-card">
-      <View class="gap-2 border-b border-border p-2">
+    <View
+      style={{ width: INSPECTOR_WIDTH }}
+      class="shrink-0 flex-col border-l border-border bg-card"
+    >
+      <View class="gap-2 border-b border-border px-3 py-2">
         <View class="flex-row items-center gap-2">
-          <Text class="text-xs font-semibold text-foreground">Inspector</Text>
+          <Text class="text-sm font-semibold text-foreground">Inspector</Text>
           <View class="flex-1" />
           <Badge label={selectionText()} />
         </View>
@@ -1127,7 +1501,7 @@ export function Inspector() {
         />
       </View>
 
-      <Scroll class="flex-1" contentClass="p-2">
+      <Scroll class="flex-1" contentClass="p-3">
         {inspectorTab() === 'inspect' ? (
           <InspectPane />
         ) : inspectorTab() === 'canvas' ? (

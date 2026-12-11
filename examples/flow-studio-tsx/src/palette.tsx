@@ -3,7 +3,13 @@
 import { Scroll, Text, View, signal } from 'nsh';
 import { Search } from 'nsh-icon-lucide';
 import { PALETTE_GROUPS, NODE_KINDS, type KindSpec } from './catalog';
-import { addNode, finishPaletteDragHere, palettePressSuppressed, startPaletteDrag } from './state';
+import {
+  addNode,
+  finishPaletteDragHere,
+  PALETTE_WIDTH,
+  palettePressSuppressed,
+  startPaletteDrag,
+} from './state';
 import { Badge, Empty, Icon, ListItem, TextInput } from './ui';
 
 const query = signal('');
@@ -26,8 +32,8 @@ function matchingCount(): number {
 
 export function Palette() {
   return (
-    <View class="w-[184px] shrink-0 flex-col border-r border-border bg-card">
-      <View class="gap-2 p-2">
+    <View class="shrink-0 flex-col border-r border-border bg-card" style={{ width: PALETTE_WIDTH }}>
+      <View class="gap-2 px-3 py-2">
         <View class="flex-row items-center gap-1">
           <Text class="text-xs font-semibold text-foreground">Nodes</Text>
           <View class="flex-1" />
@@ -45,11 +51,11 @@ export function Palette() {
         </View>
       </View>
 
-      <Scroll class="flex-1" contentClass="gap-3 px-2 pb-3">
+      <Scroll class="flex-1" contentClass="gap-3 px-3 py-3">
         <Each of={PALETTE_GROUPS} key={(group) => group}>
           {(group) => (
             <View class="gap-1">
-              <Text class="px-1 text-xs font-medium text-muted-foreground">{group()}</Text>
+              <Text class="text-xs font-medium text-muted-foreground">{group()}</Text>
               <Each
                 of={NODE_KINDS.filter((spec) => spec.group === group() && matches(spec, query()))}
                 key={(spec) => spec.kind}
@@ -84,7 +90,7 @@ export function Palette() {
         </If>
       </Scroll>
 
-      <View class="gap-1 border-t border-border p-2">
+      <View class="gap-1 border-t border-border px-3 py-2">
         <Text class="text-xs text-muted-foreground">
           Press a kind to place it at the canvas center.
         </Text>

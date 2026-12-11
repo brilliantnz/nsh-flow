@@ -11,7 +11,7 @@ import {
   ToggleGroup,
   Tooltip,
 } from 'nsh/base';
-import { ChevronDown } from 'nsh-icon-lucide';
+import { ChevronDown, LoaderCircle } from 'nsh-icon-lucide';
 import { Icon } from './icon';
 
 export type ControlSize = 'sm' | 'md';
@@ -36,15 +36,15 @@ const VARIANTS: Record<ButtonVariant, { box: string; text: string }> = {
     text: 'text-primary-foreground',
   },
   default: {
-    box: 'border-border bg-secondary hover:bg-muted',
+    box: 'border-border bg-secondary hover:bg-accent',
     text: 'text-secondary-foreground',
   },
   ghost: {
-    box: 'border-transparent bg-transparent hover:bg-muted',
+    box: 'border-transparent bg-transparent hover:bg-accent',
     text: 'text-muted-foreground',
   },
   outline: {
-    box: 'border-border bg-transparent hover:bg-muted',
+    box: 'border-border bg-transparent hover:bg-accent',
     text: 'text-foreground',
   },
   danger: {
@@ -81,7 +81,7 @@ export function Button(props: ButtonProps) {
       testID={props.testID}
       class={`flex-row items-center justify-center rounded-(--radius) border ${size()} ${PRESS} ${variant().box} ${props.class ?? ''}`}
     >
-      {props.icon ? <Icon icon={props.icon} size={12} /> : null}
+      {props.icon ? <Icon icon={props.icon} size={props.size === 'md' ? 14 : 12} /> : null}
       {props.label ? <Text class={`text-xs ${variant().text}`}>{props.label}</Text> : null}
       {props.children}
     </BaseButton>
@@ -119,7 +119,7 @@ export function IconButton(props: IconButtonProps) {
       }
       class={`items-center justify-center rounded-(--radius) border ${SQUARES[props.size ?? 'sm']} ${PRESS} ${variant().box}`}
     >
-      <Icon icon={props.icon} size={13} class={variant().text} />
+      <Icon icon={props.icon} size={props.size === 'md' ? 14 : 12} class={variant().text} />
     </BaseButton>
   );
 }
@@ -147,7 +147,7 @@ export function ListItem(props: ListItemProps) {
       onPressUp={props.onPressUp}
       accessibilityLabel={props.accessibilityLabel}
       testID={props.testID}
-      class={`w-full flex-row items-center gap-2 rounded-(--radius) border border-transparent px-1.5 py-1 transition-colors hover:bg-muted active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-40 ${
+      class={`w-full flex-row items-center gap-2 rounded-(--radius) border border-transparent px-1.5 py-1 transition-colors hover:bg-accent active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring disabled:opacity-40 ${
         props.selected ? 'bg-muted' : ''
       } ${props.class ?? ''}`}
     >
@@ -169,8 +169,10 @@ export function Chip(props: ChipProps) {
     <BaseButton
       selected={props.selected}
       onPress={props.onPress}
-      class={`h-5 flex-row items-center rounded-full border px-2 transition-colors active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring ${
-        props.selected ? 'border-primary bg-primary' : 'border-border bg-transparent hover:bg-muted'
+      class={`h-6 flex-row items-center rounded-full border px-2 transition-colors active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring ${
+        props.selected
+          ? 'border-primary bg-primary hover:bg-primary/90'
+          : 'border-border bg-transparent hover:bg-accent'
       } ${props.class ?? ''}`}
     >
       <Text
@@ -202,7 +204,7 @@ export function TabBar<T extends string>(props: TabBarProps<T>) {
           <Tab
             selected={props.value === option().value}
             onPress={() => props.onChange(option().value)}
-            class="rounded-(--radius) px-1.5 py-1 text-muted-foreground transition-colors hover:bg-muted selected:bg-muted selected:text-foreground active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            class="rounded-(--radius) px-1.5 py-1 text-muted-foreground transition-colors hover:bg-accent selected:bg-muted selected:text-foreground active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
           >
             <Text class="text-xs">{option().label}</Text>
           </Tab>
@@ -231,33 +233,46 @@ export function TextInput(props: TextInputProps) {
       placeholder={props.placeholder}
       accessibilityLabel={props.accessibilityLabel}
       testID={props.testID}
-      class={`h-6 rounded-(--radius) border border-input bg-background px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring ${props.class ?? ''}`}
+      class={`h-6 rounded-(--radius) border border-input bg-background px-2 text-xs text-foreground transition-colors placeholder:text-muted-foreground hover:bg-accent/50 focus:border-ring focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring ${props.class ?? ''}`}
     />
   );
 }
 
 export interface NumberFieldProps {
-  value: number;
+  value: number | null;
   onChange: (value: number) => void;
+  placeholder?: string;
+  onClear?: () => void;
   min?: number;
   max?: number;
   step?: number;
   accessibilityLabel: string;
   testID?: string;
+  class?: string;
 }
 
 export function NumberField(props: NumberFieldProps) {
   return (
     <Input
-      value={String(Math.round(props.value * 100) / 100)}
+      value={
+        props.value === null || props.value === undefined
+          ? ''
+          : String(Math.round(props.value * 100) / 100)
+      }
       onChange={(event) => {
+        if (event.value.trim() === '' && props.onClear) {
+          props.onClear();
+          return;
+        }
+
         const next = Number(event.value);
 
         if (Number.isFinite(next)) props.onChange(next);
       }}
+      placeholder={props.placeholder}
       accessibilityLabel={props.accessibilityLabel}
       testID={props.testID}
-      class="h-6 flex-1 rounded-(--radius) border border-input bg-background px-2 text-right text-xs text-foreground tabular-nums focus:border-ring"
+      class={`h-6 flex-1 rounded-(--radius) border border-input bg-background px-2 text-right text-xs text-foreground tabular-nums transition-colors hover:bg-accent/50 focus:border-ring focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring ${props.class ?? ''}`}
     />
   );
 }
@@ -275,8 +290,8 @@ export function Toggle(props: ToggleProps) {
       checked={props.checked}
       disabled={props.disabled}
       onChange={(event) => props.onChange(event.checked)}
-      class="flex-row items-center gap-2"
-      trackClass="h-3.5 w-6 rounded-full bg-muted p-0.5 transition-colors checked:bg-primary disabled:opacity-40"
+      class="flex-row items-center gap-2 transition-opacity hover:opacity-90 active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      trackClass="h-3.5 w-6 rounded-full bg-muted p-0.5 transition-colors hover:bg-accent checked:bg-primary disabled:opacity-40"
       thumbClass="size-2.5 rounded-full bg-background transition-transform checked:translate-x-2.5"
     >
       <Text class="text-xs text-foreground">{props.label}</Text>
@@ -304,7 +319,7 @@ export function Segmented<T extends string>(props: SegmentedProps<T>) {
             pressed={props.value === option().value}
             onChange={() => props.onChange(option().value)}
             accessibilityLabel={option().label}
-            class="h-5 flex-1 flex-row items-center justify-center rounded-sm px-1.5 text-muted-foreground transition-colors hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+            class="h-5 flex-1 flex-row items-center justify-center rounded-sm px-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm active:opacity-80 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
           >
             <Text class="text-xs">{option().label}</Text>
           </BaseToggle>
@@ -336,15 +351,31 @@ export function SelectField<T extends string>(props: SelectFieldProps<T>) {
       }}
       accessibilityLabel={props.accessibilityLabel}
       popupClass="rounded-(--radius) border border-border bg-popover p-1 shadow-lg"
-      itemClass="rounded-sm px-2 py-1 text-xs text-popover-foreground focus:bg-muted selected:bg-muted"
+      itemClass="rounded-sm px-2 py-1 text-xs text-popover-foreground transition-colors hover:bg-accent focus:bg-accent selected:bg-muted"
       trigger={
         <View
-          class={`h-6 flex-row items-center justify-between gap-1 rounded-(--radius) border border-input bg-background px-2 ${props.class ?? ''}`}
+          class={`h-6 flex-row items-center justify-between gap-1 rounded-(--radius) border border-input bg-background px-2 transition-colors hover:bg-accent active:opacity-90 ${props.class ?? ''}`}
         >
           <Text class="text-xs text-foreground">{title()}</Text>
           <Icon icon={ChevronDown} size={12} class="text-muted-foreground" />
         </View>
       }
+    />
+  );
+}
+
+export interface SpinnerProps {
+  size?: number;
+  class?: string;
+}
+
+/** A spinning loader for work in progress; still under reduced motion. */
+export function Spinner(props: SpinnerProps) {
+  return (
+    <Icon
+      icon={LoaderCircle}
+      size={props.size ?? 14}
+      class={`animate-spin motion-reduce:animate-none ${props.class ?? ''}`}
     />
   );
 }

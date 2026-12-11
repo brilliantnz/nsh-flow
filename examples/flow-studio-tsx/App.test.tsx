@@ -47,6 +47,21 @@ test('stepping the run marks one node and stops cleanly', async () => {
   await app.waitFor('run stop');
 });
 
+test('the toolbar delete respects the protected start node', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('label:node start');
+  await app.press('label:Delete node');
+  await app.waitFor('delete blocked');
+  expect(app.texts()).toContain('Webhook');
+
+  await app.press('label:node filter');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('connected · 2 links')));
+  await app.press('Delete >> nth=0');
+  await app.waitFor('delete selection');
+});
+
 test('the canvas tab exposes the view options', async () => {
   const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
