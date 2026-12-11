@@ -133,9 +133,8 @@ pub enum MarkerKind {
 /// A marker attached to one end of an edge.
 ///
 /// `width` and `height` are the marker viewport size in stroke-width
-/// units (12.5 when unset), as in the reference's SVG marker: the drawn
-/// arrow is a quarter as long as the viewport is wide. A zero or negative
-/// size draws nothing.
+/// units (20 when unset): the drawn arrow is a quarter as long as the
+/// viewport is wide. A zero or negative size draws nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkerSpec {
     /// The arrow shape.
@@ -144,10 +143,10 @@ pub struct MarkerSpec {
     /// The marker's ink, overriding the canvas default when set.
     pub color: Option<String>,
 
-    /// The marker viewport width in stroke-width units, 12.5 when unset.
+    /// The marker viewport width in stroke-width units, 20 when unset.
     pub width: Option<f64>,
 
-    /// The marker viewport height in stroke-width units, 12.5 when unset.
+    /// The marker viewport height in stroke-width units, 20 when unset.
     pub height: Option<f64>,
 
     /// The marker outline stroke width in marker units, 1 when unset.

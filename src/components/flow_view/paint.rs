@@ -156,11 +156,11 @@ fn marker_ink(marker: &EdgeMarker, default_ink: Option<Ink>, fallback: Ink) -> I
 
 /// Paints one edge's marker at `tip`, pointing along `direction`.
 ///
-/// The reference draws the symbol in a 20-unit viewBox scaled into a
-/// `width` × `height` viewport measured in stroke widths (12.5 each by
+/// The symbol is drawn in a 20-unit viewBox scaled into a
+/// `width` × `height` viewport measured in stroke widths (20 each by
 /// default) with a meet fit, its tip at the path end and its wings
-/// 5 units back and 4 units out — so the default arrow renders
-/// 3.125pt long and 5pt wide per point of edge stroke, not 12.5pt.
+/// 5 units back and 4 units out — so by default the arrow renders
+/// 5pt long and 8pt wide per point of edge stroke.
 /// `edge_width` is the edge's stroke width in flow points. Markers
 /// always paint after (above) their edge's path stroke.
 ///
@@ -177,12 +177,12 @@ fn paint_marker(
     let scale = marker
         .width
         .filter(|width| width.is_finite())
-        .unwrap_or(12.5)
+        .unwrap_or(20.0)
         .min(
             marker
                 .height
                 .filter(|height| height.is_finite())
-                .unwrap_or(12.5),
+                .unwrap_or(20.0),
         )
         / 20.0
         * f64::from(edge_width);
@@ -772,13 +772,13 @@ mod tests {
     }
 
     #[test]
-    fn a_default_marker_renders_at_the_reference_size() {
+    fn a_default_marker_renders_at_the_default_size() {
         use nsh_core::canvas::{CanvasOp, Num, PathOp};
 
-        // The reference draws its symbol in a 20-unit viewBox scaled into
-        // a 12.5x12.5 stroke-width viewport: at an edge width of 1 the
-        // open arrow's wings sit 3.125pt behind the tip and 2.5pt out,
-        // not the full 12.5pt the viewport size naively suggests.
+        // The symbol is drawn in a 20-unit viewBox scaled into a
+        // 20x20 stroke-width viewport: at an edge width of 1 the
+        // open arrow's wings sit 5pt behind the tip and 4pt out,
+        // not the full 20pt the viewport size naively suggests.
         let ink = Ink::parse("red").expect("a named color parses");
         let marker = EdgeMarker {
             kind: MarkerType::Arrow,
@@ -806,7 +806,7 @@ mod tests {
             .collect();
 
         assert_eq!(points.len(), 3, "the open arrow strokes wing, tip, wing");
-        let expected = [(96.875, 52.5), (100.0, 50.0), (96.875, 47.5)];
+        let expected = [(95.0, 54.0), (100.0, 50.0), (95.0, 46.0)];
 
         for (point, expected) in points.iter().zip(expected) {
             assert!(
@@ -817,7 +817,7 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_marker_fills_and_strokes_the_reference_triangle() {
+    fn a_closed_marker_fills_and_strokes_the_default_triangle() {
         use nsh_core::canvas::{CanvasOp, Num, PathOp};
 
         let ink = Ink::parse("red").expect("a named color parses");
@@ -836,8 +836,8 @@ mod tests {
         )
         .finish();
 
-        // Scale is 12.5/20 × edge width 2 = 1.25: length 6.25, span 10,
-        // outline stroke 2 × 1.25 = 2.5. The fill traces the triangle,
+        // Scale is 20/20 × edge width 2 = 2: length 10, span 16,
+        // outline stroke 2 × 2 = 4. The fill traces the triangle,
         // then the stroke re-traces the same three points.
         let points: Vec<(f32, f32)> = drawing
             .ops
@@ -855,11 +855,11 @@ mod tests {
             points,
             vec![
                 (100.0, 50.0),
-                (93.75, 55.0),
-                (93.75, 45.0),
+                (90.0, 58.0),
+                (90.0, 42.0),
                 (100.0, 50.0),
-                (93.75, 55.0),
-                (93.75, 45.0),
+                (90.0, 58.0),
+                (90.0, 42.0),
             ],
             "fill traces the triangle, then the stroke re-traces it",
         );
@@ -878,7 +878,7 @@ mod tests {
             drawing
                 .ops
                 .iter()
-                .any(|op| matches!(op, CanvasOp::LineWidth(Num::Const(width)) if (*width - 2.5).abs() < 1e-4)),
+                .any(|op| matches!(op, CanvasOp::LineWidth(Num::Const(width)) if (*width - 4.0).abs() < 1e-4)),
             "the outline stroke is the strokeWidth param times the meet scale",
         );
     }
@@ -923,6 +923,7 @@ mod tests {
             },
             PathOptions::default(),
         );
+        // Explicit probe size, not the marker viewport default (20).
         let [tip, ..] = marker_triangle(
             routed
                 .points

@@ -59,6 +59,7 @@ mod tests {
     fn marker_triangle_geometry_at_a_known_direction() {
         let tip = Point { x: 100.0, y: 0.0 };
         let direction = Point { x: 1.0, y: 0.0 };
+        // Explicit probe size, not the marker viewport default (20).
         let [tip, left, right] = marker_triangle(tip, direction, 12.5, 12.5)
             .expect("a positive size and direction draw a triangle");
 

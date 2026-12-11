@@ -10,9 +10,9 @@ use super::enums::{ConnectionLineKind, EdgeKind, MarkerType};
 /// A marker drawn at one end of an edge.
 ///
 /// `width` and `height` are the marker viewport size in stroke-width
-/// units (12.5 when absent), as in the reference's SVG marker: the drawn
-/// arrow is a quarter as long as the viewport is wide. A zero or negative
-/// size draws nothing. The color overrides the canvas default when set.
+/// units (20 when absent): the drawn arrow is a quarter as long as the
+/// viewport is wide. A zero or negative size draws nothing. The color
+/// overrides the canvas default when set.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct EdgeMarker {
     /// The arrow shape. Required.
@@ -21,10 +21,10 @@ pub struct EdgeMarker {
     /// The marker's ink; the canvas default when absent.
     pub color: Option<String>,
 
-    /// The marker viewport width in stroke-width units (default: 12.5).
+    /// The marker viewport width in stroke-width units (default: 20).
     pub width: Option<f64>,
 
-    /// The marker viewport height in stroke-width units (default: 12.5).
+    /// The marker viewport height in stroke-width units (default: 20).
     pub height: Option<f64>,
 
     /// The marker outline stroke width in marker units (default: 1).
