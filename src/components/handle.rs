@@ -235,7 +235,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let mut dot = view()
         .size(move || nsh_core::element::px(px(tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT))))
         .rounded_full()
-        .border_2()
+        .border_1()
         .bg(tint)
         .border_color(border)
         .hit_slop(move || {
@@ -412,7 +412,7 @@ mod tests {
         // supply, not only the built-in dot size and padding fallback.
         for (side, name) in sides {
             for offset in [0.0, -22.0, 22.0] {
-                for extent in [HANDLE_DOT, 10.0] {
+                for extent in [8.0, 10.0] {
                     for padding in [10.0, 14.0] {
                         let rect = handle_rect(bounds, side, offset, extent);
                         let (left, top) = dot_origin(bounds, side, offset, extent, padding);

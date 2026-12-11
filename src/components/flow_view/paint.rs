@@ -889,7 +889,7 @@ mod tests {
         use crate::core::hit::{HandleKind, handle_anchor};
 
         // A left target handle whose box straddles the node border: its
-        // perimeter anchor is the box's left edge, 3 points left of the
+        // perimeter anchor is the box's left edge, 4 points left of the
         // box center the edge used to end on.
         let target = RegisteredHandle {
             node_id: "b".to_owned(),
@@ -897,17 +897,17 @@ mod tests {
             kind: HandleKind::Target,
             position: FlowPosition::Left,
             rect: Rect {
-                x: 197.0,
-                y: 15.0,
-                width: 6.0,
-                height: 6.0,
+                x: 196.0,
+                y: 14.0,
+                width: crate::components::connect::HANDLE_DOT,
+                height: crate::components::connect::HANDLE_DOT,
             },
         };
         let anchor = handle_anchor(&target);
 
         assert_eq!(
             anchor,
-            Point { x: 197.0, y: 18.0 },
+            Point { x: 196.0, y: 18.0 },
             "the anchor is the handle box's outer edge",
         );
 

@@ -125,7 +125,7 @@ view's `defaultMarkerColor` sits between the two.
 | -------------------------------------- | ------------ | ---------------------------------------------------------------------------- |
 | `nshf-handle-fill`                     | `primary`    | Handle dot fill                                                              |
 | `nshf-handle-border`                   | `background` | Handle dot ring                                                              |
-| `nshf-handle-size` (number)            | 6            | Handle dot diameter, in flow points                                          |
+| `nshf-handle-size` (number)            | 8            | Handle dot diameter, in flow points                                          |
 | `nshf-handle-hit-slop` (number)        | 10           | Hit area past the painted dot on every side (a handle's `hitSlop` prop wins) |
 | `nshf-selection-fill`                  | `primary`    | Selection marquee fill                                                       |
 | `nshf-selection-stroke`                | `ring`       | Selection marquee border                                                     |

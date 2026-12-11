@@ -3136,7 +3136,7 @@ mod tests {
         // The drag starts at the handle dot centre (350, 228) in flow
         // coordinates: node b sits at (200, 200) sized 150x56, and the
         // identity viewport keeps screen and flow deltas equal. Basing
-        // the drop on the handle anchor instead would report x=253.
+        // the drop on the handle anchor instead would report x=254.
         app.drag(
             "label:handle b source default",
             point(px(-100.0), px(250.0)),

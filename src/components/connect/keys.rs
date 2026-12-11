@@ -8,7 +8,7 @@ use crate::core::hit::HandleKind;
 use crate::core::viewport::Rect;
 
 /// The diameter of a handle dot in flow points.
-pub(crate) const HANDLE_DOT: f64 = 6.0;
+pub(crate) const HANDLE_DOT: f64 = 8.0;
 
 /// How far a handle dot's hit area extends past the painted dot on every
 /// side, in flow points, when neither the handle's `hit_slop` prop nor
@@ -82,8 +82,8 @@ mod tests {
         assert_eq!(
             handle_rect(bounds, FlowPosition::Right, 20.0, HANDLE_DOT),
             Rect {
-                x: 157.0,
-                y: 65.0,
+                x: 156.0,
+                y: 64.0,
                 width: HANDLE_DOT,
                 height: HANDLE_DOT,
             },
@@ -92,8 +92,8 @@ mod tests {
         assert_eq!(
             handle_rect(bounds, FlowPosition::Left, -10.0, HANDLE_DOT),
             Rect {
-                x: 7.0,
-                y: 35.0,
+                x: 6.0,
+                y: 34.0,
                 width: HANDLE_DOT,
                 height: HANDLE_DOT,
             },
@@ -102,8 +102,8 @@ mod tests {
         assert_eq!(
             handle_rect(bounds, FlowPosition::Bottom, 30.0, HANDLE_DOT),
             Rect {
-                x: 112.0,
-                y: 73.0,
+                x: 111.0,
+                y: 72.0,
                 width: HANDLE_DOT,
                 height: HANDLE_DOT,
             },
