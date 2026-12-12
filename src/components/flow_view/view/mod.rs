@@ -783,7 +783,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     // whole live transform themselves, so the animator's viewport writes
     // repaint them during a native pan instead of leaving a frozen raster.
     root.child(
-        canvas(edges::paint_canvas(&state))
+        canvas(edges::edge_paint_canvas(&state, EdgeLayer::BelowNodes))
             .absolute()
             .inset_0()
             .on_layout(edges::paint_layout(&state))
@@ -793,7 +793,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     .child(edges::custom_types(&state, EdgeLayer::BelowNodes))
     .child(container_layer(&state))
     .child(
-        canvas(edges::paint_above(&state))
+        canvas(edges::edge_paint_canvas(&state, EdgeLayer::AboveNodes))
             .absolute()
             .inset_0()
             .pointer_events(PointerEvents::None),

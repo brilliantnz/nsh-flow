@@ -27,6 +27,73 @@ fn edge_is_bright(selected: bool, hovered: Option<&str>, focused: Option<&str>, 
     selected || hovered == Some(id) || focused == Some(id)
 }
 
+/// How a canvas spells the live viewport transform: scale first, or
+/// translate first.
+///
+/// Both spellings draw the identical picture (`zoom*p + pan` either way);
+/// they differ in what the platform keeps for the drawing: scale-first
+/// keeps viewport-sized compositor layers, while translate-first grows a
+/// pan-margin layer the platform composites pans over. Which one a canvas
+/// paints is the caller's call (the edge canvases switch at
+/// `MARGIN_FREE_EDGE_LIMIT`; the preview line and the background grid
+/// always paint scale-first).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransformOrder {
+    /// Scale by the zoom, then translate by the pan over the zoom.
+    ScaleFirst,
+
+    /// Translate by the pan, then scale by the zoom.
+    TranslateFirst,
+}
+
+/// Applies the live viewport transform to `painter` in `order`.
+///
+/// `live_x` and `live_y` are the pan expressions the canvas follows — the
+/// committed pan plus the auto-pan and gesture terms where the canvas
+/// carries them, or the committed pan alone where a wrapper layer carries
+/// the rest — and `zoom` is the display zoom expression. This spells only
+/// the painter operations; the layer transforms bound on views
+/// (`bind_translate` / `bind_scale`) are a different platform path and
+/// stay separate.
+pub(crate) fn live_transform(
+    painter: Painter,
+    live_x: &AnimatedNode,
+    live_y: &AnimatedNode,
+    zoom: &AnimatedNode,
+    order: TransformOrder,
+) -> Painter {
+    match order {
+        TransformOrder::ScaleFirst => painter
+            .scale(zoom, zoom)
+            .translate(&live_x.div(zoom), &live_y.div(zoom)),
+        TransformOrder::TranslateFirst => painter.translate(live_x, live_y).scale(zoom, zoom),
+    }
+}
+
+/// The edges one layer paints, in paint order: its edges stable-sorted by z.
+///
+/// Partitioning before sorting paints the same sequence as sorting every
+/// edge and then keeping the layer's: `PaintZ::edge_z` reads only the edge
+/// and the placed snapshot's tables (never another edge, never this edge's
+/// position), the stable sort keeps equal-z edges in payload order, and
+/// filtering preserves payload order — so sort-then-filter and
+/// filter-then-sort both yield the layer's subsequence of the one stable
+/// order. Only the layer's subset pays the sort.
+fn layer_edges_in_paint_order<'edge>(
+    edges: &'edge [EdgeRender],
+    placed: &PlacedNodes,
+    paint: &EdgePaint<'_>,
+    z: &PaintZ<'_>,
+) -> Vec<&'edge EdgeRender> {
+    let mut ordered: Vec<&EdgeRender> = edges
+        .iter()
+        .filter(|edge| edge_in_layer(paint.layer, edge, placed, paint.mode))
+        .collect();
+
+    ordered.sort_by_key(|edge| z.edge_z(edge));
+    ordered
+}
+
 /// Paints the edges `paint.layer` selects onto `painter`.
 pub(super) fn paint_edge_set(
     mut painter: Painter,
@@ -44,15 +111,9 @@ pub(super) fn paint_edge_set(
     // built-in indexes: no per-pass index build, no node scan per edge.
     // The default marker ink parses once for the whole pass, not per marker.
     let default_marker_ink = paint.default_marker_color.and_then(Ink::parse);
-    let mut ordered: Vec<&EdgeRender> = edges.iter().collect();
-
-    ordered.sort_by_key(|edge| z.edge_z(edge));
+    let ordered = layer_edges_in_paint_order(edges, placed, paint, &z);
 
     for edge in ordered {
-        if !edge_in_layer(paint.layer, edge, placed, paint.mode) {
-            continue;
-        }
-
         let Some((source_node, target_node)) = placed.pair(edge) else {
             continue;
         };
@@ -720,6 +781,125 @@ mod tests {
         assert_ne!(
             plain, selected,
             "a plain edge keeps the dim default ink, distinct from the bright one",
+        );
+    }
+
+    #[test]
+    fn partitioning_by_layer_before_sorting_keeps_the_paint_order() {
+        use std::rc::Rc;
+
+        use nsh_core::element::Hsla;
+
+        use super::super::placement::{EdgeLayer, place_nodes};
+        use crate::bridge::{NodeRender, ZIndexMode};
+
+        // A parent, its child, and three roots: edges touching the child
+        // belong above the nodes, the rest below.
+        let mut child = NodeRender::new("c", 20.0, 20.0, "C");
+        child.parent_id = Some("p".to_owned());
+        let nodes = vec![
+            NodeRender::new("p", 0.0, 0.0, "P"),
+            child,
+            NodeRender::new("a", 300.0, 0.0, "A"),
+            NodeRender::new("b", 300.0, 100.0, "B"),
+            NodeRender::new("d", 500.0, 0.0, "D"),
+        ];
+        let placed = place_nodes(Rc::new(nodes), Point::default());
+        let registry = crate::components::connect::HandleRegistry::default();
+        let selected_nodes = std::collections::BTreeSet::new();
+
+        let edge = |id: &str, source: &str, target: &str, z_index: Option<i32>| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            z_index,
+            ..EdgeRender::default()
+        };
+
+        // Interleaved layers. Under Basic the child's edge_z rides the
+        // child's stacked z (1: one step above its parent), so the ties
+        // below are exact within each layer.
+        let edges = vec![
+            edge("below-tie-1", "a", "b", None),
+            edge("above-high", "c", "d", Some(9)),
+            edge("below-high", "a", "d", Some(5)),
+            edge("above-tie-1", "c", "a", None),
+            edge("below-tie-2", "b", "d", None),
+            edge("above-tie-2", "d", "c", None),
+            edge("above-low", "c", "b", Some(-3)),
+        ];
+
+        let paint_for = |layer: EdgeLayer, mode: ZIndexMode| EdgePaint {
+            hub: &registry,
+            defaults: None,
+            stroke: Hsla::from(Ink::TRANSPARENT),
+            width: 1.0,
+            selected_stroke: Hsla::from(Ink::TRANSPARENT),
+            marker_fallback: Ink::TRANSPARENT,
+            default_marker_color: None,
+            focused: None,
+            hovered: None,
+            dash_offset: CanvasArg::from(px(0.0)),
+            connection_mode: crate::core::hit::ConnectionMode::Strict,
+            elevate: true,
+            mode,
+            selected: &selected_nodes,
+            layer,
+            offsets: None,
+        };
+
+        // The oracle is the former flow: stable-sort every edge by z, then
+        // keep the layer's. Partition-then-sort must yield its subsequence.
+        let oracle_ids = |layer: EdgeLayer, mode: ZIndexMode| {
+            let z = PaintZ::new(&placed, mode, true, &selected_nodes);
+            let mut all: Vec<&EdgeRender> = edges.iter().collect();
+
+            all.sort_by_key(|edge| z.edge_z(edge));
+
+            all.into_iter()
+                .filter(|edge| edge_in_layer(layer, edge, &placed, mode))
+                .map(|edge| edge.id.clone())
+                .collect::<Vec<String>>()
+        };
+
+        for mode in [ZIndexMode::Basic, ZIndexMode::Manual] {
+            for layer in [EdgeLayer::BelowNodes, EdgeLayer::AboveNodes] {
+                let z = PaintZ::new(&placed, mode, true, &selected_nodes);
+                let paint = paint_for(layer, mode);
+                let actual: Vec<String> = layer_edges_in_paint_order(&edges, &placed, &paint, &z)
+                    .into_iter()
+                    .map(|edge| edge.id.clone())
+                    .collect();
+
+                assert_eq!(
+                    actual,
+                    oracle_ids(layer, mode),
+                    "partition-then-sort keeps the sort-then-filter sequence for {layer:?} under {mode:?}",
+                );
+            }
+        }
+
+        // The concrete Basic sequences pin the z values and the payload
+        // tie order the oracle itself could drift from.
+        let basic_ids = |layer: EdgeLayer| {
+            let z = PaintZ::new(&placed, ZIndexMode::Basic, true, &selected_nodes);
+            let paint = paint_for(layer, ZIndexMode::Basic);
+
+            layer_edges_in_paint_order(&edges, &placed, &paint, &z)
+                .into_iter()
+                .map(|edge| edge.id.as_str())
+                .collect::<Vec<&str>>()
+        };
+
+        assert_eq!(
+            basic_ids(EdgeLayer::BelowNodes),
+            vec!["below-tie-1", "below-tie-2", "below-high"],
+            "below: z ties keep payload order, then the higher z",
+        );
+        assert_eq!(
+            basic_ids(EdgeLayer::AboveNodes),
+            vec!["above-low", "above-tie-1", "above-tie-2", "above-high"],
+            "above: endpoint lift applies to every edge, ties keep payload order",
         );
     }
 
