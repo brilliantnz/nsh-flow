@@ -437,10 +437,11 @@ impl CoreState {
 impl State {
     /// The visible flow rectangle when culling is on, `None` when it is off.
     ///
-    /// Every consumer reads it from committed signals, so the set is fresh
-    /// per commit and never per frame. Before the canvas has a size the
-    /// rectangle is empty, so culling starts blank rather than mounting
-    /// everything for one frame.
+    /// Paint consumers read it inside their bindings, so the culled set
+    /// follows `live_viewport` while a pan runs (nothing pops in or out
+    /// mid-drag) and the committed viewport otherwise. Before the canvas
+    /// has a size the rectangle is empty, so culling starts blank rather
+    /// than mounting everything for one frame.
     pub(super) fn visible_rect(&self) -> Option<Rect> {
         if !self.core.only_render_visible.get() {
             return None;
