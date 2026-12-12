@@ -22,7 +22,7 @@ use crate::core::viewport::{Point, Rect, fit_padding, fit_zoom_range, get_viewpo
 use super::super::emit::deferred;
 use super::super::focus::pointer_focused;
 use super::super::input::multi_modifier;
-use super::super::paint::{paint_connection, paint_edge_set};
+use super::super::paint::{TransformOrder, live_transform, paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, gate_open};
 use super::super::placement::{
     EdgeLayer, EdgePaint, PlacedNodes, edge_in_layer, edge_visible, fit_bounds,
@@ -301,7 +301,7 @@ fn dash_timing(cap: Option<f32>) -> KeyframeTiming {
     }
 }
 
-/// The most edges whose paint may run scale-first (see `paint_canvas`):
+/// The most edges whose paint may run scale-first (see `edge_paint_canvas`):
 /// at roughly 4µs of paint replay per painted edge, 256 edges replay in
 /// about a millisecond — the dash tick's 30 replays a second stay a few
 /// percent of a core, while the compositor layers stay viewport-sized
@@ -319,12 +319,25 @@ fn margin_free_paint(edge_count: usize) -> bool {
     edge_count <= MARGIN_FREE_EDGE_LIMIT
 }
 
-/// The canvas paint: edges in flow coordinates.
+/// One edge paint canvas: the edges below the nodes, or the edges reaching
+/// into a group above them.
 ///
-/// The canvas paints edges in flow coordinates; its transform follows the
-/// same animated values as the node layer, so an edge endpoint and its
-/// handle never drift apart.
-pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
+/// The canvas paints edges in flow coordinates under the live viewport
+/// transform ([`live_transform`]), so an edge endpoint and its handle never
+/// drift apart, and a native pan repaints it at its live position instead
+/// of freezing. Token, stroke, marker and dash resolution are read live on
+/// every replay — the same signals the two canvases this replaces read
+/// (order normalized to marker-first); the dash offset is the one shared
+/// `dash_phase` value for animated edges, constant zero under reduced motion.
+///
+/// `layer` is the parametric difference. The layer above the nodes paints
+/// only edges touching a group's child, only once the graph has a sub-flow
+/// at all, and never in `manual` mode (where every edge paints below,
+/// ordered by its own z-index). Its `manual` guard runs before anything
+/// else is read, and its sub-flow guard before the edge, selection and
+/// drag reads, so a guarded replay subscribes to nothing past the guard it
+/// stopped at. The layer below paints every other edge unguarded.
+pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() -> Painter + 'static {
     let paint_hub = state.gestures.hub.clone();
     let paint_defaults = state.gestures.default_edge_options.clone();
     let placed = state.core.placed;
@@ -348,6 +361,12 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
     let owned = state.clone();
 
     move || {
+        // A sub-flow edge only lifts itself above the nodes outside `manual`,
+        // where the edge's own z-index decides and this layer stays put.
+        if layer == EdgeLayer::AboveNodes && z_index_mode.get() == ZIndexMode::Manual {
+            return Painter::new();
+        }
+
         // Subscribe to handle measurement so an offset handle's edges repaint
         // when the handle registers, not on the next unrelated commit.
         if let Some(version) = paint_hub.registry().version() {
@@ -358,7 +377,6 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
         // so a prop change repaints markers without a remount.
         let marker_color = default_marker_color.get();
 
-        let visible = owned.visible_rect();
         let stroke = color(tokens::edge_stroke());
         let width = px(tokens::number(tokens::EDGE_WIDTH, 1.0));
         let selected_stroke = color(tokens::color(tokens::EDGE_STROKE_SELECTED, || {
@@ -369,41 +387,45 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
         // deep clone of every node and edge per paint would be its largest
         // allocation.
         placed.with(|nodes| {
+            // The above-nodes layer paints nothing until the graph has a
+            // sub-flow; the guard runs before the edge reads below, and a
+            // guarded replay subscribes to no edge, selection or drag state.
+            if layer == EdgeLayer::AboveNodes && !nodes.has_subflow() {
+                return Painter::new();
+            }
+
             edges.with(|edge_list| {
                 paint_selection.with(|edge_selection| {
                     live_drag.with(|live| {
+                        let visible = owned.visible_rect();
+
                         // This canvas sits at the root; the painter carries
                         // the whole live transform so a native pan repaints it
-                        // at its live position instead of freezing. Small
-                        // graphs paint scale-first, then the pan over the
-                        // zoom: the picture is identical (`zoom*p + pan`
-                        // either way), but the painted result keeps
-                        // viewport-sized compositor layers instead of
-                        // growing a pan-margin layer the platform keeps for
-                        // translate-first drawings. `zoom_display` is
-                        // clamped to the mount-time zoom limits
-                        // (`ZoomRange::try_new` rejects non-positive bounds
-                        // and falls back to 0.5–2.0), so the divisor is
-                        // always positive. Above `MARGIN_FREE_EDGE_LIMIT`
-                        // edges the order flips: the platform then
-                        // composites pans and replays the recorded drawing
-                        // with substituted slot values, measured cheaper
-                        // per dash tick at that size than replaying this
-                        // closure, at the cost of the margin layer.
+                        // at its live position instead of freezing. The order
+                        // follows `margin_free_paint` over every edge in the
+                        // graph (both layers decide by the same total): under
+                        // the limit the picture paints scale-first, above it
+                        // translate-first — see `MARGIN_FREE_EDGE_LIMIT`.
+                        // `zoom_display` is clamped to the mount-time zoom
+                        // limits (`ZoomRange::try_new` rejects non-positive
+                        // bounds and falls back to 0.5–2.0), so the divisor in
+                        // the scale-first spelling is always positive.
                         let live_x = pan_x.add(&auto_x).add(&gesture_x);
                         let live_y = pan_y.add(&auto_y).add(&gesture_y);
-                        let mut painter = Painter::new().line_width(width).stroke_color(stroke);
-                        painter = if margin_free_paint(edge_list.len()) {
-                            painter
-                                .scale(&zoom_display, &zoom_display)
-                                .translate(&live_x.div(&zoom_display), &live_y.div(&zoom_display))
-                        } else {
-                            painter
-                                .translate(&live_x, &live_y)
-                                .scale(&zoom_display, &zoom_display)
-                        };
+                        let painter = Painter::new().line_width(width).stroke_color(stroke);
+                        let painter = live_transform(
+                            painter,
+                            &live_x,
+                            &live_y,
+                            &zoom_display,
+                            if margin_free_paint(edge_list.len()) {
+                                TransformOrder::ScaleFirst
+                            } else {
+                                TransformOrder::TranslateFirst
+                            },
+                        );
 
-                        painter = paint_edge_set(
+                        paint_edge_set(
                             painter,
                             edge_list,
                             nodes,
@@ -430,12 +452,10 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                                 elevate: elevate_edges_on_select.get(),
                                 mode: z_index_mode.get(),
                                 selected: &edge_selection.nodes,
-                                layer: EdgeLayer::BelowNodes,
+                                layer,
                                 offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
                             },
-                        );
-
-                        painter
+                        )
                     })
                 })
             })
@@ -500,12 +520,16 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
         // trails by that delta and settles at rest.
         let live_x = pan_x.add(&auto_x).add(&gesture_x);
         let live_y = pan_y.add(&auto_y).add(&gesture_y);
-        // Scale-first, as in `paint_canvas` for graphs under the edge
+        // Scale-first, as in `edge_paint_canvas` for graphs under the edge
         // limit; a single preview line replays for next to nothing at
         // any graph size, so no threshold applies here.
-        let painter = Painter::new()
-            .scale(&zoom_display, &zoom_display)
-            .translate(&live_x.div(&zoom_display), &live_y.div(&zoom_display));
+        let painter = live_transform(
+            Painter::new(),
+            &live_x,
+            &live_y,
+            &zoom_display,
+            TransformOrder::ScaleFirst,
+        );
 
         paint_connection(
             painter,
@@ -517,119 +541,6 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
             line_style.as_ref(),
             correction,
         )
-    }
-}
-
-/// The above-nodes paint: edges touching a group's child.
-///
-/// Edges whose endpoint lives inside a group paint above the nodes, so a
-/// group's child never hides its own connections. The layer only mounts
-/// when the graph has a sub-flow at all.
-pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
-    let paint_above_selection = state.core.selection;
-    let paint_above_hub = state.gestures.hub.clone();
-    let paint_above_defaults = state.gestures.default_edge_options.clone();
-    let placed = state.core.placed;
-    let edges = state.core.edges;
-    let auto_x = state.viewport.auto_x;
-    let auto_y = state.viewport.auto_y;
-    let pan_x = state.viewport.pan_x;
-    let pan_y = state.viewport.pan_y;
-    let zoom_display = state.viewport.zoom_display;
-    let gesture_x = state.viewport.gesture_offset_x;
-    let gesture_y = state.viewport.gesture_offset_y;
-    let z_index_mode = state.core.z_index_mode;
-    let focused_edge = state.gestures.focused_edge;
-    let hovered_edge = state.core.hovered_edge;
-    let dash_phase = state.core.dash_phase;
-    let elevate_edges_on_select = state.core.elevate_edges_on_select;
-    let connection_rule = state.core.props.connection_rule;
-    let paint_above_marker_color = state.gestures.default_marker_color;
-    let live_drag = state.gestures.live_drag;
-    let owned = state.clone();
-
-    move || {
-        // A sub-flow edge only lifts itself above the nodes outside `manual`,
-        // where the edge's own z-index decides and the layer stays put.
-        if z_index_mode.get() == ZIndexMode::Manual {
-            return Painter::new();
-        }
-
-        if let Some(version) = paint_above_hub.registry().version() {
-            let _ = version.get();
-        }
-
-        let stroke = color(tokens::edge_stroke());
-        let width = px(tokens::number(tokens::EDGE_WIDTH, 1.0));
-        let selected_stroke = color(tokens::color(tokens::EDGE_STROKE_SELECTED, || {
-            theme().primary
-        }));
-
-        // The marker default reads live here too; see `paint_canvas`.
-        let marker_color = paint_above_marker_color.get();
-
-        // Borrow the payloads and the selection; see `paint_canvas`.
-        placed.with(|nodes| {
-            if !nodes.has_subflow() {
-                return Painter::new();
-            }
-
-            edges.with(|edge_list| {
-                paint_above_selection.with(|above_selection| {
-                    live_drag.with(|live| {
-                        // This canvas sits at the root, above the node layer;
-                        // the painter carries the whole live transform so an
-                        // above edge follows a pan, an auto-pan and a live
-                        // gesture exactly as a node does. Scale-first under
-                        // the edge limit, as in `paint_canvas`.
-                        let live_x = pan_x.add(&auto_x).add(&gesture_x);
-                        let live_y = pan_y.add(&auto_y).add(&gesture_y);
-                        let mut painter = Painter::new().line_width(width).stroke_color(stroke);
-                        painter = if margin_free_paint(edge_list.len()) {
-                            painter
-                                .scale(&zoom_display, &zoom_display)
-                                .translate(&live_x.div(&zoom_display), &live_y.div(&zoom_display))
-                        } else {
-                            painter
-                                .translate(&live_x, &live_y)
-                                .scale(&zoom_display, &zoom_display)
-                        };
-
-                        paint_edge_set(
-                            painter,
-                            edge_list,
-                            nodes,
-                            owned.visible_rect(),
-                            &EdgePaint {
-                                hub: paint_above_hub.registry(),
-                                defaults: paint_above_defaults.as_ref(),
-                                stroke,
-                                width,
-                                selected_stroke,
-                                marker_fallback: color(tokens::color(tokens::MARKER, || {
-                                    theme().muted_foreground
-                                }))
-                                .into(),
-                                default_marker_color: marker_color.as_deref(),
-                                focused: focused_edge.get().as_deref(),
-                                hovered: hovered_edge.get().as_deref(),
-                                dash_offset: if reduce_motion() {
-                                    CanvasArg::from(px(0.0))
-                                } else {
-                                    CanvasArg::from(&dash_phase)
-                                },
-                                connection_mode: current_connection_mode(connection_rule),
-                                elevate: elevate_edges_on_select.get(),
-                                mode: z_index_mode.get(),
-                                selected: &above_selection.nodes,
-                                layer: EdgeLayer::AboveNodes,
-                                offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
-                            },
-                        )
-                    })
-                })
-            })
-        })
     }
 }
 

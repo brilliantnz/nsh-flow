@@ -7,6 +7,7 @@ use nsh_core::prelude::*;
 use super::registry::{register, unregister};
 
 use crate::components::flow_view::NshFlowViewScope;
+use crate::components::flow_view::paint::{TransformOrder, live_transform};
 use crate::components::geom::{bounds_of, points};
 use crate::components::tokens;
 use crate::core::viewport::{Point, Rect};
@@ -353,15 +354,19 @@ pub(crate) fn paint_background(
     // view zooms out.
     let dot_floor = 2.5 / zoom_value;
 
-    // Scale first, then the pan over the zoom: the picture is identical
-    // (`zoom*p + pan` either way), but the painted result keeps
-    // viewport-sized compositor layers instead of growing a pan-margin
-    // layer the platform keeps for translate-first drawings. `zoom` is
-    // the display zoom, clamped to the mount-time zoom limits, which
-    // are always strictly positive, so the divisor is always positive.
-    painter = painter
-        .scale(zoom, zoom)
-        .translate(&pan_x.div(zoom), &pan_y.div(zoom));
+    // Scale first, then the pan over the zoom, as in `live_transform`:
+    // the auto-pan and gesture terms ride the wrapper's bound translation,
+    // so the painter carries only the committed pan (`pan_x` / `pan_y`
+    // nodes). `zoom` is the display zoom, clamped to the mount-time zoom
+    // limits, which are always strictly positive, so the divisor is
+    // always positive.
+    painter = live_transform(
+        painter,
+        pan_x.node(),
+        pan_y.node(),
+        zoom,
+        TransformOrder::ScaleFirst,
+    );
 
     // The fill shares the pattern's flow-space transform and covers the same
     // overscanned area, so a gesture never reveals the canvas through it.

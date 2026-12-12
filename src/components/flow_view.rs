@@ -62,7 +62,7 @@ mod emit;
 mod focus;
 mod hit;
 mod input;
-mod paint;
+pub(crate) mod paint;
 mod payload;
 pub(crate) mod placement;
 mod props;
