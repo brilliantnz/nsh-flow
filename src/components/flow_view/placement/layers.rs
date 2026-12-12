@@ -6,8 +6,8 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::super::{
-    BTreeSet, ConnectionMode, DefaultEdgeOptions, EdgeRender, HandleRegistry, Ink, NodeRender,
-    ZIndexMode,
+    BTreeSet, CanvasArg, ConnectionMode, DefaultEdgeOptions, EdgeRender, HandleRegistry, Ink,
+    NodeRender, ZIndexMode,
 };
 use super::{NodeOffsets, PlacedNode, PlacedNodes};
 
@@ -153,7 +153,7 @@ pub(crate) enum EdgeLayer {
 
 /// What one edge layer needs from the canvas: its hub, the stroke, and the
 /// focus and dash state of this commit.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) struct EdgePaint<'a> {
     /// The handle registry edges route through.
     pub(crate) hub: &'a HandleRegistry,
@@ -183,10 +183,10 @@ pub(crate) struct EdgePaint<'a> {
     /// The edge under the pointer, if any.
     pub(crate) hovered: Option<&'a str>,
 
-    /// The animated dash phase for this commit: a forward phase that
-    /// increases each frame. The canvas offset is its negation, so the
-    /// dashes move toward the edge's target.
-    pub(crate) dash_offset: f64,
+    /// The animated dash offset for this commit: the platform animated
+    /// value the dash march advances, or a constant zero under reduced
+    /// motion.
+    pub(crate) dash_offset: CanvasArg,
 
     /// How handles may pair, which decides where an edge may anchor.
     pub(crate) connection_mode: ConnectionMode,

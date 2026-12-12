@@ -14,8 +14,8 @@ use crate::bridge::{
 use crate::controller::ControllerHandle;
 use crate::core::viewport::{Point, Viewport};
 
-use super::DEFAULT_DELETE_KEY;
 use super::input::DEFAULT_SELECTION_KEY;
+use super::{DEFAULT_ANIMATED_DASH_FRAME_RATE, DEFAULT_DELETE_KEY};
 
 /// The props of [`NshFlowView`].
 #[derive(Debug, Clone, PartialEq, Props)]
@@ -151,6 +151,21 @@ pub struct NshFlowViewProps {
     /// the animated system.
     #[prop(default = true)]
     pub animate_viewport: Prop<bool>,
+
+    /// The frame rate, in frames per second, the animated edges' dash
+    /// march plays at (default: 30). Read live: changing it while the
+    /// animation runs restarts the animation with the new timing, and the
+    /// dash phase resets at that moment.
+    ///
+    /// A finite value above zero caps the march at that many frames per
+    /// second. Zero or a negative value removes the cap: the platform then
+    /// replays the dash at the display rate, which redraws the animated
+    /// edges on every vsync and costs more CPU while any animated edge
+    /// exists. A non-finite value (NaN or infinite) falls back to the
+    /// default 30. Under reduced motion animated edges stay static, so
+    /// the rate has no effect there.
+    #[prop(default = DEFAULT_ANIMATED_DASH_FRAME_RATE)]
+    pub animated_dash_frame_rate: Prop<f64>,
 
     /// Whether presses on nodes may drag them. A node's own `draggable`
     /// override wins over this global switch.
