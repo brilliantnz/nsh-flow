@@ -3739,6 +3739,73 @@ mod tests {
         viewport_host(ViewportHostConfig::default())
     }
 
+    /// A culling canvas with one draggable node and one node offscreen to
+    /// its right, with the committed pan and the drag-stop payload on
+    /// screen, for the auto-pan culling test.
+    fn auto_pan_culling_view() -> impl IntoElement {
+        let pan_text = signal("pan 0,0".to_owned());
+        let stop_text = signal("drag -".to_owned());
+        // The ids whose node content laid out, which proves what the
+        // culling run mounted: a culled node never lays out.
+        let mounted_text = signal(String::new());
+        let nodes = vec![
+            NodeRender::new("drag", 120.0, 200.0, "DragMe"),
+            NodeRender::new("far", 1000.0, 200.0, "FarNode"),
+        ];
+
+        view().flex_1().bg(move || theme().background).child(
+            nsh_flow_view()
+                .nodes(nodes)
+                .only_render_visible_elements(true)
+                .auto_pan_on_node_drag(true)
+                .auto_pan_on_selection(false)
+                .on_viewport_change(move |next: &Viewport| {
+                    pan_text.set(format!("pan {:.0},{:.0}", next.x.round(), next.y.round()));
+                })
+                .on_node_drag_stop(move |event: &NodeDragEvent| {
+                    stop_text.set(format!(
+                        "drag {} {:.0},{:.0}",
+                        event.node.id,
+                        event.node.x.round(),
+                        event.node.y.round()
+                    ));
+                })
+                .render_node(move |node: &NodeRender| {
+                    let id = node.id.clone();
+
+                    view()
+                        .on_layout(move |_bounds: &Bounds<Points>| {
+                            mounted_text.update(|text| {
+                                if !text.split(',').any(|part| part == id) {
+                                    if !text.is_empty() {
+                                        text.push(',');
+                                    }
+                                    text.push_str(&id);
+                                }
+                            });
+                        })
+                        .child(text(node.label.clone()))
+                })
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .top(px(8.0))
+                        .flex_col()
+                        .gap_1()
+                        .pointer_events(PointerEvents::None)
+                        .child(text(move || pan_text.get()).test_id("cull-pan"))
+                        .child(text(move || stop_text.get()).test_id("cull-drag-stop"))
+                        .child(text(move || mounted_text.get()).test_id("cull-mounted")),
+                ),
+        )
+    }
+
+    #[component]
+    fn AutoPanCullingHost() -> impl IntoElement {
+        auto_pan_culling_view()
+    }
+
     #[component]
     fn CullingHost() -> impl IntoElement {
         viewport_host(ViewportHostConfig {
@@ -6682,6 +6749,171 @@ mod tests {
     fn without_culling_the_far_nodes_render() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<VisibilityHost>())?;
         wait_for_text(&mut app, "far-1")?;
+
+        Ok(())
+    }
+
+    /// Parses the `pan {x},{y}` readout the auto-pan culling host shows.
+    fn read_pan_x(app: &Headless) -> Result<f64, String> {
+        let text = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("pan "))
+            .ok_or_else(|| "the pan readout must be on screen".to_owned())?;
+        let coords = text
+            .strip_prefix("pan ")
+            .ok_or_else(|| format!("the pan readout is malformed: {text}"))?;
+        let x = coords
+            .split(',')
+            .next()
+            .ok_or_else(|| format!("the pan readout is malformed: {text}"))?;
+
+        x.parse::<f64>()
+            .map_err(|_| format!("the pan readout is malformed: {text}"))
+    }
+
+    #[test]
+    fn auto_pan_reveals_offscreen_nodes_during_a_held_drag() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<AutoPanCullingHost>())?;
+        app.wait_for("DragMe")?;
+
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("FarNode"))
+        {
+            return Err("the far node must be culled before the drag".to_owned());
+        }
+
+        // Hold the node past the right edge: auto-pan scrolls the view
+        // under it while the gesture still runs.
+        app.drag_and_hold(
+            "label:node drag",
+            point(px(800.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+
+        // The offscreen node mounts mid-drag, before any drop commits the
+        // pan: culling followed the quantized live viewport. The mounted
+        // readout records layout (a culled node never lays out), because
+        // the screen snapshot does not refresh node labels while the
+        // platform holds the pan.
+        app.wait_until(
+            "the far node to mount during the held drag",
+            Duration::from_secs(3),
+            |screen| {
+                screen
+                    .texts()
+                    .iter()
+                    .any(|text| text.split(',').any(|part| part == "far"))
+            },
+        )?;
+
+        // Keep dwelling: auto-pan runs well past the far node, and the
+        // dragged node's committed rect is far behind the live rect. The
+        // drag must survive every quantized rebuild with both nodes
+        // mounted (the monotonic accumulation and force-keep above keep
+        // them in the island), which the drop below proves by landing.
+        //
+        // The dwell polls state in bounded increments instead of sleeping
+        // blind: neither the pan readout (committed-only until the fold)
+        // nor screen layouts/texts refresh while the platform holds the
+        // pan in headless, so the mounted readout — the one live signal —
+        // is the observable; it must keep reporting both nodes. The total
+        // dwell is what carries the fold past the far node, which the
+        // final pan assert below verifies by distance (past −1150 is at
+        // least fifteen further 64px quantized steps after the reveal).
+        let mut dwelt = Duration::ZERO;
+
+        while dwelt < Duration::from_millis(1800) {
+            app.wait(Duration::from_millis(200))?;
+            dwelt += Duration::from_millis(200);
+
+            let texts = app.screen().texts();
+            let far_mounted = texts
+                .iter()
+                .any(|text| text.split(',').any(|part| part == "far"));
+            let drag_mounted = texts.iter().any(|text| text.contains("DragMe"));
+
+            if !far_mounted || !drag_mounted {
+                return Err("both nodes must stay mounted for the whole held drag".to_owned());
+            }
+        }
+
+        if !app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("DragMe"))
+        {
+            return Err("the dragged node must stay mounted throughout the drag".to_owned());
+        }
+
+        app.drop_held()?;
+
+        // The gesture survived every quantized rebuild: the stop reports
+        // the dragged node at the place the pointer left it. Its screen
+        // x (committed pan plus committed node x) sits at the held pointer
+        // near the right edge.
+        app.wait_until(
+            "the drag stop after the auto-pan",
+            Duration::from_secs(3),
+            |screen| {
+                screen
+                    .texts()
+                    .iter()
+                    .any(|text| text.starts_with("drag drag "))
+            },
+        )?;
+        app.wait_until("the folded auto-pan", Duration::from_secs(3), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| text.starts_with("pan ") && *text != "pan 0,0")
+        })?;
+
+        let pan_x = read_pan_x(&app)?;
+        let stop_text = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("drag drag "))
+            .ok_or_else(|| "the drag stop must be on screen".to_owned())?;
+        let stop_x: f64 = stop_text
+            .strip_prefix("drag drag ")
+            .and_then(|coords| coords.split(',').next())
+            .and_then(|x| x.parse().ok())
+            .ok_or_else(|| format!("the drag stop readout is malformed: {stop_text}"))?;
+
+        let screen_x = stop_x + pan_x;
+        if !(700.0..=1100.0).contains(&screen_x) {
+            return Err(format!(
+                "the dropped node must land at the held pointer: stop x {stop_x}, pan x {pan_x}, screen x {screen_x}",
+            ));
+        }
+
+        // The dwell ran the pan past the far node at the committed
+        // viewport (visible left edge beyond its right edge), so the
+        // monotonic accumulation is gone after the drop and it unmounts
+        // again. A leaked accumulation would keep it mounted here.
+        if pan_x > -1150.0 {
+            return Err(format!(
+                "the held auto-pan must run past the far node before the drop: pan x {pan_x}",
+            ));
+        }
+
+        if app
+            .screen()
+            .texts()
+            .iter()
+            .any(|text| text.contains("FarNode"))
+        {
+            return Err(
+                "the far node must unmount after the drop once it is offscreen again".to_owned(),
+            );
+        }
 
         Ok(())
     }

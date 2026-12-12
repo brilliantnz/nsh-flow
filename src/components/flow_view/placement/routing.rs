@@ -236,6 +236,7 @@ mod tests {
                     position: side,
                     rect: handle_rect(bounds, side, offset, crate::components::connect::HANDLE_DOT),
                 },
+                node_bounds: bounds,
                 rule: None,
                 connectable: true,
                 connectable_start: true,
@@ -293,6 +294,7 @@ mod tests {
                         crate::components::connect::HANDLE_DOT,
                     ),
                 },
+                node_bounds: bounds,
                 rule: None,
                 connectable: true,
                 connectable_start: true,
@@ -1051,6 +1053,188 @@ mod tests {
                 "an unknown target handle id resolves nowhere in {mode:?} mode",
             );
         }
+    }
+
+    #[test]
+    fn a_culled_top_target_anchors_at_its_top_handle_not_the_left_midpoint() {
+        use crate::components::connect::handle_key;
+
+        let registry = HandleRegistry::default();
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds_b,
+            FlowPosition::Top,
+            0.0,
+        );
+        // The node culls: its handle unmounts and retires.
+        registry.retire(&handle_key("b", HandleKind::Target, Some("in")));
+
+        let placed = placed_pair();
+        let edge = pair_edge(None, Some("in"));
+        let (_, target) = edge_endpoints(
+            &edge,
+            &NodeIndex::new(&placed),
+            &registry,
+            ConnectionMode::Strict,
+            None,
+        )
+        .expect("a culled node still anchors its edge at the retired handle");
+
+        assert_eq!(
+            target,
+            EdgeEndpoint {
+                point: Point { x: 275.0, y: -4.0 },
+                side: FlowPosition::Top,
+            },
+            "the culled top target anchors at its top handle (the dot's outer edge, as live), not the left-midpoint fallback",
+        );
+    }
+
+    #[test]
+    fn a_culled_endpoint_follows_the_node_when_it_moves_and_resizes() {
+        use crate::components::connect::handle_key;
+
+        let registry = HandleRegistry::default();
+        let measured_bounds = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            measured_bounds,
+            FlowPosition::Top,
+            10.0,
+        );
+        registry.retire(&handle_key("b", HandleKind::Target, Some("in")));
+
+        // Node b moved to (300, 100) at 200x80 while culled.
+        let mut moved_b = NodeRender::new("b", 300.0, 100.0, "B");
+        moved_b.width = Some(200.0);
+        moved_b.height = Some(80.0);
+        let nodes = vec![NodeRender::new("a", 0.0, 0.0, "A"), moved_b];
+        let placed = super::super::place_nodes(std::rc::Rc::new(nodes), Point::default());
+        let edge = pair_edge(None, Some("in"));
+        let (_, target) = edge_endpoints(
+            &edge,
+            &NodeIndex::new(&placed),
+            &registry,
+            ConnectionMode::Strict,
+            None,
+        )
+        .expect("the moved culled node still anchors its edge");
+
+        assert_eq!(
+            target,
+            EdgeEndpoint {
+                point: Point { x: 410.0, y: 96.0 },
+                side: FlowPosition::Top,
+            },
+            "the dead anchor follows the current rect with its measured offset preserved",
+        );
+    }
+
+    #[test]
+    fn a_live_handle_blocks_the_dead_fallback_for_a_wrong_id() {
+        use crate::components::connect::handle_key;
+
+        let registry = HandleRegistry::default();
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds_b,
+            FlowPosition::Top,
+            0.0,
+        );
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("gone"),
+            bounds_b,
+            FlowPosition::Left,
+            0.0,
+        );
+        registry.retire(&handle_key("b", HandleKind::Target, Some("gone")));
+
+        let placed = placed_pair();
+        let edge = pair_edge(None, Some("gone"));
+
+        assert!(
+            edge_endpoints(
+                &edge,
+                &NodeIndex::new(&placed),
+                &registry,
+                ConnectionMode::Strict,
+                None,
+            )
+            .is_none(),
+            "a live handle on the node means a wrong id resolves nowhere, dead entry notwithstanding",
+        );
+    }
+
+    #[test]
+    fn a_deleted_node_never_resurrects_through_its_tombstone() {
+        use crate::components::connect::handle_key;
+
+        let registry = HandleRegistry::default();
+        let bounds_b = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        register_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds_b,
+            FlowPosition::Top,
+            0.0,
+        );
+        registry.retire(&handle_key("b", HandleKind::Target, Some("in")));
+
+        let nodes = vec![NodeRender::new("a", 0.0, 0.0, "A")];
+        let placed = super::super::place_nodes(std::rc::Rc::new(nodes), Point::default());
+        let edge = pair_edge(None, Some("in"));
+
+        assert!(
+            edge_endpoints(
+                &edge,
+                &NodeIndex::new(&placed),
+                &registry,
+                ConnectionMode::Strict,
+                None,
+            )
+            .is_none(),
+            "a node missing from the graph resolves no endpoint, tombstone or not",
+        );
     }
 
     #[test]

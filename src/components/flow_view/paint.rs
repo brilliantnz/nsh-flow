@@ -70,7 +70,20 @@ pub(super) fn paint_edge_set(
             continue;
         }
 
-        if let Some(visible) = visible
+        // An edge incident to the dragged set paints even when its
+        // committed endpoint boxes sit outside the visible rect: the
+        // endpoint follows the drag, so culling it would break the edge
+        // at the cursor mid-gesture. This bypass intentionally applies
+        // only with live gestures (`paint.offsets` present): with them
+        // off the dragged endpoint cannot route live anyway (a
+        // pre-existing limitation), so incident edges follow the rect
+        // test while the node itself stays force-kept mounted.
+        let incident_to_drag = paint.offsets.is_some_and(|offsets| {
+            offsets.ids.contains(&edge.source) || offsets.ids.contains(&edge.target)
+        });
+
+        if !incident_to_drag
+            && let Some(visible) = visible
             && (!rect_has_area(visible)
                 || !edge_overlaps(source_node.rect, target_node.rect, visible))
         {
@@ -724,6 +737,133 @@ mod tests {
         assert_ne!(
             plain, selected,
             "a plain edge keeps the dim default ink, distinct from the bright one",
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario table pins every visibility cell of the paint cull"
+    )]
+    fn an_offscreen_edge_incident_to_a_drag_paints_but_a_stranger_is_culled() {
+        use nsh_core::canvas::CanvasOp;
+
+        use super::super::placement::{EdgeLayer, NodeOffsets};
+        use crate::bridge::NodeRender;
+        use crate::components::flow_view::placement::place_nodes;
+
+        let ink = nsh_core::element::Hsla::from(Ink::parse("red").expect("a named color parses"));
+        let sized = |id: &str, x: f64, label: &str| NodeRender {
+            width: Some(150.0),
+            height: Some(56.0),
+            ..NodeRender::new(id, x, 0.0, label)
+        };
+        let nodes = vec![
+            sized("a", 0.0, "A"),
+            sized("b", 200.0, "B"),
+            sized("c", 400.0, "C"),
+            sized("d", 600.0, "D"),
+        ];
+        let placed = place_nodes(std::rc::Rc::new(nodes), Point::default());
+        let registry = crate::components::connect::HandleRegistry::default();
+        let selected_nodes = std::collections::BTreeSet::new();
+        // A rect far from every node, and one covering only a and b.
+        let far_visible = Rect {
+            x: 5000.0,
+            y: 5000.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        let ab_visible = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 100.0,
+        };
+        let edge = |id: &str, source: &str, target: &str| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            ..EdgeRender::default()
+        };
+        // e1: both endpoints visible under `ab_visible`. e2: one visible
+        // (a), one culled (c). e3: both culled under either rect.
+        let edges = vec![
+            edge("e1", "a", "b"),
+            edge("e2", "a", "c"),
+            edge("e3", "c", "d"),
+        ];
+
+        let painted_strokes =
+            |set: &[EdgeRender], visible: Rect, offsets: Option<NodeOffsets<'_>>| {
+                let drawing = paint_edge_set(
+                    Painter::new(),
+                    set,
+                    &placed,
+                    Some(visible),
+                    &EdgePaint {
+                        hub: &registry,
+                        defaults: None,
+                        stroke: ink,
+                        width: 1.0,
+                        selected_stroke: ink,
+                        marker_fallback: Ink::TRANSPARENT,
+                        default_marker_color: None,
+                        focused: None,
+                        hovered: None,
+                        dash_offset: CanvasArg::from(px(0.0)),
+                        connection_mode: crate::core::hit::ConnectionMode::Strict,
+                        elevate: false,
+                        mode: crate::bridge::ZIndexMode::default(),
+                        selected: &selected_nodes,
+                        layer: EdgeLayer::BelowNodes,
+                        offsets,
+                    },
+                )
+                .finish();
+
+                drawing
+                    .ops
+                    .iter()
+                    .filter(|op| matches!(op, CanvasOp::StrokeStyle(_)))
+                    .count()
+            };
+
+        let carried = std::collections::BTreeSet::from(["a".to_owned()]);
+        let offsets = NodeOffsets {
+            ids: &carried,
+            offset: Point::default(),
+        };
+
+        assert_eq!(
+            painted_strokes(&edges, far_visible, None),
+            0,
+            "an offscreen edge is culled when no drag carries an endpoint",
+        );
+        assert_eq!(
+            painted_strokes(&edges, far_visible, Some(offsets)),
+            2,
+            "only edges incident to the dragged node paint; the stranger stays culled",
+        );
+        assert_eq!(
+            painted_strokes(&edges[..1], ab_visible, None),
+            1,
+            "an edge with both endpoints visible paints",
+        );
+        assert_eq!(
+            painted_strokes(&edges[1..2], ab_visible, None),
+            1,
+            "an edge to a culled endpoint still paints its in-rect segment (union-box rule)",
+        );
+        assert_eq!(
+            painted_strokes(&edges[1..2], ab_visible, Some(offsets)),
+            1,
+            "the same edge paints while a drag carries its visible endpoint",
+        );
+        assert_eq!(
+            painted_strokes(&edges, ab_visible, None),
+            2,
+            "the two union-overlapping edges paint; the both-outside stranger does not",
         );
     }
 

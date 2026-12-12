@@ -301,8 +301,10 @@ impl<'a> PayloadIndex<'a> {
 }
 
 /// The endpoint an edge uses at one node: its registered handle when one is
-/// eligible for the edge's handle id, else the node's side midpoint — but
-/// only when the node has no registered handles at all.
+/// eligible for the edge's handle id, else — when the node has no live
+/// handles because it is culled — its retired handle recomputed on its
+/// current bounds, else the node's side midpoint for a node that never
+/// registered handles at all.
 ///
 /// Eligibility follows the reference's handle lookup. The source end reads
 /// source handles only. The target end reads target handles, and in loose
@@ -354,22 +356,44 @@ fn edge_endpoint(
         let entry = index.get(edge_node)?;
         let bounds = entry.rect;
 
-        // A node's declared fallback side wins over the reference default:
-        // source-right / target-left.
-        let side = match kind {
-            HandleKind::Source => entry
-                .payload
-                .source_position
-                .map_or(FlowPosition::Right, FlowPosition::from),
-            HandleKind::Target => entry
-                .payload
-                .target_position
-                .map_or(FlowPosition::Left, FlowPosition::from),
-        };
+        // No live handle is registered on this node. A culled node's
+        // handles retired on unmount: anchor at the retired handle
+        // recomputed on the node's current bounds, so the endpoint is
+        // identical whether the node is mounted or culled and follows
+        // the node if it moves or resizes while culled. Only a node
+        // that never registered (or whose tombstones were shed) reaches
+        // the synthetic fallback below. A missing node already returned
+        // `None` above, so a tombstone can never resurrect its edges.
+        if let Some(dead) = crate::components::connect::resolve_dead_handle(
+            registry,
+            edge_node,
+            kind,
+            handle_id,
+            connection_mode,
+            bounds,
+        ) {
+            EdgeEndpoint {
+                point: handle_anchor(&dead),
+                side: dead.position,
+            }
+        } else {
+            // A node's declared fallback side wins over the reference default:
+            // source-right / target-left.
+            let side = match kind {
+                HandleKind::Source => entry
+                    .payload
+                    .source_position
+                    .map_or(FlowPosition::Right, FlowPosition::from),
+                HandleKind::Target => entry
+                    .payload
+                    .target_position
+                    .map_or(FlowPosition::Left, FlowPosition::from),
+            };
 
-        EdgeEndpoint {
-            point: bounds.side_midpoint(side),
-            side,
+            EdgeEndpoint {
+                point: bounds.side_midpoint(side),
+                side,
+            }
         }
     };
 
@@ -556,6 +580,7 @@ mod tests {
                         crate::components::connect::HANDLE_DOT,
                     ),
                 },
+                node_bounds: bounds,
                 rule: None,
                 connectable: true,
                 connectable_start: true,
@@ -654,6 +679,37 @@ mod tests {
         assert!(
             !edge_overlaps(far_box, far_box, visible),
             "an edge whose endpoints are outside the rectangle must be culled",
+        );
+        assert!(
+            edge_overlaps(inside_box, far_box, visible),
+            "an edge with one endpoint outside still paints its in-rect segment",
+        );
+
+        // Both endpoints far on the same side: the union box stays outside
+        // and the edge is culled. On opposite sides the union box covers
+        // the rectangle, so the edge paints a crossing line even though
+        // neither endpoint renders — the reference rule, kept so a viewer
+        // can track a connection whose ends are both offscreen.
+        let far_left = Rect {
+            x: -2000.0,
+            y: -2000.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let far_right = Rect {
+            x: 2000.0,
+            y: -2000.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        assert!(
+            !edge_overlaps(far_left, far_right, visible),
+            "an edge between same-side offscreen endpoints must be culled",
+        );
+        assert!(
+            edge_overlaps(far_left, far_box, visible),
+            "an edge between opposite offscreen endpoints paints across, matching the reference union-box rule",
         );
     }
 }

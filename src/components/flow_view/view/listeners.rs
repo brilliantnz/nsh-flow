@@ -140,6 +140,7 @@ pub(super) fn build_hub(
     page_origin: Stored<Point>,
     start_auto_pan: &Rc<dyn Fn(AutoPanStart)>,
     auto_pan_fold: &AutoPanFold,
+    stop_auto_pan: &Rc<dyn Fn()>,
 ) -> ConnectionContext {
     let handle_version = signal(0_u64);
     let registry = HandleRegistry::with_version(handle_version);
@@ -204,8 +205,14 @@ pub(super) fn build_hub(
         },
         auto_pan_end: {
             let fold = Rc::clone(auto_pan_fold);
+            let stop = Rc::clone(stop_auto_pan);
 
             Rc::new(move || {
+                // Stop the loop with the fold, as `end_auto_pan` does for
+                // the other gestures: a tick of the finished connection
+                // must not resurrect its auto-pan (or its culling mirror)
+                // after the fold cleared both.
+                stop();
                 fold.borrow()
                     .as_ref()
                     .map_or(Point::default(), |fold| fold())
@@ -650,6 +657,8 @@ pub(super) fn init(
         let auto_shift = viewport_state.auto_shift;
         let live_pointer = gestures.live_pointer;
         let viewport = viewport_state.viewport;
+        let live_viewport = viewport_state.live_viewport;
+        let auto_pan_live = Rc::clone(&gestures.auto_pan_live);
 
         Rc::new(move || {
             let total = auto_total.get_untracked();
@@ -657,6 +666,10 @@ pub(super) fn init(
             auto_y.set(0.0);
             auto_shift.set(Point::default());
             live_pointer.set(None);
+            // The tick mirrored its clamped candidate into the live
+            // viewport for culling; the fold drops that mirror (while it
+            // still owns it) as the committed viewport below takes over.
+            super::gestures::clear_auto_pan_live(&auto_pan_live, live_viewport);
 
             if total == Point::default() {
                 return total;
