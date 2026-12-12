@@ -533,8 +533,8 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
 
                             labels.push(
                                 nsh_flow_edge_text()
-                                    .x(routed.path.label_x)
-                                    .y(routed.path.label_y)
+                                    .x(routed.label_anchor().x)
+                                    .y(routed.label_anchor().y)
                                     .label(label)
                                     .show_bg(
                                         edge.label_show_bg.unwrap_or(DEFAULT_EDGE_TEXT_SHOW_BG),

@@ -4,8 +4,8 @@
 //! marquee paint in flow coordinates under the shared pan and zoom.
 
 use super::placement::{
-    NodeIndex, PaintZ, PlacedNodes, edge_in_layer, edge_visible, parented_ids,
-    resolved_edge_options, route_edge,
+    NodeIndex, PaintZ, PlacedNodes, RoutedEdge, edge_in_layer, edge_visible, parented_ids,
+    route_edge,
 };
 use super::{
     ANIMATED_DASH, ANIMATED_DASH_GAP, AccessibilityRole, Accessible, ActiveConnection,
@@ -13,8 +13,8 @@ use super::{
     CONNECTION_DASH, CONNECTION_GAP, CanvasArg, ConnectionContext, ConnectionLineKind,
     ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
     Interactive, IntoElement, MarkerType, Memo, Painter, PanEvent, Rect, RegisteredHandle,
-    RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal, Styled, color,
-    handle_anchor, marker_triangle, theme, tokens, view,
+    SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal, Styled, color, handle_anchor,
+    marker_triangle, theme, tokens, view,
 };
 use crate::bridge::HandleType;
 use crate::components::connect::pan_activation;
@@ -84,7 +84,11 @@ pub(super) fn paint_edge_set(
             continue;
         }
 
-        let Some(routed) = route_edge(
+        // One routing, one option resolution: the routed edge carries the
+        // path-only route (no sampling polyline), the resolved options
+        // paint reads (animated dash, markers, parsed marker inks) and the
+        // endpoints the marker tips anchor on.
+        let Some(routed_edge) = route_edge(
             edge,
             &index,
             paint.hub,
@@ -94,7 +98,8 @@ pub(super) fn paint_edge_set(
         ) else {
             continue;
         };
-        let resolved = resolved_edge_options(edge, paint.defaults);
+        let routed = &routed_edge.path;
+        let resolved = &routed_edge.resolved;
 
         let stroke = if edge_is_bright(edge.selected, paint.hovered, paint.focused, &edge.id) {
             paint.selected_stroke
@@ -128,9 +133,7 @@ pub(super) fn paint_edge_set(
 
         painter = paint_edge_markers(
             painter,
-            resolved.marker_start.as_ref(),
-            resolved.marker_end.as_ref(),
-            &routed,
+            &routed_edge,
             paint.marker_fallback,
             default_marker_ink,
             paint.width,
@@ -140,16 +143,15 @@ pub(super) fn paint_edge_set(
     painter
 }
 
-/// The ink a marker paints with: its own color, else the view's default
-/// marker color, else `fallback` (the `nshf-marker` token, else the
-/// `muted-foreground` role at full opacity).
-fn marker_ink(marker: &EdgeMarker, default_ink: Option<Ink>, fallback: Ink) -> Ink {
-    marker
-        .color
-        .as_deref()
-        .and_then(Ink::parse)
-        .or(default_ink)
-        .unwrap_or(fallback)
+/// The ink a marker paints with: its own parsed color, else the view's
+/// default marker color, else `fallback` (the `nshf-marker` token, else
+/// the `muted-foreground` role at full opacity).
+///
+/// The marker's color parses once during option resolution
+/// (`ResolvedEdgeOptions::marker_start_ink` / `marker_end_ink`), so paint
+/// only walks the precedence chain, never re-parses per replay.
+fn marker_ink(parsed: Option<Ink>, default_ink: Option<Ink>, fallback: Ink) -> Ink {
+    parsed.or(default_ink).unwrap_or(fallback)
 }
 
 /// Paints one edge's marker at `tip`, pointing along `direction`.
@@ -234,35 +236,37 @@ fn paint_marker(
 }
 
 /// Paints both markers of an edge after its path.
+///
+/// The tips sit on the routed endpoints: the sampled polyline's first and
+/// last points are exactly the source and target endpoints for every kind
+/// (the path-only route builds no polyline to read them from).
 fn paint_edge_markers(
     painter: Painter,
-    marker_start: Option<&EdgeMarker>,
-    marker_end: Option<&EdgeMarker>,
-    routed: &RoutedPath,
+    routed_edge: &RoutedEdge<'_>,
     fallback: Ink,
     default_ink: Option<Ink>,
     edge_width: f32,
 ) -> Painter {
     let mut painter = painter;
 
-    if let Some(marker) = marker_start {
+    if let Some(marker) = routed_edge.resolved.marker_start {
         painter = paint_marker(
             painter,
             marker,
-            routed.points.first().copied().unwrap_or_default(),
-            routed.source_tangent,
-            marker_ink(marker, default_ink, fallback),
+            routed_edge.source.point,
+            routed_edge.path.source_tangent,
+            marker_ink(routed_edge.resolved.marker_start_ink, default_ink, fallback),
             edge_width,
         );
     }
 
-    if let Some(marker) = marker_end {
+    if let Some(marker) = routed_edge.resolved.marker_end {
         painter = paint_marker(
             painter,
             marker,
-            routed.points.last().copied().unwrap_or_default(),
-            routed.target_tangent,
-            marker_ink(marker, default_ink, fallback),
+            routed_edge.target.point,
+            routed_edge.path.target_tangent,
+            marker_ink(routed_edge.resolved.marker_end_ink, default_ink, fallback),
             edge_width,
         );
     }
@@ -605,27 +609,20 @@ mod tests {
         let default = Ink::parse("red").expect("a named color parses");
         let own = Ink::parse("blue").expect("a named color parses");
 
-        let plain = EdgeMarker {
-            kind: MarkerType::Arrow,
-            ..EdgeMarker::default()
-        };
+        // `parsed` is the marker color as resolution parsed it: `None` for
+        // an uncolored marker, `Some(own)` for one carrying its own color.
         assert_eq!(
-            marker_ink(&plain, None, fallback),
+            marker_ink(None, None, fallback),
             fallback,
             "an uncolored marker with no view default uses the fallback ink",
         );
         assert_eq!(
-            marker_ink(&plain, Some(default), fallback),
+            marker_ink(None, Some(default), fallback),
             default,
             "the view default sits between the marker and the fallback",
         );
-
-        let colored = EdgeMarker {
-            color: Some("blue".to_owned()),
-            ..plain
-        };
         assert_eq!(
-            marker_ink(&colored, Some(default), fallback),
+            marker_ink(Some(own), Some(default), fallback),
             own,
             "the marker's own color wins",
         );

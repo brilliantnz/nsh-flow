@@ -15,7 +15,8 @@ pub use crate::core::viewport::FlowPosition;
 pub use bezier::*;
 pub use markers::*;
 pub use smoothstep::*;
-pub use step::*;
+pub use step::routed_path;
+pub(crate) use step::routed_path_only;
 pub use straight::*;
 
 /// One end of an edge: a handle point in flow coordinates plus the side it sits on.
@@ -161,6 +162,12 @@ pub struct MarkerSpec {
 /// test measures the same line the view draws. `source_tangent` points away
 /// from the path at the source (a source marker points back along it), and
 /// `target_tangent` points along the path at the target.
+///
+/// A route built for paint, labels, focus stops or custom content skips the
+/// sampling polyline (`points` stays empty in the crate-internal path-only
+/// variant): its path string, tangents and label data are identical to the
+/// sampled route, and its first and last sampled points would be exactly
+/// the endpoints, so marker tips read the endpoints directly.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RoutedPath {
     /// The SVG-style path string and label data.

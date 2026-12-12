@@ -76,8 +76,8 @@ pub struct EdgePathOptions {
     pub center: Option<Point>,
 }
 
-impl From<EdgePathOptions> for PathOptions {
-    fn from(options: EdgePathOptions) -> Self {
+impl From<&EdgePathOptions> for PathOptions {
+    fn from(options: &EdgePathOptions) -> Self {
         Self {
             curvature: options.curvature,
             border_radius: options.border_radius,
@@ -85,6 +85,12 @@ impl From<EdgePathOptions> for PathOptions {
             step_position: options.step_position,
             center: options.center,
         }
+    }
+}
+
+impl From<EdgePathOptions> for PathOptions {
+    fn from(options: EdgePathOptions) -> Self {
+        Self::from(&options)
     }
 }
 
