@@ -87,9 +87,10 @@ pub(super) fn register_changes(state: &State) {
 
 /// Maps each node id to its parent id, for ancestor walks.
 ///
-/// Duplicate ids resolve last-wins, the same precedent `PaintZ::by_id` sets
-/// (note: `NodeIndex`, `PayloadIndex` and `PlacedNodes::get` keep first-wins;
-/// ids are unique in valid input, so the two only differ on invalid graphs).
+/// Duplicate ids resolve last-wins, the same precedent the paint z-order's
+/// parent walk sets (note: `PayloadIndex` and `PlacedNodes::get` keep
+/// first-wins; ids are unique in valid input, so the two only differ on
+/// invalid graphs).
 fn parent_index(nodes: &[NodeRender]) -> FxHashMap<&str, Option<&str>> {
     let mut parents = FxHashMap::with_capacity_and_hasher(nodes.len(), FxBuildHasher);
     parents.extend(
@@ -313,9 +314,8 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             .iter()
             .filter(|entry| {
                 !entry.payload.hidden
-                    && visible.is_none_or(|rect| {
-                        rect_has_area(rect) && node_visible(entry.payload, entry.rect, rect)
-                    })
+                    && visible
+                        .is_none_or(|rect| rect_has_area(rect) && node_visible(entry.rect, rect))
             })
             .map(|entry| entry.payload.id.clone())
             .collect();
@@ -373,10 +373,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             .borrow_mut()
             .retain(|id, _| mounted_ids.contains(id.as_str()));
 
-        // A container is a node some mounted node names as its parent.
-        let container_ids = super::super::placement::container_ids(current_placed.payloads());
+        // A container is a node some mounted node names as its parent; the
+        // placed snapshot's container set answers it directly.
         visible_nodes.retain(|entry| {
-            let container = container_ids.contains(entry.payload.id.as_str());
+            let container = current_placed.is_container(entry.payload.id.as_str());
             match layer {
                 NodeLayer::Containers => container,
                 NodeLayer::Others => !container,

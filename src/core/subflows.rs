@@ -57,7 +57,33 @@ pub fn absolute_boxes(nodes: &[Placement<'_>], node_origin: Point) -> HashMap<St
     let mut resolver = Resolver::new(nodes, node_origin);
     resolver.resolve_all();
 
-    resolver.boxes
+    let mut boxes = HashMap::with_capacity(nodes.len());
+
+    for (position, node) in nodes.iter().enumerate() {
+        boxes.insert(node.id.to_owned(), resolver.shared_box(position));
+    }
+
+    boxes
+}
+
+/// Places every node in flow coordinates, one box per input position.
+///
+/// The parallel form of [`absolute_boxes`] for callers that already iterate
+/// the nodes in order: entry `i` is the box of `nodes[i]`, with duplicate ids
+/// sharing the one box their id resolves to, exactly as the map form pairs
+/// every copy with that box. Resolving by position keeps the shared-box
+/// lookup off a string-keyed map on the per-commit placement path.
+#[must_use]
+pub(crate) fn absolute_boxes_by_index(nodes: &[Placement<'_>], node_origin: Point) -> Vec<Rect> {
+    #[cfg(test)]
+    count_resolution();
+
+    let mut resolver = Resolver::new(nodes, node_origin);
+    resolver.resolve_all();
+
+    (0..nodes.len())
+        .map(|position| resolver.shared_box(position))
+        .collect()
 }
 
 // Counts resolver runs on the current thread, so a test can assert that a
@@ -161,7 +187,15 @@ struct Resolver<'a> {
     children: HashMap<&'a str, Vec<usize>>,
     state: Vec<State>,
     declared: Vec<Rect>,
-    boxes: HashMap<String, Rect>,
+    /// The final box per id, held at the slot of the id's last entry.
+    ///
+    /// Every copy of a duplicate id writes the one shared slot in resolution
+    /// order, so the slot ends with the same box the string-keyed map this
+    /// replaces held for the id; readers resolve a position through
+    /// [`Self::canonical`] first.
+    boxes: Vec<Option<Rect>>,
+    /// The last entry naming each position's id, parallel to `nodes`.
+    canonical: Vec<usize>,
 }
 
 /// Where the resolver is on one node.
@@ -190,6 +224,8 @@ impl<'a> Resolver<'a> {
             }
         }
 
+        let canonical: Vec<usize> = nodes.iter().map(|node| index[node.id]).collect();
+
         Self {
             nodes,
             node_origin,
@@ -197,7 +233,8 @@ impl<'a> Resolver<'a> {
             children,
             state: vec![State::Pending; nodes.len()],
             declared: vec![Rect::default(); nodes.len()],
-            boxes: HashMap::with_capacity(nodes.len()),
+            boxes: vec![None; nodes.len()],
+            canonical,
         }
     }
 
@@ -266,6 +303,7 @@ impl<'a> Resolver<'a> {
         let nodes = self.nodes;
         let children = &self.children;
         let declared = &self.declared;
+        let canonical = &self.canonical;
         let boxes = &mut self.boxes;
 
         for position in order {
@@ -277,13 +315,13 @@ impl<'a> Resolver<'a> {
 
             if let Some(child_positions) = children.get(nodes[position].id) {
                 for &child in child_positions {
-                    if let Some(child_box) = boxes.get(nodes[child].id) {
-                        expanded = expanded.union(*child_box);
+                    if let Some(child_box) = boxes[canonical[child]] {
+                        expanded = expanded.union(child_box);
                     }
                 }
             }
 
-            boxes.insert(nodes[position].id.to_owned(), expanded);
+            boxes[canonical[position]] = Some(expanded);
         }
     }
 
@@ -438,8 +476,16 @@ impl<'a> Resolver<'a> {
         };
 
         self.declared[position] = declared;
-        self.boxes.insert(node.id.to_owned(), declared);
+        let slot = self.canonical[position];
+        self.boxes[slot] = Some(declared);
         self.state[position] = State::Done;
+    }
+
+    /// The final box of the id `position` names: the shared slot every copy
+    /// of that id wrote, so duplicate copies read the one box.
+    fn shared_box(&self, position: usize) -> Rect {
+        self.boxes[self.canonical[position]]
+            .expect("every placed node resolves a box before it is read")
     }
 }
 
@@ -500,17 +546,22 @@ mod tests {
                 .unwrap_or_default();
 
             for child in children {
-                if let Some(child_box) = resolver.boxes.get(resolver.nodes[child].id) {
-                    expanded = expanded.union(*child_box);
+                if let Some(child_box) = resolver.boxes[resolver.canonical[child]] {
+                    expanded = expanded.union(child_box);
                 }
             }
 
-            resolver
-                .boxes
-                .insert(resolver.nodes[position].id.to_owned(), expanded);
+            let slot = resolver.canonical[position];
+            resolver.boxes[slot] = Some(expanded);
         }
 
-        resolver.boxes
+        let mut boxes = HashMap::with_capacity(resolver.nodes.len());
+
+        for (position, node) in resolver.nodes.iter().enumerate() {
+            boxes.insert(node.id.to_owned(), resolver.shared_box(position));
+        }
+
+        boxes
     }
 
     /// The legacy depth walk, kept verbatim: it saturates at the node count

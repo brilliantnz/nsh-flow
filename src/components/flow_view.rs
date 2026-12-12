@@ -46,12 +46,9 @@ use crate::core::edges::{
     routed_path_only,
 };
 use crate::core::elements::{Edge, Node, NodeExtent, Size};
-use crate::core::graph::{
-    IntersectionMode, get_bounds_of_rects, get_overlapping_area, is_node_intersecting,
-};
+use crate::core::graph::{get_bounds_of_rects, get_overlapping_area};
 use crate::core::hit::{ConnectionMode, HandleKind, RegisteredHandle, handle_anchor};
 use crate::core::select::{EdgeHit, distance_to_edge};
-use crate::core::subflows::absolute_boxes;
 use crate::core::viewport::{
     DEFAULT_AUTO_PAN_SPEED, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, DEFAULT_SNAP_GRID, Point, Rect,
     Viewport, ZoomRange,
@@ -88,7 +85,7 @@ use drag::payload_position;
 use emit::deferred_seq;
 use input::input_gate;
 use payload::{render_controller_node, selected_node_ids};
-use placement::{EdgePaint, NodeIndex, PayloadIndex, PlacedNodes, placed_size};
+use placement::{EdgePaint, PayloadIndex, PlacedNodes, placed_size};
 
 /// How long a controller-originated viewport change animates, in ms.
 const VIEWPORT_ANIMATION_MS: f32 = 180.0;
@@ -636,7 +633,7 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
 /// A parentless node has no box to clamp into.
 pub(crate) fn extent_box(
     node: &NodeRender,
-    placed: &NodeIndex<'_>,
+    placed: &PlacedNodes,
     payload: &PayloadIndex<'_>,
 ) -> Option<Rect> {
     match node.extent? {
@@ -682,13 +679,12 @@ pub(crate) fn commit_boxes(
         commit_by_id.entry(commit.id.as_str()).or_insert(commit);
     }
 
-    let placed_index = NodeIndex::new(placed);
     let positions: Vec<(String, Point)> = commits
         .iter()
         .map(|commit| {
             (
                 commit.id.clone(),
-                payload_position(commit, &commit_by_id, &placed_index, node_origin),
+                payload_position(commit, &commit_by_id, placed, node_origin),
             )
         })
         .collect();
@@ -972,7 +968,7 @@ mod tests {
         assert_eq!(
             extent_box(
                 &child,
-                &NodeIndex::new(&placed),
+                &placed,
                 &PayloadIndex::new(std::slice::from_ref(&parent_payload)),
             ),
             Some(Rect {
@@ -1002,10 +998,10 @@ mod tests {
             Rc::new(nodes.clone()),
             Point::default(),
         );
-        let index = NodeIndex::new(&placed);
+        let index = &placed;
         let payload_index = PayloadIndex::new(&nodes);
 
-        let by_parent = extent_box(&nodes[1], &index, &payload_index);
+        let by_parent = extent_box(&nodes[1], index, &payload_index);
         assert_eq!(
             by_parent,
             Some(Rect {
@@ -1025,7 +1021,7 @@ mod tests {
             height: 50.0,
         }));
         assert_eq!(
-            extent_box(&rect_child, &index, &payload_index),
+            extent_box(&rect_child, index, &payload_index),
             Some(Rect {
                 x: 0.0,
                 y: 0.0,
@@ -1038,7 +1034,7 @@ mod tests {
         let mut expanding = nodes[1].clone();
         expanding.expand_parent = true;
         assert_eq!(
-            extent_box(&expanding, &index, &payload_index),
+            extent_box(&expanding, index, &payload_index),
             None,
             "a node that expands its parent is not clamped"
         );

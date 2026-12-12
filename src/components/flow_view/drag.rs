@@ -5,7 +5,7 @@
 //! Applying visuals moves the animated layers and records the viewport.
 
 use super::payload::node_draggable;
-use super::placement::{NodeIndex, PayloadIndex, PlacedNodes, place_nodes};
+use super::placement::{PayloadIndex, PlacedNodes, place_nodes};
 use super::selection::{Selection, commit_selection};
 use super::{
     AnimatedValue, BTreeMap, ControllerHandle, DEFAULT_SNAP_GRID, DragItem, DragState,
@@ -97,14 +97,13 @@ pub(super) fn live_drag_offset(
     let Some(reference) = items.first() else {
         return offset;
     };
-    let placed_index = NodeIndex::new(placed);
-    let Some(entry) = placed_index.get(&reference.id) else {
+    let Some(entry) = placed.get(&reference.id) else {
         return offset;
     };
     let bounds = entry.rect;
 
     let clamp = match entry.payload.extent {
-        Some(_) => extent_box(entry.payload, &placed_index, &PayloadIndex::new(payload)),
+        Some(_) => extent_box(entry.payload, placed, &PayloadIndex::new(payload)),
         None => extent,
     };
 
@@ -143,13 +142,12 @@ pub(super) fn drag_commits(
     extent: Option<Rect>,
 ) -> Vec<NodeBoxCommit> {
     let offset = drag_offset(items, screen, zoom, snap, grid);
-    let index = NodeIndex::new(placed);
     let payload_index = PayloadIndex::new(payload);
 
     items
         .iter()
         .filter_map(|item| {
-            let entry = index.get(&item.id)?;
+            let entry = placed.get(&item.id)?;
             let bounds = entry.rect;
             let mut x = item.x + offset.x;
             let mut y = item.y + offset.y;
@@ -158,7 +156,7 @@ pub(super) fn drag_commits(
             // node without one follows the view's rectangle, as the reference
             // resolves a per-node extent first.
             let clamp = match entry.payload.extent {
-                Some(_) => extent_box(entry.payload, &index, &payload_index),
+                Some(_) => extent_box(entry.payload, placed, &payload_index),
                 None => extent,
             };
 
@@ -320,7 +318,7 @@ fn snap_move(delta: f64, step: f64) -> f64 {
 pub(super) fn payload_position(
     commit: &NodeBoxCommit,
     commits: &HashMap<&str, &NodeBoxCommit>,
-    placed: &NodeIndex<'_>,
+    placed: &PlacedNodes,
     node_origin: Point,
 ) -> Point {
     let Some(entry) = placed.get(&commit.id) else {

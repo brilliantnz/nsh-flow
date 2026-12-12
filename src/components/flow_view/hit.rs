@@ -4,9 +4,7 @@
 //! edge within its interaction width.
 
 use super::payload::{edge_hit_width, gate_open};
-use super::placement::{
-    NodeIndex, PlacedNodes, edge_endpoints, edge_visible, resolved_edge_options,
-};
+use super::placement::{PlacedNodes, edge_endpoints, edge_visible, resolved_edge_options};
 use super::{
     ConnectionMode, DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, Rect, distance_to_edge,
 };
@@ -63,10 +61,8 @@ pub(super) fn edge_at_flow_point(
 ) -> Option<String> {
     let mut nearest: Option<(&str, f64)> = None;
 
-    // One node index for the whole pass: the endpoint pre-check was a linear
-    // node scan per edge, on every pointer move.
-    let index = NodeIndex::new(placed);
-
+    // Endpoint lookups read the placed snapshot's built-in index: no index
+    // build on every pointer move.
     for edge in edges {
         let resolved = resolved_edge_options(edge, defaults);
         let selectable = match gate {
@@ -80,7 +76,7 @@ pub(super) fn edge_at_flow_point(
             continue;
         }
 
-        let Some((source_node, target_node)) = index.pair(edge) else {
+        let Some((source_node, target_node)) = placed.pair(edge) else {
             continue;
         };
 
@@ -94,7 +90,7 @@ pub(super) fn edge_at_flow_point(
             continue;
         }
 
-        let Some((source, target)) = edge_endpoints(edge, &index, registry, connection_mode, None)
+        let Some((source, target)) = edge_endpoints(edge, placed, registry, connection_mode, None)
         else {
             continue;
         };
