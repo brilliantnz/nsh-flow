@@ -23,12 +23,10 @@ use super::super::emit::deferred;
 use super::super::focus::pointer_focused;
 use super::super::input::multi_modifier;
 use super::super::paint::{paint_connection, paint_edge_set};
-use super::super::payload::{
-    accessible_label, accessible_role, edge_focusable, edge_hidden, gate_open,
-};
+use super::super::payload::{accessible_label, accessible_role, edge_focusable, gate_open};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, NodeIndex, PlacedNodes, edge_in_layer, edge_overlaps, fit_bounds,
-    parented_ids, rect_has_area, resolved_edge_options, route_edge,
+    EdgeLayer, EdgePaint, NodeIndex, PlacedNodes, edge_in_layer, edge_visible, fit_bounds,
+    parented_ids, resolved_edge_options, route_edge,
 };
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{PINCH_STEP_EPSILON, pinch_settled_viewport, pinch_step_zoom};
@@ -233,20 +231,10 @@ fn dashes_should_run(
             return false;
         };
 
-        if edge_hidden(edge, source.payload, target.payload) {
-            return false;
-        }
-
-        let incident_to_drag =
-            drag_ids.is_some_and(|ids| ids.contains(&edge.source) || ids.contains(&edge.target));
-
-        match visible {
-            None => true,
-            Some(rect) => {
-                incident_to_drag
-                    || (rect_has_area(rect) && edge_overlaps(source.rect, target.rect, rect))
-            }
-        }
+        // Routing-free by design: `edge_visible` reads the placed boxes
+        // above, never a routed endpoint, so an animated edge whose
+        // handles have not registered yet still over-ticks.
+        edge_visible(edge, source, target, visible, drag_ids)
     })
 }
 
@@ -1045,10 +1033,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                     continue;
                 };
 
-                if !edge_focusable(edge, edges_focusable.get())
-                    || source.payload.hidden
-                    || target.payload.hidden
-                {
+                if !edge_focusable(edge, edges_focusable.get()) {
                     continue;
                 }
 
@@ -1059,10 +1044,10 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 let stop_focusable = edge.focusable;
 
                 // A culled edge has no painted line to focus, so it keeps no
-                // stop either.
-                if let Some(rect) = visible
-                    && (!rect_has_area(rect) || !edge_overlaps(source.rect, target.rect, rect))
-                {
+                // stop either; a hidden edge or endpoint keeps none either.
+                // No dragged-set bypass: a drag owns focus mid-gesture, so
+                // nothing can focus a stop while one runs.
+                if !edge_visible(edge, source, target, visible, None) {
                     continue;
                 }
 
@@ -1275,21 +1260,16 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                     continue;
                 };
 
-                if edge_hidden(edge, source.payload, target.payload) {
-                    continue;
-                }
-
                 // Both endpoints must render, like the painted edge; an
                 // edge incident to the dragged set keeps its registered
                 // content while the drag carries it.
-                let incident_to_drag = live.as_ref().is_some_and(|drag| {
-                    drag.ids.contains(&edge.source) || drag.ids.contains(&edge.target)
-                });
-
-                if !incident_to_drag
-                    && let Some(rect) = visible
-                    && (!rect_has_area(rect) || !edge_overlaps(source.rect, target.rect, rect))
-                {
+                if !edge_visible(
+                    edge,
+                    source,
+                    target,
+                    visible,
+                    live.as_ref().map(|drag| drag.ids.as_ref()),
+                ) {
                     continue;
                 }
 

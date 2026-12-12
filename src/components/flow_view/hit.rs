@@ -5,7 +5,7 @@
 
 use super::payload::{edge_hit_width, gate_open};
 use super::placement::{
-    NodeIndex, PlacedNodes, edge_endpoints, edge_overlaps, rect_has_area, resolved_edge_options,
+    NodeIndex, PlacedNodes, edge_endpoints, edge_visible, resolved_edge_options,
 };
 use super::{
     ConnectionMode, DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, Rect, distance_to_edge,
@@ -84,15 +84,13 @@ pub(super) fn edge_at_flow_point(
             continue;
         };
 
-        if source_node.payload.hidden || target_node.payload.hidden {
-            continue;
-        }
-
-        // An unpainted edge cannot be hovered or pressed: its endpoint
-        // union box must overlap the visible rect, exactly as in paint.
-        if let Some(rect) = visible
-            && (!rect_has_area(rect) || !edge_overlaps(source_node.rect, target_node.rect, rect))
-        {
+        // An unpainted edge cannot be hovered or pressed: a hidden edge
+        // or endpoint stays out (the selectable gate above already
+        // excluded a hidden edge), and its endpoint union box must
+        // overlap the visible rect, exactly as in paint. No dragged-set
+        // bypass: a drag owns the pointer, so no hit can arrive while
+        // one runs.
+        if !edge_visible(edge, source_node, target_node, visible, None) {
             continue;
         }
 

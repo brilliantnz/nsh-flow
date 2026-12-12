@@ -3,9 +3,8 @@
 //! Edge sets, markers, the in-progress connection line and the selection
 //! marquee paint in flow coordinates under the shared pan and zoom.
 
-use super::payload::edge_hidden;
 use super::placement::{
-    NodeIndex, PaintZ, PlacedNodes, edge_in_layer, edge_overlaps, parented_ids, rect_has_area,
+    NodeIndex, PaintZ, PlacedNodes, edge_in_layer, edge_visible, parented_ids,
     resolved_edge_options, route_edge,
 };
 use super::{
@@ -66,10 +65,6 @@ pub(super) fn paint_edge_set(
             continue;
         };
 
-        if edge_hidden(edge, source_node.payload, target_node.payload) {
-            continue;
-        }
-
         // An edge incident to the dragged set paints even when its
         // committed endpoint boxes sit outside the visible rect: the
         // endpoint follows the drag, so culling it would break the edge
@@ -77,16 +72,15 @@ pub(super) fn paint_edge_set(
         // only with live gestures (`paint.offsets` present): with them
         // off the dragged endpoint cannot route live anyway (a
         // pre-existing limitation), so incident edges follow the rect
-        // test while the node itself stays force-kept mounted.
-        let incident_to_drag = paint.offsets.is_some_and(|offsets| {
-            offsets.ids.contains(&edge.source) || offsets.ids.contains(&edge.target)
-        });
-
-        if !incident_to_drag
-            && let Some(visible) = visible
-            && (!rect_has_area(visible)
-                || !edge_overlaps(source_node.rect, target_node.rect, visible))
-        {
+        // test while the node itself stays force-kept mounted. A hidden
+        // edge or endpoint never paints, drag or not.
+        if !edge_visible(
+            edge,
+            source_node,
+            target_node,
+            visible,
+            paint.offsets.map(|offsets| offsets.ids),
+        ) {
             continue;
         }
 

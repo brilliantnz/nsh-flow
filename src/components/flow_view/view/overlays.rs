@@ -34,10 +34,9 @@ use super::super::NODE_CHROME_PADDING;
 use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::paint::{paint_marquee, reconnect_endpoint_view};
-use super::super::payload::{edge_hidden, edge_label, edge_reconnectable, usable_width};
+use super::super::payload::{edge_label, edge_reconnectable, usable_width};
 use super::super::placement::{
-    BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, parented_ids, rect_has_area,
-    route_edge,
+    BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_visible, parented_ids, route_edge,
 };
 use super::super::{
     BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
@@ -508,22 +507,16 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                                 continue;
                             };
 
-                            if edge_hidden(edge, source.payload, target.payload) {
-                                continue;
-                            }
-
                             // Both endpoints must render, like the painted
                             // edge; an edge incident to the dragged set
                             // keeps its label while the drag carries it.
-                            let incident_to_drag = live.as_ref().is_some_and(|drag| {
-                                drag.ids.contains(&edge.source) || drag.ids.contains(&edge.target)
-                            });
-
-                            if !incident_to_drag
-                                && let Some(rect) = visible
-                                && (!rect_has_area(rect)
-                                    || !edge_overlaps(source.rect, target.rect, rect))
-                            {
+                            if !edge_visible(
+                                edge,
+                                source,
+                                target,
+                                visible,
+                                live.as_ref().map(|drag| drag.ids.as_ref()),
+                            ) {
                                 continue;
                             }
 

@@ -5,8 +5,9 @@
 //! routing resolves each edge's endpoints through the handle registry over
 //! the view defaults.
 
+use super::payload::edge_hidden;
 use super::{
-    BTreeSet, ConnectionMode, EdgeEndpoint, FlowPosition, HandleKind, HandleRegistry,
+    BTreeSet, ConnectionMode, EdgeEndpoint, EdgeRender, FlowPosition, HandleKind, HandleRegistry,
     IntersectionMode, Node, NodeRender, Rect, absolute_boxes, get_bounds_of_rects,
     get_overlapping_area, handle_anchor, is_node_intersecting, node_bounds,
 };
@@ -210,6 +211,45 @@ pub(super) fn edge_overlaps(source: Rect, target: Rect, visible: Rect) -> bool {
     let union = get_bounds_of_rects(source, target);
 
     get_overlapping_area(union, visible) > 0.0
+}
+
+/// Whether an edge is visible to paint, hit testing, focus stops, labels
+/// or custom edge content: not hidden, and either incident to a live drag,
+/// culling off, or overlapping the visible rectangle.
+///
+/// Hidden wins over every other term, including the drag bypass: a hidden
+/// edge or a hidden endpoint never shows, even while a drag carries it.
+/// The drag bypass applies only when `drag_ids` is present — callers with
+/// no live gesture, and callers that must not follow one (hit testing and
+/// focus stops, where a drag owns the pointer or focus), pass `None`. A
+/// `visible` rectangle without area culls every non-incident edge, and
+/// `None` (culling off) culls none.
+///
+/// Callers pass the placed endpoint boxes, not routed endpoints, so the
+/// routing-free dash gate can share this predicate without resolving any
+/// handle.
+pub(super) fn edge_visible(
+    edge: &EdgeRender,
+    source: PlacedNode<'_>,
+    target: PlacedNode<'_>,
+    visible: Option<Rect>,
+    drag_ids: Option<&BTreeSet<String>>,
+) -> bool {
+    if edge_hidden(edge, source.payload, target.payload) {
+        return false;
+    }
+
+    let incident_to_drag =
+        drag_ids.is_some_and(|ids| ids.contains(&edge.source) || ids.contains(&edge.target));
+
+    if incident_to_drag {
+        return true;
+    }
+
+    match visible {
+        None => true,
+        Some(rect) => rect_has_area(rect) && edge_overlaps(source.rect, target.rect, rect),
+    }
 }
 
 /// A live gesture's flow offset for the nodes it carries.
@@ -710,6 +750,140 @@ mod tests {
         assert!(
             edge_overlaps(far_left, far_box, visible),
             "an edge between opposite offscreen endpoints paints across, matching the reference union-box rule",
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario table pins every visibility cell of the shared predicate"
+    )]
+    fn edge_visible_pins_the_shared_paint_truth_table() {
+        let source_payload = NodeRender::new("a", 0.0, 0.0, "A");
+        let target_payload = NodeRender::new("b", 200.0, 0.0, "B");
+        let source = PlacedNode {
+            payload: &source_payload,
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 150.0,
+                height: 56.0,
+            },
+        };
+        let target = PlacedNode {
+            payload: &target_payload,
+            rect: Rect {
+                x: 200.0,
+                y: 0.0,
+                width: 150.0,
+                height: 56.0,
+            },
+        };
+        let edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+        let visible = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 100.0,
+        };
+        let far = Rect {
+            x: 5000.0,
+            y: 5000.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        let zero_area = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 0.0,
+            height: 0.0,
+        };
+        let carrying_source = BTreeSet::from(["a".to_owned()]);
+        let carrying_target = BTreeSet::from(["b".to_owned()]);
+        let carrying_stranger = BTreeSet::from(["c".to_owned()]);
+
+        assert!(
+            edge_visible(&edge, source, target, Some(visible), None),
+            "an edge whose union box overlaps the visible rect is visible",
+        );
+        assert!(
+            edge_visible(&edge, source, target, None, None),
+            "with culling off every unhidden edge is visible",
+        );
+        assert!(
+            !edge_visible(&edge, source, target, Some(far), None),
+            "an edge whose union box lies outside the visible rect is culled",
+        );
+        assert!(
+            !edge_visible(&edge, source, target, Some(zero_area), None),
+            "a zero-area visible rect culls every non-incident edge, as at paint and hit test",
+        );
+        assert!(
+            edge_visible(&edge, source, target, Some(far), Some(&carrying_source)),
+            "an edge incident to the dragged source paints even offscreen",
+        );
+        assert!(
+            edge_visible(&edge, source, target, Some(far), Some(&carrying_target)),
+            "an edge incident to the dragged target paints even offscreen",
+        );
+        assert!(
+            edge_visible(
+                &edge,
+                source,
+                target,
+                Some(zero_area),
+                Some(&carrying_source)
+            ),
+            "the drag bypass covers a zero-area rect too",
+        );
+        assert!(
+            !edge_visible(&edge, source, target, Some(far), Some(&carrying_stranger)),
+            "a drag set carrying neither endpoint is no bypass",
+        );
+
+        let mut hidden_edge = edge.clone();
+        hidden_edge.hidden = true;
+
+        assert!(
+            !edge_visible(
+                &hidden_edge,
+                source,
+                target,
+                Some(visible),
+                Some(&carrying_source)
+            ),
+            "a hidden edge never shows, even incident to a drag and onscreen",
+        );
+        assert!(
+            !edge_visible(&hidden_edge, source, target, None, None),
+            "a hidden edge never shows, even with culling off",
+        );
+
+        let mut hidden_target_payload = target_payload.clone();
+        hidden_target_payload.hidden = true;
+        let hidden_target = PlacedNode {
+            payload: &hidden_target_payload,
+            rect: target.rect,
+        };
+
+        assert!(
+            !edge_visible(&edge, source, hidden_target, None, None),
+            "a hidden endpoint hides the edge, even with culling off",
+        );
+        assert!(
+            !edge_visible(
+                &edge,
+                source,
+                hidden_target,
+                Some(visible),
+                Some(&carrying_source)
+            ),
+            "a hidden endpoint hides the edge, even incident to a drag",
         );
     }
 }
