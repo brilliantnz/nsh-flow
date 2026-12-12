@@ -35,7 +35,7 @@ use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::paint::{paint_marquee, reconnect_endpoint_view};
 use super::super::payload::{edge_label, edge_reconnectable, usable_width};
-use super::super::placement::{BuiltInKind, EdgeLayer, edge_in_layer, edge_visible, route_edge};
+use super::super::placement::{BuiltInKind, EdgeLayer, route_edge};
 use super::super::{
     BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
 };
@@ -455,7 +455,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
     let label_connection_rule = state.core.props.connection_rule;
     let label_live = state.gestures.live_drag;
     let label_mode = state.core.z_index_mode;
-    let owned = state.clone();
+    let label_visibility = state.edge_visibility;
 
     dynamic(move || {
         // A handle that registers at a new place moves the endpoints the
@@ -471,17 +471,24 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
             label_edges.with(|edge_list| {
                 label_types.with(|registered| {
                     label_live.with(|live| {
-                        let visible = owned.visible_rect();
+                        // The shared derivation: per-edge visibility and
+                        // layer classifications, computed once for every
+                        // paint consumer. This layer keeps its own tracked
+                        // reads of the drag (below, for routing offsets)
+                        // and the mode, so its rerun triggers are unchanged;
+                        // the incident bypass combines with the stored
+                        // classification at this consumer.
+                        let derived = label_visibility.get();
                         let mut labels: Vec<AnyElement> = Vec::new();
 
                         let mode = label_mode.get();
                         let connection_mode = current_connection_mode(label_connection_rule);
 
-                        for edge in edge_list.iter() {
+                        for (edge, entry) in edge_list.iter().zip(derived.edges.iter()) {
                             // Each edge has one label, in the band its layer
                             // paints: below the nodes for a regular edge, over
                             // the container for one that reaches a child.
-                            if !edge_in_layer(layer, edge, node_list, mode) {
+                            if !entry.in_layer(layer, mode) {
                                 continue;
                             }
 
@@ -499,20 +506,13 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                                 continue;
                             };
 
-                            let Some((source, target)) = node_list.pair(edge) else {
-                                continue;
-                            };
-
                             // Both endpoints must render, like the painted
                             // edge; an edge incident to the dragged set
                             // keeps its label while the drag carries it.
-                            if !edge_visible(
-                                edge,
-                                source,
-                                target,
-                                visible,
-                                live.as_ref().map(|drag| drag.ids.as_ref()),
-                            ) {
+                            // The classification encodes the endpoint pair
+                            // and the hidden verdicts, so no pair lookup or
+                            // overlap test runs here.
+                            if !entry.shown(edge, live.as_ref().map(|drag| drag.ids.as_ref())) {
                                 continue;
                             }
 

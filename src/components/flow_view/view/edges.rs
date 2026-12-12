@@ -17,7 +17,7 @@ use nsh_core::prelude::*;
 use crate::bridge::{DefaultEdgeOptions, EdgeRender, InitEvent, ZIndexMode};
 use crate::components::geom::px;
 use crate::components::tokens;
-use crate::core::viewport::{Point, Rect, fit_padding, fit_zoom_range, get_viewport_for_bounds};
+use crate::core::viewport::{Point, fit_padding, fit_zoom_range, get_viewport_for_bounds};
 
 use super::super::emit::deferred;
 use super::super::focus::pointer_focused;
@@ -25,8 +25,7 @@ use super::super::input::multi_modifier;
 use super::super::paint::{TransformOrder, live_transform, paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, gate_open};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, PlacedNodes, edge_in_layer, edge_visible, fit_bounds,
-    resolved_edge_options, route_edge,
+    EdgeLayer, EdgePaint, EdgeVisibilitySet, fit_bounds, resolved_edge_options, route_edge,
 };
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{PINCH_STEP_EPSILON, pinch_settled_viewport, pinch_step_zoom};
@@ -53,31 +52,37 @@ use super::viewport::pinch_cancel_viewport;
 /// the cap has no effect.
 ///
 /// The gate follows painted visibility (see [`dashes_should_run`]): the
-/// effect therefore also subscribes to the placed nodes, to the same
-/// visible rectangle the paint closures read, and to the live drag
-/// behind paint's incident bypass, so a pan, zoom or cull change that
-/// carries the last animated edge offscreen stops the tick, and
-/// carrying it back on restarts it. The effect writes only the dash
-/// animation's start and stop, never a signal it reads, so it cannot
-/// loop.
+/// effect therefore also subscribes to the placed nodes, to the shared
+/// visibility derivation (which carries the same visible rectangle the
+/// paint closures read), and to the live drag behind paint's incident
+/// bypass, so a pan, zoom or cull change that carries the last animated
+/// edge offscreen stops the tick, and carrying it back on restarts it.
+/// The effect writes only the dash animation's start and stop, never a
+/// signal it reads, so it cannot loop.
 pub(super) fn register_dash(state: &State) {
     let gated_edges = state.core.edges;
     let placed = state.core.placed;
     let live_drag = state.gestures.live_drag;
+    let visibility = state.edge_visibility;
     let defaults = state.gestures.default_edge_options.clone();
-    let owned = state.clone();
     let frame_rate = state.core.props.animated_dash_frame_rate;
     let dash = state.core.dash_phase;
     let running = Rc::new(Cell::new(DashState::Stopped));
     let effect_running = Rc::clone(&running);
 
     effect(move || {
-        let visible = owned.visible_rect();
+        // Subscription parity with the derivation this gate used to run
+        // itself: the placed snapshot is still read tracked, so a placed
+        // write reruns the gate even when the shared derivation value is
+        // unchanged; the derivation carries the rectangle, so a rectangle
+        // write reruns the gate through the memo read below. The drag and
+        // frame-rate reads keep their own subscriptions, as before.
+        let _placed_snapshot = placed.get();
+        let derived = visibility.get();
         let drag = live_drag.get();
         let run = dashes_should_run(
             &gated_edges.get(),
-            &placed.get(),
-            visible,
+            &derived,
             defaults.as_ref(),
             reduce_motion(),
             drag.as_ref().map(|drag| drag.ids.as_ref()),
@@ -184,23 +189,21 @@ fn apply_dash_transition(dash: AnimatedValue, transition: DashTransition) {
 ///
 /// "Would paint" is the paint cull of `paint_edge_set`, minus its layer
 /// split (the dash value is shared by both edge canvases, so an animated
-/// edge counts whichever layer paints it): both endpoints resolve on the
-/// placed nodes, neither the edge nor an endpoint is hidden, and — when
-/// culling supplies a visible rectangle — the endpoints' union box
-/// overlaps it; with culling off (`visible` is `None`) every unhidden
-/// animated edge paints, so the gate opens. A visible rectangle without
-/// area paints nothing, matching the paint cull. The rectangle is the
-/// same `visible_rect()` the paint closures read, live viewport during
-/// gestures included, and the drag-incident bypass is mirrored via
-/// `drag_ids` (an edge a running drag carries paints and marches even
-/// offscreen). One deliberate exclusion remains: handle routing — an
-/// edge whose handles have not registered yet paints nothing while the
-/// gate still ticks, a harmless over-tick that keeps the hub registry
-/// version out of the gate.
+/// edge counts whichever layer paints it), as classified by the shared
+/// visibility derivation: both endpoints resolve on the placed nodes,
+/// neither the edge nor an endpoint is hidden, and — when culling
+/// supplies a visible rectangle — the endpoints' union box overlaps it;
+/// with culling off every unhidden animated edge paints, so the gate
+/// opens. A visible rectangle without area paints nothing, matching the
+/// paint cull. The drag-incident bypass is mirrored via `drag_ids` over
+/// the stored classification (an edge a running drag carries paints and
+/// marches even offscreen). One deliberate exclusion remains: handle
+/// routing — an edge whose handles have not registered yet paints
+/// nothing while the gate still ticks, a harmless over-tick that keeps
+/// the hub registry version out of the gate.
 fn dashes_should_run(
     edges: &[EdgeRender],
-    placed: &PlacedNodes,
-    visible: Option<Rect>,
+    visibility: &EdgeVisibilitySet,
     defaults: Option<&DefaultEdgeOptions>,
     reduce_motion: bool,
     drag_ids: Option<&BTreeSet<String>>,
@@ -209,26 +212,19 @@ fn dashes_should_run(
         return false;
     }
 
-    // One pass, one resolution per candidate: animated exactly as paint
-    // decides it (the edge's own flag over the view defaults, so a
-    // default-animated edge that paints its dashes also ticks them), then
-    // the paint cull. Endpoint lookups read the placed snapshot's built-in
-    // index, so nothing builds lazily here: a graph with nothing animated
-    // still resolves each candidate once and builds no index of its own.
-    edges.iter().any(|edge| {
-        if !resolved_edge_options(edge, defaults).animated {
-            return false;
-        }
-
-        let Some((source, target)) = placed.pair(edge) else {
-            return false;
-        };
-
-        // Routing-free by design: `edge_visible` reads the placed boxes
-        // above, never a routed endpoint, so an animated edge whose
-        // handles have not registered yet still over-ticks.
-        edge_visible(edge, source, target, visible, drag_ids)
-    })
+    // One pass over the shared classifications: an edge ticks when its
+    // classification shows it and paint resolves it animated (the edge's
+    // own flag over the view defaults, so a default-animated edge that
+    // paints its dashes also ticks them). Routing-free by design: the
+    // classification reads the placed boxes, never a routed endpoint, so
+    // an animated edge whose handles have not registered yet still
+    // over-ticks.
+    edges
+        .iter()
+        .zip(visibility.edges.iter())
+        .any(|(edge, entry)| {
+            entry.shown(edge, drag_ids) && resolved_edge_options(edge, defaults).animated
+        })
 }
 
 /// The timing cap for an `animated_dash_frame_rate` value: a finite
@@ -920,21 +916,28 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
     let edge_controller = state.core.controller.clone();
     let nodes = state.core.nodes;
     let selection = state.core.selection;
-    let owned = state.clone();
+    let visibility = state.edge_visibility;
 
     dynamic(move || {
         let edge_list = edges.get();
         let node_list = placed.get();
-        let visible = owned.visible_rect();
+        // The shared derivation, read unconditionally where the visible
+        // rectangle used to be read: the memo's key (placed, edges,
+        // rectangle) is a subset of this dynamic's own tracked reads, and
+        // it holds no drag state, so the stops still never follow a drag.
+        let derived = visibility.get();
         let mut stops: Vec<AnyElement> = Vec::new();
 
         if !disable_keyboard_a11y.get() {
             let connection_mode = current_connection_mode(connection_rule);
 
-            for edge in edge_list.iter() {
-                let Some((source, target)) = node_list.pair(edge) else {
+            for (edge, entry) in edge_list.iter().zip(derived.edges.iter()) {
+                // The pair check stays first, ahead of the focusable read:
+                // a graph with no resolvable edge never subscribed this
+                // dynamic to the focusable prop, and still must not.
+                if node_list.pair(edge).is_none() {
                     continue;
-                };
+                }
 
                 if !edge_focusable(edge, edges_focusable.get()) {
                     continue;
@@ -949,8 +952,9 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 // A culled edge has no painted line to focus, so it keeps no
                 // stop either; a hidden edge or endpoint keeps none either.
                 // No dragged-set bypass: a drag owns focus mid-gesture, so
-                // nothing can focus a stop while one runs.
-                if !edge_visible(edge, source, target, visible, None) {
+                // nothing can focus a stop while one runs. The stored
+                // rectangle verdict is exactly that no-drag cull.
+                if !entry.rect_visible {
                     continue;
                 }
 
@@ -1122,7 +1126,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     let custom_gesture_x = state.viewport.gesture_offset_x;
     let custom_gesture_y = state.viewport.gesture_offset_y;
     let custom_zoom = state.viewport.zoom_display;
-    let owned = state.clone();
+    let custom_visibility = state.edge_visibility;
 
     dynamic(move || {
         let registered = registered.get();
@@ -1139,12 +1143,19 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
             let edge_list = edge_list.get();
             let node_list = node_list.get();
             let live = live_drag.get();
-            let visible = owned.visible_rect();
             let mode = mode.get();
             let connection_mode = current_connection_mode(connection_rule);
 
-            for edge in edge_list.iter() {
-                if !edge_in_layer(layer, edge, &node_list, mode) {
+            // The shared derivation, read only inside this guard: with no
+            // registered kind this dynamic subscribes to the registry
+            // alone, exactly as it subscribed to nothing past the registry
+            // before. The kind gate above and the layer split below stay
+            // consumer work; the incident bypass combines with the stored
+            // classification against the tracked drag read.
+            let derived = custom_visibility.get();
+
+            for (edge, classified) in edge_list.iter().zip(derived.edges.iter()) {
+                if !classified.in_layer(layer, mode) {
                     continue;
                 }
 
@@ -1155,20 +1166,10 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                     continue;
                 };
 
-                let Some((source, target)) = node_list.pair(edge) else {
-                    continue;
-                };
-
                 // Both endpoints must render, like the painted edge; an
                 // edge incident to the dragged set keeps its registered
                 // content while the drag carries it.
-                if !edge_visible(
-                    edge,
-                    source,
-                    target,
-                    visible,
-                    live.as_ref().map(|drag| drag.ids.as_ref()),
-                ) {
+                if !classified.shown(edge, live.as_ref().map(|drag| drag.ids.as_ref())) {
                     continue;
                 }
 
@@ -1216,6 +1217,9 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::components::flow_view::placement::PlacedNodes;
+    use crate::core::viewport::Rect;
 
     #[test]
     fn margin_free_paint_caps_at_the_edge_limit() {
@@ -1405,6 +1409,29 @@ mod tests {
         }
     }
 
+    /// Runs the gate through the shared derivation, as production does:
+    /// derive the classifications from the same inputs, then gate on them.
+    /// The scenarios below keep their original inputs and verdicts; only
+    /// the derivation step moved into this helper.
+    fn dash_gate(
+        edges: &[EdgeRender],
+        placed: &PlacedNodes,
+        visible: Option<Rect>,
+        defaults: Option<&DefaultEdgeOptions>,
+        reduce_motion: bool,
+        drag_ids: Option<&BTreeSet<String>>,
+    ) -> bool {
+        use crate::components::flow_view::placement::derive_edge_visibility;
+
+        dashes_should_run(
+            edges,
+            &derive_edge_visibility(placed, edges, visible),
+            defaults,
+            reduce_motion,
+            drag_ids,
+        )
+    }
+
     #[test]
     fn the_dash_gate_follows_the_visible_rect() {
         let placed = dash_gate_nodes();
@@ -1424,23 +1451,23 @@ mod tests {
         };
 
         assert!(
-            dashes_should_run(&animated, &placed, Some(covering), None, false, None),
+            dash_gate(&animated, &placed, Some(covering), None, false, None),
             "an animated edge inside the visible rect ticks",
         );
         assert!(
-            dashes_should_run(&animated, &placed, None, None, false, None),
+            dash_gate(&animated, &placed, None, None, false, None),
             "with culling off every unhidden animated edge paints and ticks",
         );
         assert!(
-            !dashes_should_run(&animated, &placed, Some(faraway), None, false, None),
+            !dash_gate(&animated, &placed, Some(faraway), None, false, None),
             "an animated edge carried offscreen by a pan stops ticking",
         );
         assert!(
-            !dashes_should_run(&animated, &placed, Some(Rect::default()), None, false, None),
+            !dash_gate(&animated, &placed, Some(Rect::default()), None, false, None),
             "a visible rect without area paints nothing, so nothing ticks",
         );
         assert!(
-            !dashes_should_run(&animated, &placed, Some(covering), None, true, None),
+            !dash_gate(&animated, &placed, Some(covering), None, true, None),
             "reduced motion stops the animation",
         );
     }
@@ -1464,11 +1491,11 @@ mod tests {
         }];
 
         assert!(
-            !dashes_should_run(&plain, &placed, Some(covering), None, false, None),
+            !dash_gate(&plain, &placed, Some(covering), None, false, None),
             "a non-animated edge never ticks",
         );
         assert!(
-            !dashes_should_run(&[], &placed, Some(covering), None, false, None),
+            !dash_gate(&[], &placed, Some(covering), None, false, None),
             "no edges tick nothing",
         );
 
@@ -1478,7 +1505,7 @@ mod tests {
         };
 
         assert!(
-            dashes_should_run(
+            dash_gate(
                 &plain,
                 &placed,
                 Some(covering),
@@ -1495,7 +1522,7 @@ mod tests {
         };
 
         assert!(
-            !dashes_should_run(
+            !dash_gate(
                 &plain,
                 &placed,
                 Some(covering),
@@ -1524,7 +1551,7 @@ mod tests {
         );
 
         assert!(
-            !dashes_should_run(&animated, &hidden_placed, Some(covering), None, false, None),
+            !dash_gate(&animated, &hidden_placed, Some(covering), None, false, None),
             "an animated edge to a hidden endpoint does not paint, so it does not tick",
         );
 
@@ -1534,11 +1561,11 @@ mod tests {
         }];
 
         assert!(
-            !dashes_should_run(&hidden_edge, &placed, Some(covering), None, false, None),
+            !dash_gate(&hidden_edge, &placed, Some(covering), None, false, None),
             "a hidden animated edge does not tick",
         );
         assert!(
-            !dashes_should_run(
+            !dash_gate(
                 &[dash_gate_edge("a", "missing")],
                 &placed,
                 None,
@@ -1568,7 +1595,7 @@ mod tests {
         };
 
         assert!(
-            dashes_should_run(
+            dash_gate(
                 &[dash_gate_edge("a", "c")],
                 &placed,
                 Some(covering_a),
@@ -1582,7 +1609,7 @@ mod tests {
         let dragged_a: BTreeSet<String> = ["a".to_owned()].into_iter().collect();
 
         assert!(
-            dashes_should_run(
+            dash_gate(
                 &[dash_gate_edge("a", "b")],
                 &placed,
                 Some(faraway),
@@ -1593,7 +1620,7 @@ mod tests {
             "an animated edge a running drag incident to it carries keeps ticking offscreen",
         );
         assert!(
-            !dashes_should_run(
+            !dash_gate(
                 &[dash_gate_edge("a", "b")],
                 &placed,
                 Some(faraway),

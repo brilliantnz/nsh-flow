@@ -8,7 +8,7 @@
 use super::payload::edge_hidden;
 use super::{
     BTreeSet, ConnectionMode, EdgeEndpoint, EdgeRender, FlowPosition, HandleKind, HandleRegistry,
-    NodeRender, Rect, get_bounds_of_rects, get_overlapping_area, handle_anchor,
+    NodeRender, Rect, ZIndexMode, get_bounds_of_rects, get_overlapping_area, handle_anchor,
 };
 use crate::core::elements::Size;
 use crate::core::subflows::{Placement, absolute_boxes_by_index, children_index};
@@ -119,7 +119,7 @@ impl PlacedNodes {
     }
 
     /// The placed node at `index`, with its absolute box.
-    fn at(&self, index: usize) -> PlacedNode<'_> {
+    pub(crate) fn at(&self, index: usize) -> PlacedNode<'_> {
         PlacedNode {
             index,
             payload: &self.payloads[index],
@@ -383,6 +383,235 @@ pub(super) fn edge_visible(
         None => true,
         Some(rect) => rect_has_area(rect) && edge_overlaps(source.rect, target.rect, rect),
     }
+}
+
+/// The node visibility derivation both islands share: which nodes the
+/// culling rectangle mounts, and in which band.
+///
+/// Computed once per placed/visible-rectangle change by the view's node
+/// memo, instead of once per island. The key deliberately excludes the
+/// edge list and any drag state: the islands read drag state untracked
+/// and (the container island) never read the edges at all, so neither
+/// subscription may arrive through this derivation. The value carries the
+/// rectangle it was derived against, so a pan that moves the rectangle
+/// counts as a change even when the mounted set stays the same: the
+/// islands still rerun per rectangle write, as they did when each read
+/// the rectangle itself. Cloning clones four `Rc`s, never the lists.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct NodeVisibility {
+    /// The rectangle this derivation answered for; `None` when culling is off.
+    pub(crate) visible_rect: Option<Rect>,
+
+    /// Ids of non-hidden nodes whose box overlaps the rectangle (every
+    /// non-hidden node when culling is off), before ancestors are added.
+    ///
+    /// The node islands union this set into their drag accumulation, so its
+    /// monotonic-during-a-drag behavior stays with them, outside the memo.
+    pub(crate) rect_visible_ids: Rc<BTreeSet<String>>,
+
+    /// Ids mounted before the band split: the rectangle set closed over
+    /// ancestors, without hidden nodes.
+    pub(crate) mounted_ids: Rc<BTreeSet<String>>,
+
+    /// Payload indices of mounted containers, in graph order, unsorted:
+    /// each island sorts its band with its own paint inputs.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "one shared band list clones by refcount across memo reads, never the list"
+    )]
+    pub(crate) containers: Rc<Vec<usize>>,
+
+    /// Payload indices of mounted non-containers, in graph order, unsorted.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "one shared band list clones by refcount across memo reads, never the list"
+    )]
+    pub(crate) others: Rc<Vec<usize>>,
+}
+
+/// The edge visibility derivation the label, custom-type, focus-stop and
+/// dash consumers share: how each edge classifies against the rectangle.
+///
+/// Computed once per placed/edges/visible-rectangle change by the view's
+/// edge memo, instead of once per consumer. Like [`NodeVisibility`] it
+/// carries its rectangle for change parity. Cloning clones one `Rc`,
+/// never the list.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EdgeVisibilitySet {
+    /// The rectangle this derivation answered for; `None` when culling is off.
+    pub(crate) visible_rect: Option<Rect>,
+
+    /// One classification per edge, in edge order.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "one shared classification list clones by refcount across memo reads, never the list"
+    )]
+    pub(crate) edges: Rc<Vec<EdgeVisibility>>,
+}
+
+/// How one edge classifies against the visible rectangle and the layers.
+///
+/// The drag-incident bypass is deliberately not folded in: the entry says
+/// the edge *would* show if a drag carried it, and the consumers that
+/// follow a drag (labels, custom content, the dash gate) apply that check
+/// against their own tracked drag read. Consumers that must not follow a
+/// drag (focus stops, the node islands) therefore never subscribe to drag
+/// state through this derivation, exactly as they do not today.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct EdgeVisibility {
+    /// Both endpoints resolve, neither the edge nor an endpoint is hidden,
+    /// and the endpoints' union box overlaps the rectangle — or culling
+    /// is off. This is the no-drag painted verdict.
+    pub(crate) rect_visible: bool,
+
+    /// Both endpoints resolve and nothing is hidden, but the rectangle
+    /// culls the edge: a running drag incident to it would still show it.
+    pub(crate) drag_candidate: bool,
+
+    /// One endpoint lives inside a group.
+    pub(crate) in_subflow: bool,
+}
+
+impl EdgeVisibility {
+    /// Whether the edge shows for a consumer that follows `drag_ids`
+    /// (`None` for one that must not follow a drag): the rectangle verdict,
+    /// or the drag-incident bypass over it. Same truth table as
+    /// [`edge_visible`] with the same drag set, from the stored
+    /// classification.
+    pub(crate) fn shown(self, edge: &EdgeRender, drag_ids: Option<&BTreeSet<String>>) -> bool {
+        self.rect_visible
+            || (self.drag_candidate
+                && drag_ids
+                    .is_some_and(|ids| ids.contains(&edge.source) || ids.contains(&edge.target)))
+    }
+
+    /// Whether the edge paints in `layer` under `mode`: `manual` has no
+    /// above-nodes layer; otherwise the above layer takes the edges that
+    /// touch a group's child. Same split as `edge_in_layer`.
+    pub(crate) fn in_layer(self, layer: EdgeLayer, mode: ZIndexMode) -> bool {
+        match layer {
+            EdgeLayer::AboveNodes => mode != ZIndexMode::Manual && self.in_subflow,
+            EdgeLayer::BelowNodes => mode == ZIndexMode::Manual || !self.in_subflow,
+        }
+    }
+}
+
+/// Derives the shared [`NodeVisibility`] from one placed snapshot and
+/// culling rectangle. Pure: the view's node memo calls it with the values
+/// its computed read, so the memo's subscriptions are exactly the inputs
+/// this function reads through those values — plus the rectangle reads
+/// the caller made to produce `visible`.
+pub(crate) fn derive_node_visibility(
+    placed: &PlacedNodes,
+    visible: Option<Rect>,
+) -> NodeVisibility {
+    // The rectangle's own node set: non-hidden boxes overlapping it, or
+    // every non-hidden node when culling is off. A zero-area rectangle
+    // admits none, as `rect_has_area` gates the overlap test.
+    let rect_visible_ids: BTreeSet<String> = placed
+        .iter()
+        .filter(|entry| {
+            !entry.payload.hidden
+                && visible.is_none_or(|rect| rect_has_area(rect) && node_visible(entry.rect, rect))
+        })
+        .map(|entry| entry.payload.id.clone())
+        .collect();
+
+    // A visible child forces its ancestors into the mounted set for depth
+    // ordering; a hidden ancestor still mounts nothing (filtered below).
+    let frontier = ancestor_closure(placed, &rect_visible_ids);
+
+    let mut mounted_ids = BTreeSet::new();
+    let mut containers = Vec::new();
+    let mut others = Vec::new();
+
+    for entry in placed.iter() {
+        if frontier.contains(entry.payload.id.as_str()) && !entry.payload.hidden {
+            mounted_ids.insert(entry.payload.id.clone());
+
+            if placed.is_container(entry.payload.id.as_str()) {
+                containers.push(entry.index);
+            } else {
+                others.push(entry.index);
+            }
+        }
+    }
+
+    NodeVisibility {
+        visible_rect: visible,
+        rect_visible_ids: Rc::new(rect_visible_ids),
+        mounted_ids: Rc::new(mounted_ids),
+        containers: Rc::new(containers),
+        others: Rc::new(others),
+    }
+}
+
+/// Derives the shared [`EdgeVisibilitySet`] from one placed snapshot, edge
+/// list and culling rectangle. Pure, with the same subscription contract
+/// as [`derive_node_visibility`].
+pub(crate) fn derive_edge_visibility(
+    placed: &PlacedNodes,
+    edges: &[EdgeRender],
+    visible: Option<Rect>,
+) -> EdgeVisibilitySet {
+    // One classification per edge, in edge order: the no-drag painted
+    // verdict, the drag-bypass candidacy over it, and the sub-flow flag the
+    // layer split reads. Endpoint resolution goes through the placed
+    // snapshot's index, so nothing builds per edge here either.
+    let classified = edges
+        .iter()
+        .map(|edge| {
+            let pair = placed.pair(edge);
+
+            let rect_visible = pair
+                .is_some_and(|(source, target)| edge_visible(edge, source, target, visible, None));
+
+            let drag_candidate = !rect_visible
+                && pair.is_some_and(|(source, target)| {
+                    !edge_hidden(edge, source.payload, target.payload)
+                });
+
+            EdgeVisibility {
+                rect_visible,
+                drag_candidate,
+                in_subflow: placed.is_parented(edge.source.as_str())
+                    || placed.is_parented(edge.target.as_str()),
+            }
+        })
+        .collect();
+
+    EdgeVisibilitySet {
+        visible_rect: visible,
+        edges: Rc::new(classified),
+    }
+}
+
+/// The ancestor closure of `seed` ids over `placed`: the seed plus every
+/// ancestor a parent walk reaches, so a visible child keeps its whole
+/// chain mounted for depth ordering.
+///
+/// Parents resolve last-wins by id through the snapshot's index — the
+/// last copy of a duplicated id supplies the parent link — matching the
+/// parent map the node islands built per run before this derivation
+/// moved here. An id the snapshot does not name (a carried node deleted
+/// mid-drag, a missing parent) ends its walk.
+pub(crate) fn ancestor_closure(placed: &PlacedNodes, seed: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut closed: BTreeSet<String> = seed.clone();
+    let mut frontier: Vec<String> = seed.iter().cloned().collect();
+
+    while let Some(id) = frontier.pop() {
+        let parent = placed
+            .last_index_of(&id)
+            .and_then(|index| placed.payloads()[index].parent_id.as_deref());
+
+        if let Some(parent) = parent
+            && closed.insert(parent.to_owned())
+        {
+            frontier.push(parent.to_owned());
+        }
+    }
+
+    closed
 }
 
 /// A live gesture's flow offset for the nodes it carries.
@@ -1143,6 +1372,276 @@ mod tests {
                 Some(&carrying_source)
             ),
             "a hidden endpoint hides the edge, even incident to a drag",
+        );
+    }
+
+    /// A sub-flow fixture for the visibility derivation: a small parent at
+    /// the origin holding a child placed far outside its own box, a solo
+    /// root beside the child, two far roots and one hidden root.
+    fn visibility_fixture() -> (PlacedNodes, Vec<EdgeRender>) {
+        let mut parent = NodeRender::new("p", 0.0, 0.0, "P");
+        parent.width = Some(100.0);
+        parent.height = Some(100.0);
+        parent.expand_parent = false;
+
+        let mut child = NodeRender::new("c", 500.0, 500.0, "C");
+        child.parent_id = Some("p".to_owned());
+
+        let mut hidden = NodeRender::new("hid", 520.0, 520.0, "H");
+        hidden.hidden = true;
+
+        let placed = place_nodes(
+            Rc::new(vec![
+                parent,
+                child,
+                NodeRender::new("solo", 500.0, 560.0, "S"),
+                NodeRender::new("far", 5000.0, 5000.0, "F"),
+                NodeRender::new("far2", 6000.0, 6000.0, "F2"),
+                hidden,
+            ]),
+            Point::default(),
+        );
+
+        let edge = |id: &str, source: &str, target: &str| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            ..EdgeRender::default()
+        };
+        let mut hidden_edge = edge("e4", "solo", "c");
+        hidden_edge.hidden = true;
+
+        (
+            placed,
+            vec![
+                edge("e1", "p", "solo"),
+                edge("e2", "c", "solo"),
+                edge("e3", "far", "far2"),
+                hidden_edge,
+                edge("e5", "solo", "gone"),
+            ],
+        )
+    }
+
+    /// The rectangle over `c` and `solo` only: `p`'s box at the origin and
+    /// the far roots lie outside it, `hid` sits inside it hidden.
+    fn visibility_rect() -> Rect {
+        Rect {
+            x: 450.0,
+            y: 450.0,
+            width: 200.0,
+            height: 200.0,
+        }
+    }
+
+    #[test]
+    fn derive_node_visibility_mounts_the_frontier_and_splits_the_bands() {
+        let (placed, _edges) = visibility_fixture();
+        let rect = visibility_rect();
+        let derived = derive_node_visibility(&placed, Some(rect));
+
+        assert_eq!(
+            derived.visible_rect,
+            Some(rect),
+            "the derivation echoes the rectangle it answered for"
+        );
+        assert_eq!(
+            *derived.rect_visible_ids,
+            BTreeSet::from(["c".to_owned(), "solo".to_owned()]),
+            "only the non-hidden boxes overlapping the rectangle are rect-visible: \
+             the parent at the origin is outside it and the hidden root never counts",
+        );
+        assert_eq!(
+            *derived.mounted_ids,
+            BTreeSet::from(["c".to_owned(), "p".to_owned(), "solo".to_owned()]),
+            "the visible child forces its offscreen parent into the mounted set",
+        );
+        assert_eq!(
+            *derived.containers,
+            vec![0],
+            "the parent is the one mounted container, by payload index",
+        );
+        assert_eq!(
+            *derived.others,
+            vec![1, 2],
+            "the child and the solo root mount in the regular band, in graph order",
+        );
+    }
+
+    #[test]
+    fn node_and_edge_visibility_with_culling_off_mounts_every_unhidden_node() {
+        let (placed, edges) = visibility_fixture();
+        let nodes = derive_node_visibility(&placed, None);
+        let derived = derive_edge_visibility(&placed, &edges, None);
+
+        assert_eq!(
+            nodes.visible_rect, None,
+            "culling off derives against no rectangle"
+        );
+        assert_eq!(
+            nodes.rect_visible_ids.len(),
+            5,
+            "every non-hidden node is rect-visible with culling off (the hidden one is not)"
+        );
+        assert_eq!(
+            nodes.mounted_ids.len(),
+            5,
+            "the mounted set is every non-hidden node with culling off"
+        );
+        assert!(
+            derived.edges[2].rect_visible,
+            "the far-to-far edge paints with culling off",
+        );
+    }
+
+    #[test]
+    fn node_and_edge_visibility_with_a_zero_area_rect_mounts_nothing() {
+        let (placed, edges) = visibility_fixture();
+        let nodes = derive_node_visibility(&placed, Some(Rect::default()));
+        let derived = derive_edge_visibility(&placed, &edges, Some(Rect::default()));
+
+        assert!(
+            nodes.rect_visible_ids.is_empty(),
+            "a zero-area rectangle admits no node, as the island test always required"
+        );
+        assert!(
+            nodes.mounted_ids.is_empty(),
+            "an empty rectangle set closes over no ancestors"
+        );
+        assert!(
+            nodes.containers.is_empty() && nodes.others.is_empty(),
+            "no band mounts against a zero-area rectangle"
+        );
+        assert!(
+            !derived.edges[1].rect_visible && derived.edges[1].drag_candidate,
+            "the child edge is culled by the empty rectangle but a drag could still show it"
+        );
+    }
+
+    #[test]
+    fn edge_classification_pins_layer_drag_and_hidden() {
+        let (placed, edges) = visibility_fixture();
+        let derived = derive_edge_visibility(&placed, &edges, Some(visibility_rect()));
+        let carrying_child = BTreeSet::from(["c".to_owned()]);
+        let carrying_far = BTreeSet::from(["far".to_owned()]);
+
+        // e1 p->solo: a root edge whose union box spans the rectangle.
+        assert!(derived.edges[0].rect_visible, "e1 spans the rectangle");
+        assert!(!derived.edges[0].in_subflow, "e1 touches no child");
+        assert!(
+            derived.edges[0].in_layer(EdgeLayer::BelowNodes, ZIndexMode::Basic),
+            "a root edge paints below the nodes in basic mode"
+        );
+        assert!(
+            !derived.edges[0].in_layer(EdgeLayer::AboveNodes, ZIndexMode::Basic),
+            "a root edge never paints above the nodes in basic mode"
+        );
+
+        // e2 c->solo: a sub-flow edge inside the rectangle.
+        assert!(
+            derived.edges[1].rect_visible,
+            "e2 sits inside the rectangle"
+        );
+        assert!(derived.edges[1].in_subflow, "e2 touches the child");
+        assert!(
+            derived.edges[1].in_layer(EdgeLayer::AboveNodes, ZIndexMode::Basic),
+            "a child edge paints above the nodes in basic mode"
+        );
+        assert!(
+            derived.edges[1].in_layer(EdgeLayer::BelowNodes, ZIndexMode::Manual),
+            "manual mode paints every edge below, never above"
+        );
+        assert!(
+            !derived.edges[1].in_layer(EdgeLayer::AboveNodes, ZIndexMode::Manual),
+            "manual mode has no above-nodes layer"
+        );
+
+        // e3 far->far2: culled by the rectangle, shown only under a drag
+        // incident to one of its endpoints.
+        assert!(
+            !derived.edges[2].rect_visible && derived.edges[2].drag_candidate,
+            "e3 is culled but would show under an incident drag"
+        );
+        assert!(
+            derived.edges[2].shown(&edges[2], Some(&carrying_far)),
+            "a drag carrying an endpoint shows the offscreen edge"
+        );
+        assert!(
+            !derived.edges[2].shown(&edges[2], Some(&carrying_child)),
+            "a drag carrying neither endpoint is no bypass"
+        );
+        assert!(
+            !derived.edges[2].shown(&edges[2], None),
+            "a consumer that follows no drag never shows the culled edge"
+        );
+
+        // e4: hidden wins over everything, incident drag included.
+        assert!(
+            !derived.edges[3].rect_visible && !derived.edges[3].drag_candidate,
+            "a hidden edge is no candidate for any consumer"
+        );
+        assert!(
+            !derived.edges[3].shown(&edges[3], Some(&carrying_child)),
+            "a hidden edge never shows, even incident to a drag"
+        );
+
+        // e5: an unresolved endpoint classifies as never showing.
+        assert!(
+            !derived.edges[4].rect_visible
+                && !derived.edges[4].drag_candidate
+                && !derived.edges[4].shown(&edges[4], Some(&carrying_child)),
+            "an edge whose endpoint does not resolve shows for nobody"
+        );
+    }
+
+    #[test]
+    fn ancestor_closure_walks_chains_and_resolves_duplicates_last_wins() {
+        let parented = |id: &str, parent: Option<&str>| {
+            let mut node = NodeRender::new(id, 0.0, 0.0, id);
+            node.parent_id = parent.map(str::to_owned);
+            node
+        };
+
+        // A plain chain: the leaf's closure is the whole chain.
+        let chain = place_nodes(
+            Rc::new(vec![
+                parented("root", None),
+                parented("mid", Some("root")),
+                parented("leaf", Some("mid")),
+                parented("solo", None),
+            ]),
+            Point::default(),
+        );
+
+        assert_eq!(
+            ancestor_closure(&chain, &BTreeSet::from(["leaf".to_owned()])),
+            BTreeSet::from(["leaf".to_owned(), "mid".to_owned(), "root".to_owned()]),
+            "a leaf keeps every ancestor mounted, and no unrelated root joins"
+        );
+
+        // Duplicated `x`: the last copy is parented to `p2`, so the walk
+        // from a child of `x` reaches `p2`, never the first copy's `p1` —
+        // the last-wins parent resolution the islands' map always had.
+        let duplicated = place_nodes(
+            Rc::new(vec![
+                parented("p1", None),
+                parented("p2", None),
+                parented("x", Some("p1")),
+                parented("x", Some("p2")),
+                parented("leaf", Some("x")),
+            ]),
+            Point::default(),
+        );
+
+        assert_eq!(
+            ancestor_closure(&duplicated, &BTreeSet::from(["leaf".to_owned()])),
+            BTreeSet::from(["leaf".to_owned(), "p2".to_owned(), "x".to_owned()]),
+            "the last copy of a duplicate id supplies its parent"
+        );
+        assert_eq!(
+            ancestor_closure(&duplicated, &BTreeSet::from(["gone".to_owned()])),
+            BTreeSet::from(["gone".to_owned()]),
+            "an id the snapshot does not name ends its walk unchanged"
         );
     }
 }
