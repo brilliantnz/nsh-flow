@@ -233,6 +233,24 @@ fn dash_timing(cap: Option<f32>) -> KeyframeTiming {
     }
 }
 
+/// The most edges whose paint may run scale-first (see `paint_canvas`):
+/// at roughly 4µs of paint replay per painted edge, 256 edges replay in
+/// about a millisecond — the dash tick's 30 replays a second stay a few
+/// percent of a core, while the compositor layers stay viewport-sized
+/// instead of growing the platform's pan-margin layer (a ~140 MB pool
+/// at a Retina window). Above the limit the translate-first order lets
+/// the platform composite pans and replay the recorded drawing with
+/// substituted slot values — measured cheaper per dash tick at that
+/// size than replaying this closure (canvas paint stays off the main
+/// thread), at the cost of the margin layer.
+const MARGIN_FREE_EDGE_LIMIT: usize = 256;
+
+/// Whether `edge_count` edges paint scale-first: see
+/// [`MARGIN_FREE_EDGE_LIMIT`].
+fn margin_free_paint(edge_count: usize) -> bool {
+    edge_count <= MARGIN_FREE_EDGE_LIMIT
+}
+
 /// The canvas paint: edges in flow coordinates.
 ///
 /// The canvas paints edges in flow coordinates; its transform follows the
@@ -288,14 +306,34 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                     live_drag.with(|live| {
                         // This canvas sits at the root; the painter carries
                         // the whole live transform so a native pan repaints it
-                        // at its live position instead of freezing.
+                        // at its live position instead of freezing. Small
+                        // graphs paint scale-first, then the pan over the
+                        // zoom: the picture is identical (`zoom*p + pan`
+                        // either way), but the painted result keeps
+                        // viewport-sized compositor layers instead of
+                        // growing a pan-margin layer the platform keeps for
+                        // translate-first drawings. `zoom_display` is
+                        // clamped to the mount-time zoom limits
+                        // (`ZoomRange::try_new` rejects non-positive bounds
+                        // and falls back to 0.5–2.0), so the divisor is
+                        // always positive. Above `MARGIN_FREE_EDGE_LIMIT`
+                        // edges the order flips: the platform then
+                        // composites pans and replays the recorded drawing
+                        // with substituted slot values, measured cheaper
+                        // per dash tick at that size than replaying this
+                        // closure, at the cost of the margin layer.
                         let live_x = pan_x.add(&auto_x).add(&gesture_x);
                         let live_y = pan_y.add(&auto_y).add(&gesture_y);
-                        let mut painter = Painter::new()
-                            .line_width(width)
-                            .stroke_color(stroke)
-                            .translate(&live_x, &live_y)
-                            .scale(&zoom_display, &zoom_display);
+                        let mut painter = Painter::new().line_width(width).stroke_color(stroke);
+                        painter = if margin_free_paint(edge_list.len()) {
+                            painter
+                                .scale(&zoom_display, &zoom_display)
+                                .translate(&live_x.div(&zoom_display), &live_y.div(&zoom_display))
+                        } else {
+                            painter
+                                .translate(&live_x, &live_y)
+                                .scale(&zoom_display, &zoom_display)
+                        };
 
                         painter = paint_edge_set(
                             painter,
@@ -394,9 +432,12 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
         // trails by that delta and settles at rest.
         let live_x = pan_x.add(&auto_x).add(&gesture_x);
         let live_y = pan_y.add(&auto_y).add(&gesture_y);
+        // Scale-first, as in `paint_canvas` for graphs under the edge
+        // limit; a single preview line replays for next to nothing at
+        // any graph size, so no threshold applies here.
         let painter = Painter::new()
-            .translate(&live_x, &live_y)
-            .scale(&zoom_display, &zoom_display);
+            .scale(&zoom_display, &zoom_display)
+            .translate(&live_x.div(&zoom_display), &live_y.div(&zoom_display));
 
         paint_connection(
             painter,
@@ -471,14 +512,20 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                         // This canvas sits at the root, above the node layer;
                         // the painter carries the whole live transform so an
                         // above edge follows a pan, an auto-pan and a live
-                        // gesture exactly as a node does.
+                        // gesture exactly as a node does. Scale-first under
+                        // the edge limit, as in `paint_canvas`.
                         let live_x = pan_x.add(&auto_x).add(&gesture_x);
                         let live_y = pan_y.add(&auto_y).add(&gesture_y);
-                        let painter = Painter::new()
-                            .line_width(width)
-                            .stroke_color(stroke)
-                            .translate(&live_x, &live_y)
-                            .scale(&zoom_display, &zoom_display);
+                        let mut painter = Painter::new().line_width(width).stroke_color(stroke);
+                        painter = if margin_free_paint(edge_list.len()) {
+                            painter
+                                .scale(&zoom_display, &zoom_display)
+                                .translate(&live_x.div(&zoom_display), &live_y.div(&zoom_display))
+                        } else {
+                            painter
+                                .translate(&live_x, &live_y)
+                                .scale(&zoom_display, &zoom_display)
+                        };
 
                         paint_edge_set(
                             painter,
@@ -1193,6 +1240,19 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn margin_free_paint_caps_at_the_edge_limit() {
+        assert!(margin_free_paint(0), "an empty graph paints scale-first");
+        assert!(
+            margin_free_paint(MARGIN_FREE_EDGE_LIMIT),
+            "the limit itself still paints scale-first"
+        );
+        assert!(
+            !margin_free_paint(MARGIN_FREE_EDGE_LIMIT + 1),
+            "one past the limit keeps the platform-composited pan"
+        );
+    }
 
     #[test]
     fn pinch_end_action_covers_all_eight_cells() {
