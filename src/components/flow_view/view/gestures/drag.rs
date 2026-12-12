@@ -418,10 +418,33 @@ fn emit_live_drag(
         commit_by_id.entry(commit.id.as_str()).or_insert(commit);
     }
 
+    // The pressed node is built once from its placed payload: it moves into
+    // the event's `node` field, and the payload list below clones that one
+    // built value into its own entry. When the pressed node left the list
+    // (or lost its commit), nothing is reported, as before.
+    let Some(pressed_entry) = placed_now.get(pressed) else {
+        return;
+    };
+    let Some(pressed_commit) = commit_by_id.get(pressed) else {
+        return;
+    };
+    let pressed_position =
+        payload_position(pressed_commit, &commit_by_id, &placed_now, node_origin);
+    let node = NodeRender {
+        x: pressed_position.x,
+        y: pressed_position.y,
+        selected: selected_now.contains_node(pressed),
+        ..pressed_entry.payload.clone()
+    };
+
     let payload: Vec<NodeRender> = items
         .iter()
         .filter_map(|item| {
-            let node = nodes_now.iter().find(|node| node.id == item.id)?;
+            if item.id == pressed {
+                return Some(node.clone());
+            }
+
+            let entry = placed_now.get(&item.id)?;
             let commit = commit_by_id.get(item.id.as_str())?;
             let position = payload_position(commit, &commit_by_id, &placed_now, node_origin);
 
@@ -429,14 +452,10 @@ fn emit_live_drag(
                 x: position.x,
                 y: position.y,
                 selected: selected_now.contains_node(&item.id),
-                ..node.clone()
+                ..entry.payload.clone()
             })
         })
         .collect();
-
-    let Some(node) = payload.iter().find(|node| node.id == pressed).cloned() else {
-        return;
-    };
 
     emit(NshFlowViewEvent::NodeDrag(NodeDragEvent {
         node,

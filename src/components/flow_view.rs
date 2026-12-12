@@ -501,6 +501,17 @@ struct DragState {
 
     /// Every node the gesture moves, with its base position.
     items: Vec<DragItem>,
+
+    /// Every node the gesture moves, plus every descendant of a moved node,
+    /// computed once when the gesture starts.
+    ///
+    /// Additions and parent rewrites wait for the gesture's end (both
+    /// mirrors gate their writes on the running drag), but a mid-gesture
+    /// delete can still remove ids: every reader filters this set against
+    /// the current placed snapshot, so a removed id simply stops matching.
+    /// The live layers share this same set instead of recomputing it per
+    /// rebuild.
+    carried: Rc<BTreeSet<String>>,
 }
 
 /// One node box a gesture commits: its position, and its size when the

@@ -102,64 +102,23 @@ fn parent_index(nodes: &[NodeRender]) -> FxHashMap<&str, Option<&str>> {
     parents
 }
 
-/// Whether any ancestor of `id`, reached through `parents`, is dragged.
+/// The ids the running drag carries, if a drag runs at all.
 ///
-/// The walk stops at a node with no parent or no entry in `parents`, and a
-/// visited set guards it against a parent cycle so invalid input cannot
-/// loop forever.
-fn ancestor_is_dragged(
-    parents: &FxHashMap<&str, Option<&str>>,
-    id: &str,
-    is_dragged: impl Fn(&str) -> bool,
-) -> bool {
-    let mut visited = BTreeSet::from([id]);
-    let mut current = id;
-
-    while let Some(parent) = parents.get(current).copied().flatten() {
-        if is_dragged(parent) {
-            return true;
-        }
-
-        if !visited.insert(parent) {
-            return false;
-        }
-
-        current = parent;
-    }
-
-    false
-}
-
-/// The ids the running drag carries, and whether a drag runs at all.
-///
-/// Reads mirror [`follows_drag`]: untracked, `live_drag` first (its ids
-/// already include descendants), then the drag state's items plus every
-/// descendant that follows through its parent chain. A tracked read here
-/// would subscribe the island to drag state and rerun it at drag start.
-fn drag_carry_ids<'a>(
-    state: &State,
-    parents: &FxHashMap<&str, Option<&str>>,
-    placed_ids: impl Iterator<Item = &'a str>,
-) -> (bool, BTreeSet<String>) {
+/// The carried set is computed once when the drag starts and stored in the
+/// drag state; the live layers hold that same set, so one untracked read
+/// per island run answers for every node instead of an ancestor walk per
+/// node. A tracked read here would subscribe the island to drag state and
+/// rerun it at drag start.
+fn drag_carry_ids(state: &State) -> Option<Rc<BTreeSet<String>>> {
     if let Some(live) = state.gestures.live_drag.get_untracked() {
-        return (true, live.ids.as_ref().clone());
+        return Some(live.ids);
     }
 
-    let Some(drag) = state.gestures.drag_state.get_untracked() else {
-        return (false, BTreeSet::new());
-    };
-
-    let mut carry: BTreeSet<String> = drag.items.iter().map(|item| item.id.clone()).collect();
-
-    for id in placed_ids {
-        if ancestor_is_dragged(parents, id, |parent| {
-            drag.items.iter().any(|item| item.id == parent)
-        }) {
-            carry.insert(id.to_owned());
-        }
-    }
-
-    (true, carry)
+    state
+        .gestures
+        .drag_state
+        .get_untracked()
+        .map(|drag| drag.carried)
 }
 
 /// The visible set for one island run, monotonic while a drag runs.
@@ -177,10 +136,9 @@ fn drag_carry_ids<'a>(
 fn accumulate_drag_visible(
     cell: &Rc<RefCell<BTreeSet<String>>>,
     rect_visible: &BTreeSet<String>,
-    carry: &BTreeSet<String>,
-    drag_active: bool,
+    carry: Option<&BTreeSet<String>>,
 ) -> BTreeSet<String> {
-    if drag_active {
+    if let Some(carry) = carry {
         let mut accumulated = cell.borrow_mut();
 
         accumulated.extend(rect_visible.iter().cloned());
@@ -192,26 +150,6 @@ fn accumulate_drag_visible(
 
         rect_visible.clone()
     }
-}
-
-/// Whether `id` is carried by the running drag.
-fn follows_drag(state: &State, id: &str, parents: &FxHashMap<&str, Option<&str>>) -> bool {
-    if let Some(live) = state.gestures.live_drag.get_untracked() {
-        return live.ids.contains(id);
-    }
-
-    let Some(drag) = state.gestures.drag_state.get_untracked() else {
-        return false;
-    };
-
-    if drag.items.iter().any(|item| item.id == id) {
-        return true;
-    }
-
-    // A descendant of a dragged node follows through its parent chain.
-    ancestor_is_dragged(parents, id, |parent| {
-        drag.items.iter().any(|item| item.id == parent)
-    })
 }
 
 /// Which nodes one island paints.
@@ -327,16 +265,11 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         // node itself — mid-gesture. Both reads are untracked, like the
         // selection read below: a tracked read would rerun this island at
         // drag start and orphan the claimed pan.
-        let (drag_active, carry) = drag_carry_ids(
-            &owned,
-            &parents,
-            current_placed.iter().map(|entry| entry.payload.id.as_str()),
-        );
+        let carry = drag_carry_ids(&owned);
         let mut visible_ids = accumulate_drag_visible(
             &owned.gestures.drag_visible,
             &rect_visible,
-            &carry,
-            drag_active,
+            carry.as_deref(),
         );
         let mut frontier: Vec<String> = visible_ids.iter().cloned().collect();
 
@@ -425,11 +358,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             // A rebuild can land mid-drag (an app change to another layer);
             // the node must keep following the gesture it is already in
             // instead of starting at zero.
-            let gate = animated_value(if follows_drag(&owned, &node_id, &parents) {
-                1.0
-            } else {
-                0.0
-            });
+            let follows = carry
+                .as_ref()
+                .is_some_and(|carried| carried.contains(&node_id));
+            let gate = animated_value(if follows { 1.0 } else { 0.0 });
             gates.with(|map| {
                 map.insert(node_id.clone(), gate);
             });
@@ -961,54 +893,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn parent_chain_reaches_a_directly_dragged_parent() {
-        let nodes = chain();
-        let parents = parent_index(&nodes);
-
-        assert!(
-            ancestor_is_dragged(&parents, "leaf", |id| id == "mid"),
-            "leaf follows a drag on its parent mid"
-        );
-    }
-
-    #[test]
-    fn parent_chain_reaches_a_dragged_grandparent() {
-        let nodes = chain();
-        let parents = parent_index(&nodes);
-
-        assert!(
-            ancestor_is_dragged(&parents, "leaf", |id| id == "root"),
-            "leaf follows a drag on its grandparent root"
-        );
-    }
-
-    #[test]
-    fn parent_chain_misses_unrelated_dragged_ids() {
-        let nodes = chain();
-        let parents = parent_index(&nodes);
-
-        assert!(
-            !ancestor_is_dragged(&parents, "leaf", |id| id == "solo"),
-            "an unrelated dragged node carries nothing"
-        );
-        assert!(
-            !ancestor_is_dragged(&parents, "solo", |id| id == "root"),
-            "a root follows no ancestor drag"
-        );
-    }
-
-    #[test]
-    fn parent_chain_misses_ids_missing_from_the_graph() {
-        let nodes = chain();
-        let parents = parent_index(&nodes);
-
-        assert!(
-            !ancestor_is_dragged(&parents, "missing", |id| id == "root"),
-            "an id with no entry has no ancestors to follow"
-        );
-    }
-
     fn id_set(ids: &[&str]) -> BTreeSet<String> {
         ids.iter().map(|id| (*id).to_owned()).collect()
     }
@@ -1017,9 +901,11 @@ mod tests {
     fn a_drag_visible_set_only_grows_while_a_drag_runs() {
         let cell = Rc::new(RefCell::new(BTreeSet::new()));
 
+        let drag = id_set(&["drag"]);
+
         // The first run reveals `a` and force-keeps the carried `drag`;
         // `drag` is outside the rect but stays mounted.
-        let first = accumulate_drag_visible(&cell, &id_set(&["a"]), &id_set(&["drag"]), true);
+        let first = accumulate_drag_visible(&cell, &id_set(&["a"]), Some(&drag));
         assert_eq!(
             first,
             id_set(&["a", "drag"]),
@@ -1028,7 +914,7 @@ mod tests {
 
         // The live rect moves past `a`; the accumulation keeps it mounted
         // and adds the newly revealed `b`.
-        let second = accumulate_drag_visible(&cell, &id_set(&["b"]), &id_set(&["drag"]), true);
+        let second = accumulate_drag_visible(&cell, &id_set(&["b"]), Some(&drag));
         assert_eq!(
             second,
             id_set(&["a", "b", "drag"]),
@@ -1036,7 +922,7 @@ mod tests {
         );
 
         // The other island unions the same set idempotently.
-        let again = accumulate_drag_visible(&cell, &id_set(&["b"]), &id_set(&["drag"]), true);
+        let again = accumulate_drag_visible(&cell, &id_set(&["b"]), Some(&drag));
         assert_eq!(again, second, "re-running an island changes nothing");
     }
 
@@ -1044,7 +930,7 @@ mod tests {
     fn the_drag_visible_set_clears_when_no_drag_runs() {
         let cell = Rc::new(RefCell::new(id_set(&["a", "drag"])));
 
-        let settled = accumulate_drag_visible(&cell, &id_set(&["a"]), &BTreeSet::new(), false);
+        let settled = accumulate_drag_visible(&cell, &id_set(&["a"]), None);
 
         assert_eq!(
             settled,
@@ -1054,24 +940,6 @@ mod tests {
         assert!(
             cell.borrow().is_empty(),
             "the accumulation cell is empty at rest",
-        );
-    }
-
-    #[test]
-    fn parent_chain_terminates_on_a_cycle() {
-        let nodes = vec![
-            node_with_parent("a", Some("b")),
-            node_with_parent("b", Some("a")),
-        ];
-        let parents = parent_index(&nodes);
-
-        assert!(
-            !ancestor_is_dragged(&parents, "a", |id| id == "elsewhere"),
-            "a cycle with no dragged ancestor terminates without a match"
-        );
-        assert!(
-            ancestor_is_dragged(&parents, "a", |id| id == "b"),
-            "a dragged ancestor inside the cycle is still reached"
         );
     }
 }
