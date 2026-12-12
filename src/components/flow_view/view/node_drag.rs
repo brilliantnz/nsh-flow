@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use crate::bridge::NodeDragEvent;
+use crate::bridge::{NodeDragEvent, NodeRender};
 use crate::core::viewport::Point;
 
 use super::super::drag::select_pressed_node;
@@ -18,6 +18,24 @@ use super::super::placement::descendant_ids_many;
 use super::super::selection::selected_payloads;
 use super::super::{AutoPanStart, DragItem, DragState, NshFlowViewEvent, input_allowed};
 use super::State;
+
+/// The ids a drag starting from `items` carries: the set itself plus every
+/// descendant below it in `payloads`.
+///
+/// Computed once at drag start and shared by the drag state, the live
+/// layers and the node islands for the whole gesture. Ids are assumed
+/// unique, as elsewhere in the graph; duplicate ids resolve by descendant
+/// membership.
+fn carried_ids(items: &[DragItem], payloads: &[NodeRender]) -> Rc<BTreeSet<String>> {
+    let mut carried: BTreeSet<String> = items.iter().map(|item| item.id.clone()).collect();
+
+    carried.extend(descendant_ids_many(
+        items.iter().map(|item| item.id.as_str()),
+        payloads,
+    ));
+
+    Rc::new(carried)
+}
 
 /// The node drag start: claims the drag set and reports the gesture.
 ///
@@ -138,13 +156,9 @@ pub(super) fn node_drag_start(
 
         // The drag set and everything below it follow the shared offset;
         // only the set itself is committed, because a child's absolute move
-        // is derived from its moved parent.
-        let mut carried: BTreeSet<String> = items.iter().map(|item| item.id.clone()).collect();
-
-        carried.extend(descendant_ids_many(
-            items.iter().map(|item| item.id.as_str()),
-            current_placed.payloads(),
-        ));
+        // is derived from its moved parent. The carried set is computed
+        // once here and shared with the drag state and the live layers.
+        let carried = carried_ids(&items, current_placed.payloads());
 
         start_gates.with(|gates| {
             for (id, gate) in gates {
@@ -157,12 +171,25 @@ pub(super) fn node_drag_start(
         start_state.set(Some(DragState {
             pressed: pressed.clone(),
             items,
+            carried: Rc::clone(&carried),
         }));
+        debug_assert!(
+            // The live layers must read this same allocation, not a recompute.
+            Rc::ptr_eq(
+                &start_state
+                    .get_untracked()
+                    .as_ref()
+                    .expect("drag state was just set")
+                    .carried,
+                &carried
+            ),
+            "DragState and follow_drag must share one carried set",
+        );
 
         // The edges and labels around the dragged set follow the same offset
         // the node frames move by, before the gesture commits.
         if live_gestures {
-            super::gestures::follow_drag(&follow, Rc::new(carried));
+            super::gestures::follow_drag(&follow, carried);
         }
 
         // The band is measured from the canvas edge, so the press point
@@ -189,5 +216,76 @@ pub(super) fn node_drag_start(
             node,
             nodes: payload_nodes,
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(id: &str, parent: Option<&str>) -> NodeRender {
+        let mut node = NodeRender::new(id, 0.0, 0.0, id);
+        node.parent_id = parent.map(str::to_owned);
+        node
+    }
+
+    fn item(id: &str) -> DragItem {
+        DragItem {
+            id: id.to_owned(),
+            x: 0.0,
+            y: 0.0,
+        }
+    }
+
+    fn id_set(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    /// A root and mid holding a leaf, an unrelated root holding its own
+    /// child, and an orphan naming a missing parent.
+    fn subflow_fixture() -> Vec<NodeRender> {
+        vec![
+            node("root", None),
+            node("mid", Some("root")),
+            node("leaf", Some("mid")),
+            node("solo", None),
+            node("solo-child", Some("solo")),
+            node("orphan", Some("ghost")),
+        ]
+    }
+
+    #[test]
+    fn a_dragged_parent_carries_its_child_and_grandchild_only() {
+        let carried = carried_ids(&[item("root")], &subflow_fixture());
+
+        assert_eq!(
+            *carried,
+            id_set(&["root", "mid", "leaf"]),
+            "the dragged parent, its child and its grandchild follow; strangers do not"
+        );
+    }
+
+    #[test]
+    fn a_dragged_child_carries_its_descendants_but_not_its_parent() {
+        let carried = carried_ids(&[item("mid")], &subflow_fixture());
+
+        assert_eq!(
+            *carried,
+            id_set(&["mid", "leaf"]),
+            "descendants follow the dragged node; its ancestors stay"
+        );
+    }
+
+    #[test]
+    fn a_parent_cycle_still_terminates() {
+        let nodes = vec![node("a", Some("b")), node("b", Some("a"))];
+
+        let carried = carried_ids(&[item("a")], &nodes);
+
+        assert_eq!(
+            *carried,
+            id_set(&["a", "b"]),
+            "both nodes in the cycle are carried, and the walk ends"
+        );
     }
 }
