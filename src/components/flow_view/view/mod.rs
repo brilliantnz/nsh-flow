@@ -440,8 +440,9 @@ impl State {
     /// The visible flow rectangle when culling is on, `None` when it is off.
     ///
     /// Paint consumers read it inside their bindings, so the culled set
-    /// follows `live_viewport` while a pan runs (nothing pops in or out
-    /// mid-drag) and the committed viewport otherwise. Before the canvas
+    /// follows `live_viewport` while any gesture pans the view (a pane
+    /// pan's follow loop, or the auto-pan tick's quantized mirror) and
+    /// the committed viewport otherwise. Before the canvas
     /// has a size the rectangle is empty, so culling starts blank rather
     /// than mounting everything for one frame.
     pub(super) fn visible_rect(&self) -> Option<Rect> {

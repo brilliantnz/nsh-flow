@@ -3,7 +3,7 @@
 //! built once in setup order.
 
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use nsh_core::keymap::Modifiers;
@@ -78,6 +78,20 @@ pub(in super::super) struct GestureState {
     /// Starts a gesture's tracking loop; ends the loop, the next start bumps the generation.
     pub(in super::super) start_auto_pan: Rc<dyn Fn(AutoPanStart)>,
     pub(in super::super) stop_auto_pan: Rc<dyn Fn()>,
+    /// The last viewport the auto-pan tick wrote into `live_viewport`.
+    ///
+    /// The fold clears the live value only while it still equals this cell:
+    /// a newer pan's follow loop may have overwritten `live_viewport` since,
+    /// and a stale fold must never wipe that newer value. Plain cell, not a
+    /// signal: nothing subscribes to it.
+    pub(in super::super) auto_pan_live: Rc<RefCell<Option<Viewport>>>,
+    /// Node ids proven mounted during the running drag, for monotonic culling.
+    ///
+    /// Plain cell, not a signal: the node islands read and union it
+    /// untracked, so accumulating cannot subscribe the islands to a new
+    /// signal and rerun them (which could orphan the pressed view). Both
+    /// islands union idempotently; the builder clears it when no drag runs.
+    pub(in super::super) drag_visible: Rc<RefCell<BTreeSet<String>>>,
 
     /// The node drag's screen-point offset.
     pub(in super::super) drag_x: AnimatedValue,
@@ -127,6 +141,50 @@ pub(in super::super) struct GestureState {
 
     /// The shared connection hub the handles resolve through.
     pub(in super::super) hub: ConnectionContext,
+}
+
+/// Screen pixels between `live_viewport` writes during auto-pan.
+///
+/// Auto-pan moves at about 15px per frame, so writing the culling viewport
+/// every tick would rebuild the node islands every frame; this step bounds
+/// those rebuilds to a handful per long auto-pan while still revealing
+/// nodes within a step of where they enter.
+pub(super) const AUTO_PAN_CULL_STEP_PX: f64 = 64.0;
+
+/// Whether an auto-pan tick should refresh the culling viewport.
+///
+/// The candidate is the clamped committed-plus-total viewport the tick
+/// already computed; it is written only once its screen translation has
+/// moved at least [`AUTO_PAN_CULL_STEP_PX`] from the last written value on
+/// either axis (zoom is constant during auto-pan). The first write of a
+/// gesture measures from the committed viewport.
+pub(super) fn auto_pan_cull_write_due(
+    candidate: Viewport,
+    last_written: Option<Viewport>,
+    committed: Viewport,
+) -> bool {
+    let baseline = last_written.unwrap_or(committed);
+
+    (candidate.x - baseline.x).abs() >= AUTO_PAN_CULL_STEP_PX
+        || (candidate.y - baseline.y).abs() >= AUTO_PAN_CULL_STEP_PX
+}
+
+/// Clears the auto-pan-written live viewport, if it is still the live one.
+///
+/// The tracked value is the last one the tick wrote; `live_viewport` is
+/// cleared only while it still equals that value, so a follow loop of a
+/// newer pan that overwrote it keeps its value. The cell is taken either
+/// way, so a stale clear can never fire twice.
+pub(in super::super) fn clear_auto_pan_live(
+    cell: &Rc<RefCell<Option<Viewport>>>,
+    live_viewport: Signal<Option<Viewport>>,
+) {
+    let owned = cell.borrow_mut().take();
+    let current = live_viewport.get_untracked();
+
+    if current.is_some() && current == owned {
+        live_viewport.set(None);
+    }
 }
 
 /// Whether a gesture starts the per-frame tracking loop: a connection
@@ -196,6 +254,10 @@ impl GestureState {
         // pointer. The correction lives in animated values until the gesture
         // ends, when it folds into the committed viewport.
         let auto_generation = Rc::new(Cell::new(0_u64));
+        // The auto-pan tick's quantized culling writes and the ownership
+        // cell the fold clears them through; see the field docs.
+        let auto_pan_live: Rc<RefCell<Option<Viewport>>> = Rc::new(RefCell::new(None));
+        let drag_visible: Rc<RefCell<BTreeSet<String>>> = Rc::new(RefCell::new(BTreeSet::new()));
         let live_pointer = signal(None::<Point>);
         let loop_owner = Owner::current();
         // The viewport handles the tracking loop pans and corrects.
@@ -232,6 +294,9 @@ impl GestureState {
             let loop_snap = core.props.snap_to_grid;
             let loop_grid = core.props.snap_grid;
             let loop_node_extent = core.props.node_extent;
+            let loop_live_viewport = loop_viewport_state.live_viewport;
+            let loop_auto_pan_live = Rc::clone(&auto_pan_live);
+            let loop_gesture = gesture;
             let auto_generation_start = Rc::clone(&auto_generation);
 
             Rc::new(move |start| {
@@ -249,7 +314,12 @@ impl GestureState {
                     .max(0.0);
                 let generation = auto_generation_start.get().wrapping_add(1);
                 auto_generation_start.set(generation);
+                // A loop that died without folding must not lend its claim
+                // to the next one: each loop starts owning only what it
+                // writes itself.
+                loop_auto_pan_live.borrow_mut().take();
                 let generation_loop = Rc::clone(&auto_generation_start);
+                let loop_auto_pan_live = Rc::clone(&loop_auto_pan_live);
 
                 loop_owner.run(move || {
                     spawn(async move {
@@ -359,6 +429,30 @@ impl GestureState {
                                 loop_auto_shift.set(next);
                                 loop_auto_x.set(px(next.x));
                                 loop_auto_y.set(px(next.y));
+
+                                // Culling follows auto-pan too: the candidate
+                                // is the clamped committed-plus-total
+                                // viewport, so mirror it into `live_viewport`
+                                // once it has moved a full step from the last
+                                // mirrored value. A pane pan owns
+                                // `live_viewport` itself (its follow loop
+                                // already includes the auto part), so a
+                                // running pan's ticks never write it here.
+                                let is_pan =
+                                    matches!(loop_gesture.get_untracked(), Gesture::Pan { .. });
+
+                                if !is_pan {
+                                    let due = {
+                                        let last = loop_auto_pan_live.borrow();
+
+                                        auto_pan_cull_write_due(clamped, *last, base)
+                                    };
+
+                                    if due {
+                                        *loop_auto_pan_live.borrow_mut() = Some(clamped);
+                                        loop_live_viewport.set(Some(clamped));
+                                    }
+                                }
                             }
                         }
                     });
@@ -426,6 +520,7 @@ impl GestureState {
             page_origin,
             &start_auto_pan,
             &auto_pan_fold,
+            &stop_auto_pan,
         );
         Self {
             gesture,
@@ -447,6 +542,8 @@ impl GestureState {
             auto_pan_fold,
             start_auto_pan,
             stop_auto_pan,
+            auto_pan_live,
+            drag_visible,
             drag_x,
             drag_y,
             drag_live_x,
@@ -475,7 +572,112 @@ impl GestureState {
 
 #[cfg(test)]
 mod tests {
-    use super::tracking_loop_runs;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use nsh_core::element::reactive::Runtime;
+    use nsh_core::prelude::*;
+
+    use crate::core::viewport::Viewport;
+
+    use super::{
+        AUTO_PAN_CULL_STEP_PX, auto_pan_cull_write_due, clear_auto_pan_live, tracking_loop_runs,
+    };
+
+    fn at(x: f64, y: f64) -> Viewport {
+        Viewport { x, y, zoom: 1.0 }
+    }
+
+    #[test]
+    fn a_cull_write_is_due_only_at_a_full_step() {
+        let committed = at(100.0, 50.0);
+        let step = AUTO_PAN_CULL_STEP_PX;
+
+        // Below the step from the last written value: no write, either axis.
+        assert!(
+            !auto_pan_cull_write_due(at(100.0 - step + 1.0, 50.0), Some(committed), committed),
+            "one pixel short of the step in x writes nothing",
+        );
+        assert!(
+            !auto_pan_cull_write_due(at(100.0, 50.0 + step - 1.0), Some(committed), committed),
+            "one pixel short of the step in y writes nothing",
+        );
+
+        // At the step on either axis, in either direction: the write is due.
+        assert!(
+            auto_pan_cull_write_due(at(100.0 - step, 50.0), Some(committed), committed),
+            "a full step back in x writes",
+        );
+        assert!(
+            auto_pan_cull_write_due(at(100.0, 50.0 + step), Some(committed), committed),
+            "a full step forward in y writes",
+        );
+
+        // Per-axis maximum: two sub-step moves on different axes do not add
+        // up to a step on either one.
+        assert!(
+            !auto_pan_cull_write_due(
+                at(100.0 - step / 2.0, 50.0 + step / 2.0),
+                Some(committed),
+                committed,
+            ),
+            "half steps on both axes are still below the step on each",
+        );
+    }
+
+    #[test]
+    fn the_first_cull_write_measures_from_the_committed_viewport() {
+        let committed = at(0.0, 0.0);
+        let step = AUTO_PAN_CULL_STEP_PX;
+
+        assert!(
+            !auto_pan_cull_write_due(at(-15.0, 0.0), None, committed),
+            "an early auto-pan tick below the step keeps the committed rect",
+        );
+        assert!(
+            auto_pan_cull_write_due(at(-step, 0.0), None, committed),
+            "the first full step from the committed viewport writes",
+        );
+        assert!(
+            auto_pan_cull_write_due(at(0.0, step), None, committed),
+            "the first full step in y from the committed viewport writes",
+        );
+    }
+
+    #[test]
+    fn a_stale_fold_never_wipes_a_newer_pans_live_viewport() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+
+        let written = at(-128.0, 0.0);
+        let newer = at(40.0, 10.0);
+        let cell = Rc::new(RefCell::new(Some(written)));
+        let live_viewport = signal(Some(newer));
+
+        // A newer pan's follow loop overwrote the live value: the fold
+        // leaves it alone and still spends its ownership claim.
+        clear_auto_pan_live(&cell, live_viewport);
+        assert_eq!(
+            live_viewport.get_untracked(),
+            Some(newer),
+            "the newer pan keeps its live viewport",
+        );
+        assert_eq!(
+            cell.borrow().as_ref(),
+            None,
+            "the stale claim is spent, so it can never clear later",
+        );
+
+        // While the auto-pan value is still live, the fold clears it.
+        *cell.borrow_mut() = Some(written);
+        live_viewport.set(Some(written));
+        clear_auto_pan_live(&cell, live_viewport);
+        assert_eq!(
+            live_viewport.get_untracked(),
+            None,
+            "the owning fold clears the auto-pan live viewport",
+        );
+    }
 
     #[test]
     fn a_connection_always_runs_the_tracking_loop() {

@@ -7,6 +7,7 @@
 //! [`super::overlays`].
 
 use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -130,6 +131,70 @@ fn ancestor_is_dragged(
     false
 }
 
+/// The ids the running drag carries, and whether a drag runs at all.
+///
+/// Reads mirror [`follows_drag`]: untracked, `live_drag` first (its ids
+/// already include descendants), then the drag state's items plus every
+/// descendant that follows through its parent chain. A tracked read here
+/// would subscribe the island to drag state and rerun it at drag start.
+fn drag_carry_ids<'a>(
+    state: &State,
+    parents: &FxHashMap<&str, Option<&str>>,
+    placed_ids: impl Iterator<Item = &'a str>,
+) -> (bool, BTreeSet<String>) {
+    if let Some(live) = state.gestures.live_drag.get_untracked() {
+        return (true, live.ids.as_ref().clone());
+    }
+
+    let Some(drag) = state.gestures.drag_state.get_untracked() else {
+        return (false, BTreeSet::new());
+    };
+
+    let mut carry: BTreeSet<String> = drag.items.iter().map(|item| item.id.clone()).collect();
+
+    for id in placed_ids {
+        if ancestor_is_dragged(parents, id, |parent| {
+            drag.items.iter().any(|item| item.id == parent)
+        }) {
+            carry.insert(id.to_owned());
+        }
+    }
+
+    (true, carry)
+}
+
+/// The visible set for one island run, monotonic while a drag runs.
+///
+/// While a drag is active the set only grows: every rect-visible id and
+/// every carried id accumulates, so a node the auto-pan revealed stays
+/// mounted even after the live rect moves past it, and the dragged nodes
+/// stay mounted wherever their committed rects sit. With no drag the
+/// accumulation clears and the rect alone decides. The cell is a plain
+/// `RefCell`, not a signal, so accumulating never subscribes the islands
+/// to a new signal (a rebuild at drag start could orphan the pressed
+/// view); both islands union into it idempotently, and deletions mid-drag
+/// are safe because the builder filters it against the current placed
+/// nodes.
+fn accumulate_drag_visible(
+    cell: &Rc<RefCell<BTreeSet<String>>>,
+    rect_visible: &BTreeSet<String>,
+    carry: &BTreeSet<String>,
+    drag_active: bool,
+) -> BTreeSet<String> {
+    if drag_active {
+        let mut accumulated = cell.borrow_mut();
+
+        accumulated.extend(rect_visible.iter().cloned());
+        accumulated.extend(carry.iter().cloned());
+
+        (*accumulated).clone()
+    } else {
+        cell.borrow_mut().clear();
+
+        rect_visible.clone()
+    }
+}
+
 /// Whether `id` is carried by the running drag.
 fn follows_drag(state: &State, id: &str, parents: &FxHashMap<&str, Option<&str>>) -> bool {
     if let Some(live) = state.gestures.live_drag.get_untracked() {
@@ -246,7 +311,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
         // A visible child forces its ancestors into the set for depth
         // ordering; a hidden node draws nothing either way.
-        let mut visible_ids: BTreeSet<String> = current_placed
+        let rect_visible: BTreeSet<String> = current_placed
             .iter()
             .filter(|entry| {
                 !entry.payload.hidden
@@ -256,6 +321,25 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             })
             .map(|entry| entry.payload.id.clone())
             .collect();
+
+        // During a drag the carried nodes stay mounted regardless of their
+        // committed rects, and every node the live rect reveals joins a
+        // monotonic accumulation (see `accumulate_drag_visible`), so an
+        // auto-pan never unmounts a node it just revealed — or the dragged
+        // node itself — mid-gesture. Both reads are untracked, like the
+        // selection read below: a tracked read would rerun this island at
+        // drag start and orphan the claimed pan.
+        let (drag_active, carry) = drag_carry_ids(
+            &owned,
+            &parents,
+            current_placed.iter().map(|entry| entry.payload.id.as_str()),
+        );
+        let mut visible_ids = accumulate_drag_visible(
+            &owned.gestures.drag_visible,
+            &rect_visible,
+            &carry,
+            drag_active,
+        );
         let mut frontier: Vec<String> = visible_ids.iter().cloned().collect();
 
         while let Some(id) = frontier.pop() {
@@ -914,6 +998,54 @@ mod tests {
         assert!(
             !ancestor_is_dragged(&parents, "missing", |id| id == "root"),
             "an id with no entry has no ancestors to follow"
+        );
+    }
+
+    fn id_set(ids: &[&str]) -> BTreeSet<String> {
+        ids.iter().map(|id| (*id).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_drag_visible_set_only_grows_while_a_drag_runs() {
+        let cell = Rc::new(RefCell::new(BTreeSet::new()));
+
+        // The first run reveals `a` and force-keeps the carried `drag`;
+        // `drag` is outside the rect but stays mounted.
+        let first = accumulate_drag_visible(&cell, &id_set(&["a"]), &id_set(&["drag"]), true);
+        assert_eq!(
+            first,
+            id_set(&["a", "drag"]),
+            "rect-visible union carried ids mounts during the drag",
+        );
+
+        // The live rect moves past `a`; the accumulation keeps it mounted
+        // and adds the newly revealed `b`.
+        let second = accumulate_drag_visible(&cell, &id_set(&["b"]), &id_set(&["drag"]), true);
+        assert_eq!(
+            second,
+            id_set(&["a", "b", "drag"]),
+            "a revealed node stays mounted after the rect moves past it",
+        );
+
+        // The other island unions the same set idempotently.
+        let again = accumulate_drag_visible(&cell, &id_set(&["b"]), &id_set(&["drag"]), true);
+        assert_eq!(again, second, "re-running an island changes nothing");
+    }
+
+    #[test]
+    fn the_drag_visible_set_clears_when_no_drag_runs() {
+        let cell = Rc::new(RefCell::new(id_set(&["a", "drag"])));
+
+        let settled = accumulate_drag_visible(&cell, &id_set(&["a"]), &BTreeSet::new(), false);
+
+        assert_eq!(
+            settled,
+            id_set(&["a"]),
+            "after the drag only the rect decides again",
+        );
+        assert!(
+            cell.borrow().is_empty(),
+            "the accumulation cell is empty at rest",
         );
     }
 
