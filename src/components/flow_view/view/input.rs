@@ -720,6 +720,7 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
                     current_connection_mode_untracked(state.core.props.connection_rule),
                     flow,
                     width,
+                    state.visible_rect_untracked(),
                     EdgeHitGate::Press {
                         global_selectable: state.core.elements_selectable.get_untracked(),
                     },
@@ -843,6 +844,7 @@ fn edge_hit(
         current_connection_mode_untracked(state.core.props.connection_rule),
         flow,
         width,
+        state.visible_rect_untracked(),
         EdgeHitGate::Hover,
     )
 }
@@ -947,6 +949,7 @@ fn right_button_move(state: &State, event: &MouseEvent) {
                     current_connection_mode_untracked(state.core.props.connection_rule),
                     flow,
                     edge_width(state),
+                    state.visible_rect_untracked(),
                     EdgeHitGate::Press {
                         global_selectable: state.core.elements_selectable.get_untracked(),
                     },

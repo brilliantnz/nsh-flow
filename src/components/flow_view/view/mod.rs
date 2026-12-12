@@ -450,7 +450,7 @@ impl State {
             return None;
         }
 
-        let (width, height) = self.core.size.get();
+        let size = self.core.size.get();
         // A running pan has already moved the view: culling reads its
         // viewport so nothing pops in or out mid-drag.
         let viewport = self
@@ -459,8 +459,36 @@ impl State {
             .get()
             .unwrap_or_else(|| self.viewport.viewport.get());
 
-        Some(super::visible_flow_rect(viewport, (width, height)))
+        Some(cull_rect(size, viewport))
     }
+
+    /// The untracked twin of [`State::visible_rect`], for event handlers.
+    ///
+    /// Handlers must not subscribe to the culling signals: a tracked read
+    /// there would rerun the handler's owner on every viewport change.
+    /// The computation is shared; only the reads differ.
+    pub(super) fn visible_rect_untracked(&self) -> Option<Rect> {
+        if !self.core.only_render_visible.get_untracked() {
+            return None;
+        }
+
+        let size = self.core.size.get_untracked();
+        let viewport = self
+            .viewport
+            .live_viewport
+            .get_untracked()
+            .unwrap_or_else(|| self.viewport.viewport.get_untracked());
+
+        Some(cull_rect(size, viewport))
+    }
+}
+
+/// The culling rectangle for one already-read viewport and canvas size.
+/// The tracked and untracked variants above share it (each reads its
+/// inputs with its own tracking, and returns `None` early when culling
+/// is off) so paint and hit-testing cannot drift apart.
+fn cull_rect(size: (f64, f64), viewport: Viewport) -> Rect {
+    super::visible_flow_rect(viewport, size)
 }
 
 /// Provides the canvas's API for its overlay children.

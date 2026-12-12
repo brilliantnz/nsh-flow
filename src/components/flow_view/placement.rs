@@ -655,5 +655,36 @@ mod tests {
             !edge_overlaps(far_box, far_box, visible),
             "an edge whose endpoints are outside the rectangle must be culled",
         );
+        assert!(
+            edge_overlaps(inside_box, far_box, visible),
+            "an edge with one endpoint outside still paints its in-rect segment",
+        );
+
+        // Both endpoints far on the same side: the union box stays outside
+        // and the edge is culled. On opposite sides the union box covers
+        // the rectangle, so the edge paints a crossing line even though
+        // neither endpoint renders — the reference rule, kept so a viewer
+        // can track a connection whose ends are both offscreen.
+        let far_left = Rect {
+            x: -2000.0,
+            y: -2000.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let far_right = Rect {
+            x: 2000.0,
+            y: -2000.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        assert!(
+            !edge_overlaps(far_left, far_right, visible),
+            "an edge between same-side offscreen endpoints must be culled",
+        );
+        assert!(
+            edge_overlaps(far_left, far_box, visible),
+            "an edge between opposite offscreen endpoints paints across, matching the reference union-box rule",
+        );
     }
 }

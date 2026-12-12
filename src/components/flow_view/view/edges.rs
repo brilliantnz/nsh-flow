@@ -1135,7 +1135,15 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                     continue;
                 }
 
-                if let Some(rect) = visible
+                // Both endpoints must render, like the painted edge; an
+                // edge incident to the dragged set keeps its registered
+                // content while the drag carries it.
+                let incident_to_drag = live.as_ref().is_some_and(|drag| {
+                    drag.ids.contains(&edge.source) || drag.ids.contains(&edge.target)
+                });
+
+                if !incident_to_drag
+                    && let Some(rect) = visible
                     && (!rect_has_area(rect) || !edge_overlaps(source.rect, target.rect, rect))
                 {
                     continue;

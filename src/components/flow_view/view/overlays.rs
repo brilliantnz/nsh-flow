@@ -509,7 +509,15 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                                 continue;
                             }
 
-                            if let Some(rect) = visible
+                            // Both endpoints must render, like the painted
+                            // edge; an edge incident to the dragged set
+                            // keeps its label while the drag carries it.
+                            let incident_to_drag = live.as_ref().is_some_and(|drag| {
+                                drag.ids.contains(&edge.source) || drag.ids.contains(&edge.target)
+                            });
+
+                            if !incident_to_drag
+                                && let Some(rect) = visible
                                 && (!rect_has_area(rect)
                                     || !edge_overlaps(source.rect, target.rect, rect))
                             {
@@ -866,6 +874,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 current_connection_mode_untracked(state.core.props.connection_rule),
                 flow,
                 width,
+                state.visible_rect_untracked(),
                 EdgeHitGate::Press {
                     global_selectable: state.core.elements_selectable.get_untracked(),
                 },
