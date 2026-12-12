@@ -4,7 +4,7 @@
     "theme": {
       "radius": "0.5rem",
       "nshf-edge-width": "1px",
-      "nshf-grid-gap": "20px",
+      "nshf-grid-gap": "24px",
       "nshf-grid-size": "1px",
       "nshf-chrome-padding": "10px",
       "nshf-chrome-radius": "0.5rem",

@@ -164,7 +164,7 @@ paints at the `nshf-handle-ring-size` diameter instead of
 | `nshf-background-dots`    | pattern     | Dots variant ink                  |
 | `nshf-background-lines`   | pattern     | Lines variant ink                 |
 | `nshf-background-cross`   | pattern     | Cross variant ink                 |
-| `nshf-grid-gap` (number)  | 20          | Pattern spacing, in flow points   |
+| `nshf-grid-gap` (number)  | 24          | Pattern spacing, in flow points   |
 | `nshf-grid-size` (number) | 3 (cross 4) | Pattern mark size, in flow points |
 
 Each variant token chains variant, then `nshf-background-pattern`, then the

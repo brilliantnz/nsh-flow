@@ -1069,7 +1069,7 @@ export function updateNodeData(id: string, key: string, value: unknown): void {
 export const themeName = signal<ThemeName>('studio');
 export const themeRadius = signal('0.375rem');
 export const themeEdgeWidth = signal('1.5px');
-export const themeGridGap = signal('16px');
+export const themeGridGap = signal('24px');
 
 export function chooseTheme(name: ThemeName): void {
   themeName.set(name);
