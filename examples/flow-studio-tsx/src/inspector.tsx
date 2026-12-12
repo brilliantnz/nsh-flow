@@ -39,6 +39,7 @@ import {
   demoViewport,
   culling,
   cycleMarker,
+  dashFrameRate,
   deleteSelected,
   duplicateSelected,
   edges,
@@ -949,6 +950,21 @@ function CanvasPane() {
             ]}
             onChange={panOnScrollMode.set}
             accessibilityLabel="Pan on scroll mode"
+            class="flex-1"
+          />
+        </FieldRow>
+        {/* Animated-dash replay cap: 30 fps is the library default and keeps an idle canvas cheap; Uncapped replays at display rate for a perfectly smooth march, at noticeably more CPU while an animated edge is on screen (compare in Activity Monitor). */}
+        <FieldRow label="Dash rate">
+          <SelectField
+            value={String(dashFrameRate())}
+            items={[
+              { value: '10', label: '10 fps' },
+              { value: '30', label: '30 fps' },
+              { value: '60', label: '60 fps' },
+              { value: '0', label: 'Uncapped' },
+            ]}
+            onChange={(value) => dashFrameRate.set(Number(value))}
+            accessibilityLabel="Dash frame rate"
             class="flex-1"
           />
         </FieldRow>

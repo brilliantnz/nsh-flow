@@ -946,6 +946,7 @@ export const extentEnabled = signal(true);
 export const culling = signal(false);
 export const panOnDrag = signal(true);
 export const panOnScroll = signal(false);
+export const dashFrameRate = signal(30);
 export const zoomOnScroll = signal(true);
 export const zoomOnDoubleClick = signal(true);
 export const selectionOnDrag = signal(false);

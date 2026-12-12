@@ -71,6 +71,22 @@ test('the canvas tab exposes the view options', async () => {
   expect(app.texts()).toContain('Connect on click');
 });
 
+test('the dash frame rate control switches the animated-dash replay cap', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('Canvas');
+  await app.waitFor('Snap to grid');
+  expect(app.texts()).toContain('30 fps');
+  expect(app.texts()).not.toContain('Uncapped');
+  await app.press('label:Dash frame rate');
+  await app.press('Uncapped');
+  await app.waitUntil(() => app.texts().includes('Uncapped') && !app.texts().includes('30 fps'));
+  await app.press('label:Dash frame rate');
+  await app.press('30 fps');
+  await app.waitUntil(() => app.texts().includes('30 fps') && !app.texts().includes('Uncapped'));
+});
+
 test('a theme preset restyles the swatches', async () => {
   const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
