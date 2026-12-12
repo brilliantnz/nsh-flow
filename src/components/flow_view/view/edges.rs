@@ -209,24 +209,21 @@ fn dashes_should_run(
         return false;
     }
 
-    // Animated exactly as paint decides it: the edge's own flag over
-    // the view defaults, so a default-animated edge that paints its
-    // dashes also ticks them. With nothing animated there is no index
-    // to build on any effect run.
-    if !edges
-        .iter()
-        .any(|edge| resolved_edge_options(edge, defaults).animated)
-    {
-        return false;
-    }
-
-    let index = NodeIndex::new(placed);
+    // One pass, one resolution per candidate: animated exactly as paint
+    // decides it (the edge's own flag over the view defaults, so a
+    // default-animated edge that paints its dashes also ticks them), then
+    // the paint cull. The node index builds lazily on the first animated
+    // candidate, so a graph with nothing animated builds no index on any
+    // effect run — the early-out the former two-pass gate kept, without
+    // resolving every edge twice.
+    let mut index: Option<NodeIndex<'_>> = None;
 
     edges.iter().any(|edge| {
         if !resolved_edge_options(edge, defaults).animated {
             return false;
         }
 
+        let index = index.get_or_insert_with(|| NodeIndex::new(placed));
         let Some((source, target)) = index.pair(edge) else {
             return false;
         };
@@ -1064,10 +1061,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 ) else {
                     continue;
                 };
-                let middle = Point {
-                    x: routed.path.label_x,
-                    y: routed.path.label_y,
-                };
+                let middle = routed.label_anchor();
 
                 let edge_id = edge.id.clone();
                 let focus_id = edge.id.clone();
@@ -1080,8 +1074,9 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 let stop_ref = element_ref();
                 let press_controller = edge_controller.clone();
                 let press_selection = selection;
-                let press_selectable =
-                    resolved_edge_options(edge, focus_defaults.as_ref()).selectable;
+                // The routed edge already resolved this edge's options
+                // once; the press gate reads that same resolution.
+                let press_selectable = routed.resolved.selectable;
                 let press_hidden_edge = edge.hidden;
 
                 stops.push(
@@ -1287,8 +1282,8 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                 items.push(
                     view()
                         .absolute()
-                        .left(nsh_core::element::px(px(routed.path.label_x)))
-                        .top(nsh_core::element::px(px(routed.path.label_y)))
+                        .left(nsh_core::element::px(px(routed.label_anchor().x)))
+                        .top(nsh_core::element::px(px(routed.label_anchor().y)))
                         .key(edge.id.clone())
                         .pointer_events(PointerEvents::None)
                         .child(entry.renderer.render(edge.id.clone(), edge.clone()))

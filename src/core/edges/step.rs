@@ -286,6 +286,16 @@ pub(super) fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
     )
 }
 
+/// How much of a route [`routed_path_inner`] materializes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RouteSampling {
+    /// The full sampling polyline, for hit testing.
+    Sampled,
+
+    /// Path string, tangents and label data only; `points` stays empty.
+    PathOnly,
+}
+
 /// Paints the route `kind` asks for, with its sampling polyline and end
 /// tangents.
 ///
@@ -298,6 +308,45 @@ pub fn routed_path(
     target: EdgeEndpoint,
     options: PathOptions,
 ) -> RoutedPath {
+    routed_path_inner(kind, source, target, options, RouteSampling::Sampled)
+}
+
+/// The route `kind` asks for without its sampling polyline: the same path
+/// string, end tangents and label data as [`routed_path`], with `points`
+/// empty.
+///
+/// Paint, labels, focus stops and custom edge content read only the path
+/// string, the tangents and the label point, so they route through here and
+/// skip the curve sampling (49 points on the curved kinds) that only hit
+/// testing measures. A consumer that needs a marker tip reads the resolved
+/// endpoint instead: the sampled polyline's first and last points are
+/// exactly the source and target endpoints for every kind (pinned by the
+/// parity test below).
+#[must_use = "the routed path is returned; no state is changed"]
+pub(crate) fn routed_path_only(
+    kind: PathKind,
+    source: EdgeEndpoint,
+    target: EdgeEndpoint,
+    options: PathOptions,
+) -> RoutedPath {
+    routed_path_inner(kind, source, target, options, RouteSampling::PathOnly)
+}
+
+/// The one route builder behind [`routed_path`] and [`routed_path_only`].
+///
+/// The kinds share this implementation so the two variants cannot drift:
+/// `PathOnly` runs the identical path, tangent and label computation and
+/// only drops the sampled polyline. The orthogonal kinds still build their
+/// route points internally (the path string bends around them and the
+/// tangents read them); dropping the vec afterwards saves only its
+/// retention, while the curved kinds skip the sampling itself.
+fn routed_path_inner(
+    kind: PathKind,
+    source: EdgeEndpoint,
+    target: EdgeEndpoint,
+    options: PathOptions,
+    sampling: RouteSampling,
+) -> RoutedPath {
     match kind {
         PathKind::Bezier => {
             let curvature = options.curvature.unwrap_or(DEFAULT_CURVATURE);
@@ -307,7 +356,12 @@ pub fn routed_path(
 
             RoutedPath {
                 path: bezier_path(source, target, curvature),
-                points: sample_cubic(source.point, source_control, target_control, target.point),
+                points: match sampling {
+                    RouteSampling::Sampled => {
+                        sample_cubic(source.point, source_control, target_control, target.point)
+                    }
+                    RouteSampling::PathOnly => Vec::new(),
+                },
                 source_tangent,
                 target_tangent,
             }
@@ -319,18 +373,25 @@ pub fn routed_path(
 
             RoutedPath {
                 path: simple_bezier_path(source, target),
-                points: sample_cubic(source.point, source_control, target_control, target.point),
+                points: match sampling {
+                    RouteSampling::Sampled => {
+                        sample_cubic(source.point, source_control, target_control, target.point)
+                    }
+                    RouteSampling::PathOnly => Vec::new(),
+                },
                 source_tangent,
                 target_tangent,
             }
         }
         PathKind::Straight => {
-            let points = vec![source.point, target.point];
-            let (source_tangent, target_tangent) = polyline_tangents(&points);
+            let (source_tangent, target_tangent) = polyline_tangents(&[source.point, target.point]);
 
             RoutedPath {
                 path: straight_path(source.point, target.point),
-                points,
+                points: match sampling {
+                    RouteSampling::Sampled => vec![source.point, target.point],
+                    RouteSampling::PathOnly => Vec::new(),
+                },
                 source_tangent,
                 target_tangent,
             }
@@ -349,7 +410,10 @@ pub fn routed_path(
 
             RoutedPath {
                 path,
-                points,
+                points: match sampling {
+                    RouteSampling::Sampled => points,
+                    RouteSampling::PathOnly => Vec::new(),
+                },
                 source_tangent,
                 target_tangent,
             }
@@ -367,7 +431,10 @@ pub fn routed_path(
 
             RoutedPath {
                 path,
-                points,
+                points: match sampling {
+                    RouteSampling::Sampled => points,
+                    RouteSampling::PathOnly => Vec::new(),
+                },
                 source_tangent,
                 target_tangent,
             }
@@ -445,6 +512,98 @@ mod tests {
             simple.path.path, "M0,0 C0,50 0,50 0,100",
             "a simple bezier uses midpoint controls",
         );
+    }
+
+    #[test]
+    fn path_only_route_matches_the_sampled_route_except_points() {
+        let endpoint = |x: f64, y: f64, side: FlowPosition| EdgeEndpoint {
+            point: Point { x, y },
+            side,
+        };
+        let fixtures = [
+            (
+                endpoint(0.0, 0.0, FlowPosition::Right),
+                endpoint(100.0, 100.0, FlowPosition::Left),
+                "right to left, diagonal",
+            ),
+            (
+                endpoint(0.0, 0.0, FlowPosition::Bottom),
+                endpoint(0.0, 100.0, FlowPosition::Top),
+                "bottom to top, vertical",
+            ),
+            (
+                endpoint(0.0, 0.0, FlowPosition::Right),
+                endpoint(10.0, 60.0, FlowPosition::Right),
+                "right to right, same-side overlap",
+            ),
+            (
+                endpoint(200.0, 50.0, FlowPosition::Left),
+                endpoint(100.0, 50.0, FlowPosition::Left),
+                "left to left, facing away",
+            ),
+            (
+                endpoint(50.0, 50.0, FlowPosition::Right),
+                endpoint(50.0, 50.0, FlowPosition::Right),
+                "same point, same side",
+            ),
+        ];
+        let kinds = [
+            PathKind::Bezier,
+            PathKind::SimpleBezier,
+            PathKind::Straight,
+            PathKind::Step,
+            PathKind::SmoothStep,
+        ];
+
+        let options_cases = [
+            ("default options", PathOptions::default()),
+            (
+                "non-default options",
+                PathOptions {
+                    curvature: Some(0.5),
+                    border_radius: Some(8.0),
+                    offset: Some(30.0),
+                    step_position: Some(0.25),
+                    center: Some(Point { x: 7.0, y: 9.0 }),
+                },
+            ),
+        ];
+
+        for (options_name, options) in options_cases {
+            for (source, target, fixture) in fixtures {
+                for kind in kinds {
+                    let sampled = routed_path(kind, source, target, options);
+                    let only = routed_path_only(kind, source, target, options);
+
+                    assert_eq!(
+                        only.path, sampled.path,
+                        "{kind:?} ({fixture}, {options_name}): the path-only route keeps the sampled path string and label data",
+                    );
+                    assert_eq!(
+                        only.source_tangent, sampled.source_tangent,
+                        "{kind:?} ({fixture}, {options_name}): the path-only route keeps the source tangent",
+                    );
+                    assert_eq!(
+                        only.target_tangent, sampled.target_tangent,
+                        "{kind:?} ({fixture}, {options_name}): the path-only route keeps the target tangent",
+                    );
+                    assert!(
+                        only.points.is_empty(),
+                        "{kind:?} ({fixture}, {options_name}): the path-only route carries no sampled points",
+                    );
+                    assert_eq!(
+                        sampled.points.first(),
+                        Some(&source.point),
+                        "{kind:?} ({fixture}, {options_name}): the sampled polyline starts exactly at the source endpoint, so a marker tip may read the endpoint",
+                    );
+                    assert_eq!(
+                        sampled.points.last(),
+                        Some(&target.point),
+                        "{kind:?} ({fixture}, {options_name}): the sampled polyline ends exactly at the target endpoint, so a marker tip may read the endpoint",
+                    );
+                }
+            }
+        }
     }
 
     #[test]

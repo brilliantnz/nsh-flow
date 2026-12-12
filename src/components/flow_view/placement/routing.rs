@@ -5,8 +5,8 @@
 
 use super::super::{
     BTreeSet, ConnectionMode, DefaultEdgeOptions, EdgeEndpoint, EdgeMarker, EdgeRender,
-    ErrorHandler, ErrorHandlerInner, FlowError, HandleKind, HandleRegistry, PathKind, PathOptions,
-    RoutedPath, Stored, routed_path,
+    ErrorHandler, ErrorHandlerInner, FlowError, HandleKind, HandleRegistry, Ink, PathKind,
+    PathOptions, Point, RoutedPath, Stored, routed_path_only,
 };
 
 use super::{NodeIndex, NodeOffsets, edge_endpoint};
@@ -42,11 +42,21 @@ pub(crate) fn edge_endpoints(
 }
 
 /// One edge's route and markers after the view defaults are applied.
-pub(crate) struct ResolvedEdgeOptions {
+///
+/// The markers borrow from the edge or the defaults instead of cloning per
+/// resolution (a replay resolves every painted edge): the winning marker
+/// is chosen here, and its color parses once into `marker_start_ink` /
+/// `marker_end_ink`, so paint never re-parses a marker color per replay. A
+/// marker without a color (or with an unparsable one) keeps `None` and
+/// paint falls through to the view default and then the fallback ink,
+/// exactly as before.
+pub(crate) struct ResolvedEdgeOptions<'a> {
     pub(crate) kind: PathKind,
     pub(crate) path_options: PathOptions,
-    pub(crate) marker_start: Option<EdgeMarker>,
-    pub(crate) marker_end: Option<EdgeMarker>,
+    pub(crate) marker_start: Option<&'a EdgeMarker>,
+    pub(crate) marker_end: Option<&'a EdgeMarker>,
+    pub(crate) marker_start_ink: Option<Ink>,
+    pub(crate) marker_end_ink: Option<Ink>,
     pub(crate) animated: bool,
     pub(crate) selectable: Option<bool>,
     pub(crate) deletable: Option<bool>,
@@ -54,32 +64,43 @@ pub(crate) struct ResolvedEdgeOptions {
 
 /// Resolves an edge's per-edge values over the view defaults over the
 /// built-in route.
-pub(crate) fn resolved_edge_options(
-    edge: &EdgeRender,
-    defaults: Option<&DefaultEdgeOptions>,
-) -> ResolvedEdgeOptions {
+pub(crate) fn resolved_edge_options<'a>(
+    edge: &'a EdgeRender,
+    defaults: Option<&'a DefaultEdgeOptions>,
+) -> ResolvedEdgeOptions<'a> {
     let kind = edge
         .kind
         .or_else(|| defaults.and_then(|defaults| defaults.kind))
         .map_or(PathKind::Bezier, PathKind::from);
 
+    // The route options are plain copies (`Point` included), so the winning
+    // set converts by reference without cloning the edge's own.
     let path_options = edge
         .path_options
-        .clone()
-        .or_else(|| defaults.and_then(|defaults| defaults.path_options.clone()))
+        .as_ref()
+        .or_else(|| defaults.and_then(|defaults| defaults.path_options.as_ref()))
         .map_or_default(PathOptions::from);
+
+    let marker_start = edge
+        .marker_start
+        .as_ref()
+        .or_else(|| defaults.and_then(|defaults| defaults.marker_start.as_ref()));
+    let marker_end = edge
+        .marker_end
+        .as_ref()
+        .or_else(|| defaults.and_then(|defaults| defaults.marker_end.as_ref()));
 
     ResolvedEdgeOptions {
         kind,
         path_options,
-        marker_start: edge
-            .marker_start
-            .clone()
-            .or_else(|| defaults.and_then(|defaults| defaults.marker_start.clone())),
-        marker_end: edge
-            .marker_end
-            .clone()
-            .or_else(|| defaults.and_then(|defaults| defaults.marker_end.clone())),
+        marker_start,
+        marker_end,
+        marker_start_ink: marker_start
+            .and_then(|marker| marker.color.as_deref())
+            .and_then(Ink::parse),
+        marker_end_ink: marker_end
+            .and_then(|marker| marker.color.as_deref())
+            .and_then(Ink::parse),
         animated: edge.animated
             || defaults
                 .and_then(|defaults| defaults.animated)
@@ -93,25 +114,59 @@ pub(crate) fn resolved_edge_options(
     }
 }
 
-/// The routed path of an edge, or `None` when an endpoint node is missing
+/// One edge routed for a consumer: the path-only route, the options it
+/// resolved once, and the endpoints it anchored on.
+///
+/// The endpoints ride along because the sampled polyline's first and last
+/// points are exactly them for every kind, so paint marker tips read the
+/// endpoints instead of a sampling polyline this route never builds. Hit
+/// testing does not route through here: it measures the sampled route via
+/// `distance_to_edge`.
+pub(crate) struct RoutedEdge<'a> {
+    /// The path-only route: SVG string, tangents and label data, with no
+    /// sampled `points`.
+    pub(crate) path: RoutedPath,
+
+    /// The edge's options after the view defaults, resolved once and
+    /// shared by the routing and the caller's paint decisions.
+    pub(crate) resolved: ResolvedEdgeOptions<'a>,
+
+    /// The resolved source endpoint.
+    pub(crate) source: EdgeEndpoint,
+
+    /// The resolved target endpoint.
+    pub(crate) target: EdgeEndpoint,
+}
+
+impl RoutedEdge<'_> {
+    /// The label anchor of the path-only route.
+    pub(crate) fn label_anchor(&self) -> Point {
+        Point {
+            x: self.path.path.label_x,
+            y: self.path.path.label_y,
+        }
+    }
+}
+
+/// The routed edge of an edge, or `None` when an endpoint node is missing
 /// or no eligible handle anchors one of its ends.
-pub(crate) fn route_edge(
-    edge: &EdgeRender,
+pub(crate) fn route_edge<'a>(
+    edge: &'a EdgeRender,
     index: &NodeIndex<'_>,
     registry: &HandleRegistry,
-    defaults: Option<&DefaultEdgeOptions>,
+    defaults: Option<&'a DefaultEdgeOptions>,
     connection_mode: ConnectionMode,
     offsets: Option<NodeOffsets<'_>>,
-) -> Option<RoutedPath> {
+) -> Option<RoutedEdge<'a>> {
     let (source, target) = edge_endpoints(edge, index, registry, connection_mode, offsets)?;
     let resolved = resolved_edge_options(edge, defaults);
 
-    Some(routed_path(
-        resolved.kind,
+    Some(RoutedEdge {
+        path: routed_path_only(resolved.kind, source, target, resolved.path_options),
+        resolved,
         source,
         target,
-        resolved.path_options,
-    ))
+    })
 }
 
 /// Whether `kind` names a built-in node kind (the fallback box is the
@@ -423,19 +478,28 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario table pins every resolution cell of the defaults chain"
+    )]
     fn edge_defaults_fill_and_per_edge_values_win() {
         let defaults = DefaultEdgeOptions {
             kind: Some(EdgeKind::Step),
             path_options: Some(crate::bridge::EdgePathOptions {
+                curvature: Some(0.5),
+                border_radius: Some(8.0),
                 offset: Some(30.0),
-                ..crate::bridge::EdgePathOptions::default()
+                step_position: Some(0.25),
+                center: Some(Point { x: 7.0, y: 9.0 }),
             }),
             marker_start: Some(EdgeMarker {
                 kind: MarkerType::Arrow,
+                color: Some("red".to_owned()),
                 ..EdgeMarker::default()
             }),
             marker_end: Some(EdgeMarker {
                 kind: MarkerType::ArrowClosed,
+                color: Some("red".to_owned()),
                 ..EdgeMarker::default()
             }),
             animated: Some(true),
@@ -453,8 +517,24 @@ mod tests {
         assert_eq!(filled.kind, PathKind::Step);
         assert_eq!(filled.path_options.offset, Some(30.0));
         assert_eq!(
-            filled.marker_start.as_ref().map(|marker| marker.kind),
+            filled.path_options,
+            PathOptions {
+                curvature: Some(0.5),
+                border_radius: Some(8.0),
+                offset: Some(30.0),
+                step_position: Some(0.25),
+                center: Some(Point { x: 7.0, y: 9.0 }),
+            },
+            "the filled resolution converts every defaults path-options field",
+        );
+        assert_eq!(
+            filled.marker_start.map(|marker| marker.kind),
             Some(MarkerType::Arrow),
+        );
+        assert_eq!(
+            filled.marker_start_ink,
+            Ink::parse("red"),
+            "the winning marker's color parses once during resolution",
         );
         assert!(filled.animated, "the default animation fills an unset edge");
         assert_eq!(filled.selectable, Some(false));
@@ -478,14 +558,31 @@ mod tests {
         assert_eq!(overridden.kind, PathKind::Straight);
         assert_eq!(overridden.path_options.offset, Some(5.0));
         assert_eq!(
-            overridden.marker_start.as_ref().map(|marker| marker.kind),
+            overridden.path_options,
+            PathOptions {
+                offset: Some(5.0),
+                ..PathOptions::default()
+            },
+            "a per-edge path-options set wins whole, never merged field by field",
+        );
+        assert_eq!(
+            overridden.marker_start.map(|marker| marker.kind),
             Some(MarkerType::ArrowClosed),
             "a per-edge marker wins over the default",
         );
         assert_eq!(
-            overridden.marker_end.as_ref().map(|marker| marker.kind),
+            overridden.marker_start_ink, None,
+            "a per-edge marker without a color keeps no parsed ink",
+        );
+        assert_eq!(
+            overridden.marker_end.map(|marker| marker.kind),
             Some(MarkerType::ArrowClosed),
             "an unset per-edge marker takes the default",
+        );
+        assert_eq!(
+            overridden.marker_end_ink,
+            Ink::parse("red"),
+            "an unset per-edge marker takes the default's parsed ink",
         );
         assert_eq!(
             overridden.selectable,
@@ -502,6 +599,7 @@ mod tests {
         assert_eq!(no_defaults.kind, PathKind::Bezier);
         assert_eq!(no_defaults.path_options, PathOptions::default());
         assert!(no_defaults.marker_start.is_none());
+        assert_eq!(no_defaults.marker_start_ink, None);
     }
 
     #[test]

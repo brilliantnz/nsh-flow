@@ -42,7 +42,8 @@ use crate::components::types::{EdgeTypeSpec, NodeTypeSpec};
 use crate::controller::{Controller, ControllerHandle};
 use crate::core::changes::{EdgeChangeset, EdgePatch, NodeChangeset, NodePatch};
 use crate::core::edges::{
-    EdgeEndpoint, FlowPosition, PathKind, PathOptions, RoutedPath, marker_triangle, routed_path,
+    EdgeEndpoint, FlowPosition, PathKind, PathOptions, RoutedPath, marker_triangle,
+    routed_path_only,
 };
 use crate::core::elements::{Edge, Node, NodeExtent, Size};
 use crate::core::graph::{
