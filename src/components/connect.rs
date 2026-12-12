@@ -574,6 +574,50 @@ pub(crate) fn synthetic_handle(
     }
 }
 
+/// The handle a reconnect drag starts from for one edge end, resolved
+/// exactly as paint resolves the endpoint: an eligible live handle, else
+/// a culled node's retired handle recomputed on its current bounds, else
+/// a synthetic handle at the node's declared (else default) side midpoint
+/// for a node with no live handles. A handled node with no
+/// eligible handle resolves nowhere, as paint draws no edge there.
+///
+/// `bounds` and `declared` are lazy so the eligible case pays neither the
+/// placement lookup nor the node-list scan for the declared side. The
+/// returned handle's kind is the requested end's, so the fixed end keeps
+/// the edge's direction when the resolved handle serves the other kind.
+fn resolve_reconnect_endpoint(
+    registry: &HandleRegistry,
+    node: &str,
+    kind: HandleKind,
+    id: Option<&str>,
+    mode: ConnectionMode,
+    bounds: impl FnOnce() -> Option<Rect>,
+    declared: impl FnOnce() -> Option<FlowPosition>,
+) -> Option<RegisteredHandle> {
+    if let Some(handle) = resolve_endpoint_handle(registry, node, kind, id, mode) {
+        return Some(RegisteredHandle { kind, ..handle });
+    }
+
+    // Handles are registered on this node, but none is eligible for this
+    // id, kind and mode: paint draws no edge here (`edge_endpoint`
+    // returns `None`), so no reconnect dot either. Only a node with no
+    // live handles reaches the retired-handle and synthetic fallbacks.
+    if registry.has_any_handle(node) {
+        return None;
+    }
+
+    let bounds = bounds()?;
+
+    // No live handle resolves. A culled node's retired handle keeps
+    // the dot (and a gesture's fixed end) anchored where paint puts
+    // the endpoint.
+    if let Some(dead) = resolve_dead_handle(registry, node, kind, id, mode, bounds) {
+        return Some(RegisteredHandle { kind, ..dead });
+    }
+
+    Some(synthetic_handle(node, kind, id, bounds, declared()))
+}
+
 /// A handle a gesture started at.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ActiveConnection {
@@ -1227,34 +1271,26 @@ impl ConnectionContext {
             .to_core()
             .mode;
 
-        if let Some(handle) = resolve_endpoint_handle(&self.0.registry, node, kind, id, mode) {
-            return Some(RegisteredHandle { kind, ..handle });
-        }
-
-        let bounds = self.node_bounds_untracked(node)?;
-
-        // No live handle resolves. A culled node's retired handle keeps
-        // the dot (and a gesture's fixed end) anchored where paint puts
-        // the endpoint; a node with live handles but no eligible one
-        // keeps today's synthetic fallback below.
-        if !self.0.registry.has_any_handle(node)
-            && let Some(dead) = resolve_dead_handle(&self.0.registry, node, kind, id, mode, bounds)
-        {
-            return Some(RegisteredHandle { kind, ..dead });
-        }
-        let declared = self
-            .0
-            .nodes
-            .get_untracked()
-            .iter()
-            .find(|candidate| candidate.id == node)
-            .and_then(|candidate| match kind {
-                HandleKind::Source => candidate.source_position,
-                HandleKind::Target => candidate.target_position,
-            })
-            .map(FlowPosition::from);
-
-        Some(synthetic_handle(node, kind, id, bounds, declared))
+        resolve_reconnect_endpoint(
+            &self.0.registry,
+            node,
+            kind,
+            id,
+            mode,
+            || self.node_bounds_untracked(node),
+            || {
+                self.0
+                    .nodes
+                    .get_untracked()
+                    .iter()
+                    .find(|candidate| candidate.id == node)
+                    .and_then(|candidate| match kind {
+                        HandleKind::Source => candidate.source_position,
+                        HandleKind::Target => candidate.target_position,
+                    })
+                    .map(FlowPosition::from)
+            },
+        )
     }
 }
 
@@ -2466,6 +2502,177 @@ mod tests {
                 height: 0.0
             },
             "a declared side also anchors zero-size at its midpoint",
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one parity table over every eligibility case reads clearest together"
+    )]
+    fn a_reconnect_endpoint_mirrors_paint_eligibility() {
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 100.0,
+            y: 50.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let out = RegisteredHandle {
+            id: Some("out".to_owned()),
+            ..handle("n", HandleKind::Source, 10.0, 0.0)
+        };
+
+        registry.insert(
+            handle_key("n", HandleKind::Source, Some("out")),
+            entry(&out),
+        );
+
+        // An eligible handle resolves the dot at the handle itself.
+        assert_eq!(
+            resolve_reconnect_endpoint(
+                &registry,
+                "n",
+                HandleKind::Source,
+                Some("out"),
+                ConnectionMode::Strict,
+                || Some(bounds),
+                || None,
+            ),
+            Some(out),
+            "an eligible source id resolves its registered handle",
+        );
+
+        // A handled node with no eligible handle resolves nowhere: paint
+        // draws no edge there, so no reconnect dot either.
+        assert_eq!(
+            resolve_reconnect_endpoint(
+                &registry,
+                "n",
+                HandleKind::Source,
+                Some("nope"),
+                ConnectionMode::Strict,
+                || Some(bounds),
+                || None,
+            ),
+            None,
+            "an unknown id on a handled node shows no reconnect dot",
+        );
+        assert_eq!(
+            resolve_reconnect_endpoint(
+                &registry,
+                "n",
+                HandleKind::Target,
+                Some("out"),
+                ConnectionMode::Strict,
+                || Some(bounds),
+                || None,
+            ),
+            None,
+            "strict mode never anchors a target end on a source handle, so no dot either",
+        );
+        // Loose mode anchors a target end on the named source handle,
+        // keeping the requested end's kind for the edge's direction.
+        assert_eq!(
+            resolve_reconnect_endpoint(
+                &registry,
+                "n",
+                HandleKind::Target,
+                Some("out"),
+                ConnectionMode::Loose,
+                || Some(bounds),
+                || None,
+            ),
+            Some(RegisteredHandle {
+                id: Some("out".to_owned()),
+                kind: HandleKind::Target,
+                ..handle("n", HandleKind::Source, 10.0, 0.0)
+            }),
+            "loose mode anchors a target end on the named source handle",
+        );
+
+        // A node with no handles at all keeps the synthetic midpoint dot
+        // paint falls back to, at its declared side when it carries one.
+        assert_eq!(
+            resolve_reconnect_endpoint(
+                &registry,
+                "ghost",
+                HandleKind::Target,
+                None,
+                ConnectionMode::Strict,
+                || Some(bounds),
+                || None,
+            ),
+            Some(synthetic_handle(
+                "ghost",
+                HandleKind::Target,
+                None,
+                bounds,
+                None,
+            )),
+            "a handle-less node keeps the synthetic target-left dot",
+        );
+        assert_eq!(
+            resolve_reconnect_endpoint(
+                &registry,
+                "ghost",
+                HandleKind::Source,
+                None,
+                ConnectionMode::Strict,
+                || Some(bounds),
+                || Some(FlowPosition::Bottom),
+            ),
+            Some(synthetic_handle(
+                "ghost",
+                HandleKind::Source,
+                None,
+                bounds,
+                Some(FlowPosition::Bottom),
+            )),
+            "a declared side wins over the default in the synthetic fallback",
+        );
+
+        // A culled node's retired handle keeps the dot where paint anchors.
+        let retired = measured_entry(
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds,
+            FlowPosition::Left,
+            0.0,
+        );
+        let dead_key = handle_key("b", HandleKind::Target, Some("in"));
+
+        registry.insert(dead_key.clone(), retired.clone());
+        registry.retire(&dead_key);
+
+        assert_eq!(
+            resolve_reconnect_endpoint(
+                &registry,
+                "b",
+                HandleKind::Target,
+                Some("in"),
+                ConnectionMode::Strict,
+                || Some(bounds),
+                || None,
+            ),
+            Some(retired.handle),
+            "a retired handle resolves dead at unchanged bounds",
+        );
+
+        // An unknown node has no bounds to anchor on, so nowhere.
+        assert_eq!(
+            resolve_reconnect_endpoint(
+                &registry,
+                "ghost",
+                HandleKind::Target,
+                None,
+                ConnectionMode::Strict,
+                || None,
+                || None,
+            ),
+            None,
+            "a node without bounds resolves no reconnect dot",
         );
     }
 
