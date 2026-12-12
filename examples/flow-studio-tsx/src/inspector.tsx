@@ -973,7 +973,7 @@ function CanvasPane() {
       <Section title="Layout">
         <Toggle label="Snap to grid" checked={snapEnabled()} onChange={snapEnabled.set} />
         <Toggle label="Node extent" checked={extentEnabled()} onChange={extentEnabled.set} />
-        <Toggle label="Cull offscreen" checked={culling()} onChange={culling.set} />
+        <Toggle label="Render Only Visible Elements" checked={culling()} onChange={culling.set} />
         <Toggle
           label="Elevate selected nodes"
           checked={elevateNodes()}
