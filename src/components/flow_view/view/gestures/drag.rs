@@ -15,6 +15,7 @@ use super::super::super::selection::{Selection, selected_payloads};
 use super::super::super::{DragItem, NshFlowViewEvent, input_allowed};
 use super::super::State;
 use super::live::LiveDrag;
+use super::read_together;
 
 /// The position change that counts as the extent clamping an axis, rather
 /// than rounding noise from the two offset computations.
@@ -291,16 +292,28 @@ pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>
                     break;
                 }
 
-                let x = f64::from(drag_x.value().await);
-                let y = f64::from(drag_y.value().await);
+                // One round trip per iteration instead of one per value:
+                // the reads are all issued before any is awaited. The
+                // array holds drag x, drag y, auto x, auto y, zoom.
+                let reads = read_together([
+                    drag_x.value(),
+                    drag_y.value(),
+                    auto_x.value(),
+                    auto_y.value(),
+                    zoom.value(),
+                ])
+                .await;
+
+                let x = f64::from(reads[0]);
+                let y = f64::from(reads[1]);
                 let auto = Point {
-                    x: f64::from(auto_x.value().await),
-                    y: f64::from(auto_y.value().await),
+                    x: f64::from(reads[2]),
+                    y: f64::from(reads[3]),
                 };
                 // Mirrors the displayed zoom: the node exposes no value
                 // read, so the source is read and clamped with the same
                 // frozen bounds the display node was built from.
-                let zoom_now = zoom_limits.clamp_zoom(f64::from(zoom.value().await));
+                let zoom_now = zoom_limits.clamp_zoom(f64::from(reads[4]));
 
                 // A newer drag owns the signal now: this loop ends silently.
                 if current.get() != generation {
