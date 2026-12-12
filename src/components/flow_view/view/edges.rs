@@ -1,10 +1,11 @@
 //! The edge layer of the flow view.
 //!
-//! This module paints the edges below and above the nodes, ticks the dash
-//! phase of animated edges, lays the paint canvas out (reporting the size
-//! and running the initial fit), routes the pinch zoom the painted layers
-//! follow, and draws the keyboard focus stops and the registered edge kinds
-//! at their label points.
+//! This module paints the edges below and above the nodes, starts, stops
+//! and restarts the platform dash animation of animated edges, lays out
+//! the paint canvas (reporting its size and running the initial fit),
+//! routes the pinch zoom the painted layers follow, and draws the
+//! keyboard focus stops and the registered edge kinds at their label
+//! points.
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
@@ -30,96 +31,205 @@ use super::super::placement::{
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{PINCH_STEP_EPSILON, pinch_settled_viewport, pinch_step_zoom};
 use super::super::{
-    ANIMATED_DASH_MAX_STEP, ANIMATED_DASH_PERIOD, ANIMATED_DASH_SPEED, NshFlowViewEvent,
-    input_allowed,
+    ANIMATED_DASH_PERIOD, ANIMATED_DASH_SPEED, CanvasArg, DEFAULT_ANIMATED_DASH_FRAME_RATE,
+    NshFlowViewEvent, input_allowed,
 };
 use super::State;
 use super::listeners::current_connection_mode;
 use super::viewport::pinch_cancel_viewport;
 
-/// Ticks the dash phase while an animated edge exists.
+/// Starts, stops and restarts the platform dash animation on transitions.
 ///
-/// Animated edges march their dashes: a phase signal advances once per
-/// display frame, only while an animated edge exists and the user accepts
-/// motion.
+/// The platform advances the dash offset value itself (one dash period per
+/// iteration at the dash speed), so an idle canvas needs no per-frame work
+/// from the engine: painters bind the value and the platform replays the
+/// dash from it. The effect reads the gate and the frame-rate cap on every
+/// run, but it starts, stops or restarts the animation only when the gate
+/// flips or the cap changes while running: the effect also reruns on
+/// unrelated edges writes (selection syncs, drag commits), and restarting
+/// on those would snap the dash phase back to zero. A restart stops the
+/// running animation first, then starts the new timing, so the phase
+/// resets at that moment. Under reduced motion the gate stays closed and
+/// the cap has no effect.
 pub(super) fn register_dash(state: &State) {
-    let ticking_edges = state.core.edges;
-    let dash_phase = state.core.dash_phase;
-    let generation = Rc::new(Cell::new(0_u64));
+    let gated_edges = state.core.edges;
+    let frame_rate = state.core.props.animated_dash_frame_rate;
+    let dash = state.core.dash_phase;
+    let running = Rc::new(Cell::new(DashState::Stopped));
+    let effect_running = Rc::clone(&running);
 
     effect(move || {
-        let current = generation.get().wrapping_add(1);
-        generation.set(current);
+        let run = dashes_should_run(&gated_edges.get(), reduce_motion());
 
-        if !dashes_should_run(&ticking_edges.get(), reduce_motion()) {
-            return;
+        let cap = animated_dash_frame_rate_cap(frame_rate.get());
+
+        let transition = dash_transition(effect_running.get(), run, cap);
+
+        apply_dash_transition(dash, transition);
+
+        match transition {
+            DashTransition::Start(cap) | DashTransition::Restart(cap) => {
+                effect_running.set(DashState::Running(cap));
+            }
+            DashTransition::Stop => {
+                effect_running.set(DashState::Stopped);
+            }
+            DashTransition::Keep => {}
         }
+    });
 
-        let loop_generation = Rc::clone(&generation);
+    // Unmount backstop, in the owner scope: stop the animation only if a
+    // gate start left it running.
+    let stop_running = Rc::clone(&running);
+    cleanup(move || {
+        if matches!(stop_running.get(), DashState::Running(_)) {
+            stop_running.set(DashState::Stopped);
 
-        // Spawned inside the effect: the effect's owner cancels the task on a
-        // rerun or an unmount, and the generation ends a task that already
-        // awaited its frame.
-        spawn(async move {
-            let mut previous = nsh_core::time::Instant::now();
-
-            loop {
-                let now = next_frame().await;
-
-                // A newer effect run or a lock owns the phase now.
-                if loop_generation.get() != current || reduce_motion() {
-                    break;
-                }
-
-                let step = dash_step(now.saturating_duration_since(previous));
-                previous = now;
-
-                if let Some(step) = step {
-                    dash_phase.update(|phase| {
-                        *phase = advance_dash(*phase, step);
-                    });
-                }
-            }
-        });
-
-        // A task the owner does not cancel may have awaited a frame; the bump
-        // ends it before it writes a stale phase. Only the run that is still
-        // current may bump, so a late cleanup cannot stop a newer run.
-        let stop = Rc::clone(&generation);
-        cleanup(move || {
-            if stop.get() == current {
-                stop.set(current.wrapping_add(1));
-            }
-        });
+            dash.stop();
+        }
     });
 }
 
-/// Whether the dash loop should run: an animated edge exists and the user
-/// accepts motion.
+/// Whether the platform dash animation runs, and which frame-rate cap it
+/// runs with (`None`: no cap, the platform replays at the display rate).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DashState {
+    /// The animation is not running.
+    Stopped,
+
+    /// The animation is running with this cap.
+    Running(Option<f32>),
+}
+
+/// What a gate and cap reading does to the dash animation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum DashTransition {
+    /// The gate opened: start the animation with this cap.
+    Start(Option<f32>),
+
+    /// The gate held and the cap changed: stop, then start again with this
+    /// cap. The dash phase resets.
+    Restart(Option<f32>),
+
+    /// The gate closed: stop the animation.
+    Stop,
+
+    /// Nothing changed: leave the animation and its phase alone.
+    Keep,
+}
+
+/// The transition a gate and cap reading calls for, given the current
+/// state: start only on a closed-to-open flip, stop only on an
+/// open-to-closed flip, and restart only when the cap changes while
+/// running.
+fn dash_transition(current: DashState, run: bool, cap: Option<f32>) -> DashTransition {
+    match current {
+        DashState::Stopped if run => DashTransition::Start(cap),
+        DashState::Stopped => DashTransition::Keep,
+        DashState::Running(_) if !run => DashTransition::Stop,
+        DashState::Running(running_cap)
+            if running_cap.map(f32::to_bits) == cap.map(f32::to_bits) =>
+        {
+            DashTransition::Keep
+        }
+        DashState::Running(_) => DashTransition::Restart(cap),
+    }
+}
+
+/// Applies a dash transition to the platform value: Start plays the
+/// keyframes, Restart stops the running animation first and then plays
+/// them again (the phase resets), Stop stops, and Keep does nothing. The
+/// caller owns the matching [`DashState`] cell update.
+fn apply_dash_transition(dash: AnimatedValue, transition: DashTransition) {
+    match transition {
+        DashTransition::Start(cap) => {
+            dash.keyframes(dash_keyframes(), dash_timing(cap));
+        }
+        DashTransition::Restart(cap) => {
+            dash.stop();
+
+            dash.keyframes(dash_keyframes(), dash_timing(cap));
+        }
+        DashTransition::Stop => {
+            dash.stop();
+        }
+        DashTransition::Keep => {}
+    }
+}
+
+/// Whether the dash animation should run: an animated edge exists and the
+/// user accepts motion.
 fn dashes_should_run(edges: &[EdgeRender], reduce_motion: bool) -> bool {
     !reduce_motion && edges.iter().any(|edge| edge.animated)
 }
 
-/// The phase step for a frame `elapsed` long, or `None` when the clock did
-/// not move.
-fn dash_step(elapsed: std::time::Duration) -> Option<f64> {
-    let seconds = elapsed.as_secs_f64();
+/// The timing cap for an `animated_dash_frame_rate` value: a finite
+/// positive rate caps at that rate, a zero or negative rate removes the
+/// cap (`None`), and a non-finite rate falls back to the default.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "the platform timing cap is an f32 frame rate; values the cast cannot represent are corrected by the checks after it"
+)]
+fn animated_dash_frame_rate_cap(frame_rate: f64) -> Option<f32> {
+    if !frame_rate.is_finite() {
+        return Some(DEFAULT_ANIMATED_DASH_FRAME_RATE as f32);
+    }
 
-    if seconds <= 0.0 {
+    if frame_rate <= 0.0 {
         return None;
     }
 
-    Some((seconds * ANIMATED_DASH_SPEED).min(ANIMATED_DASH_MAX_STEP))
+    let cap = frame_rate as f32;
+
+    if !cap.is_finite() || cap <= 0.0 {
+        // `f64`-finite but not `f32`-representable: fall back (overflow)
+        // or uncap (underflow to zero) instead of handing the platform
+        // `inf` / `0 Hz`.
+        return if cap.is_infinite() {
+            Some(DEFAULT_ANIMATED_DASH_FRAME_RATE as f32)
+        } else {
+            None
+        };
+    }
+
+    Some(cap)
 }
 
-/// The phase advanced by `step`, wrapped at the pattern's period.
-fn advance_dash(phase: f64, step: f64) -> f64 {
-    let next = phase + step;
+/// The dash offset's keyframes: one period of backward travel, so the
+/// dashes move toward the edge's target and the wrap at the period is
+/// invisible (the pattern repeats every period). The travel must equal
+/// exactly one pattern period for the loop restart to be invisible.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "the period is a small positive constant that is exact in f32"
+)]
+fn dash_keyframes() -> [Keyframe; 2] {
+    [
+        Keyframe::at(0.0, 0.0),
+        Keyframe::at(1.0, -(ANIMATED_DASH_PERIOD as f32)),
+    ]
+}
 
-    if next.is_finite() {
-        next.rem_euclid(ANIMATED_DASH_PERIOD)
-    } else {
-        0.0
+/// How the dash keyframes play: linear, repeating until stopped, one
+/// period per iteration at the dash speed, capped at `cap` frames per
+/// second when `cap` is present.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "period and speed are small positive constants; their quotient times 1000 is the exact period travel time in milliseconds"
+)]
+fn dash_timing(cap: Option<f32>) -> KeyframeTiming {
+    let travel_ms = (ANIMATED_DASH_PERIOD / ANIMATED_DASH_SPEED * 1000.0) as f32;
+
+    let timing = KeyframeTiming::new(travel_ms)
+        .easing(Easing::Linear)
+        .infinite();
+
+    match cap {
+        Some(cap) => timing.frame_rate(cap),
+        None => timing,
     }
 }
 
@@ -170,7 +280,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
         }));
 
         // Borrow the payloads and the selection instead of cloning them: a
-        // deep clone of every node and edge per paint was the tick's largest
+        // deep clone of every node and edge per paint would be its largest
         // allocation.
         placed.with(|nodes| {
             edges.with(|edge_list| {
@@ -192,7 +302,7 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                             edge_list,
                             nodes,
                             visible,
-                            EdgePaint {
+                            &EdgePaint {
                                 hub: paint_hub.registry(),
                                 defaults: paint_defaults.as_ref(),
                                 stroke,
@@ -206,9 +316,9 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                                 focused: focused_edge.get().as_deref(),
                                 hovered: hovered_edge.get().as_deref(),
                                 dash_offset: if reduce_motion() {
-                                    0.0
+                                    CanvasArg::from(px(0.0))
                                 } else {
-                                    dash_phase.get()
+                                    CanvasArg::from(&dash_phase)
                                 },
                                 connection_mode: current_connection_mode(connection_rule),
                                 elevate: elevate_edges_on_select.get(),
@@ -375,7 +485,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                             edge_list,
                             nodes,
                             owned.visible_rect(),
-                            EdgePaint {
+                            &EdgePaint {
                                 hub: paint_above_hub.registry(),
                                 defaults: paint_above_defaults.as_ref(),
                                 stroke,
@@ -389,9 +499,9 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                                 focused: focused_edge.get().as_deref(),
                                 hovered: hovered_edge.get().as_deref(),
                                 dash_offset: if reduce_motion() {
-                                    0.0
+                                    CanvasArg::from(px(0.0))
                                 } else {
-                                    dash_phase.get()
+                                    CanvasArg::from(&dash_phase)
                                 },
                                 connection_mode: current_connection_mode(connection_rule),
                                 elevate: elevate_edges_on_select.get(),
@@ -1118,39 +1228,109 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_advances_the_phase_by_the_normalized_speed() {
-        let frame = std::time::Duration::from_secs_f64(1.0 / 60.0);
-        let step = dash_step(frame).expect("a frame moves the clock");
-
-        assert!((step - ANIMATED_DASH_SPEED / 60.0).abs() < 1e-6);
-        assert_eq!(dash_step(std::time::Duration::ZERO), None);
-        assert_eq!(
-            dash_step(std::time::Duration::from_secs(1)),
-            Some(ANIMATED_DASH_MAX_STEP),
-            "a stalled frame does not jump the pattern",
-        );
-    }
-
-    #[test]
-    fn the_speed_does_not_depend_on_the_frame_rate() {
-        let slow = dash_step(std::time::Duration::from_secs_f64(1.0 / 30.0)).expect("30 Hz");
-        let fast = dash_step(std::time::Duration::from_secs_f64(1.0 / 60.0)).expect("60 Hz");
+    fn the_dash_timing_travels_one_period_at_the_dash_speed() {
+        let timing = dash_timing(Some(30.0));
 
         assert!(
-            (slow * 30.0 - fast * 60.0).abs() < 1e-6,
-            "one second advances the same phase at either rate",
+            (f64::from(timing.duration_ms) - ANIMATED_DASH_PERIOD / ANIMATED_DASH_SPEED * 1000.0)
+                .abs()
+                < 1e-9,
+            "one iteration lasts one dash period of travel: {} ms",
+            timing.duration_ms,
+        );
+        assert_eq!(
+            timing.easing,
+            Easing::Linear,
+            "the march holds a constant speed"
+        );
+        assert_eq!(
+            timing.iterations, None,
+            "the animation repeats until stopped",
+        );
+        assert_eq!(
+            timing.frame_rate,
+            Some(30.0),
+            "a capped timing asks the platform for that rate"
+        );
+        assert_eq!(timing.direction, PlaybackDirection::Normal);
+    }
+
+    #[test]
+    fn an_uncapped_dash_timing_asks_for_no_frame_rate() {
+        assert_eq!(
+            dash_timing(None).frame_rate,
+            None,
+            "no cap leaves the platform at the display rate",
+        );
+        assert_eq!(dash_timing(Some(10.0)).frame_rate, Some(10.0));
+    }
+
+    #[test]
+    fn the_dash_keyframes_travel_one_period_backwards() {
+        let frames = dash_keyframes();
+
+        assert_eq!(frames[0].offset, Some(0.0));
+        assert_eq!(frames[0].value, 0.0);
+        assert_eq!(frames[1].offset, Some(1.0));
+        assert!(
+            frames[1].value < frames[0].value,
+            "the offset end is below its start, so the dashes move toward the target",
+        );
+        assert!(
+            (f64::from(frames[0].value - frames[1].value) - ANIMATED_DASH_PERIOD).abs() < 1e-9,
+            "the travel is exactly one dash period: {}",
+            frames[1].value,
         );
     }
 
     #[test]
-    fn the_phase_wraps_at_the_period() {
-        assert!((advance_dash(9.5, 1.0) - 0.5).abs() < 1e-9);
-        assert_eq!(advance_dash(0.0, 0.0), 0.0);
-        assert_eq!(advance_dash(f64::NAN, 1.0), 0.0);
+    fn the_frame_rate_cap_follows_the_prop_rules() {
+        assert_eq!(animated_dash_frame_rate_cap(30.0), Some(30.0));
+        assert_eq!(animated_dash_frame_rate_cap(10.0), Some(10.0));
+        assert_eq!(
+            animated_dash_frame_rate_cap(0.0),
+            None,
+            "zero removes the cap"
+        );
+        assert_eq!(
+            animated_dash_frame_rate_cap(-5.0),
+            None,
+            "a negative rate removes the cap"
+        );
+        assert_eq!(
+            animated_dash_frame_rate_cap(f64::NAN),
+            Some(30.0),
+            "NaN falls back to the default rate"
+        );
+        assert_eq!(
+            animated_dash_frame_rate_cap(f64::INFINITY),
+            Some(30.0),
+            "an infinite rate falls back to the default"
+        );
+        assert_eq!(
+            animated_dash_frame_rate_cap(f64::NEG_INFINITY),
+            Some(30.0),
+            "a negative infinite rate falls back to the default"
+        );
+        assert_eq!(
+            animated_dash_frame_rate_cap(1e300),
+            Some(30.0),
+            "a finite rate too large for f32 falls back to the default instead of capping at infinity",
+        );
+        assert_eq!(
+            animated_dash_frame_rate_cap(f64::MIN_POSITIVE),
+            None,
+            "the smallest positive normal f64 underflows f32 to zero and uncaps, like zero",
+        );
+        assert_eq!(
+            animated_dash_frame_rate_cap(5e-324),
+            None,
+            "the smallest positive f64 subnormal underflows f32 to zero and uncaps, like zero",
+        );
     }
 
     #[test]
-    fn the_loop_needs_an_animated_edge_and_motion() {
+    fn the_dash_animation_needs_an_animated_edge_and_motion() {
         let plain = [EdgeRender::default()];
         let animated = [EdgeRender {
             animated: true,
@@ -1162,7 +1342,287 @@ mod tests {
         assert!(dashes_should_run(&animated, false));
         assert!(
             !dashes_should_run(&animated, true),
-            "reduced motion stops the loop"
+            "reduced motion stops the animation"
         );
+    }
+
+    #[test]
+    fn the_gate_starts_stops_and_restarts_only_on_transitions() {
+        use DashState::{Running, Stopped};
+        use DashTransition::{Keep, Restart, Start, Stop};
+
+        assert_eq!(
+            dash_transition(Stopped, false, Some(30.0)),
+            Keep,
+            "a closed gate staying closed starts nothing",
+        );
+        assert_eq!(
+            dash_transition(Stopped, false, Some(10.0)),
+            Keep,
+            "a cap change while the gate is closed starts nothing",
+        );
+        assert_eq!(
+            dash_transition(Stopped, true, Some(30.0)),
+            Start(Some(30.0)),
+            "a closed gate opening starts the animation",
+        );
+        assert_eq!(
+            dash_transition(Stopped, true, None),
+            Start(None),
+            "an uncapped start carries no cap",
+        );
+        assert_eq!(
+            dash_transition(Running(Some(30.0)), true, Some(30.0)),
+            Keep,
+            "an open gate with the same cap leaves the animation alone",
+        );
+        assert_eq!(
+            dash_transition(Running(None), true, None),
+            Keep,
+            "an uncapped run with no cap leaves the animation alone",
+        );
+        assert_eq!(
+            dash_transition(Running(Some(30.0)), true, Some(10.0)),
+            Restart(Some(10.0)),
+            "a cap change while running restarts with the new timing",
+        );
+        assert_eq!(
+            dash_transition(Running(Some(30.0)), true, None),
+            Restart(None),
+            "removing the cap while running restarts uncapped",
+        );
+        assert_eq!(
+            dash_transition(Running(None), true, Some(30.0)),
+            Restart(Some(30.0)),
+            "adding a cap while running restarts capped",
+        );
+        assert_eq!(
+            dash_transition(Running(Some(30.0)), false, Some(30.0)),
+            Stop,
+            "a closing gate stops the animation",
+        );
+        assert_eq!(
+            dash_transition(Running(None), false, None),
+            Stop,
+            "a closing gate stops an uncapped animation",
+        );
+    }
+
+    #[test]
+    fn unrelated_edges_writes_do_not_restart_a_running_animation() {
+        // The effect reruns on every edges write; while the gate and the
+        // cap stay the same those reruns must not restart the animation,
+        // or each one would snap the dash phase back to zero.
+        let mut state = DashState::Stopped;
+        let mut starts = 0;
+        let mut restarts = 0;
+
+        for _ in 0..5 {
+            match dash_transition(state, true, Some(30.0)) {
+                DashTransition::Start(cap) => {
+                    starts += 1;
+                    state = DashState::Running(cap);
+                }
+                DashTransition::Restart(cap) => {
+                    restarts += 1;
+                    state = DashState::Running(cap);
+                }
+                DashTransition::Stop => state = DashState::Stopped,
+                DashTransition::Keep => {}
+            }
+        }
+
+        assert_eq!(
+            starts, 1,
+            "five open-gate readings start the animation once"
+        );
+        assert_eq!(
+            restarts, 0,
+            "unrelated writes at the same cap never restart it"
+        );
+        assert_eq!(state, DashState::Running(Some(30.0)));
+    }
+
+    /// A host that starts the production dash animation on a value and
+    /// reads it back twice, a quarter second apart, into a readout.
+    #[component]
+    fn DashAdvanceHost() -> impl IntoElement {
+        let value = animated_value(0.0);
+        let readout = signal("pending".to_owned());
+
+        value.keyframes(dash_keyframes(), dash_timing(Some(30.0)));
+
+        let reader = value;
+        let out = readout;
+        spawn(async move {
+            let first = reader.value().await;
+            timer(std::time::Duration::from_millis(250)).await;
+            let second = reader.value().await;
+
+            out.set(format!("{first:.2}->{second:.2}"));
+        });
+
+        view().child(text(move || readout.get()))
+    }
+
+    #[test]
+    fn the_dash_animation_advances_its_value_backwards() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<DashAdvanceHost>()))
+            .map_err(|error| error.to_string())?;
+
+        app.wait_for("pending")?;
+        app.wait(std::time::Duration::from_secs(2))?;
+        app.wait_for_gone("pending", std::time::Duration::from_secs(10))?;
+
+        let seen = app.screen().texts().join(" | ");
+
+        if !seen.contains("->") {
+            return Err(format!("the readout never landed: {seen}"));
+        }
+
+        let values: Vec<f64> = seen
+            .split("->")
+            .filter_map(|part| part.trim().trim_matches('"').parse().ok())
+            .collect();
+
+        if values.len() < 2 {
+            return Err(format!("the readout did not carry two values: {seen}"));
+        }
+
+        if values[1] >= values[0] {
+            return Err(format!(
+                "the offset must travel backwards (0 toward -period): {seen}"
+            ));
+        }
+
+        if values[0] - values[1] < 1.0 {
+            return Err(format!(
+                "a quarter second at the dash speed moves at least a point: {seen}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// A host that drives the production transition helper through Start,
+    /// Stop and Restart on one value, reading it back at each stage.
+    #[component]
+    fn DashTransitionHost() -> impl IntoElement {
+        let value = animated_value(0.0);
+        let readout = signal("pending".to_owned());
+
+        let worker = value;
+        let out = readout;
+        spawn(async move {
+            apply_dash_transition(worker, DashTransition::Start(Some(30.0)));
+            let first = worker.value().await;
+
+            timer(std::time::Duration::from_millis(250)).await;
+            let running = worker.value().await;
+
+            apply_dash_transition(worker, DashTransition::Stop);
+            let stopped = worker.value().await;
+
+            timer(std::time::Duration::from_millis(250)).await;
+            let frozen = worker.value().await;
+
+            apply_dash_transition(worker, DashTransition::Restart(Some(10.0)));
+
+            // The read queued right after Restart still answers the
+            // stopped value (the new program applies on the next frame
+            // tick), so poll until the reset to the first keyframe shows.
+            let mut restarted = worker.value().await;
+            let mut tries = 0;
+            while restarted <= stopped + 1.0 && tries < 20 {
+                timer(std::time::Duration::from_millis(30)).await;
+                restarted = worker.value().await;
+                tries += 1;
+            }
+
+            timer(std::time::Duration::from_millis(250)).await;
+            let again = worker.value().await;
+
+            out.set(format!(
+                "a={first:.2} b={running:.2} c={stopped:.2} d={frozen:.2} e={restarted:.2} f={again:.2}"
+            ));
+        });
+
+        view().child(text(move || readout.get()))
+    }
+
+    #[test]
+    fn dash_transitions_start_freeze_and_restart_the_value() -> Result<(), String> {
+        use nsh_engine::{EngineConfig, Root};
+        use nsh_testing::Headless;
+
+        let mut app = Headless::start(EngineConfig::new(Root::of::<DashTransitionHost>()))
+            .map_err(|error| error.to_string())?;
+
+        app.wait_for("pending")?;
+        app.wait(std::time::Duration::from_secs(2))?;
+        app.wait_for_gone("pending", std::time::Duration::from_secs(10))?;
+
+        let seen = app.screen().texts().join(" | ");
+
+        let values: Vec<f64> = seen
+            .split_whitespace()
+            .filter_map(|token| token.split('=').nth(1))
+            .filter_map(|part| part.trim().trim_matches('"').parse().ok())
+            .collect();
+
+        if values.len() != 6 {
+            return Err(format!(
+                "the readout did not carry six stage values: {seen}"
+            ));
+        }
+
+        let [first, running, stopped, frozen, restarted, again] = values[..] else {
+            return Err(format!("the stage values did not split: {seen}"));
+        };
+
+        // Every sampled offset stays inside one period of backward travel
+        // (two-decimal rounding can put the wrap instant a hair outside).
+        for value in &values {
+            if *value < -ANIMATED_DASH_PERIOD - 0.011 || *value > 0.011 {
+                return Err(format!(
+                    "sampled offset {value} escapes [-period, 0]: {seen}"
+                ));
+            }
+        }
+
+        if running >= first - 1.0 {
+            return Err(format!(
+                "Start must advance the offset backwards over a quarter second: {seen}"
+            ));
+        }
+
+        if (frozen - stopped).abs() > 1e-9 {
+            return Err(format!(
+                "Stop must freeze the offset across a quarter second: {seen}"
+            ));
+        }
+
+        // Restart begins again from the first keyframe: the first sampled
+        // value after it (polled in the host until it moves) is back near
+        // zero — above the stopped value by more than a point and within
+        // a couple of points of zero — then advances again. A frozen
+        // value would still equal `stopped`, and the old program
+        // continuing would only move further negative.
+        if restarted <= stopped + 1.0 || restarted < -4.01 {
+            return Err(format!(
+                "Restart must return the offset near zero before advancing again: {seen}"
+            ));
+        }
+
+        if again >= restarted - 1.0 {
+            return Err(format!(
+                "the restarted animation must advance backwards again: {seen}"
+            ));
+        }
+
+        Ok(())
     }
 }

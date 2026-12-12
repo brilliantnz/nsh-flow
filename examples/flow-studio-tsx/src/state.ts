@@ -946,6 +946,7 @@ export const extentEnabled = signal(true);
 export const culling = signal(false);
 export const panOnDrag = signal(true);
 export const panOnScroll = signal(false);
+export const dashFrameRate = signal(30);
 export const zoomOnScroll = signal(true);
 export const zoomOnDoubleClick = signal(true);
 export const selectionOnDrag = signal(false);
@@ -1068,7 +1069,7 @@ export function updateNodeData(id: string, key: string, value: unknown): void {
 export const themeName = signal<ThemeName>('studio');
 export const themeRadius = signal('0.375rem');
 export const themeEdgeWidth = signal('1.5px');
-export const themeGridGap = signal('16px');
+export const themeGridGap = signal('24px');
 
 export function chooseTheme(name: ThemeName): void {
   themeName.set(name);

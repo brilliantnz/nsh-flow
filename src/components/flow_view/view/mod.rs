@@ -133,8 +133,9 @@ pub(super) struct CoreState {
 
     /// The accessible strings, resolved from the app's config.
     pub(super) aria: Signal<AriaStrings>,
-    /// The animated edges' dash phase; ticks only while one exists.
-    pub(super) dash_phase: Signal<f64>,
+    /// The animated edges' dash offset, advanced by the platform while an
+    /// animated edge exists.
+    pub(super) dash_phase: AnimatedValue,
 
     /// The app's translate extent prop.
     pub(super) translate_extent: Prop<Option<Extent>>,
@@ -256,8 +257,9 @@ struct ChromeSignals {
     emit: Rc<dyn Fn(NshFlowViewEvent)>,
     /// The accessible strings, resolved from the app's config.
     aria: Signal<AriaStrings>,
-    /// The animated edges' dash phase; ticks only while one exists.
-    dash_phase: Signal<f64>,
+    /// The animated edges' dash offset, advanced by the platform while an
+    /// animated edge exists.
+    dash_phase: AnimatedValue,
 }
 
 impl ChromeSignals {
@@ -307,10 +309,10 @@ impl ChromeSignals {
         let emit: Rc<dyn Fn(NshFlowViewEvent)> =
             Rc::new(move |event: NshFlowViewEvent| cx.emit(event));
 
-        // Animated edges march their dashes: the phase signal ticks only while
-        // an animated edge exists and the user accepts motion. The ticking
-        // itself is registered with the edge layer.
-        let dash_phase = signal(0.0_f64);
+        // Animated edges march their dashes: the platform advances this
+        // value only while an animated edge exists and the user accepts
+        // motion. Starting it is registered with the edge layer.
+        let dash_phase = animated_value(0.0);
 
         Self {
             interactive,
@@ -633,7 +635,7 @@ fn node_layer(state: &State) -> impl IntoElement {
 /// The registration order matches the reference setup: core signals, viewport
 /// state, gesture state, the armed-connection guard, the controller mirror,
 /// the selection and focus trackers, the viewport prop mirror, the viewport
-/// fold, the canvas scope, the dash ticker, the keys, and the diagnostics.
+/// fold, the canvas scope, the dash animation, the keys, and the diagnostics.
 #[expect(
     clippy::too_many_lines,
     reason = "setup order mirrors the reference: one block per state group"

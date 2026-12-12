@@ -36,6 +36,7 @@ import {
   connectOnClick,
   connectEdge,
   culling,
+  dashFrameRate,
   decideDelete,
   deleteSelected,
   deleteKeyCode,
@@ -282,6 +283,7 @@ export function Canvas() {
         zIndexMode={zIndexMode()}
         elevateNodesOnSelect={elevateNodes()}
         elevateEdgesOnSelect={elevateEdges()}
+        animatedDashFrameRate={dashFrameRate()}
         connectionRule={{
           mode: connectionMode(),
           maxConnections: maxConnections(),

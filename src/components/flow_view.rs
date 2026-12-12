@@ -147,9 +147,9 @@ const ANIMATED_DASH_SPEED: f64 = 20.0;
 /// points.
 const ANIMATED_DASH_PERIOD: f64 = 10.0;
 
-/// The largest phase step one frame may take: a stalled frame must not jump
-/// the pattern a quarter second ahead.
-const ANIMATED_DASH_MAX_STEP: f64 = 5.0;
+/// The frame rate the animated dash march plays at by default, in frames
+/// per second.
+const DEFAULT_ANIMATED_DASH_FRAME_RATE: f64 = 30.0;
 
 /// Fraction of the live pointer offset used for the in-progress line's control
 /// points. Animation arithmetic has no square root; committed edges use the

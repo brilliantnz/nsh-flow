@@ -33,7 +33,7 @@ pub struct NshFlowBackgroundProps {
     #[prop(default)]
     pub variant: Prop<BackgroundVariant>,
 
-    /// Flow points between pattern origins (default: 20; at least 4).
+    /// Flow points between pattern origins (default: 24; at least 4).
     pub gap: Prop<Option<f64>>,
 
     /// The pattern's size in flow points: dot diameter, line width, or cross
@@ -177,8 +177,8 @@ impl BackgroundSpec {
 /// that it reads as a fill and the loops grow without bound.
 const MIN_GAP: f64 = 4.0;
 
-/// The reference's default gap, in flow points.
-const DEFAULT_GAP: f64 = 20.0;
+/// The default gap, in flow points.
+const DEFAULT_GAP: f64 = 24.0;
 
 /// The reference's default pattern size, in flow points: the dot diameter and
 /// the line thickness.
@@ -454,7 +454,7 @@ pub(crate) fn paint_background(
 
 /// The most pattern marks one frame may draw, the backstop for an unusually
 /// large surface: a spacing that still overflows it is coarsened further. The
-/// worst default frame (0.5 zoom, 900 × 600, gap 20, half-viewport overscan)
+/// worst default frame (0.5 zoom, 900 × 600, gap 24, half-viewport overscan)
 /// is well under this.
 const MAX_MARKS: f64 = 262_144.0;
 

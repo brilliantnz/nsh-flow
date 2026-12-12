@@ -24,16 +24,6 @@ use crate::components::geom::px;
 use crate::core::edges::PathKind;
 use crate::core::viewport::Point;
 
-/// The canvas dash offset for a forward dash phase.
-///
-/// The phase increases as the ticker advances, wrapped at the pattern
-/// period. Negating it makes the effective canvas offset decrease, which
-/// moves the dashes toward the path end — the edge's target — as the
-/// reference's dashoffset animation from the period down to zero does.
-fn canvas_dash_offset(phase: f64) -> f64 {
-    -phase
-}
-
 /// Whether an edge paints with the bright ink: it is selected, hovered,
 /// or keyboard-focused. All three states share the selected ink, so the
 /// edge brightens as the pointer reaches it and as focus lands on it.
@@ -47,7 +37,7 @@ pub(super) fn paint_edge_set(
     edges: &[EdgeRender],
     placed: &PlacedNodes,
     visible: Option<Rect>,
-    paint: EdgePaint<'_>,
+    paint: &EdgePaint<'_>,
 ) -> Painter {
     // Edges paint by z-index, ties in graph order. A selected edge gains
     // 1000 when elevation is on and the mode is not manual, and an edge
@@ -110,7 +100,7 @@ pub(super) fn paint_edge_set(
         if resolved.animated {
             painter = painter
                 .line_dash(&[ANIMATED_DASH, ANIMATED_DASH_GAP])
-                .line_dash_offset(px(canvas_dash_offset(paint.dash_offset)));
+                .line_dash_offset(paint.dash_offset.clone());
         } else {
             painter = painter.line_dash(&[]);
         }
@@ -569,7 +559,6 @@ pub(super) fn paint_marquee(
 
 #[cfg(test)]
 mod tests {
-    use super::super::ANIMATED_DASH_PERIOD;
     use super::*;
     use crate::core::edges::EdgeEndpoint;
 
@@ -600,45 +589,6 @@ mod tests {
         assert!(
             (fraction - control.x).abs() > 1.0,
             "the animated fraction must not silently equal the exact offset",
-        );
-    }
-
-    #[test]
-    fn the_canvas_dash_offset_negates_the_forward_phase() {
-        assert_eq!(canvas_dash_offset(0.0), 0.0);
-        assert_eq!(canvas_dash_offset(3.0), -3.0);
-        assert_eq!(canvas_dash_offset(-2.5), 2.5);
-    }
-
-    #[test]
-    fn effective_dash_offsets_decrease_frame_to_frame_and_wrap() {
-        // The ticker advances the phase by a fixed step each frame, wrapped
-        // at the pattern period; the canvas offsets therefore step down by
-        // the same amount, wrapping back up only at the period boundary.
-        let step = ANIMATED_DASH_PERIOD / 4.0;
-        let mut phase = 0.0;
-        let mut offsets = Vec::new();
-
-        for _ in 0..5 {
-            phase = (phase + step).rem_euclid(ANIMATED_DASH_PERIOD);
-            offsets.push(canvas_dash_offset(phase).rem_euclid(ANIMATED_DASH_PERIOD));
-        }
-
-        let mut previous = 0.0;
-
-        for offset in &offsets {
-            assert_eq!(
-                (previous - offset).rem_euclid(ANIMATED_DASH_PERIOD),
-                step,
-                "each frame moves the effective offset one step down (wrapping at the period)",
-            );
-            previous = *offset;
-        }
-
-        assert_eq!(
-            offsets,
-            [7.5, 5.0, 2.5, 0.0, 7.5],
-            "the dash pattern cycles through the period as the phase advances",
         );
     }
 
@@ -734,7 +684,7 @@ mod tests {
                 std::slice::from_ref(edge),
                 &placed,
                 None,
-                EdgePaint {
+                &EdgePaint {
                     hub: &registry,
                     defaults: None,
                     stroke: dim,
@@ -744,7 +694,7 @@ mod tests {
                     default_marker_color: None,
                     focused: None,
                     hovered,
-                    dash_offset: 0.0,
+                    dash_offset: CanvasArg::from(px(0.0)),
                     connection_mode: crate::core::hit::ConnectionMode::Strict,
                     elevate: false,
                     mode: crate::bridge::ZIndexMode::default(),
