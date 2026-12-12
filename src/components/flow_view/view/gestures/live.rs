@@ -16,6 +16,7 @@ use super::super::super::emit::deferred;
 use super::super::super::placement::NodeOffsets;
 use super::super::State;
 use super::lifecycle::{Gesture, owns_live_viewport, pairing};
+use super::read_together;
 
 /// What a live sample belongs to.
 #[derive(Debug, Clone, Copy)]
@@ -239,13 +240,23 @@ pub(in super::super) fn follow_pan(state: &State, generation: u64) {
                 // The committed viewport holds the pan's origin: the offsets
                 // are what the commit adds to it.
                 let base = viewport.get_untracked();
+                // One round trip per iteration instead of one per value:
+                // the reads are all issued before any is awaited. The
+                // array holds gesture x, gesture y, auto x, auto y.
+                let reads = read_together([
+                    gesture_x.value(),
+                    gesture_y.value(),
+                    auto_x.value(),
+                    auto_y.value(),
+                ])
+                .await;
                 let gesture_part = Point {
-                    x: f64::from(gesture_x.value().await),
-                    y: f64::from(gesture_y.value().await),
+                    x: f64::from(reads[0]),
+                    y: f64::from(reads[1]),
                 };
                 let auto_part = Point {
-                    x: f64::from(auto_x.value().await),
-                    y: f64::from(auto_y.value().await),
+                    x: f64::from(reads[2]),
+                    y: f64::from(reads[3]),
                 };
                 let offset = Point {
                     x: gesture_part.x + auto_part.x,

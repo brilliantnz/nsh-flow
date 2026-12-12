@@ -276,9 +276,23 @@ fn dash_keyframes() -> [Keyframe; 2] {
     ]
 }
 
-/// How the dash keyframes play: linear, repeating until stopped, one
-/// period per iteration at the dash speed, capped at `cap` frames per
-/// second when `cap` is present.
+/// How the dash keyframes play: repeating until stopped, one period per
+/// iteration at the dash speed.
+///
+/// Uncapped, the offset travels linearly. Capped, it travels in steps:
+/// the value holds each step until the next cap boundary, then jumps, so
+/// at the cap instants it reads exactly what the linear travel reads
+/// there, and only the between-boundary samples differ (held instead of
+/// interpolated). The stepping is in the easing, never in a
+/// `frame_rate` ask: a rate ask lowers the whole window's frame clock,
+/// stalling every other animation and interaction at the cap, while the
+/// stepped value changes only `cap` times a second and leaves the graph
+/// at the display rate. Caps above ~241 fps (more than
+/// [`MAX_DASH_STEPS`] steps per iteration) step faster than common
+/// display rates draw frames, so they play linearly instead. On
+/// displays past 240 Hz such a cap is not held exactly: the linear
+/// travel changes up to the display rate, which trades cap exactness
+/// for never lowering the window's frame rate.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -287,14 +301,48 @@ fn dash_keyframes() -> [Keyframe; 2] {
 fn dash_timing(cap: Option<f32>) -> KeyframeTiming {
     let travel_ms = (ANIMATED_DASH_PERIOD / ANIMATED_DASH_SPEED * 1000.0) as f32;
 
-    let timing = KeyframeTiming::new(travel_ms)
-        .easing(Easing::Linear)
-        .infinite();
+    let easing = cap.and_then(dash_steps).map_or(Easing::Linear, |steps| {
+        Easing::Steps(steps, StepPosition::JumpEnd)
+    });
 
-    match cap {
-        Some(cap) => timing.frame_rate(cap),
-        None => timing,
+    KeyframeTiming::new(travel_ms).easing(easing).infinite()
+}
+
+/// The most steps one dash iteration may hold: 120 steps per 500 ms
+/// iteration is 240 steps a second, past common display rates, so a
+/// higher cap steps on (nearly) every drawn frame exactly like the
+/// linear travel does.
+const MAX_DASH_STEPS: u32 = 120;
+
+/// The step count for a `cap` in frames per second: one step per cap
+/// tick, so the iteration (`period / speed` seconds long) holds
+/// `round(cap * period / speed)` steps. The average speed never
+/// depends on the count — every iteration still travels one period in
+/// the same time — only the stepping granularity does, and a fractional
+/// cap rounds to the nearest step count. `None` (play linearly) for a
+/// non-finite or non-positive cap, which the prop helper already
+/// normalizes away, and for a count above [`MAX_DASH_STEPS`]. Below one
+/// step per iteration the count clamps to one, so the effective floor
+/// is two changes a second.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "the count is clamped to 1..=MAX_DASH_STEPS before the cast, so it is exact in u32, and the ceiling itself is exact in f32"
+)]
+fn dash_steps(cap: f32) -> Option<u32> {
+    if !cap.is_finite() || cap <= 0.0 {
+        return None;
     }
+
+    let steps = (cap * (ANIMATED_DASH_PERIOD / ANIMATED_DASH_SPEED) as f32).round();
+
+    if steps > MAX_DASH_STEPS as f32 {
+        return None;
+    }
+
+    Some(steps.max(1.0) as u32)
 }
 
 /// The most edges whose paint may run scale-first (see `edge_paint_canvas`):
@@ -1288,29 +1336,65 @@ mod tests {
         );
         assert_eq!(
             timing.easing,
-            Easing::Linear,
-            "the march holds a constant speed"
+            Easing::Steps(15, StepPosition::JumpEnd),
+            "a 30 fps cap steps 30 times a second: 15 holds per 500 ms iteration"
         );
         assert_eq!(
             timing.iterations, None,
             "the animation repeats until stopped",
         );
         assert_eq!(
-            timing.frame_rate,
-            Some(30.0),
-            "a capped timing asks the platform for that rate"
+            timing.frame_rate, None,
+            "the capped timing asks the platform for no rate: the steps are \
+             in the easing, so the whole window keeps the display rate"
         );
         assert_eq!(timing.direction, PlaybackDirection::Normal);
     }
 
     #[test]
-    fn an_uncapped_dash_timing_asks_for_no_frame_rate() {
+    fn an_uncapped_dash_timing_travels_linearly() {
         assert_eq!(
-            dash_timing(None).frame_rate,
-            None,
-            "no cap leaves the platform at the display rate",
+            dash_timing(None).easing,
+            Easing::Linear,
+            "no cap leaves the offset travelling linearly at the display rate",
         );
-        assert_eq!(dash_timing(Some(10.0)).frame_rate, Some(10.0));
+        assert_eq!(dash_timing(None).frame_rate, None);
+        assert_eq!(
+            dash_timing(Some(10.0)).easing,
+            Easing::Steps(5, StepPosition::JumpEnd),
+            "a cap steps the offset even when the graph ticks faster",
+        );
+        assert_eq!(dash_timing(Some(10.0)).frame_rate, None);
+    }
+
+    #[test]
+    fn the_step_count_follows_the_cap() {
+        assert_eq!(dash_steps(30.0), Some(15), "15 holds per half second");
+        assert_eq!(dash_steps(60.0), Some(30));
+        assert_eq!(dash_steps(24.0), Some(12));
+        assert_eq!(dash_steps(25.0), Some(13), "25 fps rounds 12.5 up to 13");
+        assert_eq!(dash_steps(29.7), Some(15), "29.7 fps rounds to 15 steps");
+        assert_eq!(
+            dash_steps(0.4),
+            Some(1),
+            "a sub-step cap clamps to one step: two changes a second"
+        );
+        assert_eq!(dash_steps(240.0), Some(120), "the ceiling steps exactly");
+        assert_eq!(dash_steps(241.0), None, "120.5 rounds up past the ceiling");
+        assert_eq!(
+            dash_timing(Some(241.0)).easing,
+            Easing::Linear,
+            "a cap past the ceiling plays linearly"
+        );
+        assert_eq!(
+            dash_steps(242.0),
+            None,
+            "past the ceiling the linear travel is already per-frame"
+        );
+        assert_eq!(dash_steps(f32::NAN), None);
+        assert_eq!(dash_steps(f32::INFINITY), None);
+        assert_eq!(dash_steps(0.0), None);
+        assert_eq!(dash_steps(-5.0), None);
     }
 
     #[test]
