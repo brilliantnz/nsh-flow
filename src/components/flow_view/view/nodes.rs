@@ -24,9 +24,7 @@ use super::super::changes::{edge_changes_between, node_changes_between};
 use super::super::emit::{deferred, deferred_seq};
 use super::super::focus::pointer_focused;
 use super::super::input::multi_modifier;
-use super::super::payload::{
-    accessible_label, accessible_role, node_draggable, node_focusable, node_selectable,
-};
+use super::super::payload::{accessible_label, accessible_role, node_draggable};
 use super::super::placement::{BuiltInKind, node_visible, rect_has_area, sort_nodes_for_paint};
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
@@ -414,8 +412,13 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 accessible_label(node.aria_label.as_deref(), aria.get().node_label(&node_id));
             let draggable = node_draggable(node, global_draggable);
             let ref_label = label.clone();
-            let node_gates = node.clone();
-            let focus_gates = node_gates.clone();
+            // Copy the gate flags: the closures below outlive this
+            // iteration, so they cannot borrow `node`, and cloning the
+            // whole payload just to read two flags is the waste being
+            // removed.
+            let node_hidden = node.hidden;
+            let node_selectable_gate = node.selectable;
+            let node_focusable_gate = node.focusable;
 
             // This run's gate; a committed drag makes the region run again
             // with every gate at zero.
@@ -440,15 +443,15 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             } else {
                 drag_flow_y.mul(&gate)
             };
-            let event_node = NodeRender {
+            let event_node = Rc::new(NodeRender {
                 x: bounds.x,
                 y: bounds.y,
                 width: Some(bounds.width),
                 height: Some(bounds.height),
                 ..node.clone()
-            };
+            });
             let hover_emit = Rc::clone(&owned.core.emit);
-            let hover_node = Rc::new(event_node.clone());
+            let hover_node = Rc::clone(&event_node);
             let press_emit = Rc::clone(&owned.core.emit);
             let node_armed_hub = owned.gestures.hub.clone();
             let node_armed_viewport = viewport;
@@ -470,7 +473,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
             let content = match node_renderer.as_ref() {
                 Some(renderer) => renderer
-                    .render(node.id.clone(), event_node.clone())
+                    .render(node.id.clone(), (*event_node).clone())
                     .into_element(),
                 None => text(node.label.clone())
                     .text_size(move || {
@@ -613,7 +616,8 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 // toggles the node.
                 .focusable(move || {
                     !disable_keyboard_a11y.get_untracked()
-                        && node_focusable(&focus_gates, nodes_focusable.get_untracked())
+                        && !node_hidden
+                        && node_focusable_gate.unwrap_or(nodes_focusable.get_untracked())
                 })
                 .element_ref(&node_ref)
                 .focus_visible(|style| {
@@ -680,12 +684,12 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                     }
 
                     let mut events = vec![NshFlowViewEvent::NodeClick(NodePointerEvent {
-                        node: event_node.clone(),
+                        node: (*event_node).clone(),
                     })];
 
                     if event.clicks == 2 {
                         events.push(NshFlowViewEvent::NodeDoubleClick(NodePointerEvent {
-                            node: event_node.clone(),
+                            node: (*event_node).clone(),
                         }));
                     }
 
@@ -710,7 +714,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                     pointer_focus.replace(Some(press_ref_id.clone()));
                     node_ref.focus();
 
-                    if !node_selectable(&node_gates, selectable.get_untracked()) {
+                    if node_hidden || !node_selectable_gate.unwrap_or(selectable.get_untracked()) {
                         return;
                     }
 

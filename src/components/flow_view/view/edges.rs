@@ -14,10 +14,10 @@ use std::rc::Rc;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::bridge::{EdgeRender, InitEvent, ZIndexMode};
+use crate::bridge::{DefaultEdgeOptions, EdgeRender, InitEvent, ZIndexMode};
 use crate::components::geom::px;
 use crate::components::tokens;
-use crate::core::viewport::{Point, fit_padding, fit_zoom_range, get_viewport_for_bounds};
+use crate::core::viewport::{Point, Rect, fit_padding, fit_zoom_range, get_viewport_for_bounds};
 
 use super::super::emit::deferred;
 use super::super::focus::pointer_focused;
@@ -25,8 +25,8 @@ use super::super::input::multi_modifier;
 use super::super::paint::{paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, edge_hidden};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, NodeIndex, edge_in_layer, edge_overlaps, fit_bounds, parented_ids,
-    rect_has_area, resolved_edge_options, route_edge,
+    EdgeLayer, EdgePaint, NodeIndex, PlacedNodes, edge_in_layer, edge_overlaps, fit_bounds,
+    parented_ids, rect_has_area, resolved_edge_options, route_edge,
 };
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{PINCH_STEP_EPSILON, pinch_settled_viewport, pinch_step_zoom};
@@ -51,15 +51,37 @@ use super::viewport::pinch_cancel_viewport;
 /// running animation first, then starts the new timing, so the phase
 /// resets at that moment. Under reduced motion the gate stays closed and
 /// the cap has no effect.
+///
+/// The gate follows painted visibility (see [`dashes_should_run`]): the
+/// effect therefore also subscribes to the placed nodes, to the same
+/// visible rectangle the paint closures read, and to the live drag
+/// behind paint's incident bypass, so a pan, zoom or cull change that
+/// carries the last animated edge offscreen stops the tick, and
+/// carrying it back on restarts it. The effect writes only the dash
+/// animation's start and stop, never a signal it reads, so it cannot
+/// loop.
 pub(super) fn register_dash(state: &State) {
     let gated_edges = state.core.edges;
+    let placed = state.core.placed;
+    let live_drag = state.gestures.live_drag;
+    let defaults = state.gestures.default_edge_options.clone();
+    let owned = state.clone();
     let frame_rate = state.core.props.animated_dash_frame_rate;
     let dash = state.core.dash_phase;
     let running = Rc::new(Cell::new(DashState::Stopped));
     let effect_running = Rc::clone(&running);
 
     effect(move || {
-        let run = dashes_should_run(&gated_edges.get(), reduce_motion());
+        let visible = owned.visible_rect();
+        let drag = live_drag.get();
+        let run = dashes_should_run(
+            &gated_edges.get(),
+            &placed.get(),
+            visible,
+            defaults.as_ref(),
+            reduce_motion(),
+            drag.as_ref().map(|drag| drag.ids.as_ref()),
+        );
 
         let cap = animated_dash_frame_rate_cap(frame_rate.get());
 
@@ -157,10 +179,73 @@ fn apply_dash_transition(dash: AnimatedValue, transition: DashTransition) {
     }
 }
 
-/// Whether the dash animation should run: an animated edge exists and the
-/// user accepts motion.
-fn dashes_should_run(edges: &[EdgeRender], reduce_motion: bool) -> bool {
-    !reduce_motion && edges.iter().any(|edge| edge.animated)
+/// Whether the dash animation should run: an animated edge would paint
+/// and the user accepts motion.
+///
+/// "Would paint" is the paint cull of `paint_edge_set`, minus its layer
+/// split (the dash value is shared by both edge canvases, so an animated
+/// edge counts whichever layer paints it): both endpoints resolve on the
+/// placed nodes, neither the edge nor an endpoint is hidden, and — when
+/// culling supplies a visible rectangle — the endpoints' union box
+/// overlaps it; with culling off (`visible` is `None`) every unhidden
+/// animated edge paints, so the gate opens. A visible rectangle without
+/// area paints nothing, matching the paint cull. The rectangle is the
+/// same `visible_rect()` the paint closures read, live viewport during
+/// gestures included, and the drag-incident bypass is mirrored via
+/// `drag_ids` (an edge a running drag carries paints and marches even
+/// offscreen). One deliberate exclusion remains: handle routing — an
+/// edge whose handles have not registered yet paints nothing while the
+/// gate still ticks, a harmless over-tick that keeps the hub registry
+/// version out of the gate.
+fn dashes_should_run(
+    edges: &[EdgeRender],
+    placed: &PlacedNodes,
+    visible: Option<Rect>,
+    defaults: Option<&DefaultEdgeOptions>,
+    reduce_motion: bool,
+    drag_ids: Option<&BTreeSet<String>>,
+) -> bool {
+    if reduce_motion {
+        return false;
+    }
+
+    // Animated exactly as paint decides it: the edge's own flag over
+    // the view defaults, so a default-animated edge that paints its
+    // dashes also ticks them. With nothing animated there is no index
+    // to build on any effect run.
+    if !edges
+        .iter()
+        .any(|edge| resolved_edge_options(edge, defaults).animated)
+    {
+        return false;
+    }
+
+    let index = NodeIndex::new(placed);
+
+    edges.iter().any(|edge| {
+        if !resolved_edge_options(edge, defaults).animated {
+            return false;
+        }
+
+        let Some((source, target)) = index.pair(edge) else {
+            return false;
+        };
+
+        if edge_hidden(edge, source.payload, target.payload) {
+            return false;
+        }
+
+        let incident_to_drag =
+            drag_ids.is_some_and(|ids| ids.contains(&edge.source) || ids.contains(&edge.target));
+
+        match visible {
+            None => true,
+            Some(rect) => {
+                incident_to_drag
+                    || (rect_has_area(rect) && edge_overlaps(source.rect, target.rect, rect))
+            }
+        }
+    })
 }
 
 /// The timing cap for an `animated_dash_frame_rate` value: a finite
@@ -233,6 +318,24 @@ fn dash_timing(cap: Option<f32>) -> KeyframeTiming {
     }
 }
 
+/// The most edges whose paint may run scale-first (see `paint_canvas`):
+/// at roughly 4µs of paint replay per painted edge, 256 edges replay in
+/// about a millisecond — the dash tick's 30 replays a second stay a few
+/// percent of a core, while the compositor layers stay viewport-sized
+/// instead of growing the platform's pan-margin layer (a ~140 MB pool
+/// at a Retina window). Above the limit the translate-first order lets
+/// the platform composite pans and replay the recorded drawing with
+/// substituted slot values — measured cheaper per dash tick at that
+/// size than replaying this closure (canvas paint stays off the main
+/// thread), at the cost of the margin layer.
+const MARGIN_FREE_EDGE_LIMIT: usize = 256;
+
+/// Whether `edge_count` edges paint scale-first: see
+/// [`MARGIN_FREE_EDGE_LIMIT`].
+fn margin_free_paint(edge_count: usize) -> bool {
+    edge_count <= MARGIN_FREE_EDGE_LIMIT
+}
+
 /// The canvas paint: edges in flow coordinates.
 ///
 /// The canvas paints edges in flow coordinates; its transform follows the
@@ -288,14 +391,34 @@ pub(super) fn paint_canvas(state: &State) -> impl Fn() -> Painter + 'static {
                     live_drag.with(|live| {
                         // This canvas sits at the root; the painter carries
                         // the whole live transform so a native pan repaints it
-                        // at its live position instead of freezing.
+                        // at its live position instead of freezing. Small
+                        // graphs paint scale-first, then the pan over the
+                        // zoom: the picture is identical (`zoom*p + pan`
+                        // either way), but the painted result keeps
+                        // viewport-sized compositor layers instead of
+                        // growing a pan-margin layer the platform keeps for
+                        // translate-first drawings. `zoom_display` is
+                        // clamped to the mount-time zoom limits
+                        // (`ZoomRange::try_new` rejects non-positive bounds
+                        // and falls back to 0.5–2.0), so the divisor is
+                        // always positive. Above `MARGIN_FREE_EDGE_LIMIT`
+                        // edges the order flips: the platform then
+                        // composites pans and replays the recorded drawing
+                        // with substituted slot values, measured cheaper
+                        // per dash tick at that size than replaying this
+                        // closure, at the cost of the margin layer.
                         let live_x = pan_x.add(&auto_x).add(&gesture_x);
                         let live_y = pan_y.add(&auto_y).add(&gesture_y);
-                        let mut painter = Painter::new()
-                            .line_width(width)
-                            .stroke_color(stroke)
-                            .translate(&live_x, &live_y)
-                            .scale(&zoom_display, &zoom_display);
+                        let mut painter = Painter::new().line_width(width).stroke_color(stroke);
+                        painter = if margin_free_paint(edge_list.len()) {
+                            painter
+                                .scale(&zoom_display, &zoom_display)
+                                .translate(&live_x.div(&zoom_display), &live_y.div(&zoom_display))
+                        } else {
+                            painter
+                                .translate(&live_x, &live_y)
+                                .scale(&zoom_display, &zoom_display)
+                        };
 
                         painter = paint_edge_set(
                             painter,
@@ -394,9 +517,12 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
         // trails by that delta and settles at rest.
         let live_x = pan_x.add(&auto_x).add(&gesture_x);
         let live_y = pan_y.add(&auto_y).add(&gesture_y);
+        // Scale-first, as in `paint_canvas` for graphs under the edge
+        // limit; a single preview line replays for next to nothing at
+        // any graph size, so no threshold applies here.
         let painter = Painter::new()
-            .translate(&live_x, &live_y)
-            .scale(&zoom_display, &zoom_display);
+            .scale(&zoom_display, &zoom_display)
+            .translate(&live_x.div(&zoom_display), &live_y.div(&zoom_display));
 
         paint_connection(
             painter,
@@ -471,14 +597,20 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
                         // This canvas sits at the root, above the node layer;
                         // the painter carries the whole live transform so an
                         // above edge follows a pan, an auto-pan and a live
-                        // gesture exactly as a node does.
+                        // gesture exactly as a node does. Scale-first under
+                        // the edge limit, as in `paint_canvas`.
                         let live_x = pan_x.add(&auto_x).add(&gesture_x);
                         let live_y = pan_y.add(&auto_y).add(&gesture_y);
-                        let painter = Painter::new()
-                            .line_width(width)
-                            .stroke_color(stroke)
-                            .translate(&live_x, &live_y)
-                            .scale(&zoom_display, &zoom_display);
+                        let mut painter = Painter::new().line_width(width).stroke_color(stroke);
+                        painter = if margin_free_paint(edge_list.len()) {
+                            painter
+                                .scale(&zoom_display, &zoom_display)
+                                .translate(&live_x.div(&zoom_display), &live_y.div(&zoom_display))
+                        } else {
+                            painter
+                                .translate(&live_x, &live_y)
+                                .scale(&zoom_display, &zoom_display)
+                        };
 
                         paint_edge_set(
                             painter,
@@ -918,7 +1050,11 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                     continue;
                 }
 
-                let focus_gates = edge.clone();
+                // Copy the gate flags, as in the node island: the
+                // focusable closure outlives this iteration and cannot
+                // borrow `edge`.
+                let stop_hidden = edge.hidden;
+                let stop_focusable = edge.focusable;
 
                 // A culled edge has no painted line to focus, so it keeps no
                 // stop either.
@@ -971,7 +1107,8 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                         .element_ref(&stop_ref)
                         .focusable(move || {
                             !disable_keyboard_a11y.get_untracked()
-                                && edge_focusable(&focus_gates, edges_focusable.get_untracked())
+                                && !stop_hidden
+                                && stop_focusable.unwrap_or(edges_focusable.get_untracked())
                         })
                         .role(accessible_role(
                             edge_role.as_deref(),
@@ -1195,6 +1332,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn margin_free_paint_caps_at_the_edge_limit() {
+        assert!(margin_free_paint(0), "an empty graph paints scale-first");
+        assert!(
+            margin_free_paint(MARGIN_FREE_EDGE_LIMIT),
+            "the limit itself still paints scale-first"
+        );
+        assert!(
+            !margin_free_paint(MARGIN_FREE_EDGE_LIMIT + 1),
+            "one past the limit keeps the platform-composited pan"
+        );
+    }
+
+    #[test]
     fn pinch_end_action_covers_all_eight_cells() {
         use PinchEndAction::{Cancel, Finish, Settle};
         use PinchEndSource::{Gesture, Phase};
@@ -1337,20 +1487,235 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_dash_animation_needs_an_animated_edge_and_motion() {
-        let plain = [EdgeRender::default()];
-        let animated = [EdgeRender {
+    /// Three sized nodes in a row, for the dash-gate fixtures.
+    fn dash_gate_nodes() -> PlacedNodes {
+        use crate::bridge::NodeRender;
+        use crate::components::flow_view::placement::place_nodes;
+
+        let sized = |id: &str, x: f64, label: &str| NodeRender {
+            width: Some(150.0),
+            height: Some(56.0),
+            ..NodeRender::new(id, x, 0.0, label)
+        };
+
+        place_nodes(
+            Rc::new(vec![
+                sized("a", 0.0, "A"),
+                sized("b", 200.0, "B"),
+                sized("c", 400.0, "C"),
+            ]),
+            Point::default(),
+        )
+    }
+
+    /// An animated edge from `source` to `target`, for the dash-gate tests.
+    fn dash_gate_edge(source: &str, target: &str) -> EdgeRender {
+        EdgeRender {
+            id: format!("{source}-{target}"),
+            source: source.to_owned(),
+            target: target.to_owned(),
             animated: true,
             ..EdgeRender::default()
+        }
+    }
+
+    #[test]
+    fn the_dash_gate_follows_the_visible_rect() {
+        let placed = dash_gate_nodes();
+        let animated = [dash_gate_edge("a", "b")];
+        // A rect covering a and b, and one far from every node.
+        let covering = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 100.0,
+        };
+        let faraway = Rect {
+            x: 5000.0,
+            y: 5000.0,
+            width: 100.0,
+            height: 100.0,
+        };
+
+        assert!(
+            dashes_should_run(&animated, &placed, Some(covering), None, false, None),
+            "an animated edge inside the visible rect ticks",
+        );
+        assert!(
+            dashes_should_run(&animated, &placed, None, None, false, None),
+            "with culling off every unhidden animated edge paints and ticks",
+        );
+        assert!(
+            !dashes_should_run(&animated, &placed, Some(faraway), None, false, None),
+            "an animated edge carried offscreen by a pan stops ticking",
+        );
+        assert!(
+            !dashes_should_run(&animated, &placed, Some(Rect::default()), None, false, None),
+            "a visible rect without area paints nothing, so nothing ticks",
+        );
+        assert!(
+            !dashes_should_run(&animated, &placed, Some(covering), None, true, None),
+            "reduced motion stops the animation",
+        );
+    }
+
+    #[test]
+    fn the_dash_gate_needs_an_edge_that_paints() {
+        use crate::bridge::NodeRender;
+        use crate::components::flow_view::placement::place_nodes;
+
+        let placed = dash_gate_nodes();
+        let animated = [dash_gate_edge("a", "b")];
+        let covering = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 100.0,
+        };
+        let plain = [EdgeRender {
+            animated: false,
+            ..animated[0].clone()
         }];
 
-        assert!(!dashes_should_run(&[], false));
-        assert!(!dashes_should_run(&plain, false));
-        assert!(dashes_should_run(&animated, false));
         assert!(
-            !dashes_should_run(&animated, true),
-            "reduced motion stops the animation"
+            !dashes_should_run(&plain, &placed, Some(covering), None, false, None),
+            "a non-animated edge never ticks",
+        );
+        assert!(
+            !dashes_should_run(&[], &placed, Some(covering), None, false, None),
+            "no edges tick nothing",
+        );
+
+        let animated_defaults = DefaultEdgeOptions {
+            animated: Some(true),
+            ..DefaultEdgeOptions::default()
+        };
+
+        assert!(
+            dashes_should_run(
+                &plain,
+                &placed,
+                Some(covering),
+                Some(&animated_defaults),
+                false,
+                None
+            ),
+            "an edge animated by the view defaults paints dashes and ticks them",
+        );
+
+        let still_defaults = DefaultEdgeOptions {
+            animated: Some(false),
+            ..DefaultEdgeOptions::default()
+        };
+
+        assert!(
+            !dashes_should_run(
+                &plain,
+                &placed,
+                Some(covering),
+                Some(&still_defaults),
+                false,
+                None
+            ),
+            "defaults that do not animate keep a plain edge still",
+        );
+
+        let hidden_placed = place_nodes(
+            Rc::new(vec![
+                NodeRender {
+                    width: Some(150.0),
+                    height: Some(56.0),
+                    ..NodeRender::new("a", 0.0, 0.0, "A")
+                },
+                NodeRender {
+                    width: Some(150.0),
+                    height: Some(56.0),
+                    hidden: true,
+                    ..NodeRender::new("b", 200.0, 0.0, "B")
+                },
+            ]),
+            Point::default(),
+        );
+
+        assert!(
+            !dashes_should_run(&animated, &hidden_placed, Some(covering), None, false, None),
+            "an animated edge to a hidden endpoint does not paint, so it does not tick",
+        );
+
+        let hidden_edge = [EdgeRender {
+            hidden: true,
+            ..animated[0].clone()
+        }];
+
+        assert!(
+            !dashes_should_run(&hidden_edge, &placed, Some(covering), None, false, None),
+            "a hidden animated edge does not tick",
+        );
+        assert!(
+            !dashes_should_run(
+                &[dash_gate_edge("a", "missing")],
+                &placed,
+                None,
+                None,
+                false,
+                None
+            ),
+            "an animated edge whose endpoint does not resolve does not tick",
+        );
+    }
+
+    #[test]
+    fn the_dash_gate_uses_the_union_box_and_the_drag_bypass() {
+        let placed = dash_gate_nodes();
+        // Covers a (0..150) fully; c (400..550) sits outside it.
+        let covering_a = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 100.0,
+        };
+        let faraway = Rect {
+            x: 5000.0,
+            y: 5000.0,
+            width: 100.0,
+            height: 100.0,
+        };
+
+        assert!(
+            dashes_should_run(
+                &[dash_gate_edge("a", "c")],
+                &placed,
+                Some(covering_a),
+                None,
+                false,
+                None
+            ),
+            "an edge spanning the rect ticks on its union box, not both endpoints",
+        );
+
+        let dragged_a: BTreeSet<String> = ["a".to_owned()].into_iter().collect();
+
+        assert!(
+            dashes_should_run(
+                &[dash_gate_edge("a", "b")],
+                &placed,
+                Some(faraway),
+                None,
+                false,
+                Some(&dragged_a),
+            ),
+            "an animated edge a running drag incident to it carries keeps ticking offscreen",
+        );
+        assert!(
+            !dashes_should_run(
+                &[dash_gate_edge("a", "b")],
+                &placed,
+                Some(faraway),
+                None,
+                false,
+                Some(&["c".to_owned()].into_iter().collect::<BTreeSet<String>>()),
+            ),
+            "a drag incident to neither endpoint does not hold the gate open",
         );
     }
 

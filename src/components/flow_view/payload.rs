@@ -124,12 +124,6 @@ pub(super) fn node_selectable(node: &NodeRender, global: bool) -> bool {
     !node.hidden && node.selectable.unwrap_or(global)
 }
 
-/// Whether `node` is a focus stop: its own gate wins, else the global switch,
-/// and a hidden node never is.
-pub(super) fn node_focusable(node: &NodeRender, global: bool) -> bool {
-    !node.hidden && node.focusable.unwrap_or(global)
-}
-
 /// Whether the delete key may remove `node` (default: yes).
 pub(super) fn node_deletable(node: &NodeRender) -> bool {
     node.deletable.unwrap_or(true)
@@ -255,29 +249,18 @@ mod tests {
         );
         assert!(node_selectable(&visible, true));
         assert!(node_deletable(&visible), "a node deletes by default");
-        assert!(!node_focusable(&visible, false));
 
         visible.selectable = Some(true);
         assert!(
             node_selectable(&visible, false),
             "an explicit per-node opt-in beats a false view switch",
         );
-        visible.focusable = Some(true);
-        assert!(
-            node_focusable(&visible, false),
-            "an explicit per-node focus opt-in beats a false view switch",
-        );
-        visible.focusable = Some(false);
         visible.deletable = Some(false);
         visible.hidden = true;
 
         assert!(
             !node_selectable(&visible, true),
             "a hidden node is not selectable"
-        );
-        assert!(
-            !node_focusable(&visible, true),
-            "a hidden node is not focusable"
         );
         assert!(!node_deletable(&visible), "the per-node delete gate wins");
     }
