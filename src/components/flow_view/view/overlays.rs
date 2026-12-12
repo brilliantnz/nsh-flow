@@ -21,7 +21,10 @@ use crate::bridge::{
 use crate::components::background::{BackgroundSpec, paint_background, resolved_pattern_ink};
 use crate::components::geom::px;
 use crate::components::handle::nsh_flow_handle;
-use crate::components::overlays::{default_attribution, nsh_flow_edge_text};
+use crate::components::overlays::{
+    DEFAULT_EDGE_TEXT_BG_PADDING, DEFAULT_EDGE_TEXT_BG_RADIUS, DEFAULT_EDGE_TEXT_SHOW_BG,
+    default_attribution, nsh_flow_edge_text,
+};
 use crate::components::resizer::{ResizeLayerParts, resize_layer};
 use crate::components::tokens;
 use crate::core::hit::HandleKind;
@@ -31,7 +34,7 @@ use super::super::NODE_CHROME_PADDING;
 use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::paint::{paint_marquee, reconnect_endpoint_view};
-use super::super::payload::{edge_hidden, edge_label, edge_reconnectable};
+use super::super::payload::{edge_hidden, edge_label, edge_reconnectable, usable_width};
 use super::super::placement::{
     BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, parented_ids, rect_has_area,
     route_edge,
@@ -540,9 +543,16 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                                     .x(routed.path.label_x)
                                     .y(routed.path.label_y)
                                     .label(label)
-                                    .show_bg(edge.label_show_bg.unwrap_or(true))
-                                    .bg_padding(edge.label_bg_padding.unwrap_or(4.0))
-                                    .bg_radius(edge.label_bg_radius.unwrap_or(2.0))
+                                    .show_bg(
+                                        edge.label_show_bg.unwrap_or(DEFAULT_EDGE_TEXT_SHOW_BG),
+                                    )
+                                    .bg_padding(
+                                        edge.label_bg_padding
+                                            .unwrap_or(DEFAULT_EDGE_TEXT_BG_PADDING),
+                                    )
+                                    .bg_radius(
+                                        edge.label_bg_radius.unwrap_or(DEFAULT_EDGE_TEXT_BG_RADIUS),
+                                    )
                                     .into_element(),
                             );
                         }
@@ -859,12 +869,10 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             return;
         }
 
-        let width = state
-            .core
-            .edge_interaction_width
-            .get_untracked()
-            .filter(|width| width.is_finite() && *width >= 0.0)
-            .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH);
+        let width = usable_width(
+            state.core.edge_interaction_width.get_untracked(),
+            DEFAULT_EDGE_INTERACTION_WIDTH,
+        );
         let hit_edge = state.core.edges.with(|edges| {
             edge_at_flow_point(
                 &placed_nodes,

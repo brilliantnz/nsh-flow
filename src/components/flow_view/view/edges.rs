@@ -23,7 +23,9 @@ use super::super::emit::deferred;
 use super::super::focus::pointer_focused;
 use super::super::input::multi_modifier;
 use super::super::paint::{paint_connection, paint_edge_set};
-use super::super::payload::{accessible_label, accessible_role, edge_focusable, edge_hidden};
+use super::super::payload::{
+    accessible_label, accessible_role, edge_focusable, edge_hidden, gate_open,
+};
 use super::super::placement::{
     EdgeLayer, EdgePaint, NodeIndex, PlacedNodes, edge_in_layer, edge_overlaps, fit_bounds,
     parented_ids, rect_has_area, resolved_edge_options, route_edge,
@@ -1107,8 +1109,11 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                         .element_ref(&stop_ref)
                         .focusable(move || {
                             !disable_keyboard_a11y.get_untracked()
-                                && !stop_hidden
-                                && stop_focusable.unwrap_or(edges_focusable.get_untracked())
+                                && gate_open(
+                                    stop_hidden,
+                                    stop_focusable,
+                                    edges_focusable.get_untracked(),
+                                )
                         })
                         .role(accessible_role(
                             edge_role.as_deref(),
@@ -1145,9 +1150,11 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                             pointer_focus.replace(Some(pointer_id.clone()));
                             stop_ref.focus();
 
-                            if press_hidden_edge
-                                || !press_selectable.unwrap_or(elements_selectable.get_untracked())
-                            {
+                            if !gate_open(
+                                press_hidden_edge,
+                                press_selectable,
+                                elements_selectable.get_untracked(),
+                            ) {
                                 return;
                             }
 

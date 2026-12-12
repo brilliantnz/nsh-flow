@@ -291,10 +291,7 @@ pub(crate) fn paint_background(
     visible: Rect,
     zoom_value: f64,
 ) -> Painter {
-    if !visible.x.is_finite()
-        || !visible.y.is_finite()
-        || !visible.width.is_finite()
-        || !visible.height.is_finite()
+    if !visible.is_finite()
         || visible.width <= 0.0
         || visible.height <= 0.0
         || !zoom_value.is_finite()

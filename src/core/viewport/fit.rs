@@ -3,7 +3,7 @@
 //! These functions compute the viewport that fits flow-space bounds inside a
 //! padded view, without changing the zoom limits they are given.
 
-use super::{DEFAULT_FIT_PADDING, Point, Rect, Viewport, ZoomRange, is_positive_finite};
+use super::{DEFAULT_FIT_PADDING, Rect, Viewport, ZoomRange, is_positive_finite};
 
 /// A fit padding the view can use: the option when it lies in the valid
 /// range, else the default. A NaN or out-of-range padding would otherwise
@@ -66,16 +66,14 @@ pub fn get_viewport_for_bounds(
     let fitted_zoom = f64::min(inner_width / bounds.width, inner_height / bounds.height);
     let zoom = limits.clamp_zoom(fitted_zoom);
 
-    let center = Point {
-        x: bounds.x + bounds.width / 2.0,
-        y: bounds.y + bounds.height / 2.0,
-    };
+    let center = bounds.center();
 
     Some(Viewport::centered_on(center, zoom, width, height, limits))
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::Point;
     use super::super::tests::{assert_point_close, assert_scalar_close};
     use super::*;
 

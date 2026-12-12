@@ -23,7 +23,7 @@ use crate::core::hit::{
     ConnectionMode, ConnectionRule as CoreConnectionRule, EdgeGraph, HandleKind, RegisteredHandle,
     connection_valid_in, handle_anchor, normalized_handle, same_handle,
 };
-use crate::core::viewport::{Point, Rect, Viewport};
+use crate::core::viewport::{Point, Rect, Viewport, usable_zoom};
 
 mod keys;
 
@@ -1346,11 +1346,7 @@ fn connections_from(
 /// layout and defaults to `(0, 0)` before the first measure, so a gesture
 /// that starts in that window biases `press` by the canvas offset.
 fn press_flow_point(origin: Point, page_origin: Point, viewport: Viewport) -> Point {
-    let zoom = if viewport.zoom.is_finite() && viewport.zoom > 0.0 {
-        viewport.zoom
-    } else {
-        1.0
-    };
+    let zoom = usable_zoom(viewport.zoom, 1.0);
 
     let local = Point {
         x: origin.x - page_origin.x,
@@ -1366,11 +1362,7 @@ fn press_flow_point(origin: Point, page_origin: Point, viewport: Viewport) -> Po
 /// auto-pan the view applied under the pointer comes out of it, and the
 /// zoom turns the rest into flow points.
 fn connection_end_point(start: Point, screen: (f32, f32), pan: Point, zoom: f64) -> Point {
-    let zoom = if zoom.is_finite() && zoom > 0.0 {
-        zoom
-    } else {
-        1.0
-    };
+    let zoom = usable_zoom(zoom, 1.0);
 
     Point {
         x: start.x + (f64::from(screen.0) - pan.x) / zoom,

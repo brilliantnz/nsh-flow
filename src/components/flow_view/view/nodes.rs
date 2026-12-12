@@ -24,7 +24,7 @@ use super::super::changes::{edge_changes_between, node_changes_between};
 use super::super::emit::{deferred, deferred_seq};
 use super::super::focus::pointer_focused;
 use super::super::input::multi_modifier;
-use super::super::payload::{accessible_label, accessible_role, node_draggable};
+use super::super::payload::{accessible_label, accessible_role, gate_open, node_draggable};
 use super::super::placement::{BuiltInKind, node_visible, rect_has_area, sort_nodes_for_paint};
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
@@ -616,8 +616,11 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 // toggles the node.
                 .focusable(move || {
                     !disable_keyboard_a11y.get_untracked()
-                        && !node_hidden
-                        && node_focusable_gate.unwrap_or(nodes_focusable.get_untracked())
+                        && gate_open(
+                            node_hidden,
+                            node_focusable_gate,
+                            nodes_focusable.get_untracked(),
+                        )
                 })
                 .element_ref(&node_ref)
                 .focus_visible(|style| {
@@ -663,10 +666,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                     }
 
                     let target = Viewport::centered_on(
-                        Point {
-                            x: bounds.x + bounds.width / 2.0,
-                            y: bounds.y + bounds.height / 2.0,
-                        },
+                        bounds.center(),
                         current.zoom,
                         width,
                         height,
@@ -714,7 +714,11 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                     pointer_focus.replace(Some(press_ref_id.clone()));
                     node_ref.focus();
 
-                    if node_hidden || !node_selectable_gate.unwrap_or(selectable.get_untracked()) {
+                    if !gate_open(
+                        node_hidden,
+                        node_selectable_gate,
+                        selectable.get_untracked(),
+                    ) {
                         return;
                     }
 

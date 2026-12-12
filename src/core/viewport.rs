@@ -239,6 +239,33 @@ impl Rect {
         }
     }
 
+    /// Whether `point` lies inside this rectangle, edges included.
+    #[must_use]
+    pub fn contains_point(self, point: Point) -> bool {
+        point.x >= self.x
+            && point.x <= self.x + self.width
+            && point.y >= self.y
+            && point.y <= self.y + self.height
+    }
+
+    /// The center point of this rectangle.
+    #[must_use]
+    pub fn center(self) -> Point {
+        Point {
+            x: self.x + self.width / 2.0,
+            y: self.y + self.height / 2.0,
+        }
+    }
+
+    /// Whether every field of this rectangle is finite.
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        self.x.is_finite()
+            && self.y.is_finite()
+            && self.width.is_finite()
+            && self.height.is_finite()
+    }
+
     /// The midpoint of the side named by `side`.
     #[must_use]
     pub fn side_midpoint(self, side: FlowPosition) -> Point {
@@ -322,6 +349,17 @@ impl ZoomRange {
 /// Reports whether a value is a usable dimension: finite and positive.
 fn is_positive_finite(value: f64) -> bool {
     value.is_finite() && value > 0.0
+}
+
+/// A zoom a computation may divide by: the zoom when it is finite and
+/// positive, else `fallback`, which is used as-is.
+#[must_use]
+pub(crate) fn usable_zoom(zoom: f64, fallback: f64) -> f64 {
+    if is_positive_finite(zoom) {
+        zoom
+    } else {
+        fallback
+    }
 }
 
 /// Clamps `value` by `min` first and then by `max`.
@@ -787,6 +825,84 @@ mod tests {
                 &format!("the {side:?} side midpoint must be {want:?}"),
             );
         }
+    }
+
+    #[test]
+    fn rect_contains_point_includes_the_edges() {
+        let rect = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 40.0,
+            height: 20.0,
+        };
+
+        for point in [
+            Point { x: 10.0, y: 20.0 },
+            Point { x: 50.0, y: 40.0 },
+            Point { x: 30.0, y: 30.0 },
+        ] {
+            assert!(
+                rect.contains_point(point),
+                "point {point:?} on or inside the rect must be contained",
+            );
+        }
+
+        for point in [
+            Point { x: 9.0, y: 30.0 },
+            Point { x: 51.0, y: 30.0 },
+            Point { x: 30.0, y: 19.0 },
+            Point { x: 30.0, y: 41.0 },
+        ] {
+            assert!(
+                !rect.contains_point(point),
+                "point {point:?} outside the rect must not be contained",
+            );
+        }
+    }
+
+    #[test]
+    fn rect_center_and_is_finite() {
+        let rect = Rect {
+            x: 10.0,
+            y: 20.0,
+            width: 40.0,
+            height: 20.0,
+        };
+
+        assert_point_close(
+            rect.center(),
+            Point { x: 30.0, y: 30.0 },
+            "the center must sit halfway across both extents",
+        );
+        assert!(rect.is_finite(), "an ordinary rect is finite");
+
+        let nan_rect = Rect {
+            width: f64::NAN,
+            ..rect
+        };
+        assert!(
+            !nan_rect.is_finite(),
+            "a NaN width makes the rect non-finite"
+        );
+
+        let infinite_rect = Rect {
+            y: f64::INFINITY,
+            ..rect
+        };
+        assert!(
+            !infinite_rect.is_finite(),
+            "an infinite y makes the rect non-finite",
+        );
+    }
+
+    #[test]
+    fn usable_zoom_falls_back_unless_finite_and_positive() {
+        assert_eq!(usable_zoom(1.5, 1.0), 1.5);
+        assert_eq!(usable_zoom(0.0, 1.0), 1.0);
+        assert_eq!(usable_zoom(-2.0, 1.0), 1.0);
+        assert_eq!(usable_zoom(f64::NAN, 1.0), 1.0);
+        assert_eq!(usable_zoom(f64::INFINITY, 1.0), 1.0);
+        assert_eq!(usable_zoom(f64::NAN, 0.5), 0.5);
     }
 
     #[test]
