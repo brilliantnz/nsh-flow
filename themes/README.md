@@ -96,7 +96,11 @@ token paints.
 
 The hover border chains hover token, then `nshf-node-border`, then the
 `border` role, so hovering changes nothing until a theme sets the hover
-token. A group node paints transparent until its two tokens are set.
+token (a group's hover border chains hover token, then
+`nshf-node-group-border`, then transparent). A group node paints transparent
+until its two tokens are set — except a selected group, whose border takes
+`nshf-node-border-selected` (fallback `primary`) idle and hovered; a group
+never draws the halo.
 
 ### Edge and connection
 
@@ -187,15 +191,15 @@ a hovered button's icon keeps the `nshf-controls-button-color` ink.
 
 ### Minimap
 
-| Token                                     | Fallback           | Paints                                      |
-| ----------------------------------------- | ------------------ | ------------------------------------------- |
-| `nshf-minimap-background`                 | `popover`          | Minimap surface                             |
-| `nshf-minimap-node`                       | `muted-foreground` | Minimap node boxes                          |
-| `nshf-minimap-node-stroke`                | none               | Minimap node box outline (unset: no stroke) |
-| `nshf-minimap-node-stroke-width` (number) | 1                  | Minimap node outline width, in flow points  |
-| `nshf-minimap-mask`                       | `background`       | Dimmed area outside the viewport            |
-| `nshf-minimap-mask-stroke`                | `primary`          | Viewport rectangle outline                  |
-| `nshf-minimap-mask-stroke-width` (number) | 1.5                | Viewport outline width, in flow points      |
+| Token                                     | Fallback           | Paints                                        |
+| ----------------------------------------- | ------------------ | --------------------------------------------- |
+| `nshf-minimap-background`                 | `popover`          | Minimap surface                               |
+| `nshf-minimap-node`                       | `muted-foreground` | Minimap node boxes                            |
+| `nshf-minimap-node-stroke`                | none               | Minimap node box outline (unset: no stroke)   |
+| `nshf-minimap-node-stroke-width` (number) | 1                  | Minimap node outline width, in picture points |
+| `nshf-minimap-mask`                       | `background`       | Dimmed area outside the viewport              |
+| `nshf-minimap-mask-stroke`                | `primary`          | Viewport rectangle outline                    |
+| `nshf-minimap-mask-stroke-width` (number) | 1.5                | Viewport outline width, in picture points     |
 
 Each color prop (`bgColor`, `nodeStrokeColor`, `maskStrokeColor`, …) wins
 over its token; each width prop wins over its number token. Unset, a node
