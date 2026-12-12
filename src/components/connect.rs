@@ -41,6 +41,12 @@ pub(crate) struct RegisteredEntry {
     /// The measured box and identity.
     pub handle: RegisteredHandle,
 
+    /// The node bounds the handle was measured against, captured at
+    /// insert. A tombstoned entry recomputes its rect from the node's
+    /// current bounds and the along-side offset measured against these,
+    /// so a culled node's edges keep anchoring where its handles were.
+    pub node_bounds: Rect,
+
     /// The handle's narrowing rule, `ANDed` with the view's rule.
     pub rule: Option<CoreConnectionRule>,
 
@@ -64,6 +70,14 @@ const MAX_TOMBSTONES: usize = 1024;
 #[derive(Clone, Default)]
 pub(crate) struct HandleRegistry {
     handles: Rc<RefCell<BTreeMap<String, RegisteredEntry>>>,
+
+    /// Entries retired on unmount, kept so a culled node's edges anchor
+    /// at its measured handles (recomputed on its current bounds) instead
+    /// of jumping to a side-midpoint fallback. Bounded by the same
+    /// [`MAX_TOMBSTONES`] shed discipline as the order keys; a live
+    /// re-insert clears its dead entry, and a plain `remove` (the
+    /// connectable-off path) never creates one.
+    dead: Rc<RefCell<BTreeMap<String, RegisteredEntry>>>,
 
     /// Every key ever registered, in first-registration order, so an
     /// id-less lookup can take the first registered handle the way the
@@ -97,6 +111,7 @@ impl HandleRegistry {
     pub(crate) fn with_version(version: Signal<u64>) -> Self {
         Self {
             handles: Rc::new(RefCell::new(BTreeMap::new())),
+            dead: Rc::new(RefCell::new(BTreeMap::new())),
             order: Rc::new(RefCell::new(Vec::new())),
             order_keys: Rc::new(RefCell::new(HashSet::new())),
             version: Some(version),
@@ -115,6 +130,10 @@ impl HandleRegistry {
     /// removal returns to its tombstoned place, so the first-registered
     /// handle stays first across remounts.
     pub(crate) fn insert(&self, key: String, entry: RegisteredEntry) {
+        // Live wins over dead: a re-registered handle supersedes the
+        // tombstone retired for it, bounds and all.
+        self.dead.borrow_mut().remove(&key);
+
         let first_ever = {
             let mut handles = self.handles.borrow_mut();
 
@@ -145,6 +164,8 @@ impl HandleRegistry {
     /// Sheds the oldest dead registration keys once the order grows past
     /// [`MAX_TOMBSTONES`], so long-lived canvases with node churn do not
     /// retain every key ever registered. Live keys always survive.
+    /// Retired entries shed with their keys, and the dead store itself is
+    /// bounded the same way, oldest first.
     fn shed_dead_keys(&self) {
         let survivors = {
             let mut order = self.order.borrow_mut();
@@ -172,18 +193,67 @@ impl HandleRegistry {
             order.clone()
         };
 
-        *self.order_keys.borrow_mut() = survivors.into_iter().collect();
+        *self.order_keys.borrow_mut() = survivors.iter().cloned().collect();
+
+        let survivor_set: HashSet<&str> = survivors.iter().map(String::as_str).collect();
+        let mut dead = self.dead.borrow_mut();
+
+        dead.retain(|key, _| survivor_set.contains(key.as_str()));
+
+        // Dead keys are a subset of order keys, so the retain bounds this store; the cap guards the bound if that invariant changes.
+        debug_assert!(
+            dead.len() <= MAX_TOMBSTONES,
+            "the retained dead store must already satisfy the tombstone bound"
+        );
+
+        if dead.len() > MAX_TOMBSTONES {
+            let mut excess = dead.len() - MAX_TOMBSTONES;
+
+            for key in &survivors {
+                if excess == 0 {
+                    break;
+                }
+
+                if dead.remove(key).is_some() {
+                    excess -= 1;
+                }
+            }
+        }
     }
 
-    /// Removes one handle, waking the version when one was present.
-    ///
-    /// The key stays in the registration order as a tombstone (see the
-    /// `order` field), so a later re-registration resumes its place.
+    /// Removes one handle outright, waking the version when one was
+    /// present. No tombstone entry is kept: this is the path for a handle
+    /// whose node stops being connectable, where the node's edges keep
+    /// today's handle-less fallback. The key stays in the registration
+    /// order as a tombstone (see the `order` field), so a later
+    /// re-registration resumes its place.
     pub(crate) fn remove(&self, key: &str) {
+        self.dead.borrow_mut().remove(key);
         let removed = self.handles.borrow_mut().remove(key).is_some();
 
         if removed && let Some(version) = self.version {
             version.update(|value| *value += 1);
+        }
+    }
+
+    /// Retires one handle on unmount, waking the version when one was
+    /// present.
+    ///
+    /// Unlike [`HandleRegistry::remove`], the entry moves into the dead
+    /// store: a node culled by `only_render_visible_elements` unmounts
+    /// its handles, and its edges keep anchoring at the measured handle
+    /// positions (recomputed on the node's current bounds) instead of
+    /// jumping to a side midpoint. The registration-order key already
+    /// stays as a tombstone either way.
+    pub(crate) fn retire(&self, key: &str) {
+        let retired = self.handles.borrow_mut().remove(key);
+
+        if let Some(entry) = retired {
+            self.dead.borrow_mut().insert(key.to_owned(), entry);
+
+            if let Some(version) = self.version {
+                version.update(|value| *value += 1);
+            }
         }
     }
 
@@ -259,6 +329,29 @@ impl HandleRegistry {
             .cloned()
     }
 
+    /// The retired entry for one handle, when unmounted and not shed.
+    fn dead_entry(
+        &self,
+        node: &str,
+        kind: HandleKind,
+        id: Option<&str>,
+    ) -> Option<RegisteredEntry> {
+        self.dead.borrow().get(&handle_key(node, kind, id)).cloned()
+    }
+
+    /// The first retired entry for `node` and `kind`, in registration
+    /// order, when one exists.
+    fn first_dead_entry(&self, node: &str, kind: HandleKind) -> Option<RegisteredEntry> {
+        let order = self.order.borrow();
+        let dead = self.dead.borrow();
+
+        order
+            .iter()
+            .filter_map(|key| dead.get(key))
+            .find(|entry| entry.handle.node_id == node && entry.handle.kind == kind)
+            .cloned()
+    }
+
     /// The registered handle for `node`, `kind` and `id`, when it exists.
     pub(crate) fn handle(
         &self,
@@ -328,6 +421,72 @@ pub(crate) fn resolve_endpoint_handle(
             None
         }
     })
+}
+
+/// The dead handle one edge end anchors on, recomputed on the node's
+/// current bounds, or `None` when no retired handle is eligible.
+///
+/// Eligibility mirrors [`resolve_endpoint_handle`] over the retired
+/// entries: an exact id looks the requested kind up first, then — for a
+/// target end in loose mode only — the source kind; a falsy id takes the
+/// first retired eligible handle in registration order, targets before
+/// sources for a loose target end. Callers gate this behind "no live
+/// handle is registered on the node", so a handled node's live miss
+/// (wrong kind, unknown id) still resolves nowhere.
+pub(crate) fn resolve_dead_handle(
+    registry: &HandleRegistry,
+    node: &str,
+    kind: HandleKind,
+    id: Option<&str>,
+    mode: ConnectionMode,
+    current_bounds: Rect,
+) -> Option<RegisteredHandle> {
+    let entry = if normalized_handle(id).is_none() {
+        match (kind, mode) {
+            (HandleKind::Target, ConnectionMode::Loose) => registry
+                .first_dead_entry(node, HandleKind::Target)
+                .or_else(|| registry.first_dead_entry(node, HandleKind::Source)),
+            _ => registry.first_dead_entry(node, kind),
+        }
+    } else {
+        registry.dead_entry(node, kind, id).or_else(|| {
+            if matches!((kind, mode), (HandleKind::Target, ConnectionMode::Loose)) {
+                registry.dead_entry(node, HandleKind::Source, id)
+            } else {
+                None
+            }
+        })
+    }?;
+
+    Some(recomputed_dead_handle(&entry, current_bounds))
+}
+
+/// One retired entry's handle, re-anchored on `current_bounds`.
+///
+/// The handle rect was measured against the entry's stored node bounds:
+/// its center's displacement from that side's midpoint, along the side,
+/// is carried over, and the rect is rebuilt at the current bounds'
+/// midpoint plus that offset, at the stored rect's size. Translation and
+/// resizing of the node therefore move the anchor exactly as a live
+/// handle's would, and at unchanged bounds the rect comes back identical.
+fn recomputed_dead_handle(entry: &RegisteredEntry, current_bounds: Rect) -> RegisteredHandle {
+    let handle = &entry.handle;
+    let side = handle.position;
+    let rect = handle.rect;
+    let center = Point {
+        x: rect.x + rect.width * 0.5,
+        y: rect.y + rect.height * 0.5,
+    };
+    let midpoint = entry.node_bounds.side_midpoint(side);
+    let offset = match side {
+        FlowPosition::Left | FlowPosition::Right => center.y - midpoint.y,
+        FlowPosition::Top | FlowPosition::Bottom => center.x - midpoint.x,
+    };
+
+    RegisteredHandle {
+        rect: handle_rect(current_bounds, side, offset, rect.width),
+        ..handle.clone()
+    }
 }
 
 /// The synthetic handle for an end on a node with no registered handles:
@@ -999,9 +1158,10 @@ impl ConnectionContext {
     /// handle). The returned handle's kind is the requested end's, so the
     /// fixed end keeps the edge's direction when the resolved handle
     /// serves the other kind. A missing id on a handled node resolves
-    /// nowhere — paint draws no edge there, so no dot either. Only a node
-    /// with no registered handles at all falls back to a synthetic handle
-    /// at its declared (else default) side midpoint.
+    /// nowhere — paint draws no edge there, so no dot either. A culled
+    /// node's retired handle resolves dead, recomputed on its current
+    /// bounds; only a node that never registered handles falls back to a
+    /// synthetic handle at its declared (else default) side midpoint.
     pub(crate) fn reconnect_endpoint(
         &self,
         node: &str,
@@ -1021,6 +1181,16 @@ impl ConnectionContext {
         }
 
         let bounds = self.node_bounds_untracked(node)?;
+
+        // No live handle resolves. A culled node's retired handle keeps
+        // the dot (and a gesture's fixed end) anchored where paint puts
+        // the endpoint; a node with live handles but no eligible one
+        // keeps today's synthetic fallback below.
+        if !self.0.registry.has_any_handle(node)
+            && let Some(dead) = resolve_dead_handle(&self.0.registry, node, kind, id, mode, bounds)
+        {
+            return Some(RegisteredHandle { kind, ..dead });
+        }
         let declared = self
             .0
             .nodes
@@ -1473,6 +1643,422 @@ mod tests {
         );
     }
 
+    /// A measured entry: `handle` built at `side` of `bounds`, moved
+    /// `offset` along that side, remembering the bounds it measured
+    /// against — the shape the handle component inserts.
+    fn measured_entry(
+        node: &str,
+        kind: HandleKind,
+        id: Option<&str>,
+        bounds: Rect,
+        side: FlowPosition,
+        offset: f64,
+    ) -> RegisteredEntry {
+        RegisteredEntry {
+            handle: RegisteredHandle {
+                node_id: node.to_owned(),
+                id: id.map(str::to_owned),
+                kind,
+                position: side,
+                rect: handle_rect(bounds, side, offset, HANDLE_DOT),
+            },
+            node_bounds: bounds,
+            rule: None,
+            connectable: true,
+            connectable_start: true,
+            connectable_end: true,
+        }
+    }
+
+    #[test]
+    fn a_retired_handle_resolves_dead_at_the_same_anchor() {
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let live = measured_entry(
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds,
+            FlowPosition::Top,
+            10.0,
+        );
+        let key = handle_key("b", HandleKind::Target, Some("in"));
+
+        registry.insert(key.clone(), live.clone());
+        registry.retire(&key);
+
+        let dead = resolve_dead_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            ConnectionMode::Strict,
+            bounds,
+        )
+        .expect("the retired handle resolves dead");
+
+        assert_eq!(
+            dead, live.handle,
+            "at unchanged bounds the rect is identical"
+        );
+        assert_eq!(
+            handle_anchor(&dead),
+            handle_anchor(&live.handle),
+            "and so is its anchor",
+        );
+        assert!(
+            registry
+                .handle("b", HandleKind::Target, Some("in"))
+                .is_none(),
+            "the retired handle is not live",
+        );
+    }
+
+    #[test]
+    fn a_falsy_id_takes_the_first_retired_handle_in_registration_order() {
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let first = measured_entry(
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            bounds,
+            FlowPosition::Left,
+            -10.0,
+        );
+        let later = measured_entry(
+            "b",
+            HandleKind::Target,
+            Some("aaa"),
+            bounds,
+            FlowPosition::Top,
+            0.0,
+        );
+        let first_key = handle_key("b", HandleKind::Target, Some("in"));
+        let later_key = handle_key("b", HandleKind::Target, Some("aaa"));
+
+        registry.insert(first_key.clone(), first);
+        registry.insert(later_key.clone(), later);
+        registry.retire(&first_key);
+        registry.retire(&later_key);
+
+        let dead = resolve_dead_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            None,
+            ConnectionMode::Strict,
+            bounds,
+        )
+        .expect("a retired handle resolves dead for a falsy id");
+
+        assert_eq!(
+            dead.id.as_deref(),
+            Some("in"),
+            "registration order, not key order, picks the dead anchor",
+        );
+    }
+
+    #[test]
+    fn a_reinsert_clears_the_tombstone_so_live_wins() {
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let key = handle_key("b", HandleKind::Target, Some("in"));
+
+        registry.insert(
+            key.clone(),
+            measured_entry(
+                "b",
+                HandleKind::Target,
+                Some("in"),
+                bounds,
+                FlowPosition::Top,
+                0.0,
+            ),
+        );
+        registry.retire(&key);
+
+        let moved_bounds = Rect {
+            x: 500.0,
+            y: 100.0,
+            width: 200.0,
+            height: 80.0,
+        };
+        let live = measured_entry(
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            moved_bounds,
+            FlowPosition::Top,
+            0.0,
+        );
+        registry.insert(key, live.clone());
+
+        assert!(
+            resolve_dead_handle(
+                &registry,
+                "b",
+                HandleKind::Target,
+                Some("in"),
+                ConnectionMode::Strict,
+                bounds,
+            )
+            .is_none(),
+            "no dead entry survives a live re-insert",
+        );
+        assert_eq!(
+            registry.handle("b", HandleKind::Target, Some("in")),
+            Some(live.handle),
+            "the live handle is the re-inserted one, at its new bounds",
+        );
+    }
+
+    #[test]
+    fn a_plain_remove_keeps_no_dead_entry() {
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let key = handle_key("b", HandleKind::Target, Some("in"));
+
+        registry.insert(
+            key.clone(),
+            measured_entry(
+                "b",
+                HandleKind::Target,
+                Some("in"),
+                bounds,
+                FlowPosition::Top,
+                0.0,
+            ),
+        );
+        registry.remove(&key);
+
+        assert!(
+            resolve_dead_handle(
+                &registry,
+                "b",
+                HandleKind::Target,
+                Some("in"),
+                ConnectionMode::Strict,
+                bounds,
+            )
+            .is_none(),
+            "the connectable-off removal path keeps no tombstone to anchor on",
+        );
+    }
+
+    #[test]
+    fn a_dead_handle_follows_a_moved_and_resized_node() {
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let key = handle_key("b", HandleKind::Target, Some("in"));
+
+        registry.insert(
+            key.clone(),
+            measured_entry(
+                "b",
+                HandleKind::Target,
+                Some("in"),
+                bounds,
+                FlowPosition::Top,
+                10.0,
+            ),
+        );
+        registry.retire(&key);
+
+        // The node moved to (300, 100) and grew to 200x80 while culled:
+        // stored top midpoint x=275, measured center x=285 (offset 10);
+        // current top midpoint x=400, so the anchor lands at (410, 96).
+        let current = Rect {
+            x: 300.0,
+            y: 100.0,
+            width: 200.0,
+            height: 80.0,
+        };
+        let dead = resolve_dead_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("in"),
+            ConnectionMode::Strict,
+            current,
+        )
+        .expect("the retired handle resolves dead");
+
+        assert_eq!(
+            dead.rect,
+            Rect {
+                x: 406.0,
+                y: 96.0,
+                width: HANDLE_DOT,
+                height: HANDLE_DOT,
+            },
+            "the rect rebuilds at the current midpoint plus the preserved offset",
+        );
+        assert_eq!(
+            handle_anchor(&dead),
+            Point { x: 410.0, y: 96.0 },
+            "the anchor follows the moved, resized bounds",
+        );
+        assert_eq!(dead.position, FlowPosition::Top);
+    }
+
+    #[test]
+    fn retired_entries_shed_oldest_first_past_the_bound() {
+        let registry = HandleRegistry::default();
+
+        for index in 0..(MAX_TOMBSTONES + 8) {
+            let node = format!("node-{index}");
+
+            registry.insert(
+                handle_key(&node, HandleKind::Source, None),
+                entry(&handle(&node, HandleKind::Source, 0.0, 0.0)),
+            );
+        }
+
+        for index in (100..=1000).step_by(100) {
+            registry.retire(&handle_key(
+                &format!("node-{index}"),
+                HandleKind::Source,
+                None,
+            ));
+        }
+
+        // One fresh registration sheds the nine oldest dead keys.
+        registry.insert(
+            handle_key("node-new", HandleKind::Source, None),
+            entry(&handle("node-new", HandleKind::Source, 0.0, 0.0)),
+        );
+
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+
+        assert!(
+            resolve_dead_handle(
+                &registry,
+                "node-100",
+                HandleKind::Source,
+                None,
+                ConnectionMode::Strict,
+                bounds,
+            )
+            .is_none(),
+            "the oldest retired entry is shed past the bound",
+        );
+        assert!(
+            resolve_dead_handle(
+                &registry,
+                "node-1000",
+                HandleKind::Source,
+                None,
+                ConnectionMode::Strict,
+                bounds,
+            )
+            .is_some(),
+            "a younger retired entry survives shedding",
+        );
+    }
+
+    #[test]
+    fn a_loose_dead_target_falls_through_to_the_retired_source_handle() {
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 200.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        let source_key = handle_key("b", HandleKind::Source, Some("out"));
+
+        registry.insert(
+            source_key.clone(),
+            measured_entry(
+                "b",
+                HandleKind::Source,
+                Some("out"),
+                bounds,
+                FlowPosition::Bottom,
+                10.0,
+            ),
+        );
+        registry.retire(&source_key);
+
+        // Falsy id: no retired target exists, so the loose target end
+        // takes the retired source handle (bottom side, offset kept).
+        let falsy = resolve_dead_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            None,
+            ConnectionMode::Loose,
+            bounds,
+        )
+        .expect("the loose dead target falls through to the source entry");
+
+        assert_eq!(falsy.id.as_deref(), Some("out"));
+        assert_eq!(falsy.position, FlowPosition::Bottom);
+        assert_eq!(
+            handle_anchor(&falsy),
+            Point { x: 285.0, y: 60.0 },
+            "the anchor is the retired source handle's, recomputed on the same bounds",
+        );
+
+        // Exact id: a target end naming the source handle's id in loose
+        // mode reaches the same retired entry.
+        let named = resolve_dead_handle(
+            &registry,
+            "b",
+            HandleKind::Target,
+            Some("out"),
+            ConnectionMode::Loose,
+            bounds,
+        )
+        .expect("the loose dead target reaches the named source entry");
+
+        assert_eq!(named, falsy, "the exact-id chain lands on the same entry");
+
+        assert!(
+            resolve_dead_handle(
+                &registry,
+                "b",
+                HandleKind::Target,
+                None,
+                ConnectionMode::Strict,
+                bounds,
+            )
+            .is_none(),
+            "strict mode never falls through to the retired source handle",
+        );
+    }
+
     #[test]
     #[expect(
         clippy::too_many_lines,
@@ -1711,6 +2297,7 @@ mod tests {
     fn entry(handle: &RegisteredHandle) -> RegisteredEntry {
         RegisteredEntry {
             handle: handle.clone(),
+            node_bounds: Rect::default(),
             rule: None,
             connectable: true,
             connectable_start: true,

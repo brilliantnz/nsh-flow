@@ -211,33 +211,40 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     // applies on the next registration or layout, the same cadence as every
     // other registration-time value. The handle's own size binding below
     // reads the tokens and the variant live.
-    let handle = hub.as_ref().and_then(|hub| {
-        hub.node_bounds(&node).map(|bounds| RegisteredHandle {
-            node_id: node.clone(),
-            id: id.clone(),
-            kind,
-            position: side,
-            rect: handle_rect(
+    let measured = hub.as_ref().and_then(|hub| {
+        hub.node_bounds(&node).map(|bounds| {
+            (
                 bounds,
-                side,
-                offset,
-                variant_extent(
-                    variant,
-                    tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
-                    tokens::number(tokens::HANDLE_RING_SIZE, HANDLE_RING),
-                ),
-            ),
+                RegisteredHandle {
+                    node_id: node.clone(),
+                    id: id.clone(),
+                    kind,
+                    position: side,
+                    rect: handle_rect(
+                        bounds,
+                        side,
+                        offset,
+                        variant_extent(
+                            variant,
+                            tokens::number(tokens::HANDLE_SIZE, HANDLE_DOT),
+                            tokens::number(tokens::HANDLE_RING_SIZE, HANDLE_RING),
+                        ),
+                    ),
+                },
+            )
         })
     });
+    let handle = measured.as_ref().map(|(_, handle)| handle.clone());
 
     let connectable_node = hub.as_ref().is_none_or(|hub| hub.node_connectable(&node));
 
-    if let (Some(hub), Some(handle)) = (&hub, &handle) {
+    if let (Some(hub), Some((bounds, handle))) = (&hub, &measured) {
         if connectable_node {
             hub.registry().insert(
                 key.clone(),
                 RegisteredEntry {
                     handle: handle.clone(),
+                    node_bounds: *bounds,
                     rule,
                     connectable,
                     connectable_start,
@@ -251,7 +258,9 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
 
     if let Some(hub) = hub.clone() {
         let own_key = key.clone();
-        cleanup(move || hub.registry().remove(&own_key));
+        // Unmount retires the entry (tombstone for dead anchoring while
+        // culled); the connectable-off removals above stay plain removes.
+        cleanup(move || hub.registry().retire(&own_key));
     }
 
     let state = hub.as_ref().map(ConnectionContext::state);
@@ -479,6 +488,7 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
                         ),
                         ..layout_handle.clone()
                     },
+                    node_bounds: bounds,
                     rule: layout_rule.get_untracked().map(|rule| rule.to_core()),
                     connectable: layout_connectable.get_untracked(),
                     connectable_start: layout_connectable_start.get_untracked(),
@@ -556,6 +566,9 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
 
             let entry = RegisteredEntry {
                 handle: freshest.unwrap_or_else(|| press_handle.clone()),
+                node_bounds: press_hub
+                    .node_bounds_untracked(&press_handle.node_id)
+                    .unwrap_or_default(),
                 rule: press_rule.get_untracked().map(|rule| rule.to_core()),
                 connectable: press_connectable.get_untracked(),
                 connectable_start: press_connectable_start.get_untracked(),
