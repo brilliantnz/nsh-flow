@@ -112,6 +112,20 @@ pub(super) fn accessible_label(override_label: Option<&str>, fallback: String) -
         .map_or(fallback, str::to_owned)
 }
 
+/// Whether an item gate is open: a hidden item is never gated in, and its
+/// own override wins over the global switch.
+pub(super) fn gate_open(hidden: bool, per_item: Option<bool>, global: bool) -> bool {
+    !hidden && per_item.unwrap_or(global)
+}
+
+/// A width a computation may use: the value when it is finite and
+/// non-negative, else the global fallback, which is used as-is.
+pub(super) fn usable_width(value: Option<f64>, global: f64) -> f64 {
+    value
+        .filter(|width| width.is_finite() && *width >= 0.0)
+        .unwrap_or(global)
+}
+
 /// Whether `node` may be dragged: its own override wins, else the global
 /// switch.
 pub(super) fn node_draggable(node: &NodeRender, global: bool) -> bool {
@@ -121,7 +135,7 @@ pub(super) fn node_draggable(node: &NodeRender, global: bool) -> bool {
 /// Whether `node` takes selection presses: its own gate wins, else the global
 /// switch, and a hidden node never does.
 pub(super) fn node_selectable(node: &NodeRender, global: bool) -> bool {
-    !node.hidden && node.selectable.unwrap_or(global)
+    gate_open(node.hidden, node.selectable, global)
 }
 
 /// Whether the delete key may remove `node` (default: yes).
@@ -132,7 +146,7 @@ pub(super) fn node_deletable(node: &NodeRender) -> bool {
 /// Whether `edge` is a focus stop: its own gate wins, else the global switch,
 /// and a hidden edge never is.
 pub(super) fn edge_focusable(edge: &EdgeRender, global: bool) -> bool {
-    !edge.hidden && edge.focusable.unwrap_or(global)
+    gate_open(edge.hidden, edge.focusable, global)
 }
 
 /// Whether the delete key may remove `edge` (default: yes).
@@ -144,14 +158,12 @@ pub(super) fn edge_deletable(edge: &EdgeRender, defaults: Option<&DefaultEdgeOpt
 
 /// Whether an edge's endpoints may be dragged to new handles.
 pub(super) fn edge_reconnectable(edge: &EdgeRender, global: bool) -> bool {
-    !edge.hidden && edge.reconnectable.unwrap_or(global)
+    gate_open(edge.hidden, edge.reconnectable, global)
 }
 
 /// The hit width of an edge: its own override, else the view's.
 pub(super) fn edge_hit_width(edge: &EdgeRender, global: f64) -> f64 {
-    edge.interaction_width
-        .filter(|width| width.is_finite() && *width >= 0.0)
-        .unwrap_or(global)
+    usable_width(edge.interaction_width, global)
 }
 
 /// Whether an edge or one of its endpoint nodes is hidden.
@@ -290,6 +302,58 @@ mod tests {
         assert!(!edge_deletable(&edge, None));
         assert!(!edge_reconnectable(&edge, true));
         assert_eq!(edge_hit_width(&edge, 20.0), 31.0);
+    }
+
+    #[test]
+    fn gate_open_needs_a_visible_item_and_the_winning_switch() {
+        assert!(
+            !gate_open(true, Some(true), true),
+            "a hidden item is never gated in, even with both switches on",
+        );
+        assert!(!gate_open(true, Some(false), true));
+        assert!(
+            !gate_open(true, None, true),
+            "a hidden item stays out when the global switch alone would let it in",
+        );
+        assert!(!gate_open(true, None, false));
+
+        assert!(
+            gate_open(false, Some(true), false),
+            "a per-item opt-in beats a global switch that is off",
+        );
+        assert!(
+            !gate_open(false, Some(false), true),
+            "a per-item opt-out beats a global switch that is on",
+        );
+        assert!(gate_open(false, None, true));
+        assert!(!gate_open(false, None, false));
+    }
+
+    #[test]
+    fn usable_width_falls_back_unless_the_value_is_finite_and_non_negative() {
+        assert_eq!(usable_width(None, 20.0), 20.0);
+        assert_eq!(
+            usable_width(Some(-1.0), 20.0),
+            20.0,
+            "a negative width falls back to the global width",
+        );
+        assert_eq!(
+            usable_width(Some(f64::NAN), 20.0),
+            20.0,
+            "a NaN width falls back to the global width",
+        );
+        assert_eq!(
+            usable_width(Some(f64::INFINITY), 20.0),
+            20.0,
+            "an infinite width falls back to the global width",
+        );
+        assert_eq!(
+            usable_width(Some(0.0), 20.0),
+            0.0,
+            "a zero width is usable and stays zero",
+        );
+        assert_eq!(usable_width(Some(-0.0), 20.0), 0.0);
+        assert_eq!(usable_width(Some(31.0), 20.0), 31.0);
     }
 
     #[test]

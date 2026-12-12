@@ -17,13 +17,14 @@ use nsh_core::prelude::*;
 use crate::bridge::{EdgePointerEvent, Extent, PaneEvent, PaneScrollEvent};
 use crate::components::geom::px;
 use crate::core::select::{nodes_in_box, rect_from_points};
-use crate::core::viewport::{Point, Viewport};
+use crate::core::viewport::{Point, Viewport, usable_zoom};
 
 use super::super::delete::{DeleteGuard, delete_set, request_delete};
 use super::super::drag::MoveTarget;
 use super::super::emit::{deferred, deferred_scope, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::input::{multi_modifier, selection_modifier, spec_matches};
+use super::super::payload::usable_width;
 use super::super::selection::{
     Selection, apply_selection, box_selection, render_core_nodes, resolve_box_multi,
     sync_selection, toggle_id,
@@ -329,11 +330,7 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
     // content.
     let viewport = state.viewport.viewport.get_untracked();
     let auto = state.viewport.auto_shift.get();
-    let zoom = if viewport.zoom.is_finite() && viewport.zoom > 0.0 {
-        viewport.zoom
-    } else {
-        1.0
-    };
+    let zoom = usable_zoom(viewport.zoom, 1.0);
     let flow = viewport.screen_to_flow(Point {
         x: f64::from(event.position.x.0),
         y: f64::from(event.position.y.0),
@@ -851,12 +848,10 @@ fn edge_hit(
 
 /// The interaction width for edge hit-testing.
 fn edge_width(state: &State) -> f64 {
-    state
-        .core
-        .edge_interaction_width
-        .get_untracked()
-        .filter(|width| width.is_finite() && *width >= 0.0)
-        .unwrap_or(DEFAULT_EDGE_INTERACTION_WIDTH)
+    usable_width(
+        state.core.edge_interaction_width.get_untracked(),
+        DEFAULT_EDGE_INTERACTION_WIDTH,
+    )
 }
 
 /// The edge with `id` in the payload list.

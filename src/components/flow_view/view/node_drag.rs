@@ -13,7 +13,7 @@ use crate::core::viewport::Point;
 
 use super::super::drag::select_pressed_node;
 use super::super::emit::deferred_scope;
-use super::super::payload::node_draggable;
+use super::super::payload::{gate_open, node_draggable};
 use super::super::placement::descendant_ids_many;
 use super::super::selection::selected_payloads;
 use super::super::{AutoPanStart, DragItem, DragState, NshFlowViewEvent, input_allowed};
@@ -71,8 +71,11 @@ pub(super) fn node_drag_start(
             return;
         }
 
-        let drag_selectable =
-            !drag_hidden && drag_select_override.unwrap_or(start_selectable.get_untracked());
+        let drag_selectable = gate_open(
+            drag_hidden,
+            drag_select_override,
+            start_selectable.get_untracked(),
+        );
         let select_on_drag = start_select.get_untracked() && drag_selectable;
         let current = start_nodes.get_untracked();
         let current_placed = start_placed.get_untracked();

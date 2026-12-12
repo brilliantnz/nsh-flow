@@ -29,7 +29,9 @@ use crate::components::geom::px;
 use crate::components::tokens;
 use crate::controller::ControllerHandle;
 use crate::core::resize::{ResizeLimits, resized_box};
-use crate::core::viewport::{DEFAULT_SNAP_GRID, Point, Rect, Viewport, ZoomRange, snap_to};
+use crate::core::viewport::{
+    DEFAULT_SNAP_GRID, Point, Rect, Viewport, ZoomRange, snap_to, usable_zoom,
+};
 
 mod commit;
 mod geometry;
@@ -940,11 +942,7 @@ fn resize_box(
     value_y: f64,
     zoom: f64,
 ) -> (Rect, Point) {
-    let scale = if zoom.is_finite() && zoom > 0.0 {
-        zoom
-    } else {
-        1.0
-    };
+    let scale = usable_zoom(zoom, 1.0);
     let delta = Point {
         x: value_x / scale,
         y: value_y / scale,

@@ -3,7 +3,7 @@
 //! The topmost visible node containing a flow point, and the nearest painted
 //! edge within its interaction width.
 
-use super::payload::edge_hit_width;
+use super::payload::{edge_hit_width, gate_open};
 use super::placement::{
     NodeIndex, PlacedNodes, edge_endpoints, edge_overlaps, rect_has_area, resolved_edge_options,
 };
@@ -23,10 +23,7 @@ pub(super) fn node_at_flow_point(
         }
 
         let rect = entry.rect;
-        flow.x >= rect.x
-            && flow.x <= rect.x + rect.width
-            && flow.y >= rect.y
-            && flow.y <= rect.y + rect.height
+        rect.contains_point(flow)
     })
 }
 
@@ -74,12 +71,12 @@ pub(super) fn edge_at_flow_point(
         let resolved = resolved_edge_options(edge, defaults);
         let selectable = match gate {
             EdgeHitGate::Press { global_selectable } => {
-                resolved.selectable.unwrap_or(global_selectable)
+                gate_open(edge.hidden, resolved.selectable, global_selectable)
             }
-            EdgeHitGate::Hover => true,
+            EdgeHitGate::Hover => !edge.hidden,
         };
 
-        if edge.hidden || !selectable {
+        if !selectable {
             continue;
         }
 

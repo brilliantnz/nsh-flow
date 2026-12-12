@@ -180,10 +180,7 @@ struct Projection {
 impl Projection {
     /// The projection that fits `bounds` into a `width` × `height` picture.
     fn fit(bounds: Rect, width: f64, height: f64) -> Option<Self> {
-        if !bounds.x.is_finite()
-            || !bounds.y.is_finite()
-            || !bounds.width.is_finite()
-            || !bounds.height.is_finite()
+        if !bounds.is_finite()
             || bounds.width <= 0.0
             || bounds.height <= 0.0
             || width <= 0.0
@@ -254,13 +251,7 @@ impl Projection {
 /// such a node is skipped rather than shifting the whole fit or painting a
 /// meaningless rectangle.
 fn usable_box(node_box: Rect) -> Option<Rect> {
-    if !node_box.x.is_finite()
-        || !node_box.y.is_finite()
-        || !node_box.width.is_finite()
-        || !node_box.height.is_finite()
-        || node_box.width <= 0.0
-        || node_box.height <= 0.0
-    {
+    if !node_box.is_finite() || node_box.width <= 0.0 || node_box.height <= 0.0 {
         return None;
     }
 
@@ -465,13 +456,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         }
 
         let visible = visible_flow_rect(viewport, (canvas_width, canvas_height));
-        if visible.width <= 0.0
-            || visible.height <= 0.0
-            || !visible.width.is_finite()
-            || !visible.height.is_finite()
-            || !visible.x.is_finite()
-            || !visible.y.is_finite()
-        {
+        if visible.width <= 0.0 || visible.height <= 0.0 || !visible.is_finite() {
             return painter;
         }
 
@@ -709,14 +694,8 @@ fn edge_lines(
             let target = usable_box(target.rect)?;
 
             Some((
-                projection.to_picture(Point {
-                    x: source.x + source.width / 2.0,
-                    y: source.y + source.height / 2.0,
-                }),
-                projection.to_picture(Point {
-                    x: target.x + target.width / 2.0,
-                    y: target.y + target.height / 2.0,
-                }),
+                projection.to_picture(source.center()),
+                projection.to_picture(target.center()),
             ))
         })
         .collect()
@@ -739,10 +718,13 @@ fn node_at_picture(
         });
         let width = node_box.width * projection.scale;
         let height = node_box.height * projection.scale;
-        let inside = picture.x >= top_left.x
-            && picture.x <= top_left.x + width
-            && picture.y >= top_left.y
-            && picture.y <= top_left.y + height;
+        let picture_rect = Rect {
+            x: top_left.x,
+            y: top_left.y,
+            width,
+            height,
+        };
+        let inside = picture_rect.contains_point(picture);
 
         inside.then(|| NodeRender {
             x: node_box.x,
