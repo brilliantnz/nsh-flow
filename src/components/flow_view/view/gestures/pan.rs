@@ -72,9 +72,15 @@ pub(in super::super) fn settle_pan_at_leave(state: &State) -> bool {
     // The loop ends with the gesture; folding its total keeps the picture
     // where the live viewport already is, as a pan end folds it.
     (state.wiring.end_auto_pan)();
-    state.viewport.live_viewport.set(None);
 
-    let committed = (state.wiring.apply)(live);
+    // Clear and commit together, as at a pan end: subscribers run once, at
+    // the final rect, for this pair (the fold above still flushes first when
+    // its total is nonzero), instead of once at the pre-commit viewport
+    // between the two writes.
+    let committed = batch(|| {
+        state.viewport.live_viewport.set(None);
+        (state.wiring.apply)(live)
+    });
 
     rest_pan_values(state);
 
@@ -91,10 +97,6 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
 
     move |event: &PanEvent| {
         let moves = pairing(&state);
-        // End the per-frame follow loop; the commit below is the last word.
-        // Setting idle ends it: the loop only writes while its generation
-        // still runs.
-        state.viewport.live_viewport.set(None);
         let current = state.gestures.gesture.get_untracked();
         let started = matches!(current, Gesture::Pan { .. });
         let boxed = match current {
@@ -113,11 +115,19 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
             Point::default()
         };
 
+        // Each branch below clears the live viewport before its own writes:
+        // the commit branch batches the clear with its apply, so subscribers
+        // run once at the final rect. Setting the gesture idle (finish,
+        // cancel, or clear_box) is what ends the follow loop; it only
+        // writes while its generation still runs.
         if !input_allowed(state.core.interactive, state.core.interactive_prop) {
             let base = boxed
                 .as_ref()
                 .map_or_else(Selection::default, |(_, base, _)| (**base).clone());
-            batch(|| clear_box(&state));
+            batch(|| {
+                state.viewport.live_viewport.set(None);
+                clear_box(&state);
+            });
 
             if had_box {
                 let point = Point {
@@ -165,7 +175,10 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
             };
 
             if event.cancelled {
-                batch(|| clear_box(&state));
+                batch(|| {
+                    state.viewport.live_viewport.set(None);
+                    clear_box(&state);
+                });
 
                 deferred_scope(
                     state.core.cx,
@@ -184,11 +197,16 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                 return;
             }
 
-            commit_settled_box(&state, start, &base, multi, end);
+            batch(|| {
+                state.viewport.live_viewport.set(None);
+                commit_settled_box(&state, start, &base, multi, end);
+            });
             return;
         }
 
         if !state.core.pan_on_drag.get_untracked() {
+            state.viewport.live_viewport.set(None);
+
             // The prop flipped mid-gesture: end the running pan with lock
             // semantics, as a lock landing mid-pan would, and leave any
             // other gesture alone.
@@ -203,6 +221,7 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         // A gesture that began while the canvas was locked never announced
         // a start, so it reports nothing, not even an end.
         if !started {
+            state.viewport.live_viewport.set(None);
             rest_pan_values(&state);
             return;
         }
@@ -215,6 +234,7 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
             // `PanEvent`, never `cancelled: true`, so no host test can
             // fabricate this event (see the cancelled-box note in `src/lib.rs`
             // ~:6420); the revert is covered by manual native verification.
+            state.viewport.live_viewport.set(None);
             rest_pan_values(&state);
             moves.cancel_pan(state.viewport.viewport.get_untracked());
             return;
@@ -223,10 +243,18 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
         let current = state.viewport.viewport.get_untracked();
         let offset_x = f64::from(event.value_x.unwrap_or(0.0));
         let offset_y = f64::from(event.value_y.unwrap_or(0.0));
-        let final_viewport = (state.wiring.apply)(Viewport {
-            x: current.x + offset_x,
-            y: current.y + offset_y,
-            zoom: current.zoom,
+
+        // Clear and commit together: subscribers run once, at the final
+        // rect, for this pair (the fold above still flushes first when its
+        // total is nonzero), instead of once at the pre-commit viewport
+        // between the two writes.
+        let final_viewport = batch(|| {
+            state.viewport.live_viewport.set(None);
+            (state.wiring.apply)(Viewport {
+                x: current.x + offset_x,
+                y: current.y + offset_y,
+                zoom: current.zoom,
+            })
         });
 
         // The viewport holds the gesture's translation now; the scratch and
