@@ -66,6 +66,24 @@ pub(super) struct State {
     /// The gesture, drag and connection state.
     gestures: gestures::GestureState,
 
+    /// The node visibility derivation both islands share: the mounted
+    /// bands, computed once per placed/visible-rectangle change instead
+    /// of once per island. Its key excludes the edges and all drag state,
+    /// so the islands gain no subscription they did not have.
+    ///
+    /// Built in [`render`] beside the placed memo rather than inside
+    /// [`CoreState::init`]: its rectangle inputs live on the
+    /// [`ViewportState`], which setup creates after the core state.
+    node_visibility: Memo<domain_placement::NodeVisibility>,
+
+    /// The edge visibility derivation the label, custom-type, focus-stop
+    /// and dash consumers share: the per-edge classifications, computed
+    /// once per placed/edges/visible-rectangle change instead of once per
+    /// consumer. Like the node memo its key excludes drag state and the
+    /// z-index mode; consumers combine the stored classifications with
+    /// their own tracked reads of those.
+    edge_visibility: Memo<domain_placement::EdgeVisibilitySet>,
+
     /// The viewport write fold the gestures commit through.
     wiring: listeners::WiringState,
 }
@@ -446,20 +464,12 @@ impl State {
     /// has a size the rectangle is empty, so culling starts blank rather
     /// than mounting everything for one frame.
     pub(super) fn visible_rect(&self) -> Option<Rect> {
-        if !self.core.only_render_visible.get() {
-            return None;
-        }
-
-        let size = self.core.size.get();
-        // A running pan has already moved the view: culling reads its
-        // viewport so nothing pops in or out mid-drag.
-        let viewport = self
-            .viewport
-            .live_viewport
-            .get()
-            .unwrap_or_else(|| self.viewport.viewport.get());
-
-        Some(cull_rect(size, viewport))
+        visible_rect_from(
+            self.core.only_render_visible,
+            self.core.size,
+            self.viewport.live_viewport,
+            self.viewport.viewport,
+        )
     }
 
     /// The untracked twin of [`State::visible_rect`], for event handlers.
@@ -481,6 +491,32 @@ impl State {
 
         Some(cull_rect(size, viewport))
     }
+}
+
+/// The tracked culling rectangle from its four inputs, shared by
+/// [`State::visible_rect`] and the visibility memo's computed.
+///
+/// The reads happen here, in this order, so both callers subscribe to
+/// exactly the same inputs: with culling off the toggle alone is read and
+/// the size and viewport signals stay unsubscribed, so a pan writes
+/// neither the memo nor its readers — the early return is the subscription
+/// contract, not an optimization.
+fn visible_rect_from(
+    only_render_visible: Prop<bool>,
+    size: Signal<(f64, f64)>,
+    live_viewport: Signal<Option<Viewport>>,
+    viewport: Signal<Viewport>,
+) -> Option<Rect> {
+    if !only_render_visible.get() {
+        return None;
+    }
+
+    let size = size.get();
+    // A running pan has already moved the view: culling reads its
+    // viewport so nothing pops in or out mid-drag.
+    let viewport = live_viewport.get().unwrap_or_else(|| viewport.get());
+
+    Some(cull_rect(size, viewport))
 }
 
 /// The culling rectangle for one already-read viewport and canvas size.
@@ -662,7 +698,7 @@ fn node_layer(state: &State) -> impl IntoElement {
 /// Builds the view: state in setup order, then the root element.
 ///
 /// The registration order matches the reference setup: core signals, viewport
-/// state, gesture state, the armed-connection guard, the controller mirror,
+/// state, the shared visibility memo, gesture state, the armed-connection guard, the controller mirror,
 /// the selection and focus trackers, the viewport prop mirror, the viewport
 /// fold, the canvas scope, the dash animation, the keys, and the diagnostics.
 #[expect(
@@ -672,6 +708,41 @@ fn node_layer(state: &State) -> impl IntoElement {
 pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl IntoElement {
     let (core, initial) = CoreState::init(cx, props);
     let viewport = ViewportState::init(initial, &core.limits);
+
+    // The shared visibility derivations: one memo for the node bands over
+    // the placed snapshot and the culling rectangle, one for the edge
+    // classifications over those plus the edge list, so every paint
+    // consumer derives once per input change instead of once per consumer.
+    // The rectangle is read inside each computed through the same helper
+    // the tracked `visible_rect` uses, so both memos subscribe to exactly
+    // the rectangle inputs — and, with culling off, to none of them past
+    // the toggle. The two keys stay separate on purpose: the container
+    // island never reads the edges, and neither island follows drag
+    // state, so neither subscription may arrive through these memos.
+    // Drag state and the z-index mode stay out of both keys: the
+    // derivations store the classifications consumers combine with their
+    // own tracked reads of those.
+    let (node_visibility, edge_visibility) = {
+        let placed = core.placed;
+        let edges = core.edges;
+        let only_render_visible = core.only_render_visible;
+        let size = core.size;
+        let live_viewport = viewport.live_viewport;
+        let committed = viewport.viewport;
+
+        let nodes_memo = computed(move || {
+            let visible = visible_rect_from(only_render_visible, size, live_viewport, committed);
+            domain_placement::derive_node_visibility(&placed.get(), visible)
+        });
+
+        let edges_memo = computed(move || {
+            let visible = visible_rect_from(only_render_visible, size, live_viewport, committed);
+            domain_placement::derive_edge_visibility(&placed.get(), &edges.get(), visible)
+        });
+
+        (nodes_memo, edges_memo)
+    };
+
     let gestures = gestures::GestureState::init(&core, &viewport);
     listeners::arm_lock(&core, &gestures, &viewport);
     provide_context(gestures.hub.clone());
@@ -684,6 +755,8 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         core,
         viewport,
         gestures,
+        node_visibility,
+        edge_visibility,
         wiring,
     };
 

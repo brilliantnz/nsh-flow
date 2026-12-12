@@ -6,7 +6,6 @@
 //! [`super::gestures`]. Dots, halos and resize controls live in
 //! [`super::overlays`].
 
-use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -25,7 +24,7 @@ use super::super::emit::{deferred, deferred_seq};
 use super::super::focus::pointer_focused;
 use super::super::input::multi_modifier;
 use super::super::payload::{accessible_label, accessible_role, gate_open, node_draggable};
-use super::super::placement::{BuiltInKind, node_visible, rect_has_area, sort_nodes_for_paint};
+use super::super::placement::{BuiltInKind, ancestor_closure, sort_nodes_for_paint};
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
 use super::super::{NshFlowViewEvent, input_allowed};
@@ -83,23 +82,6 @@ pub(super) fn register_changes(state: &State) {
             deferred(&edge_emit, NshFlowViewEvent::EdgesChange(changes));
         }
     });
-}
-
-/// Maps each node id to its parent id, for ancestor walks.
-///
-/// Duplicate ids resolve last-wins, the same precedent the paint z-order's
-/// parent walk sets (note: `PayloadIndex` and `PlacedNodes::get` keep
-/// first-wins; ids are unique in valid input, so the two only differ on
-/// invalid graphs).
-fn parent_index(nodes: &[NodeRender]) -> FxHashMap<&str, Option<&str>> {
-    let mut parents = FxHashMap::with_capacity_and_hasher(nodes.len(), FxBuildHasher);
-    parents.extend(
-        nodes
-            .iter()
-            .map(|node| (node.id.as_str(), node.parent_id.as_deref())),
-    );
-
-    parents
 }
 
 /// The ids the running drag carries, if a drag runs at all.
@@ -190,6 +172,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     let keyboard_node_refs = Rc::clone(&state.gestures.node_refs);
     let nodes = state.core.nodes;
     let placed = state.core.placed;
+    let node_visibility = state.node_visibility;
     let gates = state.gestures.gates;
     let drag_live_x = state.gestures.drag_live_x;
     let drag_live_y = state.gestures.drag_live_y;
@@ -228,7 +211,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         let _connectable_global = nodes_connectable.get();
         let global_draggable = nodes_draggable.get();
         let current = nodes.get();
-        let visible = owned.visible_rect();
 
         let mut items: Vec<AnyElement> = Vec::new();
 
@@ -244,44 +226,33 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
 
         let current_placed = placed.get();
-        let parents = parent_index(current_placed.payloads());
 
-        // A visible child forces its ancestors into the set for depth
-        // ordering; a hidden node draws nothing either way.
-        let rect_visible: BTreeSet<String> = current_placed
-            .iter()
-            .filter(|entry| {
-                !entry.payload.hidden
-                    && visible
-                        .is_none_or(|rect| rect_has_area(rect) && node_visible(entry.rect, rect))
-            })
-            .map(|entry| entry.payload.id.clone())
-            .collect();
+        // The shared node derivation: the rect-visible set, its ancestor
+        // frontier and the two unsorted bands, computed once for both
+        // islands per placed or rectangle change. Its key holds no edge
+        // list and no drag state, so this tracked read reruns the island
+        // on the placed and rectangle writes it always reran on — and a
+        // drag start still cannot rerun it: the carried set below stays
+        // an untracked read, as before.
+        let derived = node_visibility.get();
 
         // During a drag the carried nodes stay mounted regardless of their
-        // committed rects, and every node the live rect reveals joins a
-        // monotonic accumulation (see `accumulate_drag_visible`), so an
-        // auto-pan never unmounts a node it just revealed — or the dragged
-        // node itself — mid-gesture. Both reads are untracked, like the
-        // selection read below: a tracked read would rerun this island at
-        // drag start and orphan the claimed pan.
+        // committed rects, and every node the derivation's rectangle
+        // reveals joins a monotonic accumulation (see
+        // `accumulate_drag_visible`), so an auto-pan never unmounts a node
+        // it just revealed — or the dragged node itself — mid-gesture.
+        // Both reads are untracked, like the selection read below: a
+        // tracked read would rerun this island at drag start and orphan
+        // the claimed pan.
         let carry = drag_carry_ids(&owned);
-        let mut visible_ids = accumulate_drag_visible(
+        let accumulated = accumulate_drag_visible(
             &owned.gestures.drag_visible,
-            &rect_visible,
+            &derived.rect_visible_ids,
             carry.as_deref(),
         );
-        let mut frontier: Vec<String> = visible_ids.iter().cloned().collect();
 
-        while let Some(id) = frontier.pop() {
-            let parent = parents.get(id.as_str()).copied().flatten();
-
-            if let Some(parent) = parent
-                && visible_ids.insert(parent.to_owned())
-            {
-                frontier.push(parent.to_owned());
-            }
-        }
+        let elevated = elevate_nodes.get();
+        let selected = selection.get_untracked();
 
         // Parents build before children, and selected nodes build last
         // within their depth, so a parent is never buried under its own
@@ -291,33 +262,58 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         // An ancestor may be in the set only to keep the depth order; a
         // hidden one still draws nothing, as the reference's hidden node
         // renders nothing.
-        let mut visible_nodes: Vec<super::super::placement::PlacedNode<'_>> = current_placed
-            .iter()
-            .filter(|entry| visible_ids.contains(&entry.payload.id) && !entry.payload.hidden)
-            .collect();
+        let mut visible_nodes: Vec<super::super::placement::PlacedNode<'_>> = if carry.is_none() {
+            // No drag: the accumulation is the rectangle set itself (the
+            // call above also cleared the drag cell, as it always has), so
+            // the derivation's frontier-closed band is this island's list
+            // outright. The focus handles retain against the union of both
+            // bands, as both islands together have always retained them.
+            keyboard_node_refs
+                .borrow_mut()
+                .retain(|id, _| derived.mounted_ids.contains(id.as_str()));
 
-        // Both islands run this builder, so the focus handles are retained
-        // against every mounted node before this island filters its layer.
-        let mounted_ids: BTreeSet<&str> = visible_nodes
-            .iter()
-            .map(|entry| entry.payload.id.as_str())
-            .collect();
-        keyboard_node_refs
-            .borrow_mut()
-            .retain(|id, _| mounted_ids.contains(id.as_str()));
+            let band = match layer {
+                NodeLayer::Containers => derived.containers.as_slice(),
+                NodeLayer::Others => derived.others.as_slice(),
+            };
 
-        // A container is a node some mounted node names as its parent; the
-        // placed snapshot's container set answers it directly.
-        visible_nodes.retain(|entry| {
-            let container = current_placed.is_container(entry.payload.id.as_str());
-            match layer {
-                NodeLayer::Containers => container,
-                NodeLayer::Others => !container,
-            }
-        });
+            band.iter().map(|&index| current_placed.at(index)).collect()
+        } else {
+            // A drag is running: the accumulated set outgrows the
+            // rectangle (carried and previously revealed nodes), so its
+            // frontier closure runs here over the accumulated ids and the
+            // band filter reads the placed container set directly.
+            let closed = ancestor_closure(&current_placed, &accumulated);
 
-        let elevated = elevate_nodes.get();
-        let selected = selection.get_untracked();
+            let mut carried_nodes: Vec<super::super::placement::PlacedNode<'_>> = current_placed
+                .iter()
+                .filter(|entry| closed.contains(&entry.payload.id) && !entry.payload.hidden)
+                .collect();
+
+            // Both islands run this builder, so the focus handles are
+            // retained against every mounted node before this island
+            // filters its layer.
+            let mounted_ids: BTreeSet<&str> = carried_nodes
+                .iter()
+                .map(|entry| entry.payload.id.as_str())
+                .collect();
+            keyboard_node_refs
+                .borrow_mut()
+                .retain(|id, _| mounted_ids.contains(id.as_str()));
+
+            // A container is a node some mounted node names as its parent;
+            // the placed snapshot's container set answers it directly.
+            carried_nodes.retain(|entry| {
+                let container = current_placed.is_container(entry.payload.id.as_str());
+                match layer {
+                    NodeLayer::Containers => container,
+                    NodeLayer::Others => !container,
+                }
+            });
+
+            carried_nodes
+        };
+
         sort_nodes_for_paint(
             &mut visible_nodes,
             owned.core.z_index_mode.get(),
@@ -830,68 +826,6 @@ fn node_hover(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A node with an id and a parent link, for ancestor-walk tests.
-    fn node_with_parent(id: &str, parent: Option<&str>) -> NodeRender {
-        let mut node = NodeRender::new(id, 0.0, 0.0, id);
-        node.parent_id = parent.map(str::to_owned);
-        node
-    }
-
-    /// A root and mid holding a leaf, plus an unrelated root.
-    fn chain() -> Vec<NodeRender> {
-        vec![
-            node_with_parent("root", None),
-            node_with_parent("mid", Some("root")),
-            node_with_parent("leaf", Some("mid")),
-            node_with_parent("solo", None),
-        ]
-    }
-
-    #[test]
-    fn parent_index_maps_ids_to_parents() {
-        let nodes = chain();
-        let parents = parent_index(&nodes);
-
-        assert_eq!(
-            parents.get("root").copied(),
-            Some(None),
-            "a root has no parent"
-        );
-        assert_eq!(
-            parents.get("mid").copied(),
-            Some(Some("root")),
-            "mid sits inside root"
-        );
-        assert_eq!(
-            parents.get("leaf").copied(),
-            Some(Some("mid")),
-            "leaf sits inside mid"
-        );
-    }
-
-    #[test]
-    fn parent_index_resolves_duplicate_ids_last_wins() {
-        let nodes = vec![
-            node_with_parent("x", Some("first")),
-            node_with_parent("x", Some("second")),
-            node_with_parent("y", Some("first")),
-            node_with_parent("y", None),
-        ];
-
-        let parents = parent_index(&nodes);
-
-        assert_eq!(
-            parents.get("x").copied(),
-            Some(Some("second")),
-            "the last copy of a duplicate id supplies its parent"
-        );
-        assert_eq!(
-            parents.get("y").copied(),
-            Some(None),
-            "a later root copy overwrites an earlier parented copy"
-        );
-    }
 
     fn id_set(ids: &[&str]) -> BTreeSet<String> {
         ids.iter().map(|id| (*id).to_owned()).collect()
