@@ -26,6 +26,12 @@ function clearTimer(): void {
   }
 }
 
+/** The slice of an edge the run walk needs: its id to animate it, its target to traverse it. */
+interface RunEdge {
+  id: string;
+  target: string;
+}
+
 /**
  * The run plan: the graph's adjacency, built once when a run begins.
  *
@@ -41,7 +47,7 @@ function clearTimer(): void {
  * edge is harmless: `updateEdge` on an unknown id changes nothing.
  */
 interface RunGraph {
-  outgoing: Map<string, ControllerEdge[]>;
+  outgoing: Map<string, RunEdge[]>;
   incoming: Map<string, number>;
 }
 
@@ -49,10 +55,10 @@ function emptyRunGraph(): RunGraph {
   return { outgoing: new Map(), incoming: new Map() };
 }
 
-function buildRunGraph(): RunGraph {
+function buildRunGraph(edges: ControllerEdge[]): RunGraph {
   const graph = emptyRunGraph();
 
-  flow.getEdges().forEach((edge) => {
+  edges.forEach((edge) => {
     let outgoing = graph.outgoing.get(edge.source);
 
     if (!outgoing) {
@@ -60,7 +66,7 @@ function buildRunGraph(): RunGraph {
       graph.outgoing.set(edge.source, outgoing);
     }
 
-    outgoing.push(edge);
+    outgoing.push({ id: edge.id, target: edge.target });
     graph.incoming.set(edge.target, (graph.incoming.get(edge.target) ?? 0) + 1);
   });
 
@@ -106,12 +112,13 @@ function computeOrder(from: string | undefined, graph: RunGraph): string[] {
 function begin(from?: string): boolean {
   if (runStatus() === 'running') stopRun(false);
 
-  const graph = buildRunGraph();
+  const edges = flow.getEdges();
+  const graph = buildRunGraph(edges);
   const order = computeOrder(from, graph);
 
   if (order.length === 0) return false;
 
-  originalAnimated = new Map(flow.getEdges().map((edge) => [edge.id, Boolean(edge.animated)]));
+  originalAnimated = new Map(edges.map((edge) => [edge.id, Boolean(edge.animated)]));
   runGraph = graph;
   runOrder.set(order);
   runStep.set(0);
@@ -171,6 +178,7 @@ function finish(): void {
   if (current) flow.updateNodeData(current, { running: false });
 
   restoreAnimated();
+  runGraph = emptyRunGraph();
   runStatus.set('done');
   runCurrent.set(null);
   recordEvent('run', 'run done', `${runOrder().length} steps`);
@@ -205,6 +213,7 @@ export function stopRun(record = true): void {
   if (current) flow.updateNodeData(current, { running: false });
 
   restoreAnimated();
+  runGraph = emptyRunGraph();
   runStatus.set('idle');
   runCurrent.set(null);
   runStep.set(0);
