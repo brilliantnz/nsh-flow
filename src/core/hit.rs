@@ -54,26 +54,47 @@ pub struct RegisteredHandle {
 }
 
 impl RegisteredHandle {
-    /// The connection point of the handle: its box center.
+    /// The connection point of the handle: the perimeter point of its box
+    /// on its own side.
     #[must_use]
     pub fn anchor(&self) -> Point {
         handle_anchor(self)
     }
 }
 
-/// The connection point of a handle: its box center.
+/// The connection point of a handle: the perimeter point of its box on
+/// the handle's side (top-center, right-middle, bottom-center, or
+/// left-middle), so an edge ends at the outer edge of the handle dot.
 #[must_use]
 pub fn handle_anchor(handle: &RegisteredHandle) -> Point {
-    Point {
-        x: handle.rect.x + handle.rect.width * 0.5,
-        y: handle.rect.y + handle.rect.height * 0.5,
+    let rect = handle.rect;
+
+    match handle.position {
+        FlowPosition::Top => Point {
+            x: rect.x + rect.width * 0.5,
+            y: rect.y,
+        },
+        FlowPosition::Right => Point {
+            x: rect.x + rect.width,
+            y: rect.y + rect.height * 0.5,
+        },
+        FlowPosition::Bottom => Point {
+            x: rect.x + rect.width * 0.5,
+            y: rect.y + rect.height,
+        },
+        FlowPosition::Left => Point {
+            x: rect.x,
+            y: rect.y + rect.height * 0.5,
+        },
     }
 }
 
 /// Whether two registrations name the same handle.
 #[must_use]
 pub(crate) fn same_handle(a: &RegisteredHandle, b: &RegisteredHandle) -> bool {
-    a.node_id == b.node_id && a.kind == b.kind && a.id == b.id
+    a.node_id == b.node_id
+        && a.kind == b.kind
+        && normalized_handle(a.id.as_deref()) == normalized_handle(b.id.as_deref())
 }
 
 /// An absent or empty handle id is the same value, as the reference treats
@@ -443,14 +464,36 @@ mod tests {
     }
 
     #[test]
-    fn anchor_is_the_box_center() {
-        let handle = source("a", 10.0, 20.0);
+    fn anchor_is_the_perimeter_point_on_the_handles_side() {
+        // `handle` centers a 6x6 box on (10, 20); each side's perimeter
+        // point sits 3 points out from that center.
+        let rect = Rect {
+            x: 7.0,
+            y: 17.0,
+            width: 6.0,
+            height: 6.0,
+        };
 
-        assert_eq!(
-            handle_anchor(&handle),
-            Point { x: 10.0, y: 20.0 },
-            "the anchor must be the center of the handle box",
-        );
+        for (side, expected) in [
+            (FlowPosition::Right, Point { x: 13.0, y: 20.0 }),
+            (FlowPosition::Left, Point { x: 7.0, y: 20.0 }),
+            (FlowPosition::Bottom, Point { x: 10.0, y: 23.0 }),
+            (FlowPosition::Top, Point { x: 10.0, y: 17.0 }),
+        ] {
+            let handle = RegisteredHandle {
+                node_id: "a".to_owned(),
+                id: None,
+                kind: HandleKind::Source,
+                position: side,
+                rect,
+            };
+
+            assert_eq!(
+                handle_anchor(&handle),
+                expected,
+                "a {side:?} handle anchors on its own perimeter side",
+            );
+        }
     }
 
     #[test]
@@ -467,7 +510,9 @@ mod tests {
             "a handle exactly on the radius boundary must be found",
         );
 
-        let missing = get_closest_handle(Point { x: 0.0, y: 0.0 }, 9.0, &inside_list, &from);
+        // The target's perimeter anchor sits at (7, 0): 7 points from the
+        // origin, outside a radius of 6.
+        let missing = get_closest_handle(Point { x: 0.0, y: 0.0 }, 6.0, &inside_list, &from);
         assert!(
             missing.is_none(),
             "a handle farther than the radius must be ignored",
@@ -513,8 +558,10 @@ mod tests {
     #[test]
     fn closest_handle_ties_prefer_the_opposite_kind() {
         let from = source("a", 0.0, 0.0);
-        let same_kind = source("b", 10.0, 0.0);
-        let opposite = target("c", 0.0, 10.0);
+        // Perimeter anchors: the source's right point is (10, 0) and the
+        // target's left point is (0, 10), both 10 points from the origin.
+        let same_kind = source("b", 7.0, 0.0);
+        let opposite = target("c", 3.0, 10.0);
 
         let found = get_closest_handle(
             Point { x: 0.0, y: 0.0 },
@@ -534,8 +581,10 @@ mod tests {
     #[test]
     fn closest_handle_ties_fall_back_to_the_first_found() {
         let from = source("a", 0.0, 0.0);
-        let first = source("b", 10.0, 0.0);
-        let second = source("c", 0.0, 10.0);
+        // Both right-side perimeter anchors are 10 points from the origin:
+        // (10, 0) for the first and (0, 10) for the second.
+        let first = source("b", 7.0, 0.0);
+        let second = source("c", -3.0, 10.0);
 
         let found =
             get_closest_handle(Point { x: 0.0, y: 0.0 }, 100.0, &[first, second], &from).cloned();

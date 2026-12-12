@@ -684,6 +684,7 @@ impl From<&EdgeRender> for Edge<JsonValue> {
             color: marker.color.clone(),
             width: marker.width,
             height: marker.height,
+            stroke_width: marker.stroke_width,
         });
 
         let marker_end = edge.marker_end.as_ref().map(|marker| MarkerSpec {
@@ -691,6 +692,7 @@ impl From<&EdgeRender> for Edge<JsonValue> {
             color: marker.color.clone(),
             width: marker.width,
             height: marker.height,
+            stroke_width: marker.stroke_width,
         });
 
         Self {

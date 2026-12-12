@@ -1,6 +1,8 @@
 //! Screen-space overlays for the canvas: panels, toolbars, portals, and the
 //! attribution.
 
+use std::rc::Rc;
+
 use nsh_base::theme;
 use nsh_core::element::Color;
 use nsh_core::prelude::*;
@@ -36,6 +38,35 @@ pub(crate) fn panel_slot(position: PanelPosition) -> View {
     }
 }
 
+/// The live form of [`panel_slot`]: the same full-size slot, aligned by
+/// the position prop's binding so a runtime position change re-aligns it
+/// without rebuilding the component.
+pub(crate) fn panel_slot_live(position: Prop<PanelPosition>) -> View {
+    view()
+        .absolute()
+        .inset_0()
+        .p_2()
+        .pointer_events(PointerEvents::BoxNone)
+        .justify_start()
+        .items_start()
+        .style_when(
+            move || position.get().aligns().0 == Align::Center,
+            Styled::justify_center,
+        )
+        .style_when(
+            move || position.get().aligns().0 == Align::End,
+            Styled::justify_end,
+        )
+        .style_when(
+            move || position.get().aligns().1 == Align::Center,
+            Styled::items_center,
+        )
+        .style_when(
+            move || position.get().aligns().1 == Align::End,
+            Styled::items_end,
+        )
+}
+
 /// The props of [`NshFlowPanel`].
 #[derive(Debug, Clone, PartialEq, Props)]
 pub struct NshFlowPanelProps {
@@ -53,7 +84,7 @@ pub struct NshFlowPanelProps {
 /// An overlay slot at one of eight positions over the canvas.
 #[component]
 pub fn NshFlowPanel(props: NshFlowPanelProps) -> impl IntoElement {
-    panel_slot(props.position.get_untracked())
+    panel_slot_live(props.position)
         .child(
             view()
                 .rounded(move || theme().radius)
@@ -163,6 +194,10 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
     let scope = use_context::<NshFlowViewScope>();
 
     let content = view()
+        // A label never wraps: in this shrink-to-fit box the text would
+        // otherwise break at its narrowest width and stack one glyph per
+        // line instead of sizing the box to the whole string.
+        .whitespace_nowrap()
         .rounded(move || {
             nsh_core::element::px(px(if show_bg.get() {
                 bg_radius.get().max(0.0)
@@ -172,7 +207,10 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
         })
         .bg(move || {
             if show_bg.get() {
-                theme().card
+                crate::components::tokens::color(
+                    crate::components::tokens::EDGE_LABEL_BACKGROUND,
+                    || theme().card,
+                )
             } else {
                 AdaptiveColor::from(Color::TRANSPARENT)
             }
@@ -197,9 +235,17 @@ pub fn NshFlowEdgeText(props: NshFlowEdgeTextProps) -> impl IntoElement {
             });
         })
         .child(text(move || label.get()).text_sm().text_color(move || {
-            color
-                .get()
-                .map_or_else(|| theme().card_foreground, AdaptiveColor::from)
+            // The `color` prop wins; unset, the label token reads over the
+            // `card-foreground` role the label has always used.
+            color.get().map_or_else(
+                || {
+                    crate::components::tokens::color(
+                        crate::components::tokens::EDGE_LABEL_COLOR,
+                        || theme().card_foreground,
+                    )
+                },
+                AdaptiveColor::from,
+            )
         }));
 
     let positioned = view()
@@ -352,9 +398,6 @@ pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
     let node = props.node;
     let group = props.nodes;
     let is_visible = props.is_visible;
-    let position = props.position.get_untracked();
-    let align = props.align.get_untracked();
-    let offset = props.offset.get_untracked();
     let anchor = signal(None::<Rect>);
 
     effect(move || {
@@ -381,9 +424,9 @@ pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
     toolbar_layer(
         &scope,
         anchor,
-        position,
-        align,
-        offset,
+        props.position,
+        props.align,
+        props.offset,
         move || labels.get().node_toolbar,
         props.children.get(),
     )
@@ -401,9 +444,6 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
     let selection = scope.selection;
     let edge = props.edge;
     let is_visible = props.is_visible;
-    let position = props.position.get_untracked();
-    let align = props.align.get_untracked();
-    let offset = props.offset.get_untracked();
     let anchor = signal(None::<Rect>);
 
     effect(move || {
@@ -464,82 +504,39 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
     toolbar_layer(
         &scope,
         anchor,
-        position,
-        align,
-        offset,
+        props.position,
+        props.align,
+        props.offset,
         move || labels.get().edge_toolbar,
         props.children.get(),
     )
 }
 
-/// Places a toolbar's content, which is built once, next to the anchor its
-/// signal reports.
+/// Places a toolbar's content next to the anchor its signal reports.
+///
+/// The bar is built inside a `dynamic`, so a runtime position or align
+/// change rebuilds it on the new side; the offset is read by the bar's
+/// own bindings, so an offset change alone never rebuilds the content.
+/// `Children` is a copyable placement marker, so each rebuild places the
+/// same children into the fresh surface.
 fn toolbar_layer(
     scope: &NshFlowViewScope,
     anchor: Signal<Option<Rect>>,
-    position: ToolbarPosition,
-    align: ToolbarAlign,
-    offset: f64,
+    position: Prop<ToolbarPosition>,
+    align: Prop<ToolbarAlign>,
+    offset: Prop<f64>,
     label: impl Fn() -> String + 'static,
     children: Children,
 ) -> AnyElement {
-    let offset = sanitize_offset(offset);
+    let label: Rc<dyn Fn() -> String> = Rc::new(label);
+    let pan_x = scope.pan_x.add(&scope.gesture_offset_x);
+    let pan_y = scope.pan_y.add(&scope.gesture_offset_y);
+    let zoom = scope.zoom_display;
 
     let left = move || anchor.get().map_or(0.0, |anchor| anchor.x);
     let top = move || anchor.get().map_or(0.0, |anchor| anchor.y);
     let width = move || anchor.get().map_or(1.0, |anchor| anchor.width.max(1.0));
     let height = move || anchor.get().map_or(1.0, |anchor| anchor.height.max(1.0));
-
-    let surface = view()
-        .rounded(move || theme().radius)
-        .border_1()
-        .border_color(move || theme().border)
-        .bg(move || theme().popover)
-        .shadow_sm()
-        .p_1()
-        .flex_row()
-        .gap_1()
-        .role(AccessibilityRole::Toolbar)
-        .label(label)
-        .child(children);
-
-    let bar = match position {
-        ToolbarPosition::Top => view()
-            .absolute()
-            .left(nsh_core::element::px(0.0))
-            .bottom(move || nsh_core::element::px(px(height() + offset)))
-            .w(move || nsh_core::element::px(px(width())))
-            .flex_row(),
-        ToolbarPosition::Bottom => view()
-            .absolute()
-            .left(nsh_core::element::px(0.0))
-            .top(move || nsh_core::element::px(px(height() + offset)))
-            .w(move || nsh_core::element::px(px(width())))
-            .flex_row(),
-        ToolbarPosition::Left => view()
-            .absolute()
-            .top(nsh_core::element::px(0.0))
-            .right(move || nsh_core::element::px(px(width() + offset)))
-            .h(move || nsh_core::element::px(px(height())))
-            .flex_col(),
-        ToolbarPosition::Right => view()
-            .absolute()
-            .top(nsh_core::element::px(0.0))
-            .left(move || nsh_core::element::px(px(width() + offset)))
-            .h(move || nsh_core::element::px(px(height())))
-            .flex_col(),
-    };
-
-    // The bar spans the anchor for alignment but only the surface takes
-    // presses; the anchor box is the node itself, whose presses must go
-    // through.
-    let bar = bar.pointer_events(PointerEvents::BoxNone);
-
-    let bar = match align {
-        Align::Start => bar.justify_start(),
-        Align::Center => bar.justify_center(),
-        Align::End => bar.justify_end(),
-    };
 
     // Zero-size, so the layer itself covers nothing; the holder below is the
     // only part with a hit area.
@@ -548,9 +545,9 @@ fn toolbar_layer(
         .left(nsh_core::element::px(0.0))
         .top(nsh_core::element::px(0.0))
         .origin_top_left()
-        .bind_translate_x(&scope.pan_x.add(&scope.gesture_offset_x))
-        .bind_translate_y(&scope.pan_y.add(&scope.gesture_offset_y))
-        .bind_scale(&scope.zoom_display)
+        .bind_translate_x(&pan_x)
+        .bind_translate_y(&pan_y)
+        .bind_scale(&zoom)
         .pointer_events(PointerEvents::BoxNone)
         .child(
             view()
@@ -561,7 +558,83 @@ fn toolbar_layer(
                 .h(move || nsh_core::element::px(px(height())))
                 .pointer_events(PointerEvents::BoxNone)
                 .style_when(move || anchor.get().is_none(), Styled::hidden)
-                .child(bar.child(surface)),
+                .child(dynamic(move || {
+                    let label = Rc::clone(&label);
+
+                    let surface = view()
+                        .rounded(move || theme().radius)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .bg(move || theme().popover)
+                        .shadow_sm()
+                        .p_1()
+                        .flex_row()
+                        .gap_1()
+                        .role(AccessibilityRole::Toolbar)
+                        .label(move || label())
+                        .child(children);
+
+                    let bar_width =
+                        move || anchor.get().map_or(1.0, |anchor| anchor.width.max(1.0));
+                    let bar_height =
+                        move || anchor.get().map_or(1.0, |anchor| anchor.height.max(1.0));
+
+                    let bar = match position.get() {
+                        ToolbarPosition::Top => view()
+                            .absolute()
+                            .left(nsh_core::element::px(0.0))
+                            .bottom(move || {
+                                nsh_core::element::px(px(
+                                    bar_height() + sanitize_offset(offset.get())
+                                ))
+                            })
+                            .w(move || nsh_core::element::px(px(bar_width())))
+                            .flex_row(),
+                        ToolbarPosition::Bottom => view()
+                            .absolute()
+                            .left(nsh_core::element::px(0.0))
+                            .top(move || {
+                                nsh_core::element::px(px(
+                                    bar_height() + sanitize_offset(offset.get())
+                                ))
+                            })
+                            .w(move || nsh_core::element::px(px(bar_width())))
+                            .flex_row(),
+                        ToolbarPosition::Left => view()
+                            .absolute()
+                            .top(nsh_core::element::px(0.0))
+                            .right(move || {
+                                nsh_core::element::px(px(
+                                    bar_width() + sanitize_offset(offset.get())
+                                ))
+                            })
+                            .h(move || nsh_core::element::px(px(bar_height())))
+                            .flex_col(),
+                        ToolbarPosition::Right => view()
+                            .absolute()
+                            .top(nsh_core::element::px(0.0))
+                            .left(move || {
+                                nsh_core::element::px(px(
+                                    bar_width() + sanitize_offset(offset.get())
+                                ))
+                            })
+                            .h(move || nsh_core::element::px(px(bar_height())))
+                            .flex_col(),
+                    };
+
+                    // The bar spans the anchor for alignment but only the
+                    // surface takes presses; the anchor box is the node
+                    // itself, whose presses must go through.
+                    let bar = bar.pointer_events(PointerEvents::BoxNone);
+
+                    let bar = match align.get() {
+                        Align::Start => bar.justify_start(),
+                        Align::Center => bar.justify_center(),
+                        Align::End => bar.justify_end(),
+                    };
+
+                    bar.child(surface).into_element()
+                })),
         )
         .into_element()
 }
@@ -674,23 +747,45 @@ pub fn NshFlowAttribution(props: NshFlowAttributionProps) -> impl IntoElement {
     let label = props.label;
     let caption = move || label.get().unwrap_or_else(|| "nsh-flow".to_owned());
 
-    panel_slot(props.position.get_untracked()).child(
-        text(caption)
-            .text_xs()
-            .text_color(move || theme().muted_foreground)
-            .pointer_events(PointerEvents::None),
-    )
+    panel_slot_live(props.position).child(attribution_mark(caption))
 }
 
 /// The default attribution [`NshFlowView`](crate::NshFlowView) shows unless turned
-/// off.
+/// off. Its position applies per rebuild through the caller's `dynamic()`
+/// wrapper.
 pub(crate) fn default_attribution(position: PanelPosition) -> View {
-    panel_slot(position).child(
-        text("nsh-flow")
-            .text_xs()
-            .text_color(move || theme().muted_foreground)
-            .pointer_events(PointerEvents::None),
-    )
+    panel_slot(position).child(attribution_mark(|| "nsh-flow".to_owned()))
+}
+
+/// The attribution mark both entry points show: `muted-foreground` text whose
+/// size reads the attribution token over the `text-xs` preset (12 points,
+/// kept as the fallback so an unset token is pixel-identical), inside a
+/// padded background box that exists only when the theme sets a painting
+/// background token. Unset, the box is transparent with no padding: no box,
+/// no layout change.
+fn attribution_mark(caption: impl Fn() -> String + 'static) -> View {
+    let background = move || {
+        crate::components::tokens::color_opt(crate::components::tokens::ATTRIBUTION_BACKGROUND)
+            .filter(|ink| crate::components::tokens::paints(*ink))
+    };
+
+    view()
+        .bg(move || background().unwrap_or(AdaptiveColor::TRANSPARENT))
+        .px(move || nsh_core::element::px(px(if background().is_some() { 3.0 } else { 0.0 })))
+        .py(move || nsh_core::element::px(px(if background().is_some() { 2.0 } else { 0.0 })))
+        .pointer_events(PointerEvents::None)
+        .child(
+            text(caption)
+                .text_xs()
+                .text_size(move || {
+                    nsh_core::element::px(px(crate::components::tokens::number(
+                        crate::components::tokens::ATTRIBUTION_TEXT_SIZE,
+                        12.0,
+                    )))
+                })
+                .text_color(move || theme().muted_foreground)
+                .pointer_events(PointerEvents::None),
+        )
 }
 
 /// The two points and sides a painted edge uses: the dominant axis picks the

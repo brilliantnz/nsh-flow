@@ -96,8 +96,11 @@ pub(super) struct CoreState {
 
     /// A gesture wrote its viewport through the controller just now; the mirror task must not animate that write a second time.
     pub(super) self_write: Stored<bool>,
-    /// The edge the pointer is over, so a move reports enter and leave once.
-    pub(super) hovered_edge: Stored<Option<String>>,
+    /// The edge the pointer is over: a move reports enter and leave once,
+    /// and the edge layers read it so the hovered edge paints bright. A
+    /// signal, like the focused edge, because paint must rerun when it
+    /// changes.
+    pub(super) hovered_edge: Signal<Option<String>>,
 
     /// The render payloads both layers draw, shared by refcount: every
     /// read clones the `Rc`, never the list.
@@ -344,7 +347,7 @@ impl CoreState {
         // set just before a direct write and consumed by the task.
         let self_write = stored(false);
 
-        let hovered_edge = stored(Option::<String>::None);
+        let hovered_edge = signal(Option::<String>::None);
 
         // The render payloads both layers draw, shared by refcount. A controller fills them through
         // its listeners; without one, the props are mirrored into them so a
@@ -775,7 +778,6 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
             .inset_0()
             .pointer_events(PointerEvents::None),
     )
-    .child(overlays::end_dot_layer(&state))
     // The marquee paints at the root, in screen points, so no zoom or
     // canvas transform can cut it short of the pointer.
     .child(overlays::marquee_canvas(&state))

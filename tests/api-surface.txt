@@ -39,6 +39,7 @@ enum FlowErrorCode
 enum FlowPosition
 enum HandleSide
 enum HandleType
+enum HandleVariant
 enum IntersectionMode
 enum MarkerKind
 enum MarkerType
@@ -227,6 +228,7 @@ field EdgeContextMenuEvent.position: Point
 field EdgeMarker.color: Option<String>
 field EdgeMarker.height: Option<f64>
 field EdgeMarker.kind: MarkerType
+field EdgeMarker.stroke_width: Option<f64>
 field EdgeMarker.width: Option<f64>
 field EdgePathOptions.border_radius: Option<f64>
 field EdgePathOptions.center: Option<Point>
@@ -528,6 +530,8 @@ variant HandleSide.Right
 variant HandleSide.Top
 variant HandleType.Source
 variant HandleType.Target
+variant HandleVariant.Dot
+variant HandleVariant.Ring
 variant IntersectionMode.Contained
 variant IntersectionMode.Partial
 variant MarkerKind.Arrow

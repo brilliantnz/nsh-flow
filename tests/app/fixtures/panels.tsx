@@ -17,6 +17,7 @@ import {
   NshFlowPanel,
   NshFlowViewportPortal,
   type Align,
+  type ControlOrientation,
   type ToolbarPosition,
 } from 'nsh-flow';
 import {
@@ -39,6 +40,8 @@ const edgeToolbarPosition = signal<ToolbarPosition>('top');
 const edgeToolbarAlign = signal<Align>('center');
 const controlEvents = signal('controls: none');
 const customPresses = signal(0);
+const controlsOrientation = signal<ControlOrientation>('horizontal');
+const controlsShowZoom = signal(true);
 
 function nextIn<T>(values: readonly T[], current: T): T {
   const index = values.indexOf(current);
@@ -51,6 +54,8 @@ export function PanelsFixture() {
     <View class="flex-1 flex-col gap-3 bg-background px-6 py-5">
       {readout('controls-events', () => controlEvents())}
       {readout('custom-presses', () => `custom: ${customPresses()}`)}
+      {readout('controls-orientation', () => `orientation: ${controlsOrientation()}`)}
+      {readout('controls-show-zoom', () => `show zoom: ${String(controlsShowZoom())}`)}
       <View class="flex-row flex-wrap items-center gap-2">
         {textAction({
           testID: 'panel-node-position',
@@ -75,6 +80,19 @@ export function PanelsFixture() {
             edgeToolbarPosition.update((current) =>
               nextIn(['top', 'right', 'bottom', 'left'] as const, current),
             ),
+        })}
+        {textAction({
+          testID: 'panel-controls-orientation',
+          label: 'Controls orientation',
+          onPress: () =>
+            controlsOrientation.update((current) =>
+              current === 'horizontal' ? 'vertical' : 'horizontal',
+            ),
+        })}
+        {textAction({
+          testID: 'panel-show-zoom',
+          label: 'Toggle zoom buttons',
+          onPress: () => controlsShowZoom.update((current) => !current),
         })}
         {textAction({
           testID: 'panel-edge-align',
@@ -156,8 +174,8 @@ export function PanelsFixture() {
           </NshFlowEdgeToolbar>
           <NshFlowControls
             position="topRight"
-            orientation="horizontal"
-            showZoom
+            orientation={controlsOrientation()}
+            showZoom={controlsShowZoom()}
             showFitView
             showInteractive
             onZoomIn={() => controlEvents.set(`controls: zoom ${flow.getZoom().toFixed(2)}`)}

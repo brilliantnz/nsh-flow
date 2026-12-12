@@ -15,9 +15,64 @@ this example.
   region that gets surplus space.
 - Regions: top bar 36, palette 184, inspector 252, wiretap 116 (28 folded).
 - Colors come from `theme.ts` only. Flow surfaces read `nshf-*` tokens first.
+- The default preset is `studio`, this app's theme, with compact tuning
+  (radius, edge width, grid gap) applied. `neutral` remains the NSH
+  built-in theme with no library token, size or color overrides — only
+  this app's own success/warning roles, which the built-in palette lacks,
+  are added — and tuning does not apply to it.
 - Node boxes size to their text: the app estimates the widest of label and
   note and writes an explicit width (120–360), because the canvas has no DOM
   measurement pass. Group boxes keep their resized size.
+
+## Design philosophy
+
+Flow Studio is a quiet, precise instrument for building workflows — not a
+dashboard competing with the graph. The canvas is the stage: it gets the
+surplus space, the pattern, and the largest values. Panels are instruments
+arranged around it: dense, flat, and deliberately boring so the graph stays
+the loudest thing on screen.
+
+The rules that follow from the thesis:
+
+- One sparing accent. Selection, the in-progress connection, handles and
+  the active edge take the preset's accent; everything idle stays neutral
+  or a tint of the preset's own hue. If everything glows, nothing reads as
+  selected.
+- Hairlines over shadows. Structure is drawn with 1-point borders and
+  tonal steps between canvas, panel and card. The library's small shadow
+  on nodes and floating chrome is the only elevation.
+- Compact desktop density. Controls are 24–28 points tall, rows 20–28,
+  panel padding 8 (`p-2`). Surplus space belongs to the canvas alone;
+  phones are out of scope.
+- Compact type. `text-xs` (12) for chrome and metadata, `text-sm` (14) for
+  values and headings; `text-base` only where prose needs it. The built-in
+  node label runs at 11 (`nshf-chrome-text-size`).
+
+## Design system
+
+- Spacing scale: 4 / 8 / 12 / 16 / 24 — `gap-1` inside a control, `gap-2`
+  between controls, `gap-3/4` between sections, 24 only between regions.
+- Radius comes from the theme (`--radius`, mirrored to
+  `nshf-chrome-radius`): panels and nodes share one corner language that
+  the compact tuning can tighten at runtime. Nothing hard-codes a radius.
+- Elevation only for floating canvas chrome (controls, minimap,
+  attribution chip, selection toolbar). Panels, palette and inspector sit
+  flat on hairline dividers.
+- Handles: source is a filled dot, target is a ring, everywhere. The
+  convention carries the direction of flow before color or labels do;
+  sizes stay at the library's 8 points in every preset.
+- Colors come from `theme.ts` only, through semantic roles for app chrome
+  and the `nshf-*` token layer for flow surfaces. Every preset sets the
+  full color-token layer in both appearances, so a preset never inherits
+  another palette's ink by accident: studio is neutral zinc with an
+  indigo accent (dark-first), blueprint is sky on white or deep blue,
+  ember is warm orange on cream or near-black. `success` and `warning`
+  roles exist in every preset and appearance.
+- Themes are lighting conditions, not layouts. Geometry — spacing, sizes,
+  handle and pattern metrics, chrome padding and text sizes — is numbered
+  once in the shared base and identical across presets; only the inks
+  change. Switching studio → blueprint → ember relights the same
+  instrument.
 
 ## Layout
 
@@ -65,8 +120,9 @@ nsh test --target macos Visual.test.tsx   # saves shots/studio-{light,dark}.png
 ```
 
 The visual test draws nothing headless, so it only saves the PNGs on a real
-target; `shots/` is local and gitignored. At the repository root, `pnpm
-fmt:check` plus the Cargo checks cover the shared sources.
+target; the two studio baselines in `shots/` are tracked snapshots of the
+opening graph. At the repository root, `pnpm fmt:check` plus the Cargo
+checks cover the shared sources.
 
 ## Known limits
 

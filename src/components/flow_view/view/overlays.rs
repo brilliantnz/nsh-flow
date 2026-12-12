@@ -1,8 +1,8 @@
 //! The overlay layers of the flow view.
 //!
 //! This module draws what floats above the graph: the grid behind it, the
-//! reconnect dots of selected edges, the in-progress connection line and its
-//! end dot, the selection marquee, the edge labels, and the attribution.
+//! reconnect dots of selected edges, the in-progress connection line, the
+//! selection marquee, the edge labels, and the attribution.
 //! The node layer pulls the reconnect dots in; the composition root places
 //! the rest.
 
@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use nsh_base::theme;
+use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use nsh_core::shader::Shader;
 
@@ -17,18 +18,19 @@ use crate::bridge::{
     ConnectionLineRender, EdgeContextMenuEvent, NodeContextMenuEvent, PaneEvent, PanelPosition,
     SelectionContextMenuEvent,
 };
-use crate::components::background::{BackgroundSpec, paint_background};
+use crate::components::background::{BackgroundSpec, paint_background, resolved_pattern_ink};
 use crate::components::geom::px;
 use crate::components::handle::nsh_flow_handle;
 use crate::components::overlays::{default_attribution, nsh_flow_edge_text};
 use crate::components::resizer::{ResizeLayerParts, resize_layer};
 use crate::components::tokens;
 use crate::core::hit::HandleKind;
-use crate::core::viewport::{Point, Rect, Viewport};
+use crate::core::viewport::{Point, Viewport};
 
+use super::super::NODE_CHROME_PADDING;
 use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
-use super::super::paint::{paint_marquee, reconnect_endpoint_view, resolved_connection_line};
+use super::super::paint::{paint_marquee, reconnect_endpoint_view};
 use super::super::payload::{edge_hidden, edge_label, edge_reconnectable};
 use super::super::placement::{
     BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_overlaps, parented_ids, rect_has_area,
@@ -123,7 +125,11 @@ fn shader_program(program: Stored<Option<GridProgram>>) -> Option<Shader> {
         None => {}
     }
 
-    if !shaders_available() {
+    // The web runtime's shader submission currently faults in its JS
+    // glue (a canvas-slot attribute op throws, and the pump panics on
+    // re-entry), freezing the app after the first frame; the painted
+    // field is the supported path there until the platform lands a fix.
+    if !shaders_available() || os() == Os::Web {
         return None;
     }
 
@@ -177,10 +183,7 @@ fn shader_layer(
 
     let pan_total_x = auto_gesture_x.add(&pan_x);
     let pan_total_y = auto_gesture_y.add(&pan_y);
-    let ink = spec.color().map_or_else(
-        || color(tokens::color(tokens::BACKGROUND_PATTERN, || theme().border)),
-        Hsla::from,
-    );
+    let ink = resolved_pattern_ink(spec.color(), spec.variant());
     let fill = spec.bg().map_or(NO_FILL, Hsla::from);
     let pattern = crate::components::background_shader::GridPattern {
         variant: spec.variant(),
@@ -332,113 +335,11 @@ pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
     dots
 }
 
-/// The connection line's end dot.
-///
-/// The line's end dot: its position is the fixed anchor, kept current by a
-/// style binding of the gesture state, plus the animated offset. It floats
-/// over the handle it left; a press there belongs to the handle, not this
-/// decoration.
-pub(super) fn end_dot(state: &State) -> impl IntoElement {
-    // The line's end dot: its position is the fixed anchor, kept current by
-    // a style binding of the gesture state, plus the animated offset. The
-    // divisor is the displayed zoom, matching the layer's scale.
-    let end_offset_x = state
-        .gestures
-        .conn_x
-        .sub(&state.viewport.auto_x)
-        .div(&state.viewport.zoom_display);
-    let end_offset_y = state
-        .gestures
-        .conn_y
-        .sub(&state.viewport.auto_y)
-        .div(&state.viewport.zoom_display);
-    let has_custom_line = state.gestures.connection_line_component.is_some();
-    let dot_ink = resolved_connection_line(
-        state.gestures.connection_line_style.as_ref(),
-        color(theme().primary).into(),
-    )
-    .0;
-    let dot_hub = state.gestures.hub.clone();
-    let live_pointer = state.gestures.live_pointer;
-    let connection_state = state.gestures.connection_state;
-    // The dot is its own decoration, not the line's width: a 2-point styled
-    // line would otherwise leave a 2-point dot that reads as part of the
-    // dash. The reference marks the pointer end with a 6-point dot.
-    let dot_size = CONNECTION_END_DOT;
-
-    view()
-        .absolute()
-        .size(nsh_core::element::px(px(dot_size)))
-        .rounded_full()
-        .bg(move || {
-            let valid = live_pointer
-                .get()
-                .and_then(|point| dot_hub.live_connection_at(point));
-
-            match valid {
-                Some(live) if !live.valid => AdaptiveColor::from(color(theme().ring)),
-                _ => AdaptiveColor::from(dot_ink),
-            }
-        })
-        .left(move || {
-            nsh_core::element::px(connection_state.get().map_or(0.0, |active| {
-                px(crate::core::hit::handle_anchor(&active.from).x - dot_size * 0.5)
-            }))
-        })
-        .top(move || {
-            nsh_core::element::px(connection_state.get().map_or(0.0, |active| {
-                px(crate::core::hit::handle_anchor(&active.from).y - dot_size * 0.5)
-            }))
-        })
-        .bind_translate_x(&end_offset_x)
-        .bind_translate_y(&end_offset_y)
-        .opacity(move || {
-            if connection_state.get().is_some() && !has_custom_line {
-                1.0_f32
-            } else {
-                0.0_f32
-            }
-        })
-        // It floats over the handle it left; a press there belongs to the
-        // handle, not this decoration.
-        .pointer_events(PointerEvents::None)
-        .into_element()
-}
-
-/// The diameter of the dot marking a connection's pointer end, in points.
-const CONNECTION_END_DOT: f64 = 6.0;
-
-/// The connection's end dot, above every layer.
-///
-/// The built-in line paints on the root preview canvas, so the dot rides the
-/// same flow transform on its own root layer: it never sits under a container
-/// or a node while the line is above them.
-pub(super) fn end_dot_layer(state: &State) -> impl IntoElement {
-    let pan_x = state.viewport.pan_x;
-    let pan_y = state.viewport.pan_y;
-    let auto_x = state.viewport.auto_x;
-    let auto_y = state.viewport.auto_y;
-    let gesture_x = state.viewport.gesture_offset_x;
-    let gesture_y = state.viewport.gesture_offset_y;
-    let zoom_display = state.viewport.zoom_display;
-
-    view()
-        .absolute()
-        .left(nsh_core::element::px(0.0))
-        .top(nsh_core::element::px(0.0))
-        .origin_top_left()
-        .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
-        .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
-        .bind_scale(&zoom_display)
-        .pointer_events(PointerEvents::None)
-        .child(end_dot(state))
-}
-
 /// The custom connection line layer.
 ///
-/// When the app renders the in-progress line itself, the built-in line and
-/// end dot stay hidden; the renderer draws in flow coordinates inside the
-/// canvas transform.
+/// When the app renders the in-progress line itself, the built-in line
+/// stays hidden; the renderer draws in flow coordinates inside the canvas
+/// transform.
 pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
     state
         .gestures
@@ -478,7 +379,7 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
                         .and_then(|point| hub.live_connection_at(point));
                     let to = match live {
                         Some(live) => live.snap.unwrap_or(live.pointer),
-                        None => active.start,
+                        None => active.press,
                     };
                     let render = ConnectionLineRender {
                         from,
@@ -667,18 +568,27 @@ pub(super) fn node_halo(state: &State, halo_group: bool, halo_selected: String) 
 
     view()
         .absolute()
-        .inset(nsh_core::element::px(px(
-            -crate::components::tokens::DEFAULT_HALO_WIDTH,
-        )))
+        .inset(move || {
+            nsh_core::element::px(px(-crate::components::tokens::number(
+                crate::components::tokens::HALO_WIDTH,
+                crate::components::tokens::DEFAULT_HALO_WIDTH,
+            )))
+        })
         .rounded(move || {
             nsh_core::element::px(px(crate::components::tokens::number(
                 crate::components::tokens::CHROME_RADIUS,
                 f64::from(theme().radius.0),
-            ) + crate::components::tokens::DEFAULT_HALO_WIDTH))
+            ) + crate::components::tokens::number(
+                crate::components::tokens::HALO_WIDTH,
+                crate::components::tokens::DEFAULT_HALO_WIDTH,
+            )))
         })
-        .border(nsh_core::element::px(px(
-            crate::components::tokens::DEFAULT_HALO_WIDTH,
-        )))
+        .border(move || {
+            nsh_core::element::px(px(crate::components::tokens::number(
+                crate::components::tokens::HALO_WIDTH,
+                crate::components::tokens::DEFAULT_HALO_WIDTH,
+            )))
+        })
         .border_color(move || {
             crate::components::tokens::color(crate::components::tokens::NODE_HALO, || theme().ring)
         })
@@ -694,23 +604,38 @@ pub(super) fn node_halo(state: &State, halo_group: bool, halo_selected: String) 
 ///
 /// A source on the box's right edge and a target on its left, at their
 /// midpoints. The built-in kinds use one of them, or none.
-pub(super) fn fallback_handles(
-    bounds: Rect,
-    handle_node: String,
-    built_in: BuiltInKind,
-) -> Vec<AnyElement> {
+pub(super) fn fallback_handles(handle_node: String, built_in: BuiltInKind) -> Vec<AnyElement> {
     use crate::bridge::{HandleSide, HandleType};
 
     let mut dots = Vec::new();
+
+    // A fallback handle positions its own dot on the border (see
+    // `NshFlowHandle`), relative to its parent's origin. This wrapper
+    // parks at the node's padded content origin — the origin custom
+    // content also starts from — so the dot's border offsets land on the
+    // border here too. The wrapper itself draws nothing; its offsets
+    // re-read the padding token live, like the dot's own.
+    let pad = move || {
+        nsh_core::element::px(px(tokens::number(
+            tokens::CHROME_PADDING,
+            NODE_CHROME_PADDING,
+        )))
+    };
+    let handle_size = move || {
+        nsh_core::element::px(px(tokens::number(
+            tokens::HANDLE_SIZE,
+            crate::components::connect::HANDLE_DOT,
+        )))
+    };
 
     if built_in.has_source() {
         dots.push(
             view()
                 .absolute()
-                .right(nsh_core::element::px(px(-3.0)))
-                .top(nsh_core::element::px(px(bounds.height * 0.5 - 3.0)))
-                .w(nsh_core::element::px(px(6.0)))
-                .h(nsh_core::element::px(px(6.0)))
+                .left(pad)
+                .top(pad)
+                .w(handle_size)
+                .h(handle_size)
                 .child(
                     nsh_flow_handle()
                         .node(handle_node.clone())
@@ -725,10 +650,10 @@ pub(super) fn fallback_handles(
         dots.push(
             view()
                 .absolute()
-                .left(nsh_core::element::px(px(-3.0)))
-                .top(nsh_core::element::px(px(bounds.height * 0.5 - 3.0)))
-                .w(nsh_core::element::px(px(6.0)))
-                .h(nsh_core::element::px(px(6.0)))
+                .left(pad)
+                .top(pad)
+                .w(handle_size)
+                .h(handle_size)
                 .child(
                     nsh_flow_handle()
                         .node(handle_node)

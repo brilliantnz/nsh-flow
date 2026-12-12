@@ -9,9 +9,10 @@ use super::enums::{ConnectionLineKind, EdgeKind, MarkerType};
 
 /// A marker drawn at one end of an edge.
 ///
-/// The size is in flow points; absent width or height uses 12.5. A zero or
-/// negative size draws nothing. The color overrides the canvas default when
-/// set.
+/// `width` and `height` are the marker viewport size in stroke-width
+/// units (20 when absent): the drawn arrow is a quarter as long as the
+/// viewport is wide. A zero or negative size draws nothing. The color
+/// overrides the canvas default when set.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct EdgeMarker {
     /// The arrow shape. Required.
@@ -20,11 +21,15 @@ pub struct EdgeMarker {
     /// The marker's ink; the canvas default when absent.
     pub color: Option<String>,
 
-    /// The marker's length in flow points (default: 12.5).
+    /// The marker viewport width in stroke-width units (default: 20).
     pub width: Option<f64>,
 
-    /// The marker's width in flow points (default: 12.5).
+    /// The marker viewport height in stroke-width units (default: 20).
     pub height: Option<f64>,
+
+    /// The marker outline stroke width in marker units (default: 1). A
+    /// non-finite or non-positive value falls back to 1.
+    pub stroke_width: Option<f64>,
 }
 
 impl From<EdgeMarker> for MarkerSpec {
@@ -34,6 +39,7 @@ impl From<EdgeMarker> for MarkerSpec {
             color: marker.color,
             width: marker.width,
             height: marker.height,
+            stroke_width: marker.stroke_width,
         }
     }
 }
@@ -45,6 +51,7 @@ impl From<MarkerSpec> for EdgeMarker {
             color: marker.color,
             width: marker.width,
             height: marker.height,
+            stroke_width: marker.stroke_width,
         }
     }
 }
@@ -125,15 +132,14 @@ pub struct DefaultEdgeOptions {
 
 /// The ink and width of the in-progress connection line.
 ///
-/// Absent fields keep the canvas look: the `primary` ink, a 2-point stroke,
-/// and a solid line.
+/// Absent fields keep the canvas look: the `muted-foreground` ink, a
+/// 1-point stroke, and a solid line.
 #[derive(Debug, Clone, PartialEq, Default, JsObject)]
 pub struct ConnectionLineStyle {
-    /// The line's and end dot's ink; `primary` when absent or unreadable.
+    /// The line's ink; `muted-foreground` when absent or unreadable.
     pub color: Option<String>,
 
-    /// The line's width in flow points, and the end dot's diameter when set;
-    /// 2 points / 6 points otherwise.
+    /// The line's width in flow points; 1 point otherwise.
     pub width: Option<f64>,
 
     /// Whether the line paints as dashes (default: false).

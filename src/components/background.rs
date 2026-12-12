@@ -192,6 +192,29 @@ const DEFAULT_CROSS_SIZE: f64 = 4.0;
 /// coordinates.
 const MAX_SIZE: f64 = 64.0;
 
+/// The token a variant's ink reads first.
+fn variant_token(variant: BackgroundVariant) -> &'static str {
+    match variant {
+        BackgroundVariant::Dots => tokens::BACKGROUND_DOTS,
+        BackgroundVariant::Lines => tokens::BACKGROUND_LINES,
+        BackgroundVariant::Cross => tokens::BACKGROUND_CROSS,
+    }
+}
+
+/// The pattern's ink both paint paths share: the `color` prop when the app
+/// names one, else the variant's token, else the general pattern token, else
+/// the `border` role. An unparseable `color` prop behaves exactly like an
+/// absent one (the tokens still apply).
+pub(crate) fn resolved_pattern_ink(prop_ink: Option<Ink>, variant: BackgroundVariant) -> Hsla {
+    match prop_ink {
+        Some(ink) => Hsla::from(ink),
+        None => color(tokens::chain_color(
+            &[variant_token(variant), tokens::BACKGROUND_PATTERN],
+            || theme().border,
+        )),
+    }
+}
+
 /// How much extra flow area the pattern covers beyond the visible rectangle,
 /// in multiples of the viewport size on each side: a gesture moves the painted
 /// pattern natively, and the padding keeps its edge out of view until the
@@ -280,10 +303,7 @@ pub(crate) fn paint_background(
         return painter;
     }
 
-    let ink = spec.color().map_or_else(
-        || color(tokens::color(tokens::BACKGROUND_PATTERN, || theme().border)),
-        Hsla::from,
-    );
+    let ink = resolved_pattern_ink(spec.color(), spec.variant());
     let overscan_x = visible.width * PATTERN_OVERSCAN;
     let overscan_y = visible.height * PATTERN_OVERSCAN;
     let left = visible.x - overscan_x;
@@ -851,6 +871,22 @@ mod tests {
 
         unregister(&mut registered, &lines);
         assert_eq!(registered.len(), 0);
+    }
+
+    #[test]
+    fn each_variant_reads_its_own_pattern_token() {
+        assert_eq!(
+            variant_token(BackgroundVariant::Dots),
+            tokens::BACKGROUND_DOTS
+        );
+        assert_eq!(
+            variant_token(BackgroundVariant::Lines),
+            tokens::BACKGROUND_LINES
+        );
+        assert_eq!(
+            variant_token(BackgroundVariant::Cross),
+            tokens::BACKGROUND_CROSS
+        );
     }
 
     #[test]

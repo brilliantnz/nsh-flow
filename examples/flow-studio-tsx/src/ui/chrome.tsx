@@ -31,7 +31,7 @@ export function Section(props: {
   return (
     <View class={`gap-2 ${props.class ?? ''}`}>
       <View class="flex-row items-center gap-2">
-        <Text class="text-xs font-semibold tracking-tight text-foreground">{props.title}</Text>
+        <Text class="text-sm font-semibold tracking-tight text-foreground">{props.title}</Text>
         {props.hint ? (
           <Text class="flex-1 text-xs text-muted-foreground">{props.hint}</Text>
         ) : (
@@ -76,7 +76,7 @@ export function Metric(props: { label: string; value: string }) {
   return (
     <View class="flex-1 gap-0.5 rounded-(--radius) border border-border bg-background px-2 py-1.5">
       <Text class="text-xs text-muted-foreground">{props.label}</Text>
-      <Text class="text-sm font-medium text-foreground tabular-nums">{props.value}</Text>
+      <Text class="text-sm font-semibold text-foreground tabular-nums">{props.value}</Text>
     </View>
   );
 }

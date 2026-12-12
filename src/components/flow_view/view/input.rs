@@ -1168,7 +1168,13 @@ pub(super) fn pane_mouse_leave(state: &State) -> impl Fn(&MouseEvent) + 'static 
         let flow = mouse_flow(&state, event);
         let mut events = Vec::new();
 
-        if let Some(id) = state.core.hovered_edge.replace(None) {
+        let left = state.core.hovered_edge.get_untracked();
+
+        if left.is_some() {
+            state.core.hovered_edge.set(None);
+        }
+
+        if let Some(id) = left {
             let edges = state.core.edges.get_untracked();
             if let Some(edge) = edge_payload(&edges, &id) {
                 events.push(NshFlowViewEvent::EdgeMouseLeave(EdgePointerEvent { edge }));
@@ -1195,7 +1201,7 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
         let nodes = state.core.placed.get_untracked();
         let edges = state.core.edges.get_untracked();
         let width = edge_width(&state);
-        let previous = state.core.hovered_edge.get();
+        let previous = state.core.hovered_edge.get_untracked();
 
         // The common case is the pointer staying on the same edge: re-test
         // that one route before scanning every edge. Sticky by design: the
@@ -1225,7 +1231,7 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
                 }));
             }
 
-            state.core.hovered_edge.replace(next);
+            state.core.hovered_edge.set(next);
         }
 
         if let Some(edge) = next_edge {

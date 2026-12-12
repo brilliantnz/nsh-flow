@@ -105,6 +105,30 @@ test('the controls call back and the custom button presses', async () => {
   await app.press('label:Custom');
   await app.waitUntil(() => app.texts().some((text) => text.includes('custom: 1')));
 
+  // Flipping the orientation re-styles the toolbar; the custom child button
+  // placed inside it must survive both flips and stay pressable.
+  await app.press('id:panel-controls-orientation');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('orientation: vertical')));
+
+  await app.press('label:Custom');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('custom: 2')));
+
+  await app.press('id:panel-controls-orientation');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('orientation: horizontal')));
+
+  await app.press('label:Custom');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('custom: 3')));
+
+  // Hiding the zoom buttons removes them from the tree entirely: no layout
+  // box remains to press or focus.
+  await app.press('id:panel-show-zoom');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('show zoom: false')));
+  expect(app.layout('label:Zoom in')).toBeNull();
+
+  await app.press('id:panel-show-zoom');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('show zoom: true')));
+  expect(app.layout('label:Zoom in')).not.toBeNull();
+
   // One toggle: its label follows the canvas's input state.
   await app.press('label:Lock canvas');
   await app.waitUntil(() =>

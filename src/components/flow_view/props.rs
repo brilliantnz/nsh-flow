@@ -245,17 +245,17 @@ pub struct NshFlowViewProps {
     /// route and no markers.
     pub default_edge_options: Prop<Option<DefaultEdgeOptions>>,
 
-    /// The ink for markers without their own color; the `border` role when
-    /// absent.
+    /// The ink for markers without their own color; when this prop is
+    /// absent, the `nshf-marker` token, then the `muted-foreground` role.
     pub default_marker_color: Prop<Option<String>>,
 
     /// The in-progress line's ink, width and dash pattern; absent keeps the
-    /// `primary` 2-point solid line.
+    /// `muted-foreground` 1-point solid line.
     pub connection_line_style: Prop<Option<ConnectionLineStyle>>,
 
     /// An app renderer for the in-progress line layer. When present the
-    /// built-in line and end dot are not drawn; the renderer draws in flow
-    /// coordinates inside the canvas transform.
+    /// built-in line is not drawn; the renderer draws in flow coordinates
+    /// inside the canvas transform.
     pub connection_line_component: Prop<Option<Renderer<ConnectionLineRender>>>,
 
     /// Tailwind classes for the custom connection line's container.
@@ -386,7 +386,7 @@ pub struct NshFlowViewProps {
     pub before_delete: Prop<Option<BeforeDelete>>,
 
     /// How near a press must land to a painted edge to select it, in points
-    /// (default: 20).
+    /// (default: 10).
     pub edge_interaction_width: Prop<Option<f64>>,
 
     /// Content the app draws for each node. Without it the fallback box

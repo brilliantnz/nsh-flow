@@ -72,7 +72,9 @@ test('the events page logs click-connect and reconnect lifecycles', async () => 
   const app = await openFixture('./fixtures/events.tsx');
   await app.waitUntil(() => app.texts().some((text) => text.includes('init 1.00')));
 
-  await app.press('label:handle a source out');
+  // Node a's resize line hugs the right border the dot sits on, so press
+  // the dot's inner half, clear of the line control.
+  await app.press('label:handle a source out', { position: { x: -4, y: 3 } });
   await app.press('label:handle d target in');
   await app.waitUntil(() => app.texts().some((text) => text.includes('click connect start a:out')));
   await app.waitUntil(() =>

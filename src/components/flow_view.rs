@@ -103,7 +103,28 @@ const WHEEL_END_DEBOUNCE: Duration = Duration::from_millis(150);
 const WHEEL_LINE_POINTS: f64 = 20.0;
 
 /// How near a press must be to a painted edge to select it, in points.
-const DEFAULT_EDGE_INTERACTION_WIDTH: f64 = 20.0;
+/// Deliberately narrower than the reference default (20): hover and
+/// click engage only near the painted line (see DIVERGENT G12); an app
+/// that wants a wider target sets `edge_interaction_width` instead.
+const DEFAULT_EDGE_INTERACTION_WIDTH: f64 = 10.0;
+
+/// The opacity of the built-in default edge ink, as a fraction of the
+/// `muted-foreground` role: the default edge is that role dimmed, so it
+/// sits quieter than its marker (the same role at full opacity) and far
+/// quieter than a selected, hovered or focused edge. A set
+/// `nshf-edge-stroke` token always wins verbatim at full strength.
+pub(crate) const EDGE_DEFAULT_OPACITY: f32 = 0.55;
+
+/// The built-in node border width in points: the bordered box (driven
+/// from this const in nodes.rs) holds the padded inner box, so handle
+/// dots subtract it together with the chrome padding to sit on the
+/// border line instead of a point past it.
+pub(crate) const NODE_BORDER_WIDTH: f64 = 1.0;
+
+/// The fallback chrome padding in flow points, shared by the node inner
+/// box, the fallback-handle wrapper and the handle dots: all three must
+/// agree on the padding fallback or the dots leave the border.
+pub(crate) const NODE_CHROME_PADDING: f64 = 10.0;
 
 /// The dash pattern of the selection marquee's border, in points.
 /// The marquee's dotted border: one point of ink, two of gap.
@@ -113,9 +134,6 @@ const SELECTION_GAP: Points = Points(2.0);
 /// The in-progress line's dash and gap when `dashed` is on, in flow points.
 const CONNECTION_DASH: Points = Points(6.0);
 const CONNECTION_GAP: Points = Points(4.0);
-
-/// Width of an open marker's arms, in screen points.
-const MARKER_ARM_WIDTH: f32 = 2.0_f32;
 
 /// Dash pattern of an animated edge, in flow points.
 const ANIMATED_DASH: Points = Points(6.0);

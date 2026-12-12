@@ -26,7 +26,7 @@ pub use bridge::{
     DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeIdFormat, EdgeKind, EdgeMarker,
     EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent,
     FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide, HandleType,
-    InitEvent, KeySpec, LiveGestureEvent, MarkerType, MoveEvent, NodeConnection,
+    HandleVariant, InitEvent, KeySpec, LiveGestureEvent, MarkerType, MoveEvent, NodeConnection,
     NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodeResizeEvent,
     NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
     ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
@@ -2809,6 +2809,7 @@ mod tests {
         let start_text = signal("start -".to_owned());
         let connect_text = signal("connect -".to_owned());
         let end_text = signal("end -".to_owned());
+        let end_pos_text = signal("endpos -".to_owned());
         let reconnect_text = signal("reconnect -".to_owned());
         let reconnect_end_text = signal("reconnect-end -".to_owned());
         let reconnect_start_text = signal("reconnect-start -".to_owned());
@@ -2842,6 +2843,7 @@ mod tests {
             .child(text(move || start_text.get()).test_id("conn-start"))
             .child(text(move || connect_text.get()).test_id("conn-connect"))
             .child(text(move || end_text.get()).test_id("conn-end"))
+            .child(text(move || end_pos_text.get()).test_id("conn-end-pos"))
             .child(text(move || reconnect_text.get()).test_id("conn-reconnect"))
             .child(text(move || reconnect_end_text.get()).test_id("conn-reconnect-end"))
             .child(text(move || reconnect_start_text.get()).test_id("conn-reconnect-start"))
@@ -2897,6 +2899,10 @@ mod tests {
                             .as_ref()
                             .map_or_else(|| "none".to_owned(), connection_readout);
                         end_text.set(format!("end {accepted}"));
+                        end_pos_text.set(format!(
+                            "endpos {:.0},{:.0}",
+                            event.position.x, event.position.y
+                        ));
                     })
                     .on_click_connect_start(move |event: &ConnectStartEvent| {
                         click_start_text.set(format!("click-start {}", event.node));
@@ -3119,6 +3125,25 @@ mod tests {
             screen.texts().contains(&"end none")
         })?;
         app.wait_for("connect -")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_connection_drop_on_empty_space_reports_the_cursor_point() -> Result<(), String> {
+        let mut app = start_connections()?;
+
+        // The drag starts at the handle dot centre (350, 228) in flow
+        // coordinates: node b sits at (200, 200) sized 150x56, and the
+        // identity viewport keeps screen and flow deltas equal. Basing
+        // the drop on the handle anchor instead would report x=254.
+        app.drag(
+            "label:handle b source default",
+            point(px(-100.0), px(250.0)),
+            DragOptions::default(),
+        )?;
+
+        app.wait_for("endpos 250,478")?;
 
         Ok(())
     }
@@ -5416,6 +5441,26 @@ mod tests {
         app.wait_for("sel - / e1")?;
         app.wait_for("e1*, e2")?;
         app.wait_for("a 40,60; b 300,60; c 40,240")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_edge_press_beyond_the_default_width_misses_it() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+
+        // e1 runs along y=88. Fifteen points off the route is beyond the
+        // default 10-point interaction width: the press lands on empty
+        // pane and clears instead of selecting e1.
+        app.press_at("flow", point(px(245.0), px(103.0)))?;
+        app.wait_for("sel - / -")?;
+
+        // Five points off the route is inside it: e1 selects.
+        app.press_at("flow", point(px(245.0), px(93.0)))?;
+        app.wait_for("sel - / e1")?;
 
         Ok(())
     }

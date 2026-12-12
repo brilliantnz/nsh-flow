@@ -132,8 +132,9 @@ pub enum MarkerKind {
 
 /// A marker attached to one end of an edge.
 ///
-/// The size is in flow points; absent width or height uses 12.5. A zero or
-/// negative size draws nothing.
+/// `width` and `height` are the marker viewport size in stroke-width
+/// units (20 when unset): the drawn arrow is a quarter as long as the
+/// viewport is wide. A zero or negative size draws nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkerSpec {
     /// The arrow shape.
@@ -142,11 +143,14 @@ pub struct MarkerSpec {
     /// The marker's ink, overriding the canvas default when set.
     pub color: Option<String>,
 
-    /// The marker's length in flow points, 12.5 when unset.
+    /// The marker viewport width in stroke-width units, 20 when unset.
     pub width: Option<f64>,
 
-    /// The marker's width in flow points, 12.5 when unset.
+    /// The marker viewport height in stroke-width units, 20 when unset.
     pub height: Option<f64>,
+
+    /// The marker outline stroke width in marker units, 1 when unset.
+    pub stroke_width: Option<f64>,
 }
 
 /// A painted edge: the path string, its sampling polyline, and its end

@@ -234,7 +234,7 @@ mod tests {
                     id: id.map(str::to_owned),
                     kind,
                     position: side,
-                    rect: handle_rect(bounds, side, offset),
+                    rect: handle_rect(bounds, side, offset, crate::components::connect::HANDLE_DOT),
                 },
                 rule: None,
                 connectable: true,
@@ -286,7 +286,12 @@ mod tests {
                     id: Some("out".to_owned()),
                     kind: HandleKind::Source,
                     position: FlowPosition::Right,
-                    rect: handle_rect(bounds, FlowPosition::Right, 20.0),
+                    rect: handle_rect(
+                        bounds,
+                        FlowPosition::Right,
+                        20.0,
+                        crate::components::connect::HANDLE_DOT,
+                    ),
                 },
                 rule: None,
                 connectable: true,
@@ -321,7 +326,7 @@ mod tests {
         assert_eq!(
             source,
             EdgeEndpoint {
-                point: Point { x: 150.0, y: 48.0 },
+                point: Point { x: 154.0, y: 48.0 },
                 side: FlowPosition::Right,
             },
             "the source endpoint uses the registered handle's offset anchor",
@@ -543,7 +548,7 @@ mod tests {
             assert_eq!(
                 source,
                 EdgeEndpoint {
-                    point: Point { x: 150.0, y: 48.0 },
+                    point: Point { x: 154.0, y: 48.0 },
                     side: FlowPosition::Right,
                 },
                 "the source end anchors at its source handle in {mode:?} mode",
@@ -551,7 +556,7 @@ mod tests {
             assert_eq!(
                 target,
                 EdgeEndpoint {
-                    point: Point { x: 200.0, y: 18.0 },
+                    point: Point { x: 196.0, y: 18.0 },
                     side: FlowPosition::Left,
                 },
                 "the target end anchors at its target handle in {mode:?} mode",
@@ -654,7 +659,7 @@ mod tests {
         assert_eq!(
             target,
             EdgeEndpoint {
-                point: Point { x: 350.0, y: 48.0 },
+                point: Point { x: 354.0, y: 48.0 },
                 side: FlowPosition::Right,
             },
             "loose mode anchors at the source handle itself, not the midpoint",
@@ -708,7 +713,7 @@ mod tests {
         assert_eq!(
             target,
             EdgeEndpoint {
-                point: Point { x: 285.0, y: 56.0 },
+                point: Point { x: 285.0, y: 60.0 },
                 side: FlowPosition::Bottom,
             },
             "loose mode anchors at the id-less source handle itself",
@@ -773,11 +778,11 @@ mod tests {
 
         let placed = placed_pair();
         let expected_source = EdgeEndpoint {
-            point: Point { x: 150.0, y: 48.0 },
+            point: Point { x: 154.0, y: 48.0 },
             side: FlowPosition::Right,
         };
         let expected_target = EdgeEndpoint {
-            point: Point { x: 200.0, y: 18.0 },
+            point: Point { x: 196.0, y: 18.0 },
             side: FlowPosition::Left,
         };
 
@@ -859,11 +864,11 @@ mod tests {
 
         let placed = placed_pair();
         let expected_source = EdgeEndpoint {
-            point: Point { x: 150.0, y: 48.0 },
+            point: Point { x: 154.0, y: 48.0 },
             side: FlowPosition::Right,
         };
         let expected_target = EdgeEndpoint {
-            point: Point { x: 200.0, y: 18.0 },
+            point: Point { x: 196.0, y: 18.0 },
             side: FlowPosition::Left,
         };
 
@@ -929,7 +934,7 @@ mod tests {
             assert_eq!(
                 target,
                 EdgeEndpoint {
-                    point: Point { x: 200.0, y: 18.0 },
+                    point: Point { x: 196.0, y: 18.0 },
                     side: FlowPosition::Left,
                 },
                 "the target end anchors on the target handle sharing the id in {mode:?} mode",
@@ -984,7 +989,7 @@ mod tests {
             assert_eq!(
                 target,
                 EdgeEndpoint {
-                    point: Point { x: 200.0, y: 18.0 },
+                    point: Point { x: 196.0, y: 18.0 },
                     side: FlowPosition::Left,
                 },
                 "a falsy loose target takes the target handle before the earlier-registered source handle",

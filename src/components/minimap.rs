@@ -15,7 +15,7 @@ use crate::components::flow_view::{
     LiveDrag, NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
 use crate::components::geom::{bounds_of, points, px};
-use crate::components::overlays::panel_slot;
+use crate::components::overlays::panel_slot_live;
 use crate::components::tokens;
 use crate::core::viewport::{Point, Rect, Viewport, ZoomRange};
 
@@ -330,7 +330,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         .get_untracked()
         .filter(|padding| padding.is_finite() && *padding >= 0.0)
         .unwrap_or(DEFAULT_PADDING);
-    let position = props.position.get_untracked();
+    let position = props.position;
     let pannable = props.pannable;
     let zoomable = props.zoomable;
     let labels = scope.labels;
@@ -362,23 +362,34 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         let mask_stroke_color = mask_stroke_color.get();
         let mask_stroke_width = mask_stroke_width.get();
 
-        let background = ink_or(bg_color.as_deref(), || color(theme().popover));
+        let background = ink_or(bg_color.as_deref(), || {
+            color(tokens::color(tokens::MINIMAP_BACKGROUND, || {
+                theme().popover
+            }))
+        });
         let node_fill = ink_or(node_color.as_deref(), || {
             color(tokens::color(tokens::MINIMAP_NODE, || {
                 theme().muted_foreground
             }))
         });
-        let node_stroke = node_stroke_color
-            .as_deref()
-            .and_then(Ink::parse)
-            .map(Hsla::from);
-        let viewport_color = ink_or(mask_stroke_color.as_deref(), || color(theme().primary));
+        // The stroke falls back to its token before giving up on one: unset
+        // prop and token still mean no stroke, exactly as before.
+        let node_stroke = resolve_node_stroke(
+            node_stroke_color.as_deref(),
+            tokens::color_opt(tokens::MINIMAP_NODE_STROKE).map(color),
+        );
+        let viewport_color = ink_or(mask_stroke_color.as_deref(), || {
+            color(tokens::color(tokens::MINIMAP_MASK_STROKE, || {
+                theme().primary
+            }))
+        });
         let mask = ink_or(mask_color.as_deref(), || {
             color(tokens::color(tokens::MINIMAP_MASK, || theme().background))
         });
-        let outline_width = mask_stroke_width
-            .filter(|width| width.is_finite() && *width >= 0.0)
-            .unwrap_or(1.5);
+        let outline_width = stroke_width(
+            mask_stroke_width,
+            tokens::number(tokens::MINIMAP_MASK_STROKE_WIDTH, 1.5),
+        );
 
         let mut painter = Painter::new()
             .fill_color(background)
@@ -439,13 +450,14 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                 .fill();
 
             if let Some(stroke) = node_stroke {
-                let stroke_width = node_stroke_width
-                    .filter(|value| value.is_finite() && *value >= 0.0)
-                    .unwrap_or(1.0);
+                let width = stroke_width(
+                    node_stroke_width,
+                    tokens::number(tokens::MINIMAP_NODE_STROKE_WIDTH, 1.0),
+                );
 
                 painter = painter
                     .stroke_color(stroke.opacity(NODE_OPACITY))
-                    .line_width(points(stroke_width))
+                    .line_width(points(width))
                     .begin_path()
                     .rect(rect)
                     .stroke();
@@ -661,7 +673,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             (wheel_scope.set_viewport)(next);
         });
 
-    let slot = panel_slot(position);
+    let slot = panel_slot_live(position);
 
     slot.child(
         view()
@@ -811,6 +823,20 @@ fn ink_or(name: Option<&str>, fallback: impl FnOnce() -> Hsla) -> Hsla {
     name.and_then(Ink::parse).map_or_else(fallback, Hsla::from)
 }
 
+/// The minimap node stroke: a parseable `nodeStrokeColor` prop wins, else
+/// the stroke token, else no stroke. An unparseable prop behaves exactly
+/// like an absent one (the token still applies), matching `ink_or`.
+fn resolve_node_stroke(prop: Option<&str>, token: Option<Hsla>) -> Option<Hsla> {
+    prop.and_then(Ink::parse).map(Hsla::from).or(token)
+}
+
+/// A stroke width: the prop when finite and non-negative, else the
+/// token-resolved fallback.
+fn stroke_width(prop: Option<f64>, fallback: f64) -> f64 {
+    prop.filter(|width| width.is_finite() && *width >= 0.0)
+        .unwrap_or(fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -839,6 +865,51 @@ mod tests {
             "an unreadable name keeps the role"
         );
         assert_eq!(ink_or(None, fallback), fallback(), "no name keeps the role");
+    }
+
+    #[test]
+    fn a_stroke_width_prop_wins_and_an_unusable_one_falls_back() {
+        assert_eq!(stroke_width(Some(2.5), 1.5), 2.5, "a usable prop wins");
+        assert_eq!(stroke_width(Some(0.0), 1.5), 0.0, "a zero prop stands");
+        assert_eq!(stroke_width(None, 1.5), 1.5, "no prop keeps the fallback");
+        assert_eq!(
+            stroke_width(Some(-1.0), 1.5),
+            1.5,
+            "a negative prop keeps the fallback"
+        );
+        assert_eq!(
+            stroke_width(Some(f64::NAN), 1.5),
+            1.5,
+            "a non-finite prop keeps the fallback"
+        );
+    }
+
+    #[test]
+    fn a_node_stroke_prop_wins_then_the_token_then_none() {
+        let blue = Hsla::from(Ink::parse("blue").expect("a named color parses"));
+        let token = Some(blue);
+        let red = Hsla::from(Ink::parse("red").expect("a named color parses"));
+
+        assert_eq!(
+            resolve_node_stroke(Some("red"), token),
+            Some(red),
+            "a parseable prop wins over the token",
+        );
+        assert_eq!(
+            resolve_node_stroke(Some("not a color"), token),
+            Some(blue),
+            "an unparseable prop behaves as absent and the token applies",
+        );
+        assert_eq!(
+            resolve_node_stroke(None, token),
+            Some(blue),
+            "the token applies with no prop",
+        );
+        assert_eq!(
+            resolve_node_stroke(None, None),
+            None,
+            "unset prop and token still mean no stroke",
+        );
     }
 
     #[test]

@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use nsh_base::theme;
-use nsh_core::element::Color as Ink;
 use nsh_core::prelude::*;
 
 use crate::bridge::{NodePointerEvent, NodeRender};
@@ -29,6 +28,7 @@ use super::super::payload::{
 };
 use super::super::placement::{BuiltInKind, node_visible, rect_has_area, sort_nodes_for_paint};
 use super::super::selection::{Selection, apply_selection, toggle_id};
+use super::super::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
 use super::super::{NshFlowViewEvent, input_allowed};
 use super::State;
 use super::node_drag::node_drag_start;
@@ -378,12 +378,11 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 .map(|entry| entry.renderer.clone())
                 .or_else(|| renderer.clone());
 
-            // The built-in kinds only matter when no renderer draws the node.
-            let built_in = if node_renderer.is_none() {
-                BuiltInKind::of(node.kind.as_deref())
-            } else {
-                BuiltInKind::Default
-            };
+            // The built-in kind drives the frame's chrome (group tokens,
+            // halo suppression) whether or not a renderer draws the
+            // content; the renderer only replaces the content and the
+            // fallback handles.
+            let built_in = BuiltInKind::of(node.kind.as_deref());
 
             let content = match node_renderer.as_ref() {
                 Some(renderer) => renderer
@@ -409,7 +408,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             // text child would win hit testing on the desktop and keep the
             // pan from starting on the node.
             let mut inner = view().absolute().inset_0().p(nsh_core::element::px(px(
-                crate::components::tokens::number(crate::components::tokens::CHROME_PADDING, 10.0),
+                crate::components::tokens::number(
+                    crate::components::tokens::CHROME_PADDING,
+                    NODE_CHROME_PADDING,
+                ),
             )));
 
             if node_renderer.is_none() && built_in != BuiltInKind::Group {
@@ -417,6 +419,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             }
 
             let border_selected = node_id.clone();
+            let hover_selected = node_id.clone();
             let press = node_id.clone();
             let press_entry_selection = press_selection;
             let press_entry_controller = press_controller.clone();
@@ -434,10 +437,22 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         f64::from(theme().radius.0),
                     )))
                 })
-                .border_1()
+                .border(nsh_core::element::px(px(NODE_BORDER_WIDTH)))
                 .border_color(move || {
-                    if built_in == BuiltInKind::Group {
-                        AdaptiveColor::from(Ink::TRANSPARENT)
+                    // A selected group keeps a visible selection: its group
+                    // border is transparent by default.
+                    if built_in == BuiltInKind::Group
+                        && selection.get().nodes.contains(&border_selected)
+                    {
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_BORDER_SELECTED,
+                            || theme().primary,
+                        )
+                    } else if built_in == BuiltInKind::Group {
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_GROUP_BORDER,
+                            || AdaptiveColor::TRANSPARENT,
+                        )
                     } else if selection.get().nodes.contains(&border_selected) {
                         crate::components::tokens::color(
                             crate::components::tokens::NODE_BORDER_SELECTED,
@@ -450,9 +465,48 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         )
                     }
                 })
+                // The hover border reads its own token first, then the idle
+                // border's resolution, so an unset hover token changes
+                // nothing; a selected node keeps its selected border.
+                .hover(|style| {
+                    style.border_color(move || {
+                        if built_in == BuiltInKind::Group
+                            && selection.get().nodes.contains(&hover_selected)
+                        {
+                            crate::components::tokens::color(
+                                crate::components::tokens::NODE_BORDER_SELECTED,
+                                || theme().primary,
+                            )
+                        } else if built_in == BuiltInKind::Group {
+                            crate::components::tokens::chain_color(
+                                &[
+                                    crate::components::tokens::NODE_BORDER_HOVER,
+                                    crate::components::tokens::NODE_GROUP_BORDER,
+                                ],
+                                || AdaptiveColor::TRANSPARENT,
+                            )
+                        } else if selection.get().nodes.contains(&hover_selected) {
+                            crate::components::tokens::color(
+                                crate::components::tokens::NODE_BORDER_SELECTED,
+                                || theme().primary,
+                            )
+                        } else {
+                            crate::components::tokens::chain_color(
+                                &[
+                                    crate::components::tokens::NODE_BORDER_HOVER,
+                                    crate::components::tokens::NODE_BORDER,
+                                ],
+                                || theme().border,
+                            )
+                        }
+                    })
+                })
                 .bg(move || {
                     if built_in == BuiltInKind::Group {
-                        AdaptiveColor::from(Ink::TRANSPARENT)
+                        crate::components::tokens::color(
+                            crate::components::tokens::NODE_GROUP_BACKGROUND,
+                            || AdaptiveColor::TRANSPARENT,
+                        )
                     } else {
                         crate::components::tokens::color(
                             crate::components::tokens::NODE_BACKGROUND,
@@ -713,7 +767,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             // on its right edge and a target on its left, at their midpoints.
             // The built-in kinds use one of them, or none.
             if node_renderer.is_none() {
-                for dot in super::overlays::fallback_handles(bounds, handle_node, built_in) {
+                for dot in super::overlays::fallback_handles(handle_node, built_in) {
                     node_box = node_box.child(dot);
                 }
             }

@@ -111,8 +111,9 @@ pub(in super::super) struct GestureState {
     pub(in super::super) connection_line_kind: ConnectionLineKind,
     /// The defaults every edge falls back to.
     pub(in super::super) default_edge_options: Option<DefaultEdgeOptions>,
-    /// The ink for markers without their own color.
-    pub(in super::super) default_marker_color: Option<String>,
+    /// The ink for markers without their own color, read live by the
+    /// paint closures so a prop change repaints markers at once.
+    pub(in super::super) default_marker_color: Prop<Option<String>>,
     /// The in-progress line's ink, width and dash pattern.
     pub(in super::super) connection_line_style: Option<ConnectionLineStyle>,
     /// An app renderer for the in-progress connection line layer.
@@ -126,6 +127,14 @@ pub(in super::super) struct GestureState {
 
     /// The shared connection hub the handles resolve through.
     pub(in super::super) hub: ConnectionContext,
+}
+
+/// Whether a gesture starts the per-frame tracking loop: a connection
+/// always samples the pointer (the custom line renderer and the built-in
+/// snap read that sample), while auto-pan sampling needs live tracking on
+/// a panning gesture. The pan half of the loop re-checks tracking per tick.
+fn tracking_loop_runs(tracking: bool, pan: bool, connection: bool) -> bool {
+    connection || (tracking && pan)
 }
 
 impl GestureState {
@@ -226,7 +235,11 @@ impl GestureState {
             let auto_generation_start = Rc::clone(&auto_generation);
 
             Rc::new(move |start| {
-                if !loop_tracking.get_untracked() || (!start.pan && start.connection.is_none()) {
+                if !tracking_loop_runs(
+                    loop_tracking.get_untracked(),
+                    start.pan,
+                    start.connection.is_some(),
+                ) {
                     return;
                 }
 
@@ -283,7 +296,7 @@ impl GestureState {
                                 }
                             }
 
-                            if !start.pan {
+                            if !start.pan || !loop_tracking.get_untracked() {
                                 continue;
                             }
 
@@ -384,13 +397,13 @@ impl GestureState {
 
         // The connection gesture's screen-space offset, shared by every handle
         // and reconnect endpoint. Dividing it by the zoom gives the flow-space
-        // offset the line and its end dot follow.
+        // offset the line follows.
         let conn_x = animated_value(0.0);
         let conn_y = animated_value(0.0);
         let connection_state = signal(None::<ActiveConnection>);
         let connection_line_kind = core.props.connection_line_kind.get();
         let default_edge_options = core.props.default_edge_options.get();
-        let default_marker_color = core.props.default_marker_color.get();
+        let default_marker_color = core.props.default_marker_color;
         let connection_line_style = core.props.connection_line_style.get();
         let connection_line_component = core.props.connection_line_component.get();
         let connection_line_container_class = core
@@ -457,5 +470,34 @@ impl GestureState {
             reconnect_radius,
             hub,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tracking_loop_runs;
+
+    #[test]
+    fn a_connection_always_runs_the_tracking_loop() {
+        assert!(
+            tracking_loop_runs(false, false, true),
+            "a connection samples the pointer even with live tracking off",
+        );
+        assert!(
+            tracking_loop_runs(false, true, true),
+            "a panning connection samples the pointer with tracking off",
+        );
+        assert!(
+            tracking_loop_runs(true, true, false),
+            "a panning gesture tracks when live tracking is on",
+        );
+        assert!(
+            !tracking_loop_runs(true, false, false),
+            "a box gesture never starts the loop",
+        );
+        assert!(
+            !tracking_loop_runs(false, true, false),
+            "with live tracking off a plain pan never starts the loop",
+        );
     }
 }

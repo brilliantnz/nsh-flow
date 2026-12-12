@@ -13,9 +13,9 @@ use super::{
     AnimatedNode, AnimatedValue, AnyElement, BoxGesture, CONNECTION_CURVATURE_FRACTION,
     CONNECTION_DASH, CONNECTION_GAP, CanvasArg, ConnectionContext, ConnectionLineKind,
     ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
-    Interactive, IntoElement, MARKER_ARM_WIDTH, MarkerType, Memo, Painter, PanEvent, Rect,
-    RegisteredHandle, RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal,
-    Styled, color, handle_anchor, marker_triangle, theme, tokens, view,
+    Interactive, IntoElement, MarkerType, Memo, Painter, PanEvent, Rect, RegisteredHandle,
+    RoutedPath, SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal, Styled, color,
+    handle_anchor, marker_triangle, theme, tokens, view,
 };
 use crate::bridge::HandleType;
 use crate::components::connect::pan_activation;
@@ -32,6 +32,13 @@ use crate::core::viewport::Point;
 /// reference's dashoffset animation from the period down to zero does.
 fn canvas_dash_offset(phase: f64) -> f64 {
     -phase
+}
+
+/// Whether an edge paints with the bright ink: it is selected, hovered,
+/// or keyboard-focused. All three states share the selected ink, so the
+/// edge brightens as the pointer reaches it and as focus lands on it.
+fn edge_is_bright(selected: bool, hovered: Option<&str>, focused: Option<&str>, id: &str) -> bool {
+    selected || hovered == Some(id) || focused == Some(id)
 }
 
 /// Paints the edges `paint.layer` selects onto `painter`.
@@ -54,12 +61,8 @@ pub(super) fn paint_edge_set(
     // The parented ids, once for the pass: the layer check is then one set
     // lookup per endpoint instead of a node scan.
     let parented = parented_ids(placed.payloads());
-    // The stroke width and the selected ink are the same for every edge in
-    // this pass; read them once, not per edge.
-    let width = px(tokens::number(tokens::EDGE_WIDTH, 1.0));
-    let selected_stroke = color(tokens::color(tokens::EDGE_STROKE_SELECTED, || {
-        theme().primary
-    }));
+    // The default marker ink parses once for the whole pass, not per marker.
+    let default_marker_ink = paint.default_marker_color.and_then(Ink::parse);
     let mut ordered: Vec<&EdgeRender> = edges.iter().collect();
 
     ordered.sort_by_key(|edge| z.edge_z(edge));
@@ -96,13 +99,13 @@ pub(super) fn paint_edge_set(
         };
         let resolved = resolved_edge_options(edge, paint.defaults);
 
-        let stroke = if edge.selected {
-            selected_stroke
+        let stroke = if edge_is_bright(edge.selected, paint.hovered, paint.focused, &edge.id) {
+            paint.selected_stroke
         } else {
             paint.stroke
         };
 
-        painter = painter.stroke_color(stroke).line_width(width);
+        painter = painter.stroke_color(stroke).line_width(paint.width);
 
         if resolved.animated {
             painter = painter
@@ -119,10 +122,11 @@ pub(super) fn paint_edge_set(
 
             painter = painter
                 .stroke_color(ring)
-                .line_width(width + 0.5)
+                .line_width(paint.width + 0.5)
+                .line_dash(&[])
                 .stroke_svg(&routed.path.path)
                 .stroke_color(stroke)
-                .line_width(width);
+                .line_width(paint.width);
         }
 
         painter = paint_edge_markers(
@@ -131,7 +135,8 @@ pub(super) fn paint_edge_set(
             resolved.marker_end.as_ref(),
             &routed,
             paint.marker_fallback,
-            paint.default_marker_color,
+            default_marker_ink,
+            paint.width,
         );
     }
 
@@ -139,32 +144,64 @@ pub(super) fn paint_edge_set(
 }
 
 /// The ink a marker paints with: its own color, else the view's default
-/// marker color, else `fallback` (the `border` role).
-fn marker_ink(marker: &EdgeMarker, default_marker_color: Option<&str>, fallback: Ink) -> Ink {
+/// marker color, else `fallback` (the `nshf-marker` token, else the
+/// `muted-foreground` role at full opacity).
+fn marker_ink(marker: &EdgeMarker, default_ink: Option<Ink>, fallback: Ink) -> Ink {
     marker
         .color
         .as_deref()
         .and_then(Ink::parse)
-        .or_else(|| default_marker_color.and_then(Ink::parse))
+        .or(default_ink)
         .unwrap_or(fallback)
 }
 
 /// Paints one edge's marker at `tip`, pointing along `direction`.
 ///
-/// An open arrow strokes its two arms; a closed arrow fills the triangle.
+/// The symbol is drawn in a 20-unit viewBox scaled into a
+/// `width` × `height` viewport measured in stroke widths (20 each by
+/// default) with a meet fit, its tip at the path end and its wings
+/// 5 units back and 4 units out — so by default the arrow renders
+/// 5pt long and 8pt wide per point of edge stroke.
+/// `edge_width` is the edge's stroke width in flow points. Markers
+/// always paint after (above) their edge's path stroke.
+///
+/// An open arrow strokes its two arms (round cap and join); a closed
+/// arrow fills its triangle and strokes its outline in the same ink.
 fn paint_marker(
     painter: Painter,
     marker: &EdgeMarker,
     tip: Point,
     direction: Point,
     ink: Ink,
+    edge_width: f32,
 ) -> Painter {
-    let width = marker.width.unwrap_or(12.5);
-    let height = marker.height.unwrap_or(12.5);
+    let scale = marker
+        .width
+        .filter(|width| width.is_finite())
+        .unwrap_or(20.0)
+        .min(
+            marker
+                .height
+                .filter(|height| height.is_finite())
+                .unwrap_or(20.0),
+        )
+        / 20.0
+        * f64::from(edge_width);
 
-    let Some([tip, left, right]) = marker_triangle(tip, direction, width, height) else {
+    let Some([tip, left, right]) = marker_triangle(tip, direction, 5.0 * scale, 8.0 * scale) else {
         return painter;
     };
+
+    let stroke = marker
+        .stroke_width
+        .filter(|width| width.is_finite() && *width > 0.0)
+        .unwrap_or(1.0)
+        * scale;
+
+    // Markers always paint solid: an animated edge's dash pattern and
+    // marching offset belong to the path stroke only and must not clip
+    // the marker arms as the dashes move along the edge.
+    let painter = painter.line_dash(&[]);
 
     match marker.kind {
         MarkerType::Arrow => painter
@@ -173,16 +210,29 @@ fn paint_marker(
             .line_to(px(tip.x), px(tip.y))
             .line_to(px(right.x), px(right.y))
             .stroke_style(ink)
-            .line_width(MARKER_ARM_WIDTH)
+            .line_width(px(stroke))
+            .line_cap(nsh_core::canvas::LineCap::Round)
+            .line_join(nsh_core::canvas::LineJoin::Round)
             .stroke(),
-        MarkerType::ArrowClosed => painter
-            .begin_path()
-            .move_to(px(tip.x), px(tip.y))
-            .line_to(px(left.x), px(left.y))
-            .line_to(px(right.x), px(right.y))
-            .close_path()
-            .fill_style(ink)
-            .fill(),
+        MarkerType::ArrowClosed => {
+            let trace = |painter: Painter| {
+                painter
+                    .begin_path()
+                    .move_to(px(tip.x), px(tip.y))
+                    .line_to(px(left.x), px(left.y))
+                    .line_to(px(right.x), px(right.y))
+                    .close_path()
+            };
+
+            let painter = trace(painter).fill_style(ink).fill();
+
+            trace(painter)
+                .stroke_style(ink)
+                .line_width(px(stroke))
+                .line_cap(nsh_core::canvas::LineCap::Round)
+                .line_join(nsh_core::canvas::LineJoin::Round)
+                .stroke()
+        }
     }
 }
 
@@ -193,7 +243,8 @@ fn paint_edge_markers(
     marker_end: Option<&EdgeMarker>,
     routed: &RoutedPath,
     fallback: Ink,
-    default_marker_color: Option<&str>,
+    default_ink: Option<Ink>,
+    edge_width: f32,
 ) -> Painter {
     let mut painter = painter;
 
@@ -203,7 +254,8 @@ fn paint_edge_markers(
             marker,
             routed.points.first().copied().unwrap_or_default(),
             routed.source_tangent,
-            marker_ink(marker, default_marker_color, fallback),
+            marker_ink(marker, default_ink, fallback),
+            edge_width,
         );
     }
 
@@ -213,7 +265,8 @@ fn paint_edge_markers(
             marker,
             routed.points.last().copied().unwrap_or_default(),
             routed.target_tangent,
-            marker_ink(marker, default_marker_color, fallback),
+            marker_ink(marker, default_ink, fallback),
+            edge_width,
         );
     }
 
@@ -308,18 +361,24 @@ pub(super) fn reconnect_endpoint_view(
 }
 
 /// The in-progress line's resolved ink, width, and dash.
+///
+/// A style prop wins per field; an absent or unusable prop falls back to the
+/// caller's resolved fallback (the connection tokens over the
+/// `muted-foreground` role and the 1-point default, read in
+/// [`paint_connection`]).
 pub(super) fn resolved_connection_line(
     style: Option<&ConnectionLineStyle>,
-    primary: Ink,
+    fallback_ink: Ink,
+    fallback_width: f64,
 ) -> (Ink, f64, bool) {
     let ink = style
         .and_then(|style| style.color.as_deref())
         .and_then(Ink::parse)
-        .unwrap_or(primary);
+        .unwrap_or(fallback_ink);
     let width = style
         .and_then(|style| style.width)
         .filter(|width| width.is_finite() && *width >= 0.0)
-        .unwrap_or(2.0);
+        .unwrap_or(fallback_width);
     let dashed = style.is_some_and(|style| style.dashed);
 
     (ink, width, dashed)
@@ -328,11 +387,20 @@ pub(super) fn resolved_connection_line(
 /// Draws the in-progress connection from its fixed anchor to the animated
 /// pointer offset, in the chosen line kind.
 ///
-/// The endpoint is a derived animated value, so the canvas redraws it
-/// natively while the pointer moves. The bezier control points are a fraction
-/// of the current offset rather than the reference's sqrt-distance curvature:
-/// animated arithmetic has no square root, and the line must follow without a
-/// per-frame callback.
+/// The endpoint's base is the press flow point, so the end sits at the
+/// cursor; the animated offset carries it from there. The endpoint is a
+/// derived animated value, so the canvas redraws it natively while the
+/// pointer moves. The bezier control points are a fraction of the current
+/// offset rather than the reference's sqrt-distance curvature: animated
+/// arithmetic has no square root, and the line must follow without a
+/// per-frame callback. `correction` carries a valid snap target's offset
+/// from the pointer (see `connect::snap_correction`): added to the animated
+/// endpoint, it lands the line's end on the snap handle's anchor while the
+/// shape stays animated.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "anchor, animated endpoint, transform, kind, style and snap correction ride together"
+)]
 pub(super) fn paint_connection(
     mut painter: Painter,
     active: &ActiveConnection,
@@ -341,14 +409,20 @@ pub(super) fn paint_connection(
     zoom: AnimatedNode,
     kind: ConnectionLineKind,
     style: Option<&ConnectionLineStyle>,
+    correction: Option<Point>,
 ) -> Painter {
-    let (ink, width, dashed) = resolved_connection_line(style, color(theme().primary).into());
+    // The fallback ink and width read the connection tokens first, so a
+    // theme can restyle the preview line without touching committed edges.
+    let fallback_ink = color(tokens::connection_stroke()).into();
+    let fallback_width = tokens::number(tokens::CONNECTION_WIDTH, 1.0);
+    let (ink, width, dashed) = resolved_connection_line(style, fallback_ink, fallback_width);
     let anchor = handle_anchor(&active.from);
     let ax = px(anchor.x);
     let ay = px(anchor.y);
+    let (correct_x, correct_y) = correction.map_or((0.0, 0.0), |point| (point.x, point.y));
 
-    let to_x = conn_x.div(&zoom).add(ax);
-    let to_y = conn_y.div(&zoom).add(ay);
+    let to_x = conn_x.div(&zoom).add(px(active.press.x)).add(px(correct_x));
+    let to_y = conn_y.div(&zoom).add(px(active.press.y)).add(px(correct_y));
 
     painter = painter.stroke_style(ink).line_width(px(width)).begin_path();
 
@@ -470,6 +544,13 @@ pub(super) fn paint_marquee(
     // Canvas paints take packed colors, not the adaptive pair.
     let base = color(tokens::color(tokens::SELECTION_FILL, || theme().primary));
     let ring = color(tokens::color(tokens::SELECTION_STROKE, || theme().ring));
+    // The fill's opacity is a token number clamped to a fraction; the
+    // constant stays the fallback the token reads over.
+    let fill_opacity = px(tokens::number(
+        tokens::SELECTION_FILL_OPACITY,
+        f64::from(SELECTION_FILL_OPACITY),
+    )
+    .min(1.0));
 
     painter
         .begin_path()
@@ -478,7 +559,7 @@ pub(super) fn paint_marquee(
         .line_to(right, bottom.clone())
         .line_to(&left, bottom)
         .close_path()
-        .fill_style(base.opacity(SELECTION_FILL_OPACITY))
+        .fill_style(base.opacity(fill_opacity))
         .fill()
         .stroke_color(ring)
         .line_width(1.0)
@@ -562,8 +643,8 @@ mod tests {
     }
 
     #[test]
-    fn marker_ink_prefers_the_marker_then_the_view_then_the_border() {
-        let border = Ink::parse("green").expect("a named color parses");
+    fn marker_ink_prefers_the_marker_then_the_view_then_the_fallback() {
+        let fallback = Ink::parse("green").expect("a named color parses");
         let default = Ink::parse("red").expect("a named color parses");
         let own = Ink::parse("blue").expect("a named color parses");
 
@@ -572,14 +653,14 @@ mod tests {
             ..EdgeMarker::default()
         };
         assert_eq!(
-            marker_ink(&plain, None, border),
-            border,
-            "an uncolored marker uses the border role",
+            marker_ink(&plain, None, fallback),
+            fallback,
+            "an uncolored marker with no view default uses the fallback ink",
         );
         assert_eq!(
-            marker_ink(&plain, Some("red"), border),
+            marker_ink(&plain, Some(default), fallback),
             default,
-            "the view default sits between the marker and the border",
+            "the view default sits between the marker and the fallback",
         );
 
         let colored = EdgeMarker {
@@ -587,19 +668,329 @@ mod tests {
             ..plain
         };
         assert_eq!(
-            marker_ink(&colored, Some("red"), border),
+            marker_ink(&colored, Some(default), fallback),
             own,
             "the marker's own color wins",
         );
     }
 
     #[test]
-    fn connection_line_style_keeps_the_defaults_and_applies_overrides() {
-        let primary = Ink::parse("green").expect("a named color parses");
+    fn a_bright_edge_is_the_selected_hovered_or_focused_one() {
+        assert!(
+            edge_is_bright(true, None, None, "e1"),
+            "a selected edge paints bright",
+        );
+        assert!(
+            edge_is_bright(false, Some("e1"), None, "e1"),
+            "the hovered edge paints bright",
+        );
+        assert!(
+            edge_is_bright(false, None, Some("e1"), "e1"),
+            "the keyboard-focused edge paints bright",
+        );
+        assert!(
+            !edge_is_bright(false, Some("e2"), Some("e3"), "e1"),
+            "another edge's hover or focus does not brighten this one",
+        );
+        assert!(
+            !edge_is_bright(false, None, None, "e1"),
+            "a plain edge keeps the dim default ink",
+        );
+    }
+
+    #[test]
+    fn a_hovered_edge_paints_with_the_selected_ink() {
+        use nsh_core::canvas::CanvasOp;
+
+        use nsh_core::element::Hsla;
+
+        use super::super::placement::EdgeLayer;
+        use crate::bridge::NodeRender;
+        use crate::components::flow_view::placement::place_nodes;
+
+        // Explicit inks, so the test never reads the ambient theme.
+        let dim = Hsla::from(Ink::parse("red").expect("a named color parses"));
+        let bright = Hsla::from(Ink::parse("blue").expect("a named color parses"));
+
+        let nodes = vec![
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let placed = place_nodes(std::rc::Rc::new(nodes), Point::default());
+        let registry = crate::components::connect::HandleRegistry::default();
+        let selected_nodes = std::collections::BTreeSet::new();
+        let mut plain_edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+
+        // The first stroke style a paint pass emits is the edge's stroke:
+        // the dimmed default, or the selected ink when bright.
+        let stroke_of = |edge: &EdgeRender, hovered: Option<&str>| {
+            let drawing = paint_edge_set(
+                Painter::new(),
+                std::slice::from_ref(edge),
+                &placed,
+                None,
+                EdgePaint {
+                    hub: &registry,
+                    defaults: None,
+                    stroke: dim,
+                    width: 1.0,
+                    selected_stroke: bright,
+                    marker_fallback: Ink::TRANSPARENT,
+                    default_marker_color: None,
+                    focused: None,
+                    hovered,
+                    dash_offset: 0.0,
+                    connection_mode: crate::core::hit::ConnectionMode::Strict,
+                    elevate: false,
+                    mode: crate::bridge::ZIndexMode::default(),
+                    selected: &selected_nodes,
+                    layer: EdgeLayer::BelowNodes,
+                    offsets: None,
+                },
+            )
+            .finish();
+
+            drawing.ops.iter().find_map(|op| match op {
+                CanvasOp::StrokeStyle(ink) => Some(ink.clone()),
+                _ => None,
+            })
+        };
+
+        let plain = stroke_of(&plain_edge, None);
+        let hovered = stroke_of(&plain_edge, Some("e1"));
+
+        plain_edge.selected = true;
+        let selected = stroke_of(&plain_edge, None);
+
         assert_eq!(
-            resolved_connection_line(None, primary),
-            (primary, 2.0, false),
-            "absent style keeps the primary ink, 2 points, solid",
+            hovered, selected,
+            "a hovered edge takes the selected ink, not the dim default",
+        );
+        assert_ne!(
+            plain, selected,
+            "a plain edge keeps the dim default ink, distinct from the bright one",
+        );
+    }
+
+    #[test]
+    fn a_default_marker_renders_at_the_default_size() {
+        use nsh_core::canvas::{CanvasOp, Num, PathOp};
+
+        // The symbol is drawn in a 20-unit viewBox scaled into a
+        // 20x20 stroke-width viewport: at an edge width of 1 the
+        // open arrow's wings sit 5pt behind the tip and 4pt out,
+        // not the full 20pt the viewport size naively suggests.
+        let ink = Ink::parse("red").expect("a named color parses");
+        let marker = EdgeMarker {
+            kind: MarkerType::Arrow,
+            ..EdgeMarker::default()
+        };
+        let drawing = paint_marker(
+            Painter::new(),
+            &marker,
+            Point { x: 100.0, y: 50.0 },
+            Point { x: 1.0, y: 0.0 },
+            ink,
+            1.0,
+        )
+        .finish();
+        let points: Vec<(f32, f32)> = drawing
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                CanvasOp::Path(
+                    PathOp::MoveTo(Num::Const(x), Num::Const(y))
+                    | PathOp::LineTo(Num::Const(x), Num::Const(y)),
+                ) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(points.len(), 3, "the open arrow strokes wing, tip, wing");
+        let expected = [(95.0, 54.0), (100.0, 50.0), (95.0, 46.0)];
+
+        for (point, expected) in points.iter().zip(expected) {
+            assert!(
+                (point.0 - expected.0).abs() < 1e-4 && (point.1 - expected.1).abs() < 1e-4,
+                "point {point:?} is the scaled ({expected:?})",
+            );
+        }
+    }
+
+    #[test]
+    fn a_closed_marker_fills_and_strokes_the_default_triangle() {
+        use nsh_core::canvas::{CanvasOp, Num, PathOp};
+
+        let ink = Ink::parse("red").expect("a named color parses");
+        let marker = EdgeMarker {
+            kind: MarkerType::ArrowClosed,
+            stroke_width: Some(2.0),
+            ..EdgeMarker::default()
+        };
+        let drawing = paint_marker(
+            Painter::new(),
+            &marker,
+            Point { x: 100.0, y: 50.0 },
+            Point { x: 1.0, y: 0.0 },
+            ink,
+            2.0,
+        )
+        .finish();
+
+        // Scale is 20/20 × edge width 2 = 2: length 10, span 16,
+        // outline stroke 2 × 2 = 4. The fill traces the triangle,
+        // then the stroke re-traces the same three points.
+        let points: Vec<(f32, f32)> = drawing
+            .ops
+            .iter()
+            .filter_map(|op| match op {
+                CanvasOp::Path(
+                    PathOp::MoveTo(Num::Const(x), Num::Const(y))
+                    | PathOp::LineTo(Num::Const(x), Num::Const(y)),
+                ) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            points,
+            vec![
+                (100.0, 50.0),
+                (90.0, 58.0),
+                (90.0, 42.0),
+                (100.0, 50.0),
+                (90.0, 58.0),
+                (90.0, 42.0),
+            ],
+            "fill traces the triangle, then the stroke re-traces it",
+        );
+        assert!(
+            drawing
+                .ops
+                .iter()
+                .any(|op| matches!(op, CanvasOp::FillStyle(_)))
+                && drawing
+                    .ops
+                    .iter()
+                    .any(|op| matches!(op, CanvasOp::StrokeStyle(_))),
+            "the closed arrow both fills and strokes",
+        );
+        assert!(
+            drawing
+                .ops
+                .iter()
+                .any(|op| matches!(op, CanvasOp::LineWidth(Num::Const(width)) if (*width - 4.0).abs() < 1e-4)),
+            "the outline stroke is the strokeWidth param times the meet scale",
+        );
+    }
+
+    #[test]
+    fn a_marker_paints_solid_despite_an_animated_dash_pattern() {
+        use nsh_core::canvas::CanvasOp;
+
+        use super::super::{ANIMATED_DASH, ANIMATED_DASH_GAP};
+
+        let ink = Ink::parse("red").expect("a named color parses");
+        let marker = EdgeMarker {
+            kind: MarkerType::ArrowClosed,
+            ..EdgeMarker::default()
+        };
+
+        // The painter arrives carrying the animated edge's dash pattern,
+        // as it does after stroking an animated path.
+        let drawing = paint_marker(
+            Painter::new().line_dash(&[ANIMATED_DASH, ANIMATED_DASH_GAP]),
+            &marker,
+            Point { x: 100.0, y: 50.0 },
+            Point { x: 1.0, y: 0.0 },
+            ink,
+            1.0,
+        )
+        .finish();
+
+        let last_dash = drawing
+            .ops
+            .iter()
+            .rposition(|op| matches!(op, CanvasOp::LineDash(_)))
+            .expect("the marker sets a dash pattern");
+
+        assert!(
+            matches!(&drawing.ops[last_dash], CanvasOp::LineDash(segments) if segments.is_empty()),
+            "the marker clears the inherited dash pattern so it paints solid",
+        );
+    }
+
+    #[test]
+    fn a_marker_tip_stops_at_the_perimeter_anchor() {
+        use crate::core::edges::{PathOptions, routed_path};
+        use crate::core::hit::{HandleKind, handle_anchor};
+
+        // A left target handle whose box straddles the node border: its
+        // perimeter anchor is the box's left edge, 4 points left of the
+        // box center the edge used to end on.
+        let target = RegisteredHandle {
+            node_id: "b".to_owned(),
+            id: Some("in".to_owned()),
+            kind: HandleKind::Target,
+            position: FlowPosition::Left,
+            rect: Rect {
+                x: 196.0,
+                y: 14.0,
+                width: crate::components::connect::HANDLE_DOT,
+                height: crate::components::connect::HANDLE_DOT,
+            },
+        };
+        let anchor = handle_anchor(&target);
+
+        assert_eq!(
+            anchor,
+            Point { x: 196.0, y: 18.0 },
+            "the anchor is the handle box's outer edge",
+        );
+
+        let routed = routed_path(
+            PathKind::Straight,
+            EdgeEndpoint {
+                point: Point { x: 153.0, y: 48.0 },
+                side: FlowPosition::Right,
+            },
+            EdgeEndpoint {
+                point: anchor,
+                side: FlowPosition::Left,
+            },
+            PathOptions::default(),
+        );
+        // Explicit probe size, not the marker viewport default (20).
+        let [tip, ..] = marker_triangle(
+            routed
+                .points
+                .last()
+                .copied()
+                .expect("a straight route has points"),
+            routed.target_tangent,
+            12.5,
+            12.5,
+        )
+        .expect("a positive marker size draws");
+
+        assert_eq!(
+            tip, anchor,
+            "the closed-arrow tip sits exactly at the routed endpoint, on the handle's outer edge",
+        );
+    }
+
+    #[test]
+    fn connection_line_style_keeps_the_defaults_and_applies_overrides() {
+        let fallback = Ink::parse("green").expect("a named color parses");
+        assert_eq!(
+            resolved_connection_line(None, fallback, 2.0),
+            (fallback, 2.0, false),
+            "absent style keeps the caller-supplied fallback ink and width, solid",
         );
 
         let style = ConnectionLineStyle {
@@ -608,8 +999,43 @@ mod tests {
             dashed: true,
         };
         assert_eq!(
-            resolved_connection_line(Some(&style), primary),
+            resolved_connection_line(Some(&style), fallback, 2.0),
             (Ink::parse("red").expect("a named color parses"), 4.0, true),
+        );
+    }
+
+    #[test]
+    fn connection_line_props_win_over_the_token_fallbacks() {
+        let token_ink = Ink::parse("blue").expect("a named color parses");
+
+        // No props: the caller's token-resolved fallback stands.
+        assert_eq!(
+            resolved_connection_line(None, token_ink, 3.0),
+            (token_ink, 3.0, false),
+            "an absent style keeps the token ink and width",
+        );
+
+        // Props win per field; an unusable prop width keeps the fallback.
+        let style = ConnectionLineStyle {
+            color: Some("red".to_owned()),
+            width: Some(f64::NAN),
+            dashed: false,
+        };
+        assert_eq!(
+            resolved_connection_line(Some(&style), token_ink, 3.0),
+            (Ink::parse("red").expect("a named color parses"), 3.0, false),
+            "the color prop wins while an unusable width keeps the token width",
+        );
+
+        let uncolored = ConnectionLineStyle {
+            color: None,
+            width: Some(0.0),
+            dashed: true,
+        };
+        assert_eq!(
+            resolved_connection_line(Some(&uncolored), token_ink, 3.0),
+            (token_ink, 0.0, true),
+            "an absent color keeps the token ink while a zero width prop stands",
         );
     }
 }

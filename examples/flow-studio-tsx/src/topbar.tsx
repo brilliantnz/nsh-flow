@@ -15,16 +15,9 @@ import {
   Sun,
   Workflow,
 } from 'nsh-icon-lucide';
-import { runOrder, runStatus, runStep, startRun, stepRun, stopRun } from './run';
-import {
-  captureSnapshot,
-  fitGraph,
-  groupSelected,
-  inspectorTab,
-  resetGraph,
-  selectionText,
-} from './state';
-import { Badge, Icon, IconButton } from './ui';
+import { runMode, runOrder, runStatus, runStep, startRun, stepRun, stopRun } from './run';
+import { captureSnapshot, fitGraph, groupSelected, inspectorTab, resetGraph } from './state';
+import { Badge, Icon, IconButton, Spinner } from './ui';
 
 export function TopBar() {
   return (
@@ -37,7 +30,7 @@ export function TopBar() {
         <View class="size-5 items-center justify-center rounded-sm bg-primary">
           <Icon icon={Workflow} size={13} class="text-primary-foreground" />
         </View>
-        <Text class="text-xs font-semibold text-foreground">Flow Studio</Text>
+        <Text class="text-sm font-semibold text-foreground">Flow Studio</Text>
         <Badge label="TSX" />
       </View>
       <Text class="text-xs text-muted-foreground">untitled.flow</Text>
@@ -48,19 +41,36 @@ export function TopBar() {
         <IconButton
           icon={Play}
           label="Run simulation"
-          variant={runStatus() === 'running' ? 'primary' : 'default'}
+          variant={runStatus() === 'running' ? 'primary' : 'ghost'}
           onPress={() => startRun()}
         />
-        <IconButton icon={CornerDownRight} label="Step simulation" onPress={() => stepRun()} />
+        <IconButton
+          icon={CornerDownRight}
+          label="Step simulation"
+          variant="ghost"
+          onPress={() => stepRun()}
+        />
         <IconButton
           icon={Square}
           label="Stop simulation"
-          disabled={runStatus() === 'idle'}
+          variant="ghost"
+          disabled={runStatus() !== 'running'}
           onPress={() => stopRun()}
         />
-        <Text class="w-12 text-xs text-muted-foreground tabular-nums">
-          {runStatus() === 'idle' ? 'idle' : `${runStep()}/${runOrder().length}`}
-        </Text>
+        <View class="flex-row w-20 items-center gap-1.5">
+          <View class="size-3 items-center justify-center">
+            {runStatus() === 'running' && runMode() === 'auto' ? (
+              <Spinner size={12} class="text-primary" />
+            ) : (
+              <View
+                class={`size-1.5 rounded-full ${runStatus() === 'running' ? 'bg-primary' : 'bg-muted-foreground/40'}`}
+              />
+            )}
+          </View>
+          <Text class="text-xs text-muted-foreground tabular-nums">
+            {runStatus() === 'idle' ? 'idle' : `run ${runStep()}/${runOrder().length}`}
+          </Text>
+        </View>
       </View>
 
       <View class="h-4 w-px bg-border" />
@@ -86,10 +96,6 @@ export function TopBar() {
           onPress={() => inspectorTab.set('demos')}
         />
       </View>
-
-      <View class="h-4 w-px bg-border" />
-
-      <Text class="text-xs text-muted-foreground">{selectionText()}</Text>
     </View>
   );
 }

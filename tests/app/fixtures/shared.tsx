@@ -372,9 +372,11 @@ function nodeLabel(node: NodeRender, note: string) {
 }
 
 // The ordinary node box: a target handle, the label, a source handle.
+// Handles draw their own dot on the node border, out of flow; the row
+// only lays out the label between them.
 export function renderBasicNode(node: NodeRender) {
   return (
-    <View class="h-full flex-row items-center justify-between gap-1">
+    <View class="relative h-full flex-row items-center justify-between gap-1">
       <NshFlowHandle node={node.id} kind="target" position="left" id="in" />
       {nodeLabel(node, node.id)}
       <NshFlowHandle node={node.id} position="right" id="out" />
@@ -388,7 +390,7 @@ export function renderBasicNode(node: NodeRender) {
 export function renderHandlesNode(node: NodeRender) {
   if (node.id === 'a') {
     return (
-      <View class="h-full">
+      <View class="relative h-full">
         <View class="h-full flex-col items-center justify-between">
           <NshFlowHandle node="a" position="top" id="h-top" offset={16} connectableEnd={false} />
           <View class="w-full flex-1 flex-row items-center justify-between">
@@ -404,7 +406,7 @@ export function renderHandlesNode(node: NodeRender) {
 
   if (node.id === 'b') {
     return (
-      <View class="h-full">
+      <View class="relative h-full">
         <View class="h-full flex-row items-center justify-between gap-1">
           <NshFlowHandle
             node="b"
@@ -421,7 +423,7 @@ export function renderHandlesNode(node: NodeRender) {
   }
 
   return (
-    <View class="h-full">
+    <View class="relative h-full">
       <View class="h-full flex-row items-center justify-between gap-1">
         <NshFlowHandle node={node.id} kind="target" position="left" id="in" />
         {nodeLabel(node, node.id)}
@@ -435,7 +437,7 @@ export function renderHandlesNode(node: NodeRender) {
 // node c keeps its aspect ratio.
 export function renderResizeNode(node: NodeRender) {
   return (
-    <View class="h-full">
+    <View class="relative h-full">
       <View class="h-full flex-row items-center justify-between gap-1">
         {node.id === 'a' ? (
           <NshFlowNodeResizer nodeId="a" minWidth={100} minHeight={40} />

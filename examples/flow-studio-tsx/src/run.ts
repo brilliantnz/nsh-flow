@@ -1,6 +1,6 @@
 // The run simulator: walks the graph from its roots (or one node), marks the
 // active node and its outgoing edges, and can play automatically or step.
-import { computed, signal } from 'nsh';
+import { signal } from 'nsh';
 import type { ControllerEdge } from 'nsh-flow';
 import { nodeKind } from './catalog';
 import { recordEvent } from './events';
@@ -15,9 +15,6 @@ export const runOrder = signal<string[]>([]);
 export const runStep = signal(0);
 export const runCurrent = signal<string | null>(null);
 export const runSpeed = signal(380);
-
-/** The node the simulation is standing on, for the flow-space overlay. */
-export const runCurrentNode = computed(() => nodeById(runCurrent()));
 
 let timer: number | null = null;
 let originalAnimated = new Map<string, boolean>();

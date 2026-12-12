@@ -666,6 +666,7 @@ mod tests {
             color: None,
             width: Some(10.0),
             height: None,
+            stroke_width: None,
         };
         let changes = vec![EdgeChange::Update {
             id: "a".into(),
@@ -703,6 +704,7 @@ mod tests {
                 color: None,
                 width: Some(10.0),
                 height: None,
+                stroke_width: None,
             }),
         );
         assert_eq!(
@@ -712,6 +714,7 @@ mod tests {
                 color: None,
                 width: Some(10.0),
                 height: None,
+                stroke_width: None,
             }),
         );
     }
