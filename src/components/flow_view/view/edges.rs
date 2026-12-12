@@ -1050,7 +1050,11 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                     continue;
                 }
 
-                let focus_gates = edge.clone();
+                // Copy the gate flags, as in the node island: the
+                // focusable closure outlives this iteration and cannot
+                // borrow `edge`.
+                let stop_hidden = edge.hidden;
+                let stop_focusable = edge.focusable;
 
                 // A culled edge has no painted line to focus, so it keeps no
                 // stop either.
@@ -1103,7 +1107,8 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                         .element_ref(&stop_ref)
                         .focusable(move || {
                             !disable_keyboard_a11y.get_untracked()
-                                && edge_focusable(&focus_gates, edges_focusable.get_untracked())
+                                && !stop_hidden
+                                && stop_focusable.unwrap_or(edges_focusable.get_untracked())
                         })
                         .role(accessible_role(
                             edge_role.as_deref(),
