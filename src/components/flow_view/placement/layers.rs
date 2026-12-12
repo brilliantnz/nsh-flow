@@ -3,8 +3,6 @@
 //! Z-index stacking for nodes and edges, and which canvas layer paints
 //! each edge.
 
-use rustc_hash::{FxHashMap, FxHashSet};
-
 use super::super::{
     BTreeSet, CanvasArg, ConnectionMode, DefaultEdgeOptions, EdgeRender, HandleRegistry, Ink,
     NodeRender, ZIndexMode,
@@ -24,9 +22,9 @@ pub(crate) fn sort_nodes_for_paint(
     selected: &BTreeSet<String>,
     all: &PlacedNodes,
 ) {
-    let paint = PaintZ::new(all.payloads(), mode, elevate, selected);
+    let paint = PaintZ::new(all, mode, elevate, selected);
 
-    nodes.sort_by_key(|entry| paint.node_z(entry.payload));
+    nodes.sort_by_key(|entry| paint.node_z_at(entry.index));
 }
 
 /// The paint z-index of nodes and edges under one mode and selection.
@@ -36,87 +34,121 @@ pub(crate) fn sort_nodes_for_paint(
 /// adds a parented or elevated-selected endpoint's z to its edges — the
 /// reference's `calculateZ` and `getElevatedEdgeZIndex`.
 pub(crate) struct PaintZ<'a> {
-    by_id: FxHashMap<&'a str, &'a NodeRender>,
+    placed: &'a PlacedNodes,
     mode: ZIndexMode,
     elevate: bool,
-    selected: &'a BTreeSet<String>,
+    /// Every payload's painted z-index, in graph order, computed once here:
+    /// a sort reads it per comparison, so no read may walk a parent chain.
+    z_by_index: Vec<i32>,
+    /// Every payload's contribution to an edge, in graph order: its z when
+    /// parented or lifted, nothing otherwise.
+    endpoint_by_index: Vec<i32>,
 }
 
 impl<'a> PaintZ<'a> {
     pub(crate) fn new(
-        nodes: &'a [NodeRender],
+        placed: &'a PlacedNodes,
         mode: ZIndexMode,
         elevate: bool,
         selected: &'a BTreeSet<String>,
     ) -> Self {
+        let payloads = placed.payloads();
+        let lifts = |node: &NodeRender| {
+            mode != ZIndexMode::Manual && elevate && selected.contains(&node.id)
+        };
+        let base: Vec<i32> = payloads
+            .iter()
+            .map(|node| {
+                node.z_index
+                    .unwrap_or(0)
+                    .saturating_add(if lifts(node) { 1000 } else { 0 })
+            })
+            .collect();
+
+        // Each node's z is its base, at least one step above every ancestor
+        // the parent walk reaches. The walk resolves parents through the
+        // placed snapshot's last-wins index, exactly as the former per-call
+        // walk resolved them through its own last-wins map, and the visited
+        // marks key on that same canonical (last) entry per id, so a cycle
+        // back to a duplicated id stops where the id set stopped it. One
+        // visited vector serves every walk, reset through the touched list:
+        // no allocation or set insert per node, let alone per sort compare.
+        let mut z_by_index = base.clone();
+
+        if mode != ZIndexMode::Manual {
+            let distinct = placed.distinct_ids();
+            let mut visited = vec![false; payloads.len()];
+            let mut touched: Vec<usize> = Vec::new();
+
+            for start in 0..payloads.len() {
+                let mut z = base[start];
+                let mut current = start;
+                let mut depth: i32 = 1;
+
+                let canonical = placed
+                    .last_index_of(&payloads[start].id)
+                    .expect("a placed payload's id is in its own snapshot index");
+                visited[canonical] = true;
+                touched.push(canonical);
+                let mut seen = 1;
+
+                while seen <= distinct {
+                    let Some(parent) = placed.parent_of(current) else {
+                        break;
+                    };
+
+                    if visited[parent] {
+                        break;
+                    }
+
+                    visited[parent] = true;
+                    touched.push(parent);
+                    seen += 1;
+                    z = z.max(base[parent].saturating_add(depth));
+                    current = parent;
+                    depth = depth.saturating_add(1);
+                }
+
+                z_by_index[start] = z;
+
+                for slot in touched.drain(..) {
+                    visited[slot] = false;
+                }
+            }
+        }
+
+        let endpoint_by_index = payloads
+            .iter()
+            .enumerate()
+            .map(|(index, node)| {
+                if mode != ZIndexMode::Manual && (node.parent_id.is_some() || lifts(node)) {
+                    z_by_index[index]
+                } else {
+                    0
+                }
+            })
+            .collect();
+
         Self {
-            by_id: nodes.iter().map(|node| (node.id.as_str(), node)).collect(),
+            placed,
             mode,
             elevate,
-            selected,
+            z_by_index,
+            endpoint_by_index,
         }
     }
 
-    /// Whether the node takes the selected-item lift.
-    fn lifts(&self, node: &NodeRender) -> bool {
-        self.mode != ZIndexMode::Manual && self.elevate && self.selected.contains(&node.id)
+    /// The painted z-index of the payload at `index`.
+    pub(super) fn node_z_at(&self, index: usize) -> i32 {
+        self.z_by_index[index]
     }
 
-    /// A node's own z-index, plus the selection lift.
-    fn base(&self, node: &NodeRender) -> i32 {
-        node.z_index
-            .unwrap_or(0)
-            .saturating_add(if self.lifts(node) { 1000 } else { 0 })
-    }
-
-    /// A node's painted z-index: its own, at least one step above its parent.
-    pub(super) fn node_z(&self, node: &NodeRender) -> i32 {
-        if self.mode == ZIndexMode::Manual {
-            return self.base(node);
-        }
-
-        let mut z = self.base(node);
-        let mut current = node;
-        let mut seen = BTreeSet::from([node.id.as_str()]);
-        let mut depth: i32 = 1;
-
-        while seen.len() <= self.by_id.len() {
-            let Some(parent) = current
-                .parent_id
-                .as_deref()
-                .and_then(|id| self.by_id.get(id))
-            else {
-                break;
-            };
-
-            if !seen.insert(parent.id.as_str()) {
-                break;
-            }
-
-            z = z.max(self.base(parent).saturating_add(depth));
-            current = parent;
-            depth = depth.saturating_add(1);
-        }
-
-        z
-    }
-
-    /// A node's contribution to an edge: its z when it is parented or lifted,
-    /// nothing otherwise.
+    /// The contribution of the node `id` names to an edge: its z when it is
+    /// parented or lifted, nothing otherwise.
     fn endpoint_z(&self, id: &str) -> i32 {
-        if self.mode == ZIndexMode::Manual {
-            return 0;
-        }
-
-        let Some(node) = self.by_id.get(id) else {
-            return 0;
-        };
-
-        if node.parent_id.is_some() || self.lifts(node) {
-            self.node_z(node)
-        } else {
-            0
-        }
+        self.placed
+            .last_index_of(id)
+            .map_or(0, |index| self.endpoint_by_index[index])
     }
 
     /// An edge's painted z-index: its own, the selection lift, and the larger
@@ -214,7 +246,7 @@ pub(crate) struct EdgePaint<'a> {
 pub(crate) fn edge_in_layer(
     layer: EdgeLayer,
     edge: &EdgeRender,
-    parented: &FxHashSet<&str>,
+    placed: &PlacedNodes,
     mode: ZIndexMode,
 ) -> bool {
     // `manual` has no above layer: every edge paints below, ordered by its
@@ -223,7 +255,7 @@ pub(crate) fn edge_in_layer(
         return layer == EdgeLayer::BelowNodes;
     }
 
-    let in_subflow = edge_in_subflow(edge, parented);
+    let in_subflow = edge_in_subflow(edge, placed);
 
     match layer {
         EdgeLayer::AboveNodes => in_subflow,
@@ -231,39 +263,24 @@ pub(crate) fn edge_in_layer(
     }
 }
 
-/// The ids of the nodes that hold at least one child: the sub-flow containers.
-///
-/// A container stays in the container band even when it is itself a child of
-/// another container; only its own children paint above it.
-pub(crate) fn container_ids(nodes: &[NodeRender]) -> BTreeSet<&str> {
-    nodes
-        .iter()
-        .filter_map(|node| node.parent_id.as_deref())
-        .collect()
-}
-
-/// The ids of the nodes that have a parent: the sub-flow children.
-///
-/// Unlike [`container_ids`], which holds the parent ids themselves, this set
-/// holds the child ids, so a hash lookup answers whether an edge endpoint
-/// lives inside a group.
-pub(crate) fn parented_ids(nodes: &[NodeRender]) -> FxHashSet<&str> {
-    nodes
-        .iter()
-        .filter(|node| node.parent_id.is_some())
-        .map(|node| node.id.as_str())
-        .collect()
-}
-
-/// Whether one endpoint of `edge` lives inside a group, per the set of
-/// parented node ids from [`parented_ids`].
-pub(super) fn edge_in_subflow(edge: &EdgeRender, parented: &FxHashSet<&str>) -> bool {
-    parented.contains(edge.source.as_str()) || parented.contains(edge.target.as_str())
+/// Whether one endpoint of `edge` lives inside a group, per the placed
+/// snapshot's parented set.
+pub(super) fn edge_in_subflow(edge: &EdgeRender, placed: &PlacedNodes) -> bool {
+    placed.is_parented(edge.source.as_str()) || placed.is_parented(edge.target.as_str())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The placed snapshot of `nodes`, for index and paint-order tests.
+    fn placed_of(nodes: Vec<NodeRender>) -> PlacedNodes {
+        use std::rc::Rc;
+
+        use crate::core::viewport::Point;
+
+        super::super::place_nodes(Rc::new(nodes), Point::default())
+    }
 
     /// A node with an id, a z-index and a parent link, for paint-order tests.
     fn ordered_node(id: &str, z: Option<i32>, parent: Option<&str>) -> NodeRender {
@@ -382,6 +399,59 @@ mod tests {
     }
 
     #[test]
+    fn paint_z_resolves_duplicate_parents_last_wins_and_stops_at_the_id_cycle() {
+        // `a` appears twice: first parented to `b`, last a root carrying the
+        // high z. The former per-call walk resolved every parent id through
+        // its last-wins map and stopped at a repeated *id*, so walking from
+        // the first `a` reaches `b` and stops when `b`'s parent names `a`
+        // again — never crediting the last `a`'s z from the first one's
+        // walk. The precomputed walk keys its visited marks on the same
+        // canonical (last) entry per id, so the values agree.
+        let placed = placed_of(vec![
+            ordered_node("a", None, Some("b")),
+            ordered_node("b", Some(10), Some("a")),
+            ordered_node("a", Some(100), None),
+            ordered_node("d", None, None),
+        ]);
+        let selected = BTreeSet::new();
+        let paint = PaintZ::new(&placed, ZIndexMode::Basic, true, &selected);
+
+        assert_eq!(
+            paint.node_z_at(0),
+            11,
+            "the first a stops at the repeated id"
+        );
+        assert_eq!(paint.node_z_at(1), 101, "b rides the last a it resolves to");
+        assert_eq!(
+            paint.node_z_at(2),
+            100,
+            "the last a is a root with its own z"
+        );
+        assert_eq!(paint.node_z_at(3), 0, "an unrelated root keeps its own z");
+
+        // An edge endpoint also resolves last-wins: `a` reads as the root
+        // last copy for edge contribution, so an a-to-d edge carries no
+        // endpoint lift, while b-to-d rides b's stacked z.
+        let edge = |id: &str, source: &str, target: &str| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            ..EdgeRender::default()
+        };
+
+        assert_eq!(
+            paint.edge_z(&edge("e1", "a", "d")),
+            0,
+            "the last a is unparented and unlifted, so it contributes nothing"
+        );
+        assert_eq!(
+            paint.edge_z(&edge("e2", "b", "d")),
+            101,
+            "b is parented and rides its stacked z"
+        );
+    }
+
+    #[test]
     fn a_node_that_holds_a_child_is_a_container() {
         let mut parent = NodeRender::new("p", 0.0, 0.0, "P");
         parent.width = Some(300.0);
@@ -390,17 +460,19 @@ mod tests {
         child.parent_id = Some("p".to_owned());
         let mut nested = NodeRender::new("n", 10.0, 10.0, "N");
         nested.parent_id = Some("c".to_owned());
-        let nodes = vec![parent, child, nested, NodeRender::new("d", 400.0, 0.0, "D")];
+        let placed = placed_of(vec![
+            parent,
+            child,
+            nested,
+            NodeRender::new("d", 400.0, 0.0, "D"),
+        ]);
 
-        let containers = container_ids(&nodes);
-
-        assert_eq!(
-            containers,
-            BTreeSet::from(["p", "c"]),
+        assert!(
+            placed.is_container("p") && placed.is_container("c"),
             "a node with a child is a container, even when it is a child itself"
         );
         assert!(
-            !containers.contains("d"),
+            !placed.is_container("d") && !placed.is_container("n"),
             "a childless node stays in the regular band"
         );
     }
@@ -412,8 +484,7 @@ mod tests {
         parent.height = Some(200.0);
         let mut child = NodeRender::new("c", 20.0, 20.0, "C");
         child.parent_id = Some("p".to_owned());
-        let nodes = vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")];
-        let parented = parented_ids(&nodes);
+        let placed = placed_of(vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")]);
 
         let child_edge = EdgeRender {
             id: "e1".to_owned(),
@@ -431,25 +502,25 @@ mod tests {
         assert!(edge_in_layer(
             EdgeLayer::AboveNodes,
             &child_edge,
-            &parented,
+            &placed,
             ZIndexMode::Basic
         ));
         assert!(!edge_in_layer(
             EdgeLayer::BelowNodes,
             &child_edge,
-            &parented,
+            &placed,
             ZIndexMode::Basic
         ));
         assert!(edge_in_layer(
             EdgeLayer::BelowNodes,
             &root_edge,
-            &parented,
+            &placed,
             ZIndexMode::Basic
         ));
         assert!(!edge_in_layer(
             EdgeLayer::AboveNodes,
             &root_edge,
-            &parented,
+            &placed,
             ZIndexMode::Basic
         ));
 
@@ -458,13 +529,13 @@ mod tests {
             assert!(edge_in_layer(
                 EdgeLayer::BelowNodes,
                 edge,
-                &parented,
+                &placed,
                 ZIndexMode::Manual
             ));
             assert!(!edge_in_layer(
                 EdgeLayer::AboveNodes,
                 edge,
-                &parented,
+                &placed,
                 ZIndexMode::Manual
             ));
         }
@@ -488,14 +559,14 @@ mod tests {
         };
         plain.z_index = Some(9);
 
-        let nodes = vec![
+        let placed = placed_of(vec![
             NodeRender::new("a", 0.0, 0.0, "A"),
             NodeRender::new("b", 200.0, 0.0, "B"),
-        ];
+        ]);
         let selected_nodes = BTreeSet::new();
 
         let z = |mode: ZIndexMode, edge: &EdgeRender| {
-            PaintZ::new(&nodes, mode, true, &selected_nodes).edge_z(edge)
+            PaintZ::new(&placed, mode, true, &selected_nodes).edge_z(edge)
         };
 
         assert!(
@@ -515,7 +586,7 @@ mod tests {
         parent.z_index = Some(5);
         let mut child = NodeRender::new("c", 20.0, 20.0, "C");
         child.parent_id = Some("p".to_owned());
-        let nodes = vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")];
+        let placed = placed_of(vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")]);
 
         let edge = EdgeRender {
             id: "e1".to_owned(),
@@ -530,7 +601,7 @@ mod tests {
             ..EdgeRender::default()
         };
         let selected = BTreeSet::new();
-        let paint = PaintZ::new(&nodes, ZIndexMode::Basic, true, &selected);
+        let paint = PaintZ::new(&placed, ZIndexMode::Basic, true, &selected);
 
         assert!(
             paint.edge_z(&edge) > paint.edge_z(&plain),
@@ -545,8 +616,7 @@ mod tests {
         parent.height = Some(200.0);
         let mut child = NodeRender::new("c", 20.0, 20.0, "C");
         child.parent_id = Some("p".to_owned());
-        let nodes = vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")];
-        let parented = parented_ids(&nodes);
+        let placed = placed_of(vec![parent, child, NodeRender::new("d", 400.0, 0.0, "D")]);
 
         let child_edge = EdgeRender {
             id: "e1".to_owned(),
@@ -561,18 +631,19 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        assert!(edge_in_subflow(&child_edge, &parented), "a child's edge");
+        assert!(edge_in_subflow(&child_edge, &placed), "a child's edge");
         assert!(
-            !edge_in_subflow(&root_edge, &parented),
+            !edge_in_subflow(&root_edge, &placed),
             "an edge between roots stays under the nodes"
         );
     }
 
     #[test]
-    fn parented_ids_matches_the_scan_semantics_for_duplicate_ids() {
+    fn parented_lookup_matches_the_scan_semantics_for_duplicate_ids() {
         // `x` appears twice: once as a root, once parented. The old scan
         // answered true for `x` because any parented match counts, and the
-        // set keeps that: `x` is in it because one of its copies is parented.
+        // snapshot index keeps that: `x` reads parented because one of its
+        // copies is parented.
         let nodes = vec![
             ordered_node("p", None, None),
             ordered_node("c", None, Some("p")),
@@ -582,12 +653,18 @@ mod tests {
             ordered_node("y", None, None),
             ordered_node("y", None, None),
         ];
-        let parented = parented_ids(&nodes);
+        let placed = placed_of(nodes.clone());
 
-        assert_eq!(
-            parented,
-            ["c", "x"].into_iter().collect::<FxHashSet<_>>(),
+        assert!(
+            placed.is_parented("c") && placed.is_parented("x"),
             "only ids with a parented copy are parented"
+        );
+        assert!(
+            !placed.is_parented("p")
+                && !placed.is_parented("d")
+                && !placed.is_parented("y")
+                && !placed.is_parented("missing"),
+            "root-only and unknown ids are not parented"
         );
 
         let scanned = |edge: &EdgeRender| {
@@ -641,7 +718,7 @@ mod tests {
 
         for edge in &edges {
             assert_eq!(
-                edge_in_subflow(edge, &parented),
+                edge_in_subflow(edge, &placed),
                 scanned(edge),
                 "the set check agrees with the scan for edge {} ({} -> {})",
                 edge.id,
@@ -651,7 +728,7 @@ mod tests {
         }
 
         // An empty graph parents nothing.
-        assert!(!edge_in_subflow(&edges[0], &parented_ids(&[])));
+        assert!(!edge_in_subflow(&edges[0], &PlacedNodes::default()));
 
         // Both endpoints parented still paints above, through the `||`.
         let both = EdgeRender {
@@ -660,6 +737,6 @@ mod tests {
             target: "x".to_owned(),
             ..EdgeRender::default()
         };
-        assert!(edge_in_subflow(&both, &parented));
+        assert!(edge_in_subflow(&both, &placed));
     }
 }

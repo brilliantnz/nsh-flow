@@ -35,9 +35,7 @@ use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::paint::{paint_marquee, reconnect_endpoint_view};
 use super::super::payload::{edge_label, edge_reconnectable, usable_width};
-use super::super::placement::{
-    BuiltInKind, EdgeLayer, NodeIndex, edge_in_layer, edge_visible, parented_ids, route_edge,
-};
+use super::super::placement::{BuiltInKind, EdgeLayer, edge_in_layer, edge_visible, route_edge};
 use super::super::{
     BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
 };
@@ -475,17 +473,15 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                     label_live.with(|live| {
                         let visible = owned.visible_rect();
                         let mut labels: Vec<AnyElement> = Vec::new();
-                        let index = NodeIndex::new(node_list);
 
                         let mode = label_mode.get();
                         let connection_mode = current_connection_mode(label_connection_rule);
-                        let parented = parented_ids(node_list.payloads());
 
                         for edge in edge_list.iter() {
                             // Each edge has one label, in the band its layer
                             // paints: below the nodes for a regular edge, over
                             // the container for one that reaches a child.
-                            if !edge_in_layer(layer, edge, &parented, mode) {
+                            if !edge_in_layer(layer, edge, node_list, mode) {
                                 continue;
                             }
 
@@ -503,7 +499,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                                 continue;
                             };
 
-                            let Some((source, target)) = index.pair(edge) else {
+                            let Some((source, target)) = node_list.pair(edge) else {
                                 continue;
                             };
 
@@ -522,7 +518,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
 
                             let Some(routed) = route_edge(
                                 edge,
-                                &index,
+                                node_list,
                                 label_hub.registry(),
                                 label_defaults.as_ref(),
                                 connection_mode,

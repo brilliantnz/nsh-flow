@@ -9,12 +9,12 @@ use super::super::{
     PathOptions, Point, RoutedPath, Stored, routed_path_only,
 };
 
-use super::{NodeIndex, NodeOffsets, edge_endpoint};
+use super::{NodeOffsets, PlacedNodes, edge_endpoint};
 
 /// Both endpoints of an edge, resolved through the handle registry.
 pub(crate) fn edge_endpoints(
     edge: &EdgeRender,
-    index: &NodeIndex<'_>,
+    placed: &PlacedNodes,
     registry: &HandleRegistry,
     connection_mode: ConnectionMode,
     offsets: Option<NodeOffsets<'_>>,
@@ -23,7 +23,7 @@ pub(crate) fn edge_endpoints(
         &edge.source,
         HandleKind::Source,
         edge.source_handle.as_deref(),
-        index,
+        placed,
         registry,
         connection_mode,
         offsets,
@@ -32,7 +32,7 @@ pub(crate) fn edge_endpoints(
         &edge.target,
         HandleKind::Target,
         edge.target_handle.as_deref(),
-        index,
+        placed,
         registry,
         connection_mode,
         offsets,
@@ -152,13 +152,13 @@ impl RoutedEdge<'_> {
 /// or no eligible handle anchors one of its ends.
 pub(crate) fn route_edge<'a>(
     edge: &'a EdgeRender,
-    index: &NodeIndex<'_>,
+    placed: &PlacedNodes,
     registry: &HandleRegistry,
     defaults: Option<&'a DefaultEdgeOptions>,
     connection_mode: ConnectionMode,
     offsets: Option<NodeOffsets<'_>>,
 ) -> Option<RoutedEdge<'a>> {
-    let (source, target) = edge_endpoints(edge, index, registry, connection_mode, offsets)?;
+    let (source, target) = edge_endpoints(edge, placed, registry, connection_mode, offsets)?;
     let resolved = resolved_edge_options(edge, defaults);
 
     Some(RoutedEdge {
@@ -371,14 +371,9 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) = edge_endpoints(
-            &edge,
-            &NodeIndex::new(&placed),
-            &registry,
-            ConnectionMode::Strict,
-            None,
-        )
-        .expect("both nodes exist");
+        let (source, target) =
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
+                .expect("both nodes exist");
 
         assert_eq!(
             source,
@@ -415,14 +410,8 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, _) = edge_endpoints(
-            &edge,
-            &NodeIndex::new(&placed),
-            &registry,
-            ConnectionMode::Strict,
-            None,
-        )
-        .expect("both nodes exist");
+        let (source, _) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
+            .expect("both nodes exist");
 
         assert_eq!(
             source.point,
@@ -450,14 +439,9 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) = edge_endpoints(
-            &edge,
-            &NodeIndex::new(&placed),
-            &registry,
-            ConnectionMode::Strict,
-            None,
-        )
-        .expect("both nodes exist");
+        let (source, target) =
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
+                .expect("both nodes exist");
 
         assert_eq!(
             source.side,
@@ -641,9 +625,8 @@ mod tests {
         let edge = pair_edge(Some("out"), Some("in"));
 
         for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
-            let (source, target) =
-                edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, mode, None)
-                    .expect("both named handles exist");
+            let (source, target) = edge_endpoints(&edge, &placed, &registry, mode, None)
+                .expect("both named handles exist");
 
             assert_eq!(
                 source,
@@ -699,14 +682,14 @@ mod tests {
             let named = pair_edge(Some("in"), None);
 
             assert!(
-                edge_endpoints(&named, &NodeIndex::new(&placed), &registry, mode, None).is_none(),
+                edge_endpoints(&named, &placed, &registry, mode, None).is_none(),
                 "a source end naming a target handle resolves nowhere in {mode:?} mode",
             );
 
             let id_less = pair_edge(None, None);
 
             assert!(
-                edge_endpoints(&id_less, &NodeIndex::new(&placed), &registry, mode, None).is_none(),
+                edge_endpoints(&id_less, &placed, &registry, mode, None).is_none(),
                 "an id-less source end on a target-only node resolves nowhere in {mode:?} mode",
             );
         }
@@ -736,25 +719,12 @@ mod tests {
         let edge = pair_edge(None, Some("out"));
 
         assert!(
-            edge_endpoints(
-                &edge,
-                &NodeIndex::new(&placed),
-                &registry,
-                ConnectionMode::Strict,
-                None,
-            )
-            .is_none(),
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None,).is_none(),
             "strict mode never anchors a target end on a source handle",
         );
 
-        let (_, target) = edge_endpoints(
-            &edge,
-            &NodeIndex::new(&placed),
-            &registry,
-            ConnectionMode::Loose,
-            None,
-        )
-        .expect("loose mode anchors the target end on the named source handle");
+        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Loose, None)
+            .expect("loose mode anchors the target end on the named source handle");
 
         assert_eq!(
             target,
@@ -790,25 +760,12 @@ mod tests {
         let edge = pair_edge(None, None);
 
         assert!(
-            edge_endpoints(
-                &edge,
-                &NodeIndex::new(&placed),
-                &registry,
-                ConnectionMode::Strict,
-                None,
-            )
-            .is_none(),
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None,).is_none(),
             "strict mode never anchors an id-less target end on a source handle",
         );
 
-        let (_, target) = edge_endpoints(
-            &edge,
-            &NodeIndex::new(&placed),
-            &registry,
-            ConnectionMode::Loose,
-            None,
-        )
-        .expect("loose mode anchors the id-less target end on the source handle");
+        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Loose, None)
+            .expect("loose mode anchors the id-less target end on the source handle");
 
         assert_eq!(
             target,
@@ -890,9 +847,8 @@ mod tests {
             let edge = pair_edge(source_handle, target_handle);
 
             for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
-                let (source, target) =
-                    edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, mode, None)
-                        .expect("a falsy id anchors on the first eligible handle");
+                let (source, target) = edge_endpoints(&edge, &placed, &registry, mode, None)
+                    .expect("a falsy id anchors on the first eligible handle");
 
                 assert_eq!(
                     source, expected_source,
@@ -976,9 +932,8 @@ mod tests {
             let edge = pair_edge(source_handle, target_handle);
 
             for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
-                let (source, target) =
-                    edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, mode, None)
-                        .expect("a falsy id anchors on the first registered handle");
+                let (source, target) = edge_endpoints(&edge, &placed, &registry, mode, None)
+                    .expect("a falsy id anchors on the first registered handle");
 
                 assert_eq!(
                     source, expected_source,
@@ -1027,9 +982,8 @@ mod tests {
         let edge = pair_edge(None, Some("x"));
 
         for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
-            let (_, target) =
-                edge_endpoints(&edge, &NodeIndex::new(&placed), &registry, mode, None)
-                    .expect("the named target handle exists");
+            let (_, target) = edge_endpoints(&edge, &placed, &registry, mode, None)
+                .expect("the named target handle exists");
 
             assert_eq!(
                 target,
@@ -1077,14 +1031,9 @@ mod tests {
 
         for (source_handle, target_handle) in [(None, None), (Some(""), Some(""))] {
             let edge = pair_edge(source_handle, target_handle);
-            let (_, target) = edge_endpoints(
-                &edge,
-                &NodeIndex::new(&placed),
-                &registry,
-                ConnectionMode::Loose,
-                None,
-            )
-            .expect("a falsy loose target anchors on an eligible handle");
+            let (_, target) =
+                edge_endpoints(&edge, &placed, &registry, ConnectionMode::Loose, None)
+                    .expect("a falsy loose target anchors on an eligible handle");
 
             assert_eq!(
                 target,
@@ -1138,16 +1087,14 @@ mod tests {
             let bad_source = pair_edge(Some("nope"), Some("in"));
 
             assert!(
-                edge_endpoints(&bad_source, &NodeIndex::new(&placed), &registry, mode, None)
-                    .is_none(),
+                edge_endpoints(&bad_source, &placed, &registry, mode, None).is_none(),
                 "an unknown source handle id resolves nowhere in {mode:?} mode",
             );
 
             let bad_target = pair_edge(Some("out"), Some("nope"));
 
             assert!(
-                edge_endpoints(&bad_target, &NodeIndex::new(&placed), &registry, mode, None)
-                    .is_none(),
+                edge_endpoints(&bad_target, &placed, &registry, mode, None).is_none(),
                 "an unknown target handle id resolves nowhere in {mode:?} mode",
             );
         }
@@ -1179,14 +1126,8 @@ mod tests {
 
         let placed = placed_pair();
         let edge = pair_edge(None, Some("in"));
-        let (_, target) = edge_endpoints(
-            &edge,
-            &NodeIndex::new(&placed),
-            &registry,
-            ConnectionMode::Strict,
-            None,
-        )
-        .expect("a culled node still anchors its edge at the retired handle");
+        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
+            .expect("a culled node still anchors its edge at the retired handle");
 
         assert_eq!(
             target,
@@ -1228,14 +1169,8 @@ mod tests {
         let nodes = vec![NodeRender::new("a", 0.0, 0.0, "A"), moved_b];
         let placed = super::super::place_nodes(std::rc::Rc::new(nodes), Point::default());
         let edge = pair_edge(None, Some("in"));
-        let (_, target) = edge_endpoints(
-            &edge,
-            &NodeIndex::new(&placed),
-            &registry,
-            ConnectionMode::Strict,
-            None,
-        )
-        .expect("the moved culled node still anchors its edge");
+        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
+            .expect("the moved culled node still anchors its edge");
 
         assert_eq!(
             target,
@@ -1283,14 +1218,7 @@ mod tests {
         let edge = pair_edge(None, Some("gone"));
 
         assert!(
-            edge_endpoints(
-                &edge,
-                &NodeIndex::new(&placed),
-                &registry,
-                ConnectionMode::Strict,
-                None,
-            )
-            .is_none(),
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None,).is_none(),
             "a live handle on the node means a wrong id resolves nowhere, dead entry notwithstanding",
         );
     }
@@ -1323,14 +1251,7 @@ mod tests {
         let edge = pair_edge(None, Some("in"));
 
         assert!(
-            edge_endpoints(
-                &edge,
-                &NodeIndex::new(&placed),
-                &registry,
-                ConnectionMode::Strict,
-                None,
-            )
-            .is_none(),
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None,).is_none(),
             "a node missing from the graph resolves no endpoint, tombstone or not",
         );
     }

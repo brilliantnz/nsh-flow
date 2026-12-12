@@ -25,8 +25,8 @@ use super::super::input::multi_modifier;
 use super::super::paint::{paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, gate_open};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, NodeIndex, PlacedNodes, edge_in_layer, edge_visible, fit_bounds,
-    parented_ids, resolved_edge_options, route_edge,
+    EdgeLayer, EdgePaint, PlacedNodes, edge_in_layer, edge_visible, fit_bounds,
+    resolved_edge_options, route_edge,
 };
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{PINCH_STEP_EPSILON, pinch_settled_viewport, pinch_step_zoom};
@@ -212,19 +212,15 @@ fn dashes_should_run(
     // One pass, one resolution per candidate: animated exactly as paint
     // decides it (the edge's own flag over the view defaults, so a
     // default-animated edge that paints its dashes also ticks them), then
-    // the paint cull. The node index builds lazily on the first animated
-    // candidate, so a graph with nothing animated builds no index on any
-    // effect run — the early-out the former two-pass gate kept, without
-    // resolving every edge twice.
-    let mut index: Option<NodeIndex<'_>> = None;
-
+    // the paint cull. Endpoint lookups read the placed snapshot's built-in
+    // index, so nothing builds lazily here: a graph with nothing animated
+    // still resolves each candidate once and builds no index of its own.
     edges.iter().any(|edge| {
         if !resolved_edge_options(edge, defaults).animated {
             return false;
         }
 
-        let index = index.get_or_insert_with(|| NodeIndex::new(placed));
-        let Some((source, target)) = index.pair(edge) else {
+        let Some((source, target)) = placed.pair(edge) else {
             return false;
         };
 
@@ -574,7 +570,7 @@ pub(super) fn paint_above(state: &State) -> impl Fn() -> Painter + 'static {
 
         // Borrow the payloads and the selection; see `paint_canvas`.
         placed.with(|nodes| {
-            if !nodes.payloads().iter().any(|node| node.parent_id.is_some()) {
+            if !nodes.has_subflow() {
                 return Painter::new();
             }
 
@@ -1022,11 +1018,10 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
         let mut stops: Vec<AnyElement> = Vec::new();
 
         if !disable_keyboard_a11y.get() {
-            let index = NodeIndex::new(&node_list);
             let connection_mode = current_connection_mode(connection_rule);
 
             for edge in edge_list.iter() {
-                let Some((source, target)) = index.pair(edge) else {
+                let Some((source, target)) = node_list.pair(edge) else {
                     continue;
                 };
 
@@ -1053,7 +1048,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                 // commit rebuilds them with the painted edge.
                 let Some(routed) = route_edge(
                     edge,
-                    &index,
+                    &node_list,
                     hub.registry(),
                     focus_defaults.as_ref(),
                     connection_mode,
@@ -1232,15 +1227,13 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
         if !registered.is_empty() {
             let edge_list = edge_list.get();
             let node_list = node_list.get();
-            let index = NodeIndex::new(&node_list);
             let live = live_drag.get();
             let visible = owned.visible_rect();
             let mode = mode.get();
             let connection_mode = current_connection_mode(connection_rule);
-            let parented = parented_ids(node_list.payloads());
 
             for edge in edge_list.iter() {
-                if !edge_in_layer(layer, edge, &parented, mode) {
+                if !edge_in_layer(layer, edge, &node_list, mode) {
                     continue;
                 }
 
@@ -1251,7 +1244,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                     continue;
                 };
 
-                let Some((source, target)) = index.pair(edge) else {
+                let Some((source, target)) = node_list.pair(edge) else {
                     continue;
                 };
 
@@ -1270,7 +1263,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
 
                 let Some(routed) = route_edge(
                     edge,
-                    &index,
+                    &node_list,
                     hub.registry(),
                     type_defaults.as_ref(),
                     connection_mode,

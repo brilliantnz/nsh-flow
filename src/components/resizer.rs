@@ -10,7 +10,6 @@
 //! from the same math at the end.
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -21,7 +20,7 @@ use crate::bridge::{
     EdgeRender, NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams,
     ResizePosition, ShouldResize,
 };
-use crate::components::flow_view::placement::{NodeIndex, PlacedNodes, container_ids};
+use crate::components::flow_view::placement::PlacedNodes;
 use crate::components::flow_view::{
     NshFlowViewEvent, NshFlowViewScope, Selection, extent_box, input_allowed,
 };
@@ -390,29 +389,14 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
         }
     });
 
-    // One placed-bounds lookup per commit: a live drag re-runs every control's
-    // computed each frame, and scanning the whole node list per control would
-    // be quadratic on a large graph.
-    let placed_bounds: Memo<Rc<HashMap<String, Rect>>> = computed({
-        let placed = parts.placed;
-
-        move || {
-            let bounds = placed.with(|list| {
-                list.iter()
-                    .map(|entry| (entry.payload.id.clone(), entry.rect))
-                    .collect::<HashMap<String, Rect>>()
-            });
-
-            Rc::new(bounds)
-        }
-    });
-
+    // Controls read bounds from the placed memo itself: a live drag re-runs
+    // every control's computed each frame, and the snapshot's index answers
+    // the lookup without scanning the node list per control.
     dynamic(move || {
         let _ = parts.version.get();
         let selected = parts.selection.get();
         let registrations = parts.registrations.get_untracked();
         let node_list = parts.placed.get_untracked();
-        let containers = container_ids(node_list.payloads());
         let mut items: Vec<AnyElement> = Vec::new();
 
         for spec in &registrations {
@@ -420,7 +404,7 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
                 continue;
             };
 
-            if containers.contains(entry.payload.id.as_str()) != parts.containers {
+            if node_list.is_container(entry.payload.id.as_str()) != parts.containers {
                 continue;
             }
 
@@ -436,7 +420,7 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
                     *control,
                     entry,
                     bounds,
-                    placed_bounds,
+                    parts.placed,
                 ));
             }
         }
@@ -516,7 +500,7 @@ fn control_geometry(
     handle_size: f64,
     follow_x: &AnimatedNode,
     follow_y: &AnimatedNode,
-    placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
+    placed: Memo<PlacedNodes>,
 ) -> View {
     let live_rect = {
         let node_id = node.payload.id.clone();
@@ -529,10 +513,11 @@ fn control_geometry(
                         .map(|live| live.offset)
                 })
                 .unwrap_or_default();
-            let rect = placed_bounds
+            // The last entry's box: the string map this replaced collected
+            // last-wins, so the lookup keeps that reading for duplicate ids.
+            let rect = placed
                 .get()
-                .get(&node_id)
-                .copied()
+                .last_box_of(&node_id)
                 .filter(|bounds| usable_box(*bounds))
                 .map_or(rect, |bounds| control_rect(bounds, control, handle_size));
 
@@ -576,7 +561,7 @@ fn control_view(
     control: ResizeControlSpec,
     node: super::flow_view::placement::PlacedNode<'_>,
     bounds: Rect,
-    placed_bounds: Memo<Rc<HashMap<String, Rect>>>,
+    placed: Memo<PlacedNodes>,
 ) -> AnyElement {
     // The handle size reads the token when the layer builds this control;
     // the layer rebuilds on every settle, so a runtime token change lands
@@ -624,7 +609,7 @@ fn control_view(
         handle_size,
         &follow_x,
         &follow_y,
-        placed_bounds,
+        placed,
     );
 
     let mut control_view = control_view
@@ -1101,8 +1086,7 @@ fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
     use crate::components::flow_view::placement::PayloadIndex;
 
     let placed = parts.placed.get_untracked();
-    let placed_index = NodeIndex::new(&placed);
-    let Some(entry) = placed_index.get(id) else {
+    let Some(entry) = placed.get(id) else {
         return parts
             .extent
             .get_untracked()
@@ -1120,7 +1104,7 @@ fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
 
     let payload = parts.nodes.get_untracked();
 
-    extent_box(entry.payload, &placed_index, &PayloadIndex::new(&payload))
+    extent_box(entry.payload, &placed, &PayloadIndex::new(&payload))
 }
 
 /// Clamps a resized box into `extent` while the opposite edge stays fixed.

@@ -10,7 +10,7 @@ use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::bridge::{EdgeRender, NodeRender, PanelPosition};
-use crate::components::flow_view::placement::{NodeIndex, PlacedNode, PlacedNodes};
+use crate::components::flow_view::placement::{PlacedNode, PlacedNodes};
 use crate::components::flow_view::{
     LiveDrag, NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
@@ -684,12 +684,10 @@ fn edge_lines(
     edges: &[EdgeRender],
     projection: Projection,
 ) -> Vec<(Point, Point)> {
-    let index = NodeIndex::new(placed);
-
     edges
         .iter()
         .filter_map(|edge| {
-            let (source, target) = index.pair(edge)?;
+            let (source, target) = placed.pair(edge)?;
             let source = usable_box(source.rect)?;
             let target = usable_box(target.rect)?;
 

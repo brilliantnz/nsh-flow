@@ -11,7 +11,6 @@ use crate::components::geom::px;
 use crate::core::viewport::Point;
 
 use super::super::super::drag::{drag_commits, live_drag_offset, payload_position, reset_drag};
-use super::super::super::placement::NodeIndex;
 use super::super::super::selection::{Selection, selected_payloads};
 use super::super::super::{DragItem, NshFlowViewEvent, input_allowed};
 use super::super::State;
@@ -413,7 +412,6 @@ fn emit_live_drag(
         extent.get_untracked().and_then(Extent::rect),
     );
     let selected_now = selected.get_untracked();
-    let placed_index = NodeIndex::new(&placed_now);
     let mut commit_by_id: HashMap<&str, _> = HashMap::with_capacity(commits.len());
 
     for commit in &commits {
@@ -425,7 +423,7 @@ fn emit_live_drag(
         .filter_map(|item| {
             let node = nodes_now.iter().find(|node| node.id == item.id)?;
             let commit = commit_by_id.get(item.id.as_str())?;
-            let position = payload_position(commit, &commit_by_id, &placed_index, node_origin);
+            let position = payload_position(commit, &commit_by_id, &placed_now, node_origin);
 
             Some(NodeRender {
                 x: position.x,

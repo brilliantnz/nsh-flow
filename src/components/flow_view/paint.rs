@@ -3,10 +3,7 @@
 //! Edge sets, markers, the in-progress connection line and the selection
 //! marquee paint in flow coordinates under the shared pan and zoom.
 
-use super::placement::{
-    NodeIndex, PaintZ, PlacedNodes, RoutedEdge, edge_in_layer, edge_visible, parented_ids,
-    route_edge,
-};
+use super::placement::{PaintZ, PlacedNodes, RoutedEdge, edge_in_layer, edge_visible, route_edge};
 use super::{
     ANIMATED_DASH, ANIMATED_DASH_GAP, AccessibilityRole, Accessible, ActiveConnection,
     AnimatedNode, AnimatedValue, AnyElement, BoxGesture, CONNECTION_CURVATURE_FRACTION,
@@ -42,14 +39,9 @@ pub(super) fn paint_edge_set(
     // 1000 when elevation is on and the mode is not manual, and an edge
     // touching a parented or elevated-selected endpoint rides that node's z,
     // so a selection is never buried under another edge at a crossing.
-    let z = PaintZ::new(placed.payloads(), paint.mode, paint.elevate, paint.selected);
-    // One node index for the whole pass: endpoint lookups were a linear node
-    // scan per edge.
-    let index = NodeIndex::new(placed);
-
-    // The parented ids, once for the pass: the layer check is then one set
-    // lookup per endpoint instead of a node scan.
-    let parented = parented_ids(placed.payloads());
+    let z = PaintZ::new(placed, paint.mode, paint.elevate, paint.selected);
+    // Endpoint lookups and the parented check read the placed snapshot's
+    // built-in indexes: no per-pass index build, no node scan per edge.
     // The default marker ink parses once for the whole pass, not per marker.
     let default_marker_ink = paint.default_marker_color.and_then(Ink::parse);
     let mut ordered: Vec<&EdgeRender> = edges.iter().collect();
@@ -57,11 +49,11 @@ pub(super) fn paint_edge_set(
     ordered.sort_by_key(|edge| z.edge_z(edge));
 
     for edge in ordered {
-        if !edge_in_layer(paint.layer, edge, &parented, paint.mode) {
+        if !edge_in_layer(paint.layer, edge, placed, paint.mode) {
             continue;
         }
 
-        let Some((source_node, target_node)) = index.pair(edge) else {
+        let Some((source_node, target_node)) = placed.pair(edge) else {
             continue;
         };
 
@@ -90,7 +82,7 @@ pub(super) fn paint_edge_set(
         // endpoints the marker tips anchor on.
         let Some(routed_edge) = route_edge(
             edge,
-            &index,
+            placed,
             paint.hub,
             paint.defaults,
             paint.connection_mode,
