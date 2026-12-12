@@ -89,9 +89,13 @@ pub(crate) struct HandleRegistry {
     /// a falsy-id edge keeps anchoring on the same handle across remounts.
     order: Rc<RefCell<Vec<String>>>,
 
-    /// O(1) membership mirror of `order`; rebuilt from the surviving
-    /// order when dead keys are shed.
-    order_keys: Rc<RefCell<HashSet<String>>>,
+    /// Registration slot of every key in `order`, by key: O(1)
+    /// membership plus the first-registered comparison, without
+    /// scanning `order`. A key's slot is its index in `order`, rebuilt
+    /// from the surviving order when dead keys are shed. Like `order`,
+    /// a key's slot survives plain removal and retirement (tombstones),
+    /// so re-registering resumes its first-registered place.
+    seqs: Rc<RefCell<HashMap<String, usize>>>,
 
     /// Bumped when a handle box changes, so a canvas paint that reads the
     /// registry re-runs after the handles measure.
@@ -113,7 +117,7 @@ impl HandleRegistry {
             handles: Rc::new(RefCell::new(BTreeMap::new())),
             dead: Rc::new(RefCell::new(BTreeMap::new())),
             order: Rc::new(RefCell::new(Vec::new())),
-            order_keys: Rc::new(RefCell::new(HashSet::new())),
+            seqs: Rc::new(RefCell::new(HashMap::new())),
             version: Some(version),
         }
     }
@@ -145,10 +149,20 @@ impl HandleRegistry {
             key
         };
 
+        // A first-ever registration takes the slot it is about to occupy
+        // at the end of `order`; a tombstoned key already holds its
+        // slot, so a re-registration resumes its first-registered place
+        // instead of taking a new one at the back.
         let first_ever_registered = {
-            let mut order_keys = self.order_keys.borrow_mut();
+            let mut seqs = self.seqs.borrow_mut();
 
-            order_keys.insert(first_ever.clone())
+            if seqs.contains_key(&first_ever) {
+                false
+            } else {
+                seqs.insert(first_ever.clone(), self.order.borrow().len());
+
+                true
+            }
         };
 
         if first_ever_registered {
@@ -193,7 +207,14 @@ impl HandleRegistry {
             order.clone()
         };
 
-        *self.order_keys.borrow_mut() = survivors.iter().cloned().collect();
+        // Slots are the surviving order's indexes, so the shed keeps
+        // every survivor's relative first-registered place, and a key
+        // that returns after being shed takes a fresh slot at the back.
+        *self.seqs.borrow_mut() = survivors
+            .iter()
+            .enumerate()
+            .map(|(slot, key)| (key.clone(), slot))
+            .collect();
 
         let survivor_set: HashSet<&str> = survivors.iter().map(String::as_str).collect();
         let mut dead = self.dead.borrow_mut();
@@ -339,17 +360,41 @@ impl HandleRegistry {
         self.dead.borrow().get(&handle_key(node, kind, id)).cloned()
     }
 
+    /// The entries under `prefix` in key order. Registry keys are
+    /// `"{node}\u{1f}{kind}\u{1f}{id}"`, so one node's (one kind's)
+    /// entries are a single contiguous `BTreeMap` range: seeking to the
+    /// prefix and stopping at the first key outside it touches only
+    /// that node's entries, never the whole registry.
+    fn prefixed<'a>(
+        store: &'a BTreeMap<String, RegisteredEntry>,
+        prefix: &'a str,
+    ) -> impl Iterator<Item = (&'a String, &'a RegisteredEntry)> + 'a {
+        store
+            .range(prefix.to_owned()..)
+            .take_while(move |(key, _)| key.starts_with(prefix))
+    }
+
+    /// The earliest-registered entry among `candidates`, by
+    /// registration slot. A candidate with no slot — impossible for
+    /// entries this registry inserted, whose keys always hold one
+    /// until shed — sorts last rather than winning by accident.
+    fn earliest<'a>(
+        candidates: impl Iterator<Item = (&'a String, &'a RegisteredEntry)>,
+        seqs: &HashMap<String, usize>,
+    ) -> Option<&'a RegisteredEntry> {
+        candidates
+            .min_by_key(|(key, _)| seqs.get(key.as_str()).copied().unwrap_or(usize::MAX))
+            .map(|(_, entry)| entry)
+    }
+
     /// The first retired entry for `node` and `kind`, in registration
     /// order, when one exists.
     fn first_dead_entry(&self, node: &str, kind: HandleKind) -> Option<RegisteredEntry> {
-        let order = self.order.borrow();
+        let prefix = format!("{node}\u{1f}{}\u{1f}", kind_tag(kind));
         let dead = self.dead.borrow();
+        let seqs = self.seqs.borrow();
 
-        order
-            .iter()
-            .filter_map(|key| dead.get(key))
-            .find(|entry| entry.handle.node_id == node && entry.handle.kind == kind)
-            .cloned()
+        Self::earliest(Self::prefixed(&dead, &prefix), &seqs).cloned()
     }
 
     /// The registered handle for `node`, `kind` and `id`, when it exists.
@@ -365,27 +410,33 @@ impl HandleRegistry {
     /// Whether any handle is registered on `node`, under either kind and any
     /// id.
     ///
-    /// This scans the registry values; the scan is over nothing — and so
-    /// free — while no handle is registered.
+    /// The node's keys share the `"{node}\u{1f}"` prefix, so this seeks
+    /// to that range's start instead of scanning every registered
+    /// handle — the scan ran per edge end on every canvas repaint,
+    /// including each repaint a mounting handle's version bump caused.
     pub(crate) fn has_any_handle(&self, node: &str) -> bool {
+        let prefix = format!("{node}\u{1f}");
+
         self.handles
             .borrow()
-            .values()
-            .any(|entry| entry.handle.node_id == node)
+            .range(prefix.clone()..)
+            .next()
+            .is_some_and(|(key, _)| key.starts_with(&prefix))
     }
 
     /// The first registered handle for `node` and `kind`, in registration
     /// order, when one exists.
+    ///
+    /// The candidates are the node's entries for `kind` (a key-prefix
+    /// range, usually one); registration order among them comes from
+    /// their slots in `seqs`, not from key order, which is
+    /// lexicographic by handle id.
     pub(crate) fn first_handle(&self, node: &str, kind: HandleKind) -> Option<RegisteredHandle> {
-        let order = self.order.borrow();
+        let prefix = format!("{node}\u{1f}{}\u{1f}", kind_tag(kind));
         let handles = self.handles.borrow();
+        let seqs = self.seqs.borrow();
 
-        order
-            .iter()
-            .filter_map(|key| handles.get(key))
-            .map(|entry| &entry.handle)
-            .find(|handle| handle.node_id == node && handle.kind == kind)
-            .cloned()
+        Self::earliest(Self::prefixed(&handles, &prefix), &seqs).map(|entry| entry.handle.clone())
     }
 }
 
@@ -1614,6 +1665,204 @@ mod tests {
             registry.handles(),
             vec![first, second],
             "the ordered registry view follows the same tombstone order",
+        );
+    }
+
+    #[test]
+    fn the_first_registered_handle_wins_over_key_order_live_and_dead() {
+        let registry = HandleRegistry::default();
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 150.0,
+            height: 56.0,
+        };
+        // Registered in reverse-alphabetical id order: the key-prefix
+        // range visits "aaa" first, registration order took "zzz" first.
+        let first = measured_entry(
+            "n",
+            HandleKind::Source,
+            Some("zzz"),
+            bounds,
+            FlowPosition::Right,
+            0.0,
+        );
+        let second = measured_entry(
+            "n",
+            HandleKind::Source,
+            Some("aaa"),
+            bounds,
+            FlowPosition::Right,
+            10.0,
+        );
+        let first_key = handle_key("n", HandleKind::Source, Some("zzz"));
+        let second_key = handle_key("n", HandleKind::Source, Some("aaa"));
+
+        registry.insert(first_key.clone(), first.clone());
+        registry.insert(second_key.clone(), second.clone());
+
+        assert_eq!(
+            registry.first_handle("n", HandleKind::Source),
+            Some(first.handle.clone()),
+            "the first registered handle wins, not the lexicographically first key",
+        );
+
+        // Retire and remount: the slot is retained, live first again.
+        registry.retire(&first_key);
+        registry.insert(first_key.clone(), first.clone());
+
+        assert_eq!(
+            registry.first_handle("n", HandleKind::Source),
+            Some(first.handle.clone()),
+            "a remounted handle resumes its first-registered slot",
+        );
+
+        // Plain removal keeps the slot too (the connectable-off path).
+        registry.remove(&first_key);
+
+        assert_eq!(
+            registry.first_handle("n", HandleKind::Source),
+            Some(second.handle),
+            "while removed, the second handle is first",
+        );
+        registry.insert(first_key.clone(), first.clone());
+
+        assert_eq!(
+            registry.first_handle("n", HandleKind::Source),
+            Some(first.handle),
+            "a plainly removed handle resumes its slot on re-registration",
+        );
+
+        // Dead with both retired (in either retirement order): the
+        // falsy-id dead anchor is still the first registered.
+        registry.retire(&second_key);
+        registry.retire(&first_key);
+
+        let dead = resolve_dead_handle(
+            &registry,
+            "n",
+            HandleKind::Source,
+            None,
+            ConnectionMode::Strict,
+            bounds,
+        )
+        .expect("a retired handle resolves dead for a falsy id");
+
+        assert_eq!(
+            dead.id.as_deref(),
+            Some("zzz"),
+            "dead resolution keeps registration order over key order",
+        );
+    }
+
+    #[test]
+    fn prefix_lookups_do_not_bleed_into_longer_node_ids() {
+        let registry = HandleRegistry::default();
+        let registered = handle("n10", HandleKind::Source, 0.0, 0.0);
+
+        registry.insert(
+            handle_key(&registered.node_id, registered.kind, None),
+            entry(&registered),
+        );
+
+        assert!(registry.has_any_handle("n10"), "node n10 has its handle");
+        assert!(
+            !registry.has_any_handle("n1"),
+            "the separator keeps n1's prefix off n10's keys",
+        );
+        assert!(
+            registry.first_handle("n1", HandleKind::Source).is_none(),
+            "no source handle is first for a handle-less node",
+        );
+        assert!(
+            registry.first_handle("n10", HandleKind::Target).is_none(),
+            "the kind segment keeps the other kind's handles out",
+        );
+    }
+
+    #[test]
+    fn a_shed_key_takes_the_back_slot_when_it_returns() {
+        let registry = HandleRegistry::default();
+        let first = handle("s", HandleKind::Target, 0.0, 0.0);
+        let first = RegisteredHandle {
+            id: Some("zzz".to_owned()),
+            ..first
+        };
+        let second = RegisteredHandle {
+            id: Some("aaa".to_owned()),
+            ..handle("s", HandleKind::Target, 10.0, 0.0)
+        };
+        let first_key = handle_key("s", HandleKind::Target, Some("zzz"));
+
+        registry.insert(first_key.clone(), entry(&first));
+        registry.insert(
+            handle_key("s", HandleKind::Target, Some("aaa")),
+            entry(&second),
+        );
+
+        assert_eq!(
+            registry.first_handle("s", HandleKind::Target),
+            Some(first.clone()),
+            "the first registered handle is first before any shedding",
+        );
+
+        for index in 0..(MAX_TOMBSTONES + 16) {
+            let node = format!("filler-{index}");
+
+            registry.insert(
+                handle_key(&node, HandleKind::Source, None),
+                entry(&handle(&node, HandleKind::Source, 0.0, 0.0)),
+            );
+        }
+
+        // The oldest key leaves the order as a non-live tombstone; one
+        // fresh registration sheds it past the bound.
+        registry.remove(&first_key);
+        registry.insert(
+            handle_key("node-new", HandleKind::Source, None),
+            entry(&handle("node-new", HandleKind::Source, 0.0, 0.0)),
+        );
+        registry.insert(first_key, entry(&first));
+
+        assert_eq!(
+            registry.first_handle("s", HandleKind::Target),
+            Some(second.clone()),
+            "a shed key loses its slot and returns behind its younger sibling",
+        );
+
+        let order = registry.order.borrow();
+        let seqs = registry.seqs.borrow();
+
+        for (slot, key) in order.iter().enumerate() {
+            assert_eq!(
+                seqs.get(key),
+                Some(&slot),
+                "every surviving key's slot is its index in the order",
+            );
+        }
+
+        drop(order);
+        drop(seqs);
+
+        // Retiring both survivors, neither first, still resolves the
+        // dead falsy lookup to the earlier rebuilt slot, and no live
+        // handle remains on the node.
+        let second_key = handle_key("s", HandleKind::Target, Some("aaa"));
+        let first_again = handle_key("s", HandleKind::Target, Some("zzz"));
+
+        registry.retire(&first_again);
+        registry.retire(&second_key);
+
+        assert!(
+            !registry.has_any_handle("s"),
+            "with both handles retired, no live handle remains on the node",
+        );
+        assert_eq!(
+            registry
+                .first_dead_entry("s", HandleKind::Target)
+                .map(|entry| entry.handle),
+            Some(second),
+            "the dead falsy lookup follows the rebuilt slots after the shed",
         );
     }
 
