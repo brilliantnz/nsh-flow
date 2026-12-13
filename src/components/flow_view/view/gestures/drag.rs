@@ -108,18 +108,14 @@ pub(in super::super) fn node_drag_end(
         }));
 
         if payload_nodes.len() > 1 {
-            let drag_event = crate::bridge::SelectionDragEvent {
-                nodes: payload_nodes.clone(),
-            };
+            // Per-move `SelectionDrag` reports already rode the follow
+            // loop; the stop keeps its deferred transport alone.
             let stop_event = crate::bridge::SelectionDragEvent {
                 nodes: payload_nodes,
             };
             super::super::super::emit::deferred_scope_seq(
                 stop_cx,
-                vec![
-                    NshFlowViewEvent::SelectionDrag(drag_event),
-                    NshFlowViewEvent::SelectionDragStop(stop_event),
-                ],
+                vec![NshFlowViewEvent::SelectionDragStop(stop_event)],
             );
         }
     };
@@ -518,8 +514,18 @@ fn emit_live_drag(
 
     emit(NshFlowViewEvent::NodeDrag(NodeDragEvent {
         node,
-        nodes: payload,
+        nodes: payload.clone(),
     }));
+
+    // A multi-node drag is also a selection drag: it reports per frame
+    // from this same deduped path (the caller only reaches here on a
+    // changed frame), with the same boxes. The stop pair at gesture end
+    // carries only `SelectionDragStop` now.
+    if items.len() > 1 {
+        emit(NshFlowViewEvent::SelectionDrag(
+            crate::bridge::SelectionDragEvent { nodes: payload },
+        ));
+    }
 }
 
 #[cfg(test)]

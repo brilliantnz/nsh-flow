@@ -223,7 +223,6 @@ pub(super) struct CoreState {
     pub(super) auto_pan_speed: Prop<Option<f64>>,
     /// The app's gesture tracking, culling and viewport animation props.
     pub(super) live_tracking: Prop<bool>,
-    pub(super) live_gestures: Prop<bool>,
     pub(super) only_render_visible: Prop<bool>,
     pub(super) animate_viewport: Prop<bool>,
     /// The app's selection props.
@@ -469,7 +468,6 @@ impl CoreState {
             auto_pan_on_selection: props.auto_pan_on_selection,
             auto_pan_speed: props.auto_pan_speed,
             live_tracking: props.live_tracking,
-            live_gestures: props.live_gestures,
             only_render_visible: props.only_render_visible_elements,
             animate_viewport: props.animate_viewport,
             selection_on_drag: props.selection_on_drag,

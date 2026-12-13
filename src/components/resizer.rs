@@ -959,6 +959,25 @@ fn start_live_resize(
                 }
 
                 commit_live_resize(&parts, &loop_node, next);
+
+                // The spec handler hears the preview per frame, so an
+                // app tracking content size mid-gesture sees the same
+                // boxes the canvas shows. The guard is only consulted at
+                // the end: a veto restores the start box and the end
+                // event carries that restored box, so per-frame events
+                // during preview are the previewed boxes, veto or not.
+                // Gated on the handler being present, so a handlerless
+                // resizer pays no event construction per frame.
+                if spec.on_resize.is_some()
+                    && let Some(event) = resize_event(
+                        &parts.placed.get_untracked(),
+                        &parts.nodes.get_untracked(),
+                        &loop_node,
+                        ResizeParams::from_rect(next),
+                    )
+                {
+                    fire_handler(spec.on_resize.as_ref(), &event);
+                }
             }
         });
     });

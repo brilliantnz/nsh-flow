@@ -61,7 +61,6 @@ import {
   minimapInversePan,
   minimapZoomStep,
   multiSelectionKeyCode,
-  logLiveGestures,
   liveDrag,
   nodeById,
   nodeHandlePosition,
@@ -787,7 +786,7 @@ function GraphSummary() {
         <Metric label="Groups" value={String(stats().groups)} />
       </View>
       <View class="flex-row gap-2">
-        <Metric label="Zoom" value={`${stats().zoom.toFixed(2)}×`} />
+        <Metric label="Zoom" value={`${viewport().zoom.toFixed(2)}×`} />
         <Metric label="Selected" value={String(stats().selected)} />
       </View>
 
@@ -1105,11 +1104,6 @@ function CanvasPane() {
           label="Verbose pointer events"
           checked={verboseEvents()}
           onChange={verboseEvents.set}
-        />
-        <Toggle
-          label="Log live gestures"
-          checked={logLiveGestures()}
-          onChange={logLiveGestures.set}
         />
         <Toggle label="Zoom buttons" checked={showZoomButtons()} onChange={showZoomButtons.set} />
         <Toggle label="Fit button" checked={showFitButton()} onChange={showFitButton.set} />

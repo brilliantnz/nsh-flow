@@ -22,7 +22,18 @@ export function ResizeFixture() {
       {readout('sizes', () => sink.sizes())}
       {readout('resize-readout', () => `resize: ${sink.lastResize()}`)}
       <View class="flex-1 min-w-0 min-h-0 flex-col rounded-(--radius) border border-border bg-background">
-        <FlowCanvas flow={flow} sink={sink} renderNode={renderResizeNode}>
+        <FlowCanvas
+          flow={flow}
+          sink={sink}
+          renderNode={(node) =>
+            renderResizeNode(node, {
+              onResize: (event) =>
+                sink.lastResize.set(
+                  `${event.node.id} ${Math.round(event.params.width)}x${Math.round(event.params.height)}`,
+                ),
+            })
+          }
+        >
           <NshFlowControls position="topRight" />
         </FlowCanvas>
       </View>
