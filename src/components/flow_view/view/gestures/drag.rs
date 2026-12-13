@@ -107,7 +107,10 @@ pub(in super::super) fn node_drag_end(
             nodes: payload_nodes.clone(),
         }));
 
-        if payload_nodes.len() > 1 {
+        // Same multi gate as the per-frame `SelectionDrag` report (on the
+        // drag items, not the payload length) so move and stop cannot
+        // unpair if a node leaves the list mid-drag.
+        if items.len() > 1 {
             // Per-move `SelectionDrag` reports already rode the follow
             // loop; the stop keeps its deferred transport alone.
             let stop_event = crate::bridge::SelectionDragEvent {
@@ -423,6 +426,10 @@ pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>
                 batch(|| {
                     drag_offsets.with(|offsets| {
                         for (id, (offset_x, offset_y)) in offsets.iter() {
+                            if !carried.contains(id) {
+                                continue;
+                            }
+
                             let delta = deltas.get(id).copied().unwrap_or_default();
                             offset_x.set(px(delta.x));
                             offset_y.set(px(delta.y));

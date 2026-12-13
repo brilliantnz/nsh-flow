@@ -905,29 +905,29 @@ impl Controller {
                 continue;
             };
 
-            match patches.as_slice() {
-                [patch] => {
-                    let prepared = prepare_node_patch(&self.nodes[index], &id, patch.clone());
+            if patches.len() == 1 {
+                let mut patches = patches;
+
+                if let Some(patch) = patches.pop() {
+                    let prepared = prepare_node_patch(&self.nodes[index], &id, patch);
                     changes.extend(prepared.changes);
                     side_maps.push((id, prepared.draggable, prepared.kind));
                 }
-                [] => {}
-                _ => {
-                    // A repeated id resolves against its evolving state:
-                    // each entry prepares against the working node the
-                    // previous entry left, mirroring sequential calls.
-                    let mut working = self.nodes[index].clone();
+            } else if !patches.is_empty() {
+                // A repeated id resolves against its evolving state:
+                // each entry prepares against the working node the
+                // previous entry left, mirroring sequential calls.
+                let mut working = self.nodes[index].clone();
 
-                    for patch in patches {
-                        let prepared = prepare_node_patch(&working, &id, patch);
-                        let applied = apply_node_changes_owned(vec![working], &prepared.changes);
-                        let Some(node) = applied.into_iter().next() else {
-                            break;
-                        };
-                        working = node;
-                        changes.extend(prepared.changes);
-                        side_maps.push((id.clone(), prepared.draggable, prepared.kind));
-                    }
+                for patch in patches {
+                    let prepared = prepare_node_patch(&working, &id, patch);
+                    let applied = apply_node_changes_owned(vec![working], &prepared.changes);
+                    let Some(node) = applied.into_iter().next() else {
+                        break;
+                    };
+                    working = node;
+                    changes.extend(prepared.changes);
+                    side_maps.push((id.clone(), prepared.draggable, prepared.kind));
                 }
             }
         }
@@ -2760,6 +2760,37 @@ mod tests {
         assert!(
             flow.get_edge("e2".to_owned()).expect("e2 exists").selected,
             "the second batched flag lands",
+        );
+    }
+
+    #[test]
+    fn update_edges_repeated_id_later_entry_wins() {
+        let mut flow = controller(vec![], vec![edge("e1", "a", "b")]);
+        let notices = Rc::new(std::cell::Cell::new(0_usize));
+        let count = Rc::clone(&notices);
+        let _stop = flow.on_edges_change_native(move |_edges| count.set(count.get() + 1));
+
+        flow.update_edges(vec![
+            ControllerEdgeUpdate {
+                id: "e1".to_owned(),
+                patch: ControllerEdgePatch {
+                    selected: true.into(),
+                    ..ControllerEdgePatch::default()
+                },
+            },
+            ControllerEdgeUpdate {
+                id: "e1".to_owned(),
+                patch: ControllerEdgePatch {
+                    selected: false.into(),
+                    ..ControllerEdgePatch::default()
+                },
+            },
+        ]);
+
+        assert_eq!(notices.get(), 1, "one batch notifies exactly once");
+        assert!(
+            !flow.get_edge("e1".to_owned()).expect("e1 exists").selected,
+            "the later duplicate entry wins, as sequential calls do",
         );
     }
 
