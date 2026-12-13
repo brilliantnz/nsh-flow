@@ -95,6 +95,12 @@ pub(crate) struct HandleRegistry {
     /// from the surviving order when dead keys are shed. Like `order`,
     /// a key's slot survives plain removal and retirement (tombstones),
     /// so re-registering resumes its first-registered place.
+    ///
+    /// Invariant: `seqs[k]` is exactly `k`'s index in `order`, for
+    /// every key in either store. Both maps are kept (rather than
+    /// deriving slots by scanning `order`) because first-registered
+    /// comparisons run on the per-endpoint resolve path, where a
+    /// position scan would cost O(order) per candidate instead of O(1).
     seqs: Rc<RefCell<HashMap<String, usize>>>,
 
     /// Bumped when a handle box changes, so a canvas paint that reads the

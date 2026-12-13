@@ -39,7 +39,6 @@ use super::gestures::{
     Gesture, RightPan, arm_suppression, collapse_quiet_right_pan, follow_pan, pairing,
     rest_pan_values, settle_pan_at_leave, settle_running_gesture, update_right_pan,
 };
-use super::listeners::current_connection_mode_untracked;
 
 /// Whether the platform may start a background gesture.
 ///
@@ -118,6 +117,8 @@ pub(super) fn register_delete_key(state: &State) {
     let delete_defaults = state.gestures.default_edge_options.clone();
     let nodes = state.core.nodes;
     let edges = state.core.edges;
+    let placed = state.core.placed;
+    let node_origin = state.core.node_origin;
     let selection = state.core.selection;
     let before_delete = state.core.before_delete;
     let deletion_announced = state.gestures.deletion_announced;
@@ -175,7 +176,7 @@ pub(super) fn register_delete_key(state: &State) {
                 // Upstream deletes whatever is selected; delete_set applies
                 // the per-item deletable gates.
                 let set = delete_set(
-                    &nodes.get_untracked(),
+                    &placed.get_untracked(),
                     &edges.get_untracked(),
                     &selection.get_untracked(),
                     delete_defaults.as_ref(),
@@ -196,6 +197,7 @@ pub(super) fn register_delete_key(state: &State) {
                     nodes,
                     edges,
                     selection,
+                    node_origin,
                     DeleteGuard {
                         veto: before_delete.get_untracked(),
                         announced: deletion_announced,
@@ -349,7 +351,7 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
     };
     let rect = rect_from_points(start, flow);
     let core = render_core_nodes(
-        &state.core.placed.get_untracked(),
+        &state.live_placed.get_untracked(),
         state.core.elements_selectable.get_untracked(),
     );
     let mode = state.core.selection_mode.get_untracked().into();
@@ -707,29 +709,24 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
         let width = edge_width(&state);
         // Borrow the payloads: a deep clone of every node and edge belongs to
         // no pointer move, let alone each of four hit-test call sites.
-        let hit_edge = state.core.placed.with(|placed| {
-            state.core.edges.with(|edges| {
-                edge_at_flow_point(
-                    placed,
-                    edges,
-                    state.gestures.hub.registry(),
-                    state.gestures.default_edge_options.as_ref(),
-                    current_connection_mode_untracked(state.core.props.connection_rule),
-                    flow,
-                    width,
-                    state.visible_rect_untracked(),
-                    EdgeHitGate::Press {
-                        global_selectable: state.core.elements_selectable.get_untracked(),
-                    },
-                )
-            })
+        let hit_edge = state.core.edges.with(|edges| {
+            let routed = state.routed_edges.get_untracked();
+            let visibility = state.edge_visibility.get_untracked();
+
+            edge_at_flow_point(
+                edges,
+                &routed,
+                &visibility,
+                flow,
+                width,
+                EdgeHitGate::Press {
+                    global_selectable: state.core.elements_selectable.get_untracked(),
+                },
+            )
         });
 
         if let Some(edge_id) = hit_edge {
-            if let Some(payload) = state
-                .core
-                .edges
-                .with(|edges| edges.iter().find(|edge| edge.id == edge_id).cloned())
+            if let Some(payload) = edge_payload(&state, &state.core.edges.get_untracked(), &edge_id)
             {
                 let mut events = vec![NshFlowViewEvent::EdgeClick(EdgePointerEvent {
                     edge: payload.clone(),
@@ -833,17 +830,10 @@ fn edge_hit(
         return None;
     }
 
-    edge_at_flow_point(
-        placed,
-        edges,
-        state.gestures.hub.registry(),
-        state.gestures.default_edge_options.as_ref(),
-        current_connection_mode_untracked(state.core.props.connection_rule),
-        flow,
-        width,
-        state.visible_rect_untracked(),
-        EdgeHitGate::Hover,
-    )
+    let routed = state.routed_edges.get_untracked();
+    let visibility = state.edge_visibility.get_untracked();
+
+    edge_at_flow_point(edges, &routed, &visibility, flow, width, EdgeHitGate::Hover)
 }
 
 /// The interaction width for edge hit-testing.
@@ -856,10 +846,15 @@ fn edge_width(state: &State) -> f64 {
 
 /// The edge with `id` in the payload list.
 fn edge_payload(
+    state: &State,
     edges: &[crate::bridge::EdgeRender],
     id: &str,
 ) -> Option<crate::bridge::EdgeRender> {
-    edges.iter().find(|edge| edge.id == id).cloned()
+    state
+        .edges_by_id
+        .get_untracked()
+        .get(id)
+        .and_then(|&index| edges.get(index).cloned())
 }
 
 /// The viewport a secondary-button pan shows for a pointer `delta`.
@@ -934,23 +929,21 @@ fn right_button_move(state: &State, event: &MouseEvent) {
     if armed.is_none() {
         // The platform has no press event for the secondary button, so a
         // move over a node, a handle or an edge must not start the pan.
-        let on_edge = state.core.placed.with(|placed| {
-            state.core.edges.with(|edges| {
-                edge_at_flow_point(
-                    placed,
-                    edges,
-                    state.gestures.hub.registry(),
-                    state.gestures.default_edge_options.as_ref(),
-                    current_connection_mode_untracked(state.core.props.connection_rule),
-                    flow,
-                    edge_width(state),
-                    state.visible_rect_untracked(),
-                    EdgeHitGate::Press {
-                        global_selectable: state.core.elements_selectable.get_untracked(),
-                    },
-                )
-                .is_some()
-            })
+        let on_edge = state.core.edges.with(|edges| {
+            let routed = state.routed_edges.get_untracked();
+            let visibility = state.edge_visibility.get_untracked();
+
+            edge_at_flow_point(
+                edges,
+                &routed,
+                &visibility,
+                flow,
+                edge_width(state),
+                EdgeHitGate::Press {
+                    global_selectable: state.core.elements_selectable.get_untracked(),
+                },
+            )
+            .is_some()
         });
 
         if state.gestures.hub.point_on_node(flow)
@@ -1174,7 +1167,7 @@ pub(super) fn pane_mouse_leave(state: &State) -> impl Fn(&MouseEvent) + 'static 
 
         if let Some(id) = left {
             let edges = state.core.edges.get_untracked();
-            if let Some(edge) = edge_payload(&edges, &id) {
+            if let Some(edge) = edge_payload(&state, &edges, &id) {
                 events.push(NshFlowViewEvent::EdgeMouseLeave(EdgePointerEvent { edge }));
             }
         }
@@ -1196,7 +1189,7 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
         preview_box_selection(&state, event);
 
         let flow = mouse_flow(&state, event);
-        let nodes = state.core.placed.get_untracked();
+        let nodes = state.live_placed.get_untracked();
         let edges = state.core.edges.get_untracked();
         let width = edge_width(&state);
         let previous = state.core.hovered_edge.get_untracked();
@@ -1206,8 +1199,8 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
         // hovered edge keeps the hover while the pointer stays within its
         // width, so overlapping strokes do not flicker.
         let mut next = previous.as_deref().and_then(|id| {
-            let index = edges.iter().position(|edge| edge.id == id)?;
-            edge_hit(&state, &nodes, &edges[index..=index], flow, width)
+            let index = *state.edges_by_id.get_untracked().get(id)?;
+            edge_hit(&state, &nodes, edges.get(index..=index)?, flow, width)
         });
 
         if next.is_none() {
@@ -1216,10 +1209,15 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
 
         let mut events = Vec::new();
 
-        let next_edge = next.as_deref().and_then(|id| edge_payload(&edges, id));
+        let next_edge = next
+            .as_deref()
+            .and_then(|id| edge_payload(&state, &edges, id));
 
         if previous != next {
-            if let Some(edge) = previous.as_deref().and_then(|id| edge_payload(&edges, id)) {
+            if let Some(edge) = previous
+                .as_deref()
+                .and_then(|id| edge_payload(&state, &edges, id))
+            {
                 events.push(NshFlowViewEvent::EdgeMouseLeave(EdgePointerEvent { edge }));
             }
 

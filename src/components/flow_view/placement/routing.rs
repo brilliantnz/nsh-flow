@@ -9,7 +9,7 @@ use super::super::{
     PathOptions, Point, RoutedPath, Stored, routed_path_only,
 };
 
-use super::{NodeOffsets, PlacedNodes, edge_endpoint};
+use super::{PlacedNodes, edge_endpoint};
 
 /// Both endpoints of an edge, resolved through the handle registry.
 pub(crate) fn edge_endpoints(
@@ -17,7 +17,6 @@ pub(crate) fn edge_endpoints(
     placed: &PlacedNodes,
     registry: &HandleRegistry,
     connection_mode: ConnectionMode,
-    offsets: Option<NodeOffsets<'_>>,
 ) -> Option<(EdgeEndpoint, EdgeEndpoint)> {
     let source = edge_endpoint(
         &edge.source,
@@ -26,7 +25,6 @@ pub(crate) fn edge_endpoints(
         placed,
         registry,
         connection_mode,
-        offsets,
     )?;
     let target = edge_endpoint(
         &edge.target,
@@ -35,7 +33,6 @@ pub(crate) fn edge_endpoints(
         placed,
         registry,
         connection_mode,
-        offsets,
     )?;
 
     Some((source, target))
@@ -43,18 +40,19 @@ pub(crate) fn edge_endpoints(
 
 /// One edge's route and markers after the view defaults are applied.
 ///
-/// The markers borrow from the edge or the defaults instead of cloning per
-/// resolution (a replay resolves every painted edge): the winning marker
-/// is chosen here, and its color parses once into `marker_start_ink` /
-/// `marker_end_ink`, so paint never re-parses a marker color per replay. A
-/// marker without a color (or with an unparsable one) keeps `None` and
-/// paint falls through to the view default and then the fallback ink,
-/// exactly as before.
-pub(crate) struct ResolvedEdgeOptions<'a> {
+/// The winning markers are owned clones, not borrows, so a routed edge
+/// can live in the shared routed-edge memo (`Rc<Vec<Option<RoutedEdge>>>`)
+/// beyond the borrow of the edge list it resolved from. A marker's color
+/// parses once into `marker_start_ink` / `marker_end_ink` here, so paint
+/// never re-parses a marker color per replay. A marker without a color
+/// (or with an unparsable one) keeps `None` and paint falls through to
+/// the view default and then the fallback ink, exactly as before.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResolvedEdgeOptions {
     pub(crate) kind: PathKind,
     pub(crate) path_options: PathOptions,
-    pub(crate) marker_start: Option<&'a EdgeMarker>,
-    pub(crate) marker_end: Option<&'a EdgeMarker>,
+    pub(crate) marker_start: Option<EdgeMarker>,
+    pub(crate) marker_end: Option<EdgeMarker>,
     pub(crate) marker_start_ink: Option<Ink>,
     pub(crate) marker_end_ink: Option<Ink>,
     pub(crate) animated: bool,
@@ -64,10 +62,10 @@ pub(crate) struct ResolvedEdgeOptions<'a> {
 
 /// Resolves an edge's per-edge values over the view defaults over the
 /// built-in route.
-pub(crate) fn resolved_edge_options<'a>(
-    edge: &'a EdgeRender,
-    defaults: Option<&'a DefaultEdgeOptions>,
-) -> ResolvedEdgeOptions<'a> {
+pub(crate) fn resolved_edge_options(
+    edge: &EdgeRender,
+    defaults: Option<&DefaultEdgeOptions>,
+) -> ResolvedEdgeOptions {
     let kind = edge
         .kind
         .or_else(|| defaults.and_then(|defaults| defaults.kind))
@@ -93,14 +91,14 @@ pub(crate) fn resolved_edge_options<'a>(
     ResolvedEdgeOptions {
         kind,
         path_options,
-        marker_start,
-        marker_end,
         marker_start_ink: marker_start
             .and_then(|marker| marker.color.as_deref())
             .and_then(Ink::parse),
         marker_end_ink: marker_end
             .and_then(|marker| marker.color.as_deref())
             .and_then(Ink::parse),
+        marker_start: marker_start.cloned(),
+        marker_end: marker_end.cloned(),
         animated: edge.animated
             || defaults
                 .and_then(|defaults| defaults.animated)
@@ -117,19 +115,25 @@ pub(crate) fn resolved_edge_options<'a>(
 /// One edge routed for a consumer: the path-only route, the options it
 /// resolved once, and the endpoints it anchored on.
 ///
-/// The endpoints ride along because the sampled polyline's first and last
+/// Owned end to end (no borrows into the edge list), so the shared
+/// routed-edge memo can hold a generation of these behind one `Rc`. The
+/// endpoints ride along because the sampled polyline's first and last
 /// points are exactly them for every kind, so paint marker tips read the
-/// endpoints instead of a sampling polyline this route never builds. Hit
-/// testing does not route through here: it measures the sampled route via
-/// `distance_to_edge`.
-pub(crate) struct RoutedEdge<'a> {
+/// endpoints instead of a sampling polyline this route never builds.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct RoutedEdge {
+    /// The id of the edge this route belongs to, so a consumer holding
+    /// a generation from a different read can key its entry by id
+    /// instead of trusting index alignment across separate reads.
+    pub(crate) id: String,
+
     /// The path-only route: SVG string, tangents and label data, with no
     /// sampled `points`.
     pub(crate) path: RoutedPath,
 
     /// The edge's options after the view defaults, resolved once and
     /// shared by the routing and the caller's paint decisions.
-    pub(crate) resolved: ResolvedEdgeOptions<'a>,
+    pub(crate) resolved: ResolvedEdgeOptions,
 
     /// The resolved source endpoint.
     pub(crate) source: EdgeEndpoint,
@@ -138,7 +142,7 @@ pub(crate) struct RoutedEdge<'a> {
     pub(crate) target: EdgeEndpoint,
 }
 
-impl RoutedEdge<'_> {
+impl RoutedEdge {
     /// The label anchor of the path-only route.
     pub(crate) fn label_anchor(&self) -> Point {
         Point {
@@ -150,18 +154,18 @@ impl RoutedEdge<'_> {
 
 /// The routed edge of an edge, or `None` when an endpoint node is missing
 /// or no eligible handle anchors one of its ends.
-pub(crate) fn route_edge<'a>(
-    edge: &'a EdgeRender,
+pub(crate) fn route_edge(
+    edge: &EdgeRender,
     placed: &PlacedNodes,
     registry: &HandleRegistry,
-    defaults: Option<&'a DefaultEdgeOptions>,
+    defaults: Option<&DefaultEdgeOptions>,
     connection_mode: ConnectionMode,
-    offsets: Option<NodeOffsets<'_>>,
-) -> Option<RoutedEdge<'a>> {
-    let (source, target) = edge_endpoints(edge, placed, registry, connection_mode, offsets)?;
+) -> Option<RoutedEdge> {
+    let (source, target) = edge_endpoints(edge, placed, registry, connection_mode)?;
     let resolved = resolved_edge_options(edge, defaults);
 
     Some(RoutedEdge {
+        id: edge.id.clone(),
         path: routed_path_only(resolved.kind, source, target, resolved.path_options),
         resolved,
         source,
@@ -371,9 +375,8 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) =
-            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
-                .expect("both nodes exist");
+        let (source, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict)
+            .expect("both nodes exist");
 
         assert_eq!(
             source,
@@ -410,7 +413,7 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, _) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
+        let (source, _) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict)
             .expect("both nodes exist");
 
         assert_eq!(
@@ -439,9 +442,8 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        let (source, target) =
-            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
-                .expect("both nodes exist");
+        let (source, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict)
+            .expect("both nodes exist");
 
         assert_eq!(
             source.side,
@@ -625,8 +627,8 @@ mod tests {
         let edge = pair_edge(Some("out"), Some("in"));
 
         for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
-            let (source, target) = edge_endpoints(&edge, &placed, &registry, mode, None)
-                .expect("both named handles exist");
+            let (source, target) =
+                edge_endpoints(&edge, &placed, &registry, mode).expect("both named handles exist");
 
             assert_eq!(
                 source,
@@ -682,14 +684,14 @@ mod tests {
             let named = pair_edge(Some("in"), None);
 
             assert!(
-                edge_endpoints(&named, &placed, &registry, mode, None).is_none(),
+                edge_endpoints(&named, &placed, &registry, mode).is_none(),
                 "a source end naming a target handle resolves nowhere in {mode:?} mode",
             );
 
             let id_less = pair_edge(None, None);
 
             assert!(
-                edge_endpoints(&id_less, &placed, &registry, mode, None).is_none(),
+                edge_endpoints(&id_less, &placed, &registry, mode).is_none(),
                 "an id-less source end on a target-only node resolves nowhere in {mode:?} mode",
             );
         }
@@ -719,11 +721,11 @@ mod tests {
         let edge = pair_edge(None, Some("out"));
 
         assert!(
-            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None,).is_none(),
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict).is_none(),
             "strict mode never anchors a target end on a source handle",
         );
 
-        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Loose, None)
+        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Loose)
             .expect("loose mode anchors the target end on the named source handle");
 
         assert_eq!(
@@ -760,11 +762,11 @@ mod tests {
         let edge = pair_edge(None, None);
 
         assert!(
-            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None,).is_none(),
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict).is_none(),
             "strict mode never anchors an id-less target end on a source handle",
         );
 
-        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Loose, None)
+        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Loose)
             .expect("loose mode anchors the id-less target end on the source handle");
 
         assert_eq!(
@@ -847,7 +849,7 @@ mod tests {
             let edge = pair_edge(source_handle, target_handle);
 
             for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
-                let (source, target) = edge_endpoints(&edge, &placed, &registry, mode, None)
+                let (source, target) = edge_endpoints(&edge, &placed, &registry, mode)
                     .expect("a falsy id anchors on the first eligible handle");
 
                 assert_eq!(
@@ -932,7 +934,7 @@ mod tests {
             let edge = pair_edge(source_handle, target_handle);
 
             for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
-                let (source, target) = edge_endpoints(&edge, &placed, &registry, mode, None)
+                let (source, target) = edge_endpoints(&edge, &placed, &registry, mode)
                     .expect("a falsy id anchors on the first registered handle");
 
                 assert_eq!(
@@ -982,7 +984,7 @@ mod tests {
         let edge = pair_edge(None, Some("x"));
 
         for mode in [ConnectionMode::Strict, ConnectionMode::Loose] {
-            let (_, target) = edge_endpoints(&edge, &placed, &registry, mode, None)
+            let (_, target) = edge_endpoints(&edge, &placed, &registry, mode)
                 .expect("the named target handle exists");
 
             assert_eq!(
@@ -1031,9 +1033,8 @@ mod tests {
 
         for (source_handle, target_handle) in [(None, None), (Some(""), Some(""))] {
             let edge = pair_edge(source_handle, target_handle);
-            let (_, target) =
-                edge_endpoints(&edge, &placed, &registry, ConnectionMode::Loose, None)
-                    .expect("a falsy loose target anchors on an eligible handle");
+            let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Loose)
+                .expect("a falsy loose target anchors on an eligible handle");
 
             assert_eq!(
                 target,
@@ -1087,14 +1088,14 @@ mod tests {
             let bad_source = pair_edge(Some("nope"), Some("in"));
 
             assert!(
-                edge_endpoints(&bad_source, &placed, &registry, mode, None).is_none(),
+                edge_endpoints(&bad_source, &placed, &registry, mode).is_none(),
                 "an unknown source handle id resolves nowhere in {mode:?} mode",
             );
 
             let bad_target = pair_edge(Some("out"), Some("nope"));
 
             assert!(
-                edge_endpoints(&bad_target, &placed, &registry, mode, None).is_none(),
+                edge_endpoints(&bad_target, &placed, &registry, mode).is_none(),
                 "an unknown target handle id resolves nowhere in {mode:?} mode",
             );
         }
@@ -1126,7 +1127,7 @@ mod tests {
 
         let placed = placed_pair();
         let edge = pair_edge(None, Some("in"));
-        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
+        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict)
             .expect("a culled node still anchors its edge at the retired handle");
 
         assert_eq!(
@@ -1169,7 +1170,7 @@ mod tests {
         let nodes = vec![NodeRender::new("a", 0.0, 0.0, "A"), moved_b];
         let placed = super::super::place_nodes(std::rc::Rc::new(nodes), Point::default());
         let edge = pair_edge(None, Some("in"));
-        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None)
+        let (_, target) = edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict)
             .expect("the moved culled node still anchors its edge");
 
         assert_eq!(
@@ -1218,7 +1219,7 @@ mod tests {
         let edge = pair_edge(None, Some("gone"));
 
         assert!(
-            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None,).is_none(),
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict).is_none(),
             "a live handle on the node means a wrong id resolves nowhere, dead entry notwithstanding",
         );
     }
@@ -1251,7 +1252,7 @@ mod tests {
         let edge = pair_edge(None, Some("in"));
 
         assert!(
-            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict, None,).is_none(),
+            edge_endpoints(&edge, &placed, &registry, ConnectionMode::Strict).is_none(),
             "a node missing from the graph resolves no endpoint, tombstone or not",
         );
     }

@@ -100,23 +100,11 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState, viewport: &Vie
 
 /// The connection mode the current rule selects, read tracked.
 ///
-/// Paint and layer closures read it inside their reactive scope, so a mode
-/// change rebuilds them; gesture validation reads the same prop live in
-/// the hub, so rendering and validation never disagree.
+/// The routed-edge memo reads it inside its computed, so a mode change
+/// re-routes every edge in one generation; gesture validation reads the
+/// same prop live in the hub, so rendering and validation never disagree.
 pub(super) fn current_connection_mode(rule: Prop<Option<ConnectionRule>>) -> ConnectionMode {
     rule.get()
-        .unwrap_or_default()
-        .mode
-        .unwrap_or_default()
-        .into()
-}
-
-/// The untracked variant of [`current_connection_mode`], for event handlers,
-/// which run outside the reactive graph.
-pub(super) fn current_connection_mode_untracked(
-    rule: Prop<Option<ConnectionRule>>,
-) -> ConnectionMode {
-    rule.get_untracked()
         .unwrap_or_default()
         .mode
         .unwrap_or_default()
@@ -341,8 +329,10 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
 
                 if let Some(next) = viewport_task.borrow_mut().take() {
                     // A view-originated write already moved the layers; only
-                    // an app-originated controller change animates.
-                    let from_self = self_write_task.replace(false);
+                    // an app-originated controller change animates. The
+                    // echo is recognized by value, so an app write coalesced
+                    // into the same pending slot still animates.
+                    let from_self = self_write_task.replace(None) == Some(next);
                     let animate = animate_viewport.get_untracked() && !from_self;
 
                     apply_visuals(pan_x, pan_y, zoom, viewport_target, next, animate);
@@ -391,6 +381,10 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
         let edges_taken = Rc::new(Cell::new(false));
         let target = nodes;
         let nodes_selection = selection;
+        // A write landing mid-drag waits here instead of being dropped:
+        // the drag's end settles the latest list (see
+        // `apply_pending_props_nodes`), so the app's write survives.
+        let pending = Rc::clone(&core.pending_props_nodes);
         effect(move || {
             let next = props_nodes.get();
 
@@ -413,7 +407,9 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                 });
             }
 
-            if !dragging.get() {
+            if dragging.get() {
+                *pending.borrow_mut() = Some(next);
+            } else {
                 target.set(Rc::new(next));
             }
         });
@@ -585,7 +581,7 @@ pub(super) fn init(
     viewport_state: &ViewportState,
 ) -> WiringState {
     let limits = core.limits;
-    let controller_store = core.controller_store;
+    let controller_handle = core.controller.clone();
     let self_write = core.self_write;
     let size = core.size;
     let translate_extent = core.translate_extent;
@@ -599,61 +595,69 @@ pub(super) fn init(
     // the app. Pan, wheel, pinch, and the initial fit all go through here.
     // `animate` is used for discrete changes (a double press, a controller
     // write); a gesture always applies its values directly.
-    let apply_with = move |next: Viewport, animate: bool| -> Viewport {
-        let finalize = |viewport: Viewport| {
-            let clamped = clamp_viewport(viewport, &limits);
-            let (width, height) = size.get_untracked();
+    let apply_with: Rc<dyn Fn(Viewport, bool) -> Viewport> =
+        Rc::new(move |next: Viewport, animate: bool| -> Viewport {
+            let finalize = |viewport: Viewport| {
+                let clamped = clamp_viewport(viewport, &limits);
+                let (width, height) = size.get_untracked();
 
-            constrain_viewport(
-                clamped,
-                crate::core::elements::Size { width, height },
-                translate_extent.get_untracked().and_then(Extent::rect),
-            )
-        };
+                constrain_viewport(
+                    clamped,
+                    crate::core::elements::Size { width, height },
+                    translate_extent.get_untracked().and_then(Extent::rect),
+                )
+            };
 
-        if let Some(handle) = controller_store.get() {
-            // The controller's notification echoes this write back through
-            // the mirror task; applying that echo directly keeps the timing
-            // from restarting mid-flight.
-            self_write.replace(true);
+            if let Some(handle) = &controller_handle {
+                let stored = handle.with_mut(|flow| {
+                    flow.set_viewport(next);
+                    flow.get_viewport()
+                });
 
-            let stored = handle.with_mut(|flow| {
-                flow.set_viewport(next);
-                flow.get_viewport()
-            });
+                let stored = finalize(stored);
 
-            let stored = finalize(stored);
+                // The controller constrains with its own extent; when the view's
+                // extent is tighter, the constrained value goes back so the one
+                // source of truth holds what the layers show.
+                if stored != stored_controller_value(handle) {
+                    handle.with_mut(|flow| flow.set_viewport(stored));
+                }
 
-            // The controller constrains with its own extent; when the view's
-            // extent is tighter, the constrained value goes back so the one
-            // source of truth holds what the layers show.
-            if stored != stored_controller_value(&handle) {
-                handle.with_mut(|flow| flow.set_viewport(stored));
+                // The controller's notification echoes this write back through
+                // the mirror task; record the post-writeback value so the task
+                // recognizes (and does not animate) exactly that echo. The
+                // pending slot holds the latest notification, which is this
+                // final write, so the comparison there is exact.
+                self_write.replace(Some(stored));
+
+                apply_visuals(pan_x, pan_y, zoom, viewport, stored, animate);
+                cx.emit(NshFlowViewEvent::ViewportChange(stored));
+                return stored;
             }
 
-            apply_visuals(pan_x, pan_y, zoom, viewport, stored, animate);
-            cx.emit(NshFlowViewEvent::ViewportChange(stored));
-            return stored;
-        }
+            let next = finalize(next);
+            apply_visuals(pan_x, pan_y, zoom, viewport, next, animate);
+            cx.emit(NshFlowViewEvent::ViewportChange(next));
+            next
+        });
 
-        let next = finalize(next);
-        apply_visuals(pan_x, pan_y, zoom, viewport, next, animate);
-        cx.emit(NshFlowViewEvent::ViewportChange(next));
-        next
+    let apply: Rc<dyn Fn(Viewport) -> Viewport> = {
+        let apply_with = Rc::clone(&apply_with);
+        Rc::new(move |next: Viewport| apply_with(next, false))
     };
-
-    let apply = move |next: Viewport| apply_with(next, false);
-    let apply_animated = move |next: Viewport| apply_with(next, true);
+    let apply_animated: Rc<dyn Fn(Viewport) -> Viewport> = {
+        let apply_with = Rc::clone(&apply_with);
+        Rc::new(move |next: Viewport| apply_with(next, true))
+    };
 
     // Folds a finished gesture's auto-pan offset into the committed
     // viewport, so the layers stay where the gesture left them. The offset
     // is read before it is cleared, so a caller can settle the gesture with
     // the same value.
     let fold_auto_pan: Rc<dyn Fn() -> Point> = {
-        let finish_apply = apply;
+        let finish_apply = Rc::clone(&apply);
         let auto_x = viewport_state.auto_x;
         let auto_y = viewport_state.auto_y;
-        let auto_total = viewport_state.auto_total;
         let auto_shift = viewport_state.auto_shift;
         let live_pointer = gestures.live_pointer;
         let viewport = viewport_state.viewport;
@@ -661,7 +665,7 @@ pub(super) fn init(
         let auto_pan_live = Rc::clone(&gestures.auto_pan_live);
 
         Rc::new(move || {
-            let total = auto_total.get_untracked();
+            let total = auto_shift.get_untracked();
             auto_x.set(0.0);
             auto_y.set(0.0);
             auto_shift.set(Point::default());
@@ -699,8 +703,8 @@ pub(super) fn init(
     };
 
     WiringState {
-        apply: Rc::new(apply),
-        apply_animated: Rc::new(apply_animated),
+        apply,
+        apply_animated,
         end_auto_pan,
     }
 }

@@ -257,7 +257,8 @@ pub struct NshFlowViewProps {
 
     /// Defaults every edge falls back to when it sets no `kind`,
     /// `path_options`, or marker itself. Absent leaves the built-in bezier
-    /// route and no markers.
+    /// route and no markers. Read once at mount: changing it afterwards
+    /// does not re-route edges — remount the canvas to apply new defaults.
     pub default_edge_options: Prop<Option<DefaultEdgeOptions>>,
 
     /// The ink for markers without their own color; when this prop is

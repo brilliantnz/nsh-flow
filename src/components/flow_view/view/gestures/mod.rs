@@ -37,7 +37,6 @@ pub(super) use lifecycle::{
     Gesture, MovePairing, arm_suppression, collapse_quiet_right_pan, pairing,
     settle_running_gesture, update_right_pan,
 };
-pub(crate) use live::LiveDrag;
-pub(super) use live::{LiveSource, follow_pan, live_touch_handler};
+pub(super) use live::follow_pan;
 pub(super) use pan::{RightPan, pan_end, rest_pan_values, settle_pan_at_leave};
 pub(super) use state::{GestureState, clear_auto_pan_live};

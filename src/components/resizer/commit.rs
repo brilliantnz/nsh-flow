@@ -13,18 +13,19 @@ use crate::bridge::{
     ResizeParamsWithDirection, ShouldResize, ShouldResizeInner, node_bounds,
 };
 use crate::components::flow_view::placement::PlacedNodes;
-use crate::components::flow_view::{NodeBoxCommit, NshFlowViewEvent, commit_boxes, refresh_nodes};
+use crate::components::flow_view::{NodeBoxCommit, commit_boxes, refresh_nodes};
 use crate::core::viewport::{Point, Rect};
 
 use super::{ResizeGesture, ResizeLayerParts, ResizeSpec};
 
 /// The event payload for `id` at `params`, when the node is still drawn.
 pub(crate) fn resize_event(
+    placed: &PlacedNodes,
     nodes: &[NodeRender],
     id: &str,
     params: ResizeParams,
 ) -> Option<NodeResizeEvent> {
-    let node = nodes.iter().find(|node| node.id == id)?.clone();
+    let node = placed.get(id)?.payload.clone();
     // `params` is the placed box; the event's node keeps the payload position
     // the app wrote, which is relative to its parent.
     let node = NodeRender {
@@ -160,9 +161,13 @@ fn report_end(
     running: &Cell<bool>,
 ) {
     let node_list = parts.nodes.get_untracked();
+    let placed = parts.placed.get_untracked();
 
-    let (node, params) = if let Some(node) = node_list.iter().find(|node| node.id == state.node) {
-        (node.clone(), ResizeParams::from_rect(node_bounds(node)))
+    let (node, params) = if let Some(entry) = placed.get(&state.node) {
+        (
+            entry.payload.clone(),
+            ResizeParams::from_rect(node_bounds(entry.payload)),
+        )
     } else {
         let mut node = state.render.clone();
         node.x = state.start.x;
@@ -179,7 +184,6 @@ fn report_end(
     };
 
     fire_handler(spec.on_end.as_ref(), &event);
-    (parts.emit)(NshFlowViewEvent::NodeResizeEnd(event));
 
     release(parts, running);
 }
@@ -191,11 +195,9 @@ pub(crate) fn finish_without_commit(
     state: &ResizeGesture,
     running: &Cell<bool>,
 ) {
-    // A live preview goes back to the box the gesture started from, so the
-    // end reports the committed box.
-    if state.live {
-        restore_start(parts, state);
-    }
+    // The live preview goes back to the box the gesture started from, so
+    // the end reports the committed box.
+    restore_start(parts, state);
 
     report_end(parts, spec, state, running);
 }
@@ -288,12 +290,14 @@ fn commit_resize(
         parts.selection,
     );
 
+    // Post-write snapshot: the commit event's node agrees with the last
+    // preview frame (with a controller, the write + refresh above land first).
+    let placed = parts.placed.get_untracked();
     let node_list = parts.nodes.get_untracked();
     let params = ResizeParams::from_rect(next);
 
-    if let Some(event) = resize_event(&node_list, &state.node, params) {
+    if let Some(event) = resize_event(&placed, &node_list, &state.node, params) {
         fire_handler(spec.on_resize.as_ref(), &event);
-        (parts.emit)(NshFlowViewEvent::NodeResize(event));
     }
 
     // The end reports the committed box; a node that left while an async

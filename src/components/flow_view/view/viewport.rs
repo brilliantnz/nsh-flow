@@ -136,12 +136,9 @@ pub(super) struct ViewportState {
     pub(super) auto_x: AnimatedValue,
     /// The gesture's vertical auto-pan offset.
     pub(super) auto_y: AnimatedValue,
-    /// The accumulated auto-pan a finished gesture folds in: a memo of
-    /// `auto_shift`, so the tick and the fold read the identical value
-    /// without a second write.
-    pub(super) auto_total: Memo<Point>,
-    /// The same accumulated auto-pan as a signal, so the marquee and its
-    /// selection preview read the identical value.
+    /// The accumulated auto-pan a finished gesture folds in, which the
+    /// marquee and its selection preview also read: one signal, so the
+    /// tick and the fold always read the identical value.
     pub(super) auto_shift: Signal<Point>,
 }
 
@@ -169,7 +166,6 @@ impl ViewportState {
         let auto_x = animated_value(0.0);
         let auto_y = animated_value(0.0);
         let auto_shift = signal(Point::default());
-        let auto_total = computed(move || auto_shift.get());
 
         Self {
             viewport,
@@ -185,7 +181,6 @@ impl ViewportState {
             gesture_offset_y,
             auto_x,
             auto_y,
-            auto_total,
             auto_shift,
         }
     }

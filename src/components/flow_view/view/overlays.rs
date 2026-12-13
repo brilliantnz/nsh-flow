@@ -9,6 +9,8 @@
 use std::rc::Rc;
 use std::time::Duration;
 
+use rustc_hash::FxHashMap;
+
 use nsh_base::theme;
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
@@ -35,15 +37,15 @@ use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
 use super::super::paint::{paint_marquee, reconnect_endpoint_view};
 use super::super::payload::{edge_label, edge_reconnectable, usable_width};
-use super::super::placement::{BuiltInKind, EdgeLayer, route_edge};
+use super::super::placement::{BuiltInKind, EdgeLayer};
 use super::super::{
-    BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, NshFlowViewEvent, input_allowed, visible_flow_rect,
+    BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, DEFAULT_RECONNECT_RADIUS, NshFlowViewEvent,
+    input_allowed, visible_flow_rect,
 };
 use super::State;
 use super::gestures::{
     Gesture, RightPan, collapse_quiet_right_pan, settle_running_gesture, update_right_pan,
 };
-use super::listeners::{current_connection_mode, current_connection_mode_untracked};
 
 /// The grid behind the graph.
 ///
@@ -290,11 +292,19 @@ const NO_FILL: Hsla = Hsla {
 pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
     let mut dots = Vec::new();
 
-    if state.gestures.edges_reconnectable {
+    // Read live at build: the dots rebuild with selection/edits, so a
+    // prop change lands at the next reconnect gesture.
+    let reconnectable = state.gestures.edges_reconnectable.get_untracked();
+    let radius = state
+        .gestures
+        .reconnect_radius
+        .get_untracked()
+        .unwrap_or(DEFAULT_RECONNECT_RADIUS);
+
+    if reconnectable {
         let selected = state.core.selection.get_untracked();
         for edge in state.core.edges.get().iter().filter(|edge| {
-            selected.contains_edge(&edge.id)
-                && edge_reconnectable(edge, state.gestures.edges_reconnectable)
+            selected.contains_edge(&edge.id) && edge_reconnectable(edge, reconnectable)
         }) {
             let source = state.gestures.hub.reconnect_endpoint(
                 &edge.source,
@@ -316,7 +326,7 @@ pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
                 edge,
                 &target,
                 &source,
-                state.gestures.reconnect_radius,
+                radius,
                 state.gestures.conn_x,
                 state.gestures.conn_y,
             ));
@@ -325,7 +335,7 @@ pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
                 edge,
                 &source,
                 &target,
-                state.gestures.reconnect_radius,
+                radius,
                 state.gestures.conn_x,
                 state.gestures.conn_y,
             ));
@@ -341,57 +351,62 @@ pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
 /// stays hidden; the renderer draws in flow coordinates inside the canvas
 /// transform.
 pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
-    state
-        .gestures
-        .connection_line_component
-        .as_ref()
-        .map(|renderer| {
-            let renderer = renderer.clone();
-            let hub = state.gestures.hub.clone();
-            let container = state.gestures.connection_line_container_class.clone();
-            let kind = state.gestures.connection_line_kind;
-            let pan_x = state.viewport.pan_x;
-            let pan_y = state.viewport.pan_y;
-            let auto_x = state.viewport.auto_x;
-            let auto_y = state.viewport.auto_y;
-            let gesture_x = state.viewport.gesture_offset_x;
-            let gesture_y = state.viewport.gesture_offset_y;
-            let zoom_display = state.viewport.zoom_display;
-            let live_pointer = state.gestures.live_pointer;
+    // The layer's presence is decided at build: a renderer configured
+    // later appears at the next island rebuild. Once present, the
+    // renderer, kind and container class all read live per replay.
+    state.gestures.connection_line_component.get_untracked()?;
 
-            view()
-                .absolute()
-                .inset_0()
-                .origin_top_left()
-                .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
-                .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
-                .bind_scale(&zoom_display)
-                .app_class(move || container.clone())
-                .pointer_events(PointerEvents::None)
-                .child(dynamic(move || {
-                    let Some(active) = hub.state().get() else {
-                        return view().into_element();
-                    };
+    let component_prop = state.gestures.connection_line_component;
+    let hub = state.gestures.hub.clone();
+    let container_prop = state.gestures.connection_line_container_class;
+    let kind_prop = state.gestures.connection_line_kind;
+    let pan_x = state.viewport.pan_x;
+    let pan_y = state.viewport.pan_y;
+    let auto_x = state.viewport.auto_x;
+    let auto_y = state.viewport.auto_y;
+    let gesture_x = state.viewport.gesture_offset_x;
+    let gesture_y = state.viewport.gesture_offset_y;
+    let zoom_display = state.viewport.zoom_display;
+    let live_pointer = state.gestures.live_pointer;
 
-                    let from = crate::core::hit::handle_anchor(&active.from);
-                    let live = live_pointer
-                        .get()
-                        .and_then(|point| hub.live_connection_at(point));
-                    let to = match live {
-                        Some(live) => live.snap.unwrap_or(live.pointer),
-                        None => active.press,
-                    };
-                    let render = ConnectionLineRender {
-                        from,
-                        to,
-                        kind,
-                        valid: live.is_some_and(|live| live.valid),
-                    };
+    Some(
+        view()
+            .absolute()
+            .inset_0()
+            .origin_top_left()
+            .bind_translate_x(&pan_x.add(&auto_x).add(&gesture_x))
+            .bind_translate_y(&pan_y.add(&auto_y).add(&gesture_y))
+            .bind_scale(&zoom_display)
+            .app_class(move || container_prop.get().map(SharedString::from))
+            .pointer_events(PointerEvents::None)
+            .child(dynamic(move || {
+                let Some(active) = hub.state().get() else {
+                    return view().into_element();
+                };
+                let Some(renderer) = component_prop.get() else {
+                    return view().into_element();
+                };
+                let kind = kind_prop.get();
 
-                    renderer.render("connection-line", render).into_element()
-                }))
-                .into_element()
-        })
+                let from = crate::core::hit::handle_anchor(&active.from);
+                let live = live_pointer
+                    .get()
+                    .and_then(|point| hub.live_connection_at(point));
+                let to = match live {
+                    Some(live) => live.snap.unwrap_or(live.pointer),
+                    None => active.press,
+                };
+                let render = ConnectionLineRender {
+                    from,
+                    to,
+                    kind,
+                    valid: live.is_some_and(|live| live.valid),
+                };
+
+                renderer.render("connection-line", render).into_element()
+            }))
+            .into_element(),
+    )
 }
 
 /// The selection marquee canvas.
@@ -448,109 +463,111 @@ pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
 /// it.
 pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
     let label_edges = state.core.edges;
-    let label_nodes = state.core.placed;
     let label_types = state.core.edge_types;
-    let label_hub = state.gestures.hub.clone();
-    let label_defaults = state.gestures.default_edge_options.clone();
-    let label_connection_rule = state.core.props.connection_rule;
     let label_live = state.gestures.live_drag;
     let label_mode = state.core.z_index_mode;
     let label_visibility = state.edge_visibility;
+    let label_routed = state.routed_edges;
 
     dynamic(move || {
-        // A handle that registers at a new place moves the endpoints the
-        // labels route against; rerun when its measurement lands, like the
-        // painted edges do.
-        if let Some(version) = label_hub.registry().version() {
-            let _ = version.get();
-        }
-
         // Borrow the payloads instead of deep-cloning every node and edge on
-        // each label rebuild.
-        label_nodes.with(|node_list| {
-            label_edges.with(|edge_list| {
-                label_types.with(|registered| {
-                    label_live.with(|live| {
-                        // The shared derivation: per-edge visibility and
-                        // layer classifications, computed once for every
-                        // paint consumer. This layer keeps its own tracked
-                        // reads of the drag (below, for routing offsets)
-                        // and the mode, so its rerun triggers are unchanged;
-                        // the incident bypass combines with the stored
-                        // classification at this consumer.
-                        let derived = label_visibility.get();
-                        let mut labels: Vec<AnyElement> = Vec::new();
+        // each label rebuild. Handle registration reruns this through the
+        // routed memo's version key, like the painted edges.
+        label_edges.with(|edge_list| {
+            label_types.with(|registered| {
+                label_live.with(|live| {
+                    // The shared derivations: per-edge visibility and
+                    // layer classifications, and the routed generation,
+                    // each computed once for every paint consumer. This
+                    // layer keeps its own tracked reads of the drag
+                    // (below, for the incident bypass) and the mode, so
+                    // its rerun triggers are unchanged; the bypass
+                    // combines with the stored classification here.
+                    let derived = label_visibility.get();
+                    let routed_edges = label_routed.get();
 
-                        let mode = label_mode.get();
-                        let connection_mode = current_connection_mode(label_connection_rule);
+                    // Keyed by edge id, not by index: the edges list, the
+                    // visibility classifications and the routed
+                    // generation are separate memo reads in this rebuild,
+                    // so an index could pair an edge with a neighbour's
+                    // route across a transient skew. Visibility stays
+                    // index-zipped with the edges (both read the same
+                    // edges generation in this run).
+                    let mut routed_by_id: FxHashMap<&str, &super::super::placement::RoutedEdge> =
+                        FxHashMap::default();
 
-                        for (edge, entry) in edge_list.iter().zip(derived.edges.iter()) {
-                            // Each edge has one label, in the band its layer
-                            // paints: below the nodes for a regular edge, over
-                            // the container for one that reaches a child.
-                            if !entry.in_layer(layer, mode) {
-                                continue;
-                            }
+                    for routed in routed_edges.iter().flatten() {
+                        routed_by_id.entry(routed.id.as_str()).or_insert(routed);
+                    }
 
-                            // A registered edge type draws the edge's content, label
-                            // included; the built-in label would sit under it.
-                            let custom = edge.edge_type.as_deref().is_some_and(|name| {
-                                registered.iter().any(|entry| entry.kind == name)
-                            });
+                    debug_assert_eq!(
+                        derived.edges.len(),
+                        edge_list.len(),
+                        "visibility classifications track the edge list one-to-one"
+                    );
 
-                            if custom {
-                                continue;
-                            }
+                    let mut labels: Vec<AnyElement> = Vec::new();
 
-                            let Some(label) = edge_label(edge) else {
-                                continue;
-                            };
+                    let mode = label_mode.get();
 
-                            // Both endpoints must render, like the painted
-                            // edge; an edge incident to the dragged set
-                            // keeps its label while the drag carries it.
-                            // The classification encodes the endpoint pair
-                            // and the hidden verdicts, so no pair lookup or
-                            // overlap test runs here.
-                            if !entry.shown(edge, live.as_ref().map(|drag| drag.ids.as_ref())) {
-                                continue;
-                            }
-
-                            let Some(routed) = route_edge(
-                                edge,
-                                node_list,
-                                label_hub.registry(),
-                                label_defaults.as_ref(),
-                                connection_mode,
-                                live.as_ref().map(super::gestures::LiveDrag::offsets),
-                            ) else {
-                                continue;
-                            };
-
-                            labels.push(
-                                nsh_flow_edge_text()
-                                    .x(routed.label_anchor().x)
-                                    .y(routed.label_anchor().y)
-                                    .label(label)
-                                    .show_bg(
-                                        edge.label_show_bg.unwrap_or(DEFAULT_EDGE_TEXT_SHOW_BG),
-                                    )
-                                    .bg_padding(
-                                        edge.label_bg_padding
-                                            .unwrap_or(DEFAULT_EDGE_TEXT_BG_PADDING),
-                                    )
-                                    .bg_radius(
-                                        edge.label_bg_radius.unwrap_or(DEFAULT_EDGE_TEXT_BG_RADIUS),
-                                    )
-                                    .into_element(),
-                            );
+                    for (edge, entry) in edge_list.iter().zip(derived.edges.iter()) {
+                        // Each edge has one label, in the band its layer
+                        // paints: below the nodes for a regular edge, over
+                        // the container for one that reaches a child.
+                        if !entry.in_layer(layer, mode) {
+                            continue;
                         }
 
-                        view()
-                            .pointer_events(PointerEvents::None)
-                            .children(labels)
-                            .into_element()
-                    })
+                        // A registered edge type draws the edge's content, label
+                        // included; the built-in label would sit under it.
+                        let custom = edge
+                            .edge_type
+                            .as_deref()
+                            .is_some_and(|name| registered.iter().any(|entry| entry.kind == name));
+
+                        if custom {
+                            continue;
+                        }
+
+                        let Some(label) = edge_label(edge) else {
+                            continue;
+                        };
+
+                        // Both endpoints must render, like the painted
+                        // edge; an edge incident to the dragged set
+                        // keeps its label while the drag carries it.
+                        // The classification encodes the endpoint pair
+                        // and the hidden verdicts, so no pair lookup or
+                        // overlap test runs here.
+                        if !entry.shown(edge, live.as_ref().map(|drag| drag.ids.as_ref())) {
+                            continue;
+                        }
+
+                        let Some(routed) = routed_by_id.get(edge.id.as_str()).copied() else {
+                            continue;
+                        };
+
+                        labels.push(
+                            nsh_flow_edge_text()
+                                .x(routed.label_anchor().x)
+                                .y(routed.label_anchor().y)
+                                .label(label)
+                                .show_bg(edge.label_show_bg.unwrap_or(DEFAULT_EDGE_TEXT_SHOW_BG))
+                                .bg_padding(
+                                    edge.label_bg_padding
+                                        .unwrap_or(DEFAULT_EDGE_TEXT_BG_PADDING),
+                                )
+                                .bg_radius(
+                                    edge.label_bg_radius.unwrap_or(DEFAULT_EDGE_TEXT_BG_RADIUS),
+                                )
+                                .into_element(),
+                        );
+                    }
+
+                    view()
+                        .pointer_events(PointerEvents::None)
+                        .children(labels)
+                        .into_element()
                 })
             })
         })
@@ -685,23 +702,18 @@ pub(super) fn resize_controls(state: &State, containers: bool) -> impl IntoEleme
         nodes: state.core.nodes,
         edges: state.core.edges,
         placed: state.core.placed,
-        live_drag: state.gestures.live_drag,
+        live_placed: state.live_placed,
         node_origin: state.core.node_origin,
         snap: state.core.props.snap_to_grid,
         grid: state.core.props.snap_grid,
         extent: state.core.props.node_extent,
         selection: state.core.selection,
         viewport: state.viewport.viewport,
-        zoom_display: state.viewport.zoom_display,
         zoom_source: state.viewport.zoom,
         limits: state.core.limits,
         controller: state.core.controller.clone(),
-        emit: Rc::clone(&state.core.emit),
         interactive: state.core.interactive,
         interactive_prop: state.core.interactive_prop,
-        // Snapshotted when the layer is built, so every path that reads it
-        // agrees on one value for this mount.
-        live_gestures: state.core.live_gestures.get_untracked(),
         version: signal(0_u64),
         active: stored(0_u32),
         owner: Owner::current(),
@@ -817,7 +829,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             .get_untracked()
             .screen_to_flow(screen);
         let current_nodes = state.core.nodes.get_untracked();
-        let placed_nodes = state.core.placed.get_untracked();
+        let placed_nodes = state.live_placed.get_untracked();
         let selected = state.core.selection.get_untracked();
 
         let selection_payload = || SelectionContextMenuEvent {
@@ -863,15 +875,15 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             DEFAULT_EDGE_INTERACTION_WIDTH,
         );
         let hit_edge = state.core.edges.with(|edges| {
+            let routed = state.routed_edges.get_untracked();
+            let visibility = state.edge_visibility.get_untracked();
+
             edge_at_flow_point(
-                &placed_nodes,
                 edges,
-                state.gestures.hub.registry(),
-                state.gestures.default_edge_options.as_ref(),
-                current_connection_mode_untracked(state.core.props.connection_rule),
+                &routed,
+                &visibility,
                 flow,
                 width,
-                state.visible_rect_untracked(),
                 EdgeHitGate::Press {
                     global_selectable: state.core.elements_selectable.get_untracked(),
                 },
@@ -879,10 +891,13 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
         });
 
         if let Some(edge) = hit_edge.and_then(|id| {
+            let edges = state.core.edges.get_untracked();
+
             state
-                .core
-                .edges
-                .with_untracked(|edges| edges.iter().find(|edge| edge.id == id).cloned())
+                .edges_by_id
+                .get_untracked()
+                .get(&id)
+                .and_then(|&index| edges.get(index).cloned())
         }) {
             claim_secondary_press(
                 &state,

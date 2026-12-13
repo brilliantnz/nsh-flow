@@ -829,7 +829,6 @@ mod tests {
             nsh_flow_view()
                 .nodes(vec![a, b])
                 .edges(vec![edge])
-                .live_gestures(live_gestures)
                 .render_node(|node: &NodeRender| text(node.label.clone()))
                 .child(
                     nsh_flow_edge_type()
@@ -937,7 +936,6 @@ mod tests {
             .edges(vec![edge])
             .snap_to_grid(true)
             .snap_grid(Some(Point { x: 50.0, y: 50.0 }))
-            .live_gestures(live_gestures)
             .render_node(|node: &NodeRender| text(node.label.clone()).test_id("live-node-content"));
 
         if let Some(extent) = extent {
@@ -1015,7 +1013,6 @@ mod tests {
             .child(
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
-                    .live_gestures(true)
                     .on_selection_change(move |event: &crate::bridge::SelectionEvent| {
                         selection_text.set(format!(
                             "sel {}n {}e",
@@ -1095,7 +1092,6 @@ mod tests {
             .child(
                 nsh_flow_view()
                     .nodes(nodes)
-                    .live_gestures(true)
                     .render_node(|node: &NodeRender| text(node.label.clone()))
                     .on_node_drag(move |event: &NodeDragEvent| {
                         readout.set(format!(
@@ -1185,30 +1181,6 @@ mod tests {
             "the next drag starts from the commit",
         )?;
         app.drop_held()?;
-
-        Ok(())
-    }
-
-    #[test]
-    fn without_live_gestures_the_label_waits_for_the_commit() -> Result<(), String> {
-        let mut app = start_desktop(Root::of::<LiveSnapOffHost>())?;
-        app.wait_for("Node A")?;
-        let before = corner(&app, "id:probe-edge")?;
-
-        app.drag_and_hold(
-            "label:node a",
-            point(px(37.0), px(23.0)),
-            DragOptions::default(),
-        )?;
-
-        // Without live gestures the painted layers wait for the commit; the
-        // node frame still takes the raw pointer motion.
-        let during = corner(&app, "id:probe-edge")?;
-        assert_offset(before, during, (0.0, 0.0), "the label before the commit")?;
-
-        app.drop_held()?;
-        let after = corner(&app, "id:probe-edge")?;
-        assert_offset(before, after, (25.0, 0.0), "the committed label")?;
 
         Ok(())
     }
@@ -1522,14 +1494,26 @@ mod tests {
         let mut app = start_desktop(Root::of::<EventLogHost>())?;
         wait_log(&mut app, "init 1")?;
 
-        app.drag(
+        app.drag_and_hold(
             "label:node a",
-            { point(px(20.0), px(20.0)) },
+            { point(px(60.0), px(40.0)) },
             DragOptions::default(),
         )?;
         wait_log(&mut app, "seldragstart 2")?;
+
+        // Per-move selection reports arrive while the gesture is still
+        // held, before any stop has fired.
+        app.wait_until(
+            "per-move selection drag reports",
+            Duration::from_secs(2),
+            |screen| {
+                let joined = screen.texts().join(" ");
+                joined.matches("seldrag 2").count() >= 2 && !joined.contains("seldragstop")
+            },
+        )?;
+
+        app.drop_held()?;
         wait_log(&mut app, "nodedragstop 2")?;
-        wait_log(&mut app, "seldrag 2")?;
         wait_log(&mut app, "seldragstop 2")?;
 
         Ok(())
@@ -7081,7 +7065,6 @@ mod tests {
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
                     .interactive(config.interactive)
-                    .live_gestures(config.live)
                     .render_node(move |node: &NodeRender| {
                         let mut resize_control = nsh_flow_node_resizer()
                             .node_id(Some("a".to_owned()))
@@ -7350,7 +7333,6 @@ mod tests {
         view().flex_1().child(
             nsh_flow_view()
                 .nodes(vec![group, child, growing, wide])
-                .live_gestures(true)
                 .render_node(|node: &NodeRender| {
                     view()
                         .child(

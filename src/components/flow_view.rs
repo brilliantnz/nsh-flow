@@ -30,7 +30,7 @@ use crate::bridge::{
     BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind, ConnectionLineStyle,
     DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, ErrorHandler,
     ErrorHandlerInner, FlowError, MarkerType, MoveEvent, NodeDragEvent, NodeRender,
-    NodeResizeEvent, PanOnScrollMode, PaneEvent, SelectionEvent, ZIndexMode, node_bounds,
+    PanOnScrollMode, PaneEvent, SelectionEvent, ZIndexMode, node_bounds,
 };
 use crate::components::background::BackgroundSpec;
 use crate::components::connect::{
@@ -71,8 +71,6 @@ mod viewport_ops;
 
 mod view;
 
-pub(crate) use view::LiveDrag;
-
 pub use props::*;
 
 pub(crate) use selection::Selection;
@@ -85,7 +83,7 @@ use drag::payload_position;
 use emit::deferred_seq;
 use input::input_gate;
 use payload::{render_controller_node, selected_node_ids};
-use placement::{EdgePaint, PayloadIndex, PlacedNodes, placed_size};
+use placement::{EdgePaint, PlacedNodes, RoutedEdge, placed_size};
 
 /// How long a controller-originated viewport change animates, in ms.
 const VIEWPORT_ANIMATION_MS: f32 = 180.0;
@@ -201,6 +199,19 @@ pub(crate) struct NshFlowViewScope {
     /// testing and culling read this.
     pub(crate) placed: Memo<PlacedNodes>,
 
+    /// The shared routed edges, one per edge in edge order: overlays
+    /// anchor to these instead of re-routing (the edge toolbar reads
+    /// its label anchor here).
+    #[expect(
+        clippy::rc_buffer,
+        reason = "one shared routed generation clones by refcount across scope reads, never the list"
+    )]
+    pub(crate) routed_edges: Memo<Rc<Vec<Option<RoutedEdge>>>>,
+
+    /// The edges-by-id index (first occurrence per id): overlays look
+    /// an edge up by id here instead of scanning the edge list.
+    pub(crate) edges_by_id: Memo<Rc<rustc_hash::FxHashMap<String, usize>>>,
+
     /// The edges the canvas draws, shared by refcount like the node list.
     #[expect(
         clippy::rc_buffer,
@@ -212,11 +223,6 @@ pub(crate) struct NshFlowViewScope {
     /// Payload `selected` flags derive from it; the controller is written at
     /// commit only.
     pub(crate) selection: Signal<Selection>,
-
-    /// The running node drag's carried ids and flow offset; `None` when no
-    /// live drag runs. Overlays read this; only the gesture follow loop and
-    /// its end paths write it.
-    pub(crate) live_drag: Signal<Option<LiveDrag>>,
 
     /// The grids mounted [`NshFlowBackground`](crate::NshFlowBackground)s ask for,
     /// oldest first: the newest wins, so a background that unmounts leaves a
@@ -396,26 +402,14 @@ pub enum NshFlowViewEvent {
 
     /// A running drag reported the nodes at their current positions.
     ///
-    /// Reported at most once per frame a drag moved, only while
-    /// `live_gestures` is on, with the same boxes the commit will write.
+    /// Reported at most once per frame a drag moved, with the same boxes
+    /// the commit will write.
     #[args(event)]
     NodeDrag(NodeDragEvent),
 
     /// A drag gesture stopped and its final positions were committed.
     #[args(event)]
     NodeDragStop(NodeDragEvent),
-
-    /// A resize gesture started on one of a node's controls.
-    #[args(event)]
-    NodeResizeStart(NodeResizeEvent),
-
-    /// A resize gesture committed its box.
-    #[args(event)]
-    NodeResize(NodeResizeEvent),
-
-    /// A resize gesture ended, after its commit.
-    #[args(event)]
-    NodeResizeEnd(NodeResizeEvent),
 
     /// A connection gesture started at a handle.
     #[args(event)]
@@ -635,25 +629,21 @@ pub fn NshFlowView(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl
     view::render(props, cx)
 }
 
-/// The box a node's own extent clamps into, from the placed and payload
-/// lists.
+/// The box a node's own extent clamps into, from the placed snapshot.
 ///
 /// `'parent'` clamps a node that does not expand its parent into the parent's
 /// declared box — the same box the placement resolver clamps into, so a commit
 /// and the next placement agree — and a rectangle clamps in flow coordinates.
-/// A parentless node has no box to clamp into.
-pub(crate) fn extent_box(
-    node: &NodeRender,
-    placed: &PlacedNodes,
-    payload: &PayloadIndex<'_>,
-) -> Option<Rect> {
+/// A parentless node has no box to clamp into. The parent's declared size
+/// reads from its placed payload (first entry wins, as the payload scan this
+/// replaces did); its corner from its placed box.
+pub(crate) fn extent_box(node: &NodeRender, placed: &PlacedNodes) -> Option<Rect> {
     match node.extent? {
         NodeExtent::Rect(rect) => Some(rect),
         NodeExtent::Parent if !node.expand_parent => {
             let parent = node.parent_id.as_deref()?;
             let corner = placed.get(parent)?;
-            let declared = payload.get(parent)?;
-            let size = placed_size(declared);
+            let size = placed_size(corner.payload);
 
             Some(Rect {
                 x: corner.rect.x,
@@ -701,20 +691,27 @@ pub(crate) fn commit_boxes(
         .collect();
 
     if let Some(handle) = controller {
-        handle.with_mut(|flow| {
-            for (commit, (id, position)) in commits.iter().zip(&positions) {
-                flow.update_node(
-                    id.clone(),
-                    crate::bridge::ControllerNodePatch {
+        // One batch: the per-item positions above stay caller-side, and
+        // the controller applies every box with one rebuild and one notify
+        // instead of one per node.
+        let patches: Vec<crate::bridge::ControllerNodeUpdate> = commits
+            .iter()
+            .zip(&positions)
+            .map(
+                |(commit, (id, position))| crate::bridge::ControllerNodeUpdate {
+                    id: id.clone(),
+                    patch: crate::bridge::ControllerNodePatch {
                         x: position.x.into(),
                         y: position.y.into(),
                         width: commit.width.into(),
                         height: commit.height.into(),
                         ..crate::bridge::ControllerNodePatch::default()
                     },
-                );
-            }
-        });
+                },
+            )
+            .collect();
+
+        handle.with_mut(|flow| flow.update_nodes(patches));
         return;
     }
 
@@ -745,6 +742,33 @@ pub(crate) fn commit_boxes(
             }
         }
     });
+}
+
+/// Applies the latest app-written node list a running drag suppressed.
+///
+/// Without a controller the props mirror writes the app's list into the
+/// nodes signal, but a write landing mid-drag must not rebuild the layer
+/// the native pan claimed, so the mirror keeps the latest list in the
+/// pending slot instead. At the drag's end the slot settles before the
+/// commit refreshes the layer, so the post-drag list is the app's latest
+/// write (with the committed drag boxes written into it on the normal
+/// path), never the stale pre-write list. With a controller the slot
+/// stays empty: the commit reads the controller's list fresh.
+#[expect(
+    clippy::rc_buffer,
+    reason = "shared list needs Rc::make_mut for copy-on-write commits"
+)]
+pub(crate) fn apply_pending_props_nodes(
+    nodes: Signal<Rc<Vec<NodeRender>>>,
+    pending: &Rc<RefCell<Option<Vec<NodeRender>>>>,
+) -> bool {
+    if let Some(next) = pending.borrow_mut().take() {
+        nodes.set(Rc::new(next));
+
+        true
+    } else {
+        false
+    }
 }
 
 /// Rewrites the node layer from the controller, or syncs the local layer's
@@ -965,10 +989,10 @@ mod tests {
 
         // A child elsewhere grew the placed parent; the extent still clamps
         // into the declared box, exactly as the placement resolver does.
-        let mut parent_placed = parent_payload.clone();
-        parent_placed.width = Some(400.0);
+        let mut grower = NodeRender::new("g", 300.0, 0.0, "G");
+        grower.parent_id = Some("p".to_owned());
         let placed = crate::components::flow_view::placement::place_nodes(
-            Rc::new(vec![parent_placed]),
+            Rc::new(vec![parent_payload, grower]),
             Point::default(),
         );
 
@@ -977,11 +1001,7 @@ mod tests {
         child.extent = Some(NodeExtent::Parent);
 
         assert_eq!(
-            extent_box(
-                &child,
-                &placed,
-                &PayloadIndex::new(std::slice::from_ref(&parent_payload)),
-            ),
+            extent_box(&child, &placed),
             Some(Rect {
                 x: 100.0,
                 y: 60.0,
@@ -1010,9 +1030,8 @@ mod tests {
             Point::default(),
         );
         let index = &placed;
-        let payload_index = PayloadIndex::new(&nodes);
 
-        let by_parent = extent_box(&nodes[1], index, &payload_index);
+        let by_parent = extent_box(&nodes[1], index);
         assert_eq!(
             by_parent,
             Some(Rect {
@@ -1032,7 +1051,7 @@ mod tests {
             height: 50.0,
         }));
         assert_eq!(
-            extent_box(&rect_child, index, &payload_index),
+            extent_box(&rect_child, index),
             Some(Rect {
                 x: 0.0,
                 y: 0.0,
@@ -1045,7 +1064,7 @@ mod tests {
         let mut expanding = nodes[1].clone();
         expanding.expand_parent = true;
         assert_eq!(
-            extent_box(&expanding, index, &payload_index),
+            extent_box(&expanding, index),
             None,
             "a node that expands its parent is not clamped"
         );

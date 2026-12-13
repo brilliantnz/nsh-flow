@@ -18,7 +18,7 @@ use crate::core::viewport::{Point, Viewport, auto_pan_movement, constrain_viewpo
 
 use super::super::super::drag::{drag_offset, live_drag_offset};
 use super::super::super::selection::Selection;
-use super::super::super::{AutoPanFold, AutoPanStart, DEFAULT_RECONNECT_RADIUS, DragState};
+use super::super::super::{AutoPanFold, AutoPanStart, DragState};
 use super::super::{CoreState, ViewportState};
 use super::drag::extent_limited_movement;
 use super::lifecycle::Gesture;
@@ -96,10 +96,6 @@ pub(in super::super) struct GestureState {
     /// The node drag's screen-point offset.
     pub(in super::super) drag_x: AnimatedValue,
     pub(in super::super) drag_y: AnimatedValue,
-    /// The snapped live drag offset in flow points the node frames follow
-    /// when `live_gestures` is on; zero otherwise.
-    pub(in super::super) drag_live_x: AnimatedValue,
-    pub(in super::super) drag_live_y: AnimatedValue,
     /// The running node drag, if any, and whether one is running.
     pub(in super::super) drag_state: Signal<Option<DragState>>,
     pub(in super::super) dragging: Stored<bool>,
@@ -108,6 +104,16 @@ pub(in super::super) struct GestureState {
     /// Every node box stays bound to the drag offset through its gate, so a
     /// gesture start changes bindings instead of rebuilding views.
     pub(in super::super) gates: Stored<BTreeMap<String, AnimatedValue>>,
+
+    /// The per-node live drag offsets: each mounted node's own flow delta
+    /// for the running drag (its commit delta, or its nearest committed
+    /// ancestor's), written by the follow loop per frame and zero at rest.
+    ///
+    /// A frame binds its own pair through its gate, so a carried node
+    /// whose clamp differs from the reference item's rides its own
+    /// clamped delta — the same delta the folded generation carries —
+    /// instead of the reference item's shared offset.
+    pub(in super::super) drag_offsets: Stored<BTreeMap<String, (AnimatedValue, AnimatedValue)>>,
     /// The running drag's flow offset and carried ids, mirrored once per
     /// frame for the layers that paint around the nodes.
     pub(in super::super) live_drag: Signal<Option<LiveDrag>>,
@@ -121,23 +127,31 @@ pub(in super::super) struct GestureState {
     pub(in super::super) conn_y: AnimatedValue,
     pub(in super::super) connection_state: Signal<Option<ActiveConnection>>,
 
-    /// How the in-progress connection line is drawn.
-    pub(in super::super) connection_line_kind: ConnectionLineKind,
+    /// How the in-progress connection line is drawn. A live handle:
+    /// paint reads it per replay, so a prop change repaints the line
+    /// instead of waiting for a remount.
+    pub(in super::super) connection_line_kind: Prop<ConnectionLineKind>,
     /// The defaults every edge falls back to.
     pub(in super::super) default_edge_options: Option<DefaultEdgeOptions>,
     /// The ink for markers without their own color, read live by the
     /// paint closures so a prop change repaints markers at once.
     pub(in super::super) default_marker_color: Prop<Option<String>>,
-    /// The in-progress line's ink, width and dash pattern.
-    pub(in super::super) connection_line_style: Option<ConnectionLineStyle>,
-    /// An app renderer for the in-progress connection line layer.
-    pub(in super::super) connection_line_component: Option<Renderer<ConnectionLineRender>>,
-    /// Tailwind classes for the custom connection line's container.
-    pub(in super::super) connection_line_container_class: Option<SharedString>,
+    /// The in-progress line's ink, width and dash pattern, read live by
+    /// the paint closure per replay.
+    pub(in super::super) connection_line_style: Prop<Option<ConnectionLineStyle>>,
+    /// An app renderer for the in-progress connection line layer, read
+    /// live by both line layers per replay.
+    pub(in super::super) connection_line_component: Prop<Option<Renderer<ConnectionLineRender>>>,
+    /// Tailwind classes for the custom connection line's container, read
+    /// live by the layer's class binding.
+    pub(in super::super) connection_line_container_class: Prop<Option<String>>,
 
-    /// Whether selected edges' endpoints may reconnect, and the hit radius around a reconnect endpoint in points.
-    pub(in super::super) edges_reconnectable: bool,
-    pub(in super::super) reconnect_radius: f64,
+    /// Whether selected edges' endpoints may reconnect, and the hit
+    /// radius around a reconnect endpoint in points: prop handles the
+    /// reconnect dots read untracked when they build, so a change lands
+    /// at the next gesture rather than needing a remount.
+    pub(in super::super) edges_reconnectable: Prop<bool>,
+    pub(in super::super) reconnect_radius: Prop<Option<f64>>,
 
     /// The shared connection hub the handles resolve through.
     pub(in super::super) hub: ConnectionContext,
@@ -281,7 +295,6 @@ impl GestureState {
         let start_auto_pan: Rc<dyn Fn(AutoPanStart)> = {
             let loop_size = core.size;
             let loop_viewport = loop_viewport_state.viewport;
-            let loop_auto_total = loop_viewport_state.auto_total;
             let loop_auto_shift = loop_viewport_state.auto_shift;
             let loop_auto_x = loop_viewport_state.auto_x;
             let loop_auto_y = loop_viewport_state.auto_y;
@@ -290,7 +303,6 @@ impl GestureState {
             let loop_tracking = core.live_tracking;
             let loop_drag_state = drag_state;
             let loop_placed = core.placed;
-            let loop_nodes = core.nodes;
             let loop_snap = core.props.snap_to_grid;
             let loop_grid = core.props.snap_grid;
             let loop_node_extent = core.props.node_extent;
@@ -352,7 +364,7 @@ impl GestureState {
                                 y: start.origin.y + value_y,
                             };
                             let (width, height) = loop_size.get_untracked();
-                            let total = loop_auto_total.get_untracked();
+                            let total = loop_auto_shift.get_untracked();
 
                             if let Some(start_flow) = start.connection {
                                 let zoom_now = loop_viewport.get_untracked().zoom;
@@ -394,7 +406,6 @@ impl GestureState {
                                 let clamped = live_drag_offset(
                                     &drag.items,
                                     &loop_placed.get_untracked(),
-                                    &loop_nodes.get_untracked(),
                                     screen,
                                     zoom_now,
                                     snap,
@@ -475,10 +486,9 @@ impl GestureState {
         let drag_y = animated_value(0.0);
         // The snapped flow offset the node frames follow while a live drag
         // runs; the raw values above stay what the platform writes.
-        let drag_live_x = animated_value(0.0);
-        let drag_live_y = animated_value(0.0);
         let dragging = stored(false);
         let gates = stored(BTreeMap::<String, AnimatedValue>::new());
+        let drag_offsets = stored(BTreeMap::<String, (AnimatedValue, AnimatedValue)>::new());
         let live_drag = signal(None::<LiveDrag>);
         let live_generation = Rc::new(Cell::new(0_u64));
         let follow_owner = Owner::current();
@@ -495,22 +505,14 @@ impl GestureState {
         let conn_x = animated_value(0.0);
         let conn_y = animated_value(0.0);
         let connection_state = signal(None::<ActiveConnection>);
-        let connection_line_kind = core.props.connection_line_kind.get();
+        let connection_line_kind = core.props.connection_line_kind;
         let default_edge_options = core.props.default_edge_options.get();
         let default_marker_color = core.props.default_marker_color;
-        let connection_line_style = core.props.connection_line_style.get();
-        let connection_line_component = core.props.connection_line_component.get();
-        let connection_line_container_class = core
-            .props
-            .connection_line_container_class
-            .get()
-            .map(SharedString::from);
-        let edges_reconnectable = core.props.edges_reconnectable.get();
-        let reconnect_radius = core
-            .props
-            .reconnect_radius
-            .get()
-            .unwrap_or(DEFAULT_RECONNECT_RADIUS);
+        let connection_line_style = core.props.connection_line_style;
+        let connection_line_component = core.props.connection_line_component;
+        let connection_line_container_class = core.props.connection_line_container_class;
+        let edges_reconnectable = core.props.edges_reconnectable;
+        let reconnect_radius = core.props.reconnect_radius;
         let hub = super::super::listeners::build_hub(
             core,
             viewport,
@@ -546,11 +548,10 @@ impl GestureState {
             drag_visible,
             drag_x,
             drag_y,
-            drag_live_x,
-            drag_live_y,
             drag_state,
             dragging,
             gates,
+            drag_offsets,
             live_drag,
             live_generation,
             follow_owner,
