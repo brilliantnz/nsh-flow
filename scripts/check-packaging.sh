@@ -84,8 +84,8 @@ cd packcheck
 
 echo "==> installing nsh-flow"
 if [ "$mode" = "github" ]; then
-  echo "    source: github:brilliantnz/nsh-flow@$tag"
-  nsh add "github:brilliantnz/nsh-flow@$tag"
+  echo "    source: github:brilliantnz/nsh-flow (tag $tag)"
+  nsh add "github:brilliantnz/nsh-flow" --tag "$tag"
 elif [ "$mode" = "crates-io" ]; then
   echo "    source: crates.io nsh-flow@$version"
   attempts=0
