@@ -1,8 +1,8 @@
 {
   "skills": {
     "nsh": {
-      "commit": "6111e920c0e7f06206ae5e5af193d0a9978e7573",
-      "computedHash": "1df3e33ad16c7fc6a27e27cfc8953ca27ba030fa8562debb5897d1ed909d45c3",
+      "commit": "520cd05164b446c9680ed2e063792e157f25fb88",
+      "computedHash": "4be4eaf3c755162045ff27ea7bd40160a0632b3dfbbf1d3428a7b7b53fb71ae6",
       "skillPath": "skills/nsh/SKILL.md",
       "source": "longbridge/nsh",
       "sourceType": "github"
@@ -15,8 +15,8 @@
       "sourceType": "github"
     },
     "rust-best-practices": {
-      "commit": "b9718436d77ee7bcf17cdcb6aa27628feb95d97a",
-      "computedHash": "313bea7637531b7f6fe60798bed2108e49594914d4db44e303b7d2312868b3d1",
+      "commit": "355776404b0a115df476401f86e3cbe2bc9cd15d",
+      "computedHash": "98f6198b1bc00ccd4d81bfee80c496b43d4dbea4b4ce0635aa539b4351d103bb",
       "skillPath": "skills/rust-best-practices/SKILL.md",
       "source": "morganlinton/BeautifulRust",
       "sourceType": "github"
@@ -29,8 +29,8 @@
       "sourceType": "github"
     },
     "rust-review": {
-      "commit": "b9718436d77ee7bcf17cdcb6aa27628feb95d97a",
-      "computedHash": "a12087e797445bac38dc7c0b3e7441cb515fe7decb31ed983fcf24008c0523c1",
+      "commit": "355776404b0a115df476401f86e3cbe2bc9cd15d",
+      "computedHash": "cfdcb4748dcfa700a8007cc52469cc8bf879dadbc020799fe05d13262dd62ec3",
       "skillPath": "skills/rust-review/SKILL.md",
       "source": "morganlinton/BeautifulRust",
       "sourceType": "github"
