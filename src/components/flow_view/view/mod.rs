@@ -16,11 +16,11 @@ mod nodes;
 mod overlays;
 mod viewport;
 
-pub(crate) use self::gestures::LiveDrag;
 use self::viewport::{PinchPlatform, ViewportState, pinch_platform};
 
 use super::selection::Selection;
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use nsh_base::theme;
@@ -84,6 +84,45 @@ pub(super) struct State {
     /// their own tracked reads of those.
     edge_visibility: Memo<domain_placement::EdgeVisibilitySet>,
 
+    /// The live placed generation: the committed snapshot with a running
+    /// drag's per-item commit boxes folded in (see
+    /// `domain_placement::fold_live_boxes`). Paint, labels, overlays,
+    /// hit-testing and the canvas scope read this, so every layer sees
+    /// the same live boxes the commit will write. The node islands
+    /// deliberately keep reading the committed `placed` instead: they
+    /// move through native gates and must not rebuild per frame.
+    live_placed: Memo<PlacedNodes>,
+
+    /// The shared routed edges: one route per edge, in edge order,
+    /// computed once per (live placed generation, edges, hub registry
+    /// version, connection mode) change instead of once per consumer.
+    /// Paint, labels, custom types, focus stops, hit-testing and the
+    /// edge toolbar filter this generation by their own logic.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "one shared routed generation clones by refcount across memo reads, never the list"
+    )]
+    routed_edges: Memo<Rc<Vec<Option<domain_placement::RoutedEdge>>>>,
+
+    /// The edges-by-id index: each edge id's first index in the edge
+    /// list, rebuilt once per edges change for the event/commit lookup
+    /// paths (payload clones, context menus, the edge toolbar).
+    edges_by_id: Memo<Rc<rustc_hash::FxHashMap<String, usize>>>,
+
+    /// The paint z-indexes the edge canvases sort by, keyed on the
+    /// committed placed snapshot, the z-index mode, the edges-elevate
+    /// prop and a TRACKED selection read (the canvases repaint on
+    /// selection). Built after the gesture state like the routed memo.
+    paint_z: Memo<Rc<domain_placement::PaintZ>>,
+
+    /// The paint z-indexes the node islands sort by: the same key as
+    /// `paint_z` but with the nodes-elevate prop and an UNTRACKED
+    /// selection snapshot, so a selection write never recomputes it
+    /// (and never reruns an island) mid-gesture. The two memos share
+    /// one compute function; the keys differ exactly where the
+    /// consumers' subscription semantics differ.
+    paint_z_snapshot: Memo<Rc<domain_placement::PaintZ>>,
+
     /// The viewport write fold the gestures commit through.
     wiring: listeners::WiringState,
 }
@@ -102,9 +141,8 @@ pub(super) struct CoreState {
 
     /// The zoom limits, read once at mount.
     pub(super) limits: ZoomRange,
-    /// The controller, when the canvas has one, and as an owner-kept cell the viewport fold reads.
+    /// The controller, when the canvas has one.
     pub(super) controller: Option<ControllerHandle>,
-    pub(super) controller_store: Stored<Option<ControllerHandle>>,
 
     /// The canvas's size in points.
     pub(super) size: Signal<(f64, f64)>,
@@ -112,8 +150,11 @@ pub(super) struct CoreState {
     pub(super) fitted: Stored<bool>,
     pub(super) init_done: Stored<bool>,
 
-    /// A gesture wrote its viewport through the controller just now; the mirror task must not animate that write a second time.
-    pub(super) self_write: Stored<bool>,
+    /// The last viewport a gesture wrote through the controller, in its
+    /// post-writeback form; the mirror task suppresses the animation only
+    /// when the incoming echo equals it exactly (the value round-trips
+    /// unmodified, so float equality is safe), and spends it on read.
+    pub(super) self_write: Stored<Option<Viewport>>,
     /// The edge the pointer is over: a move reports enter and leave once,
     /// and the edge layers read it so the hovered edge paints bright. A
     /// signal, like the focused edge, because paint must rerun when it
@@ -136,6 +177,11 @@ pub(super) struct CoreState {
     pub(super) node_origin: Point,
     /// The nodes placed in flow coordinates.
     pub(super) placed: Memo<PlacedNodes>,
+
+    /// The latest app-written node list a running drag suppressed in the
+    /// props mirror, settled at the drag's end (see
+    /// `apply_pending_props_nodes`); empty whenever no drag runs.
+    pub(super) pending_props_nodes: Rc<RefCell<Option<Vec<NodeRender>>>>,
     /// The selected node ids, kept apart so selecting never rebuilds views.
     pub(super) selection: Signal<Selection>,
 
@@ -177,7 +223,6 @@ pub(super) struct CoreState {
     pub(super) auto_pan_speed: Prop<Option<f64>>,
     /// The app's gesture tracking, culling and viewport animation props.
     pub(super) live_tracking: Prop<bool>,
-    pub(super) live_gestures: Prop<bool>,
     pub(super) only_render_visible: Prop<bool>,
     pub(super) animate_viewport: Prop<bool>,
     /// The app's selection props.
@@ -212,8 +257,6 @@ struct ViewportSeed {
     limits: ZoomRange,
     /// The controller, when the canvas has one.
     controller: Option<ControllerHandle>,
-    /// The controller as an owner-kept cell the viewport fold reads.
-    controller_store: Stored<Option<ControllerHandle>>,
     /// The viewport the layers show first.
     initial: Viewport,
 }
@@ -232,7 +275,6 @@ impl ViewportSeed {
         .unwrap_or_default();
 
         let controller = props.controller.get();
-        let controller_store = stored(controller.clone());
         let initial = controller.as_ref().map_or_else(
             || {
                 // Zoom-clamped at mount; the first layout constrains it to
@@ -251,7 +293,6 @@ impl ViewportSeed {
         Self {
             limits,
             controller,
-            controller_store,
             initial,
         }
     }
@@ -365,7 +406,7 @@ impl CoreState {
         // A gesture writes its viewport through the controller; the listener
         // that mirrors that write must not animate it a second time. The flag is
         // set just before a direct write and consumed by the task.
-        let self_write = stored(false);
+        let self_write = stored(None::<Viewport>);
 
         let hovered_edge = signal(Option::<String>::None);
 
@@ -381,6 +422,7 @@ impl CoreState {
         // position. The origin prop is read once, like the canvas's limits.
         let node_origin = props.node_origin.get().unwrap_or_default();
         let placed = computed(move || domain_placement::place_nodes(nodes.get(), node_origin));
+        let pending_props_nodes = Rc::new(RefCell::new(None::<Vec<NodeRender>>));
 
         // Selection is separate from the node list so selecting on a drag does
         // not rebuild the node views while their native pan is running.
@@ -390,7 +432,6 @@ impl CoreState {
             cx,
             limits,
             controller: seed.controller,
-            controller_store: seed.controller_store,
             size,
             fitted,
             init_done,
@@ -400,6 +441,7 @@ impl CoreState {
             edges,
             node_origin,
             placed,
+            pending_props_nodes,
             selection,
             interactive: chrome.interactive,
             input_enabled: chrome.input_enabled,
@@ -426,7 +468,6 @@ impl CoreState {
             auto_pan_on_selection: props.auto_pan_on_selection,
             auto_pan_speed: props.auto_pan_speed,
             live_tracking: props.live_tracking,
-            live_gestures: props.live_gestures,
             only_render_visible: props.only_render_visible_elements,
             animate_viewport: props.animate_viewport,
             selection_on_drag: props.selection_on_drag,
@@ -454,47 +495,8 @@ impl CoreState {
     }
 }
 
-impl State {
-    /// The visible flow rectangle when culling is on, `None` when it is off.
-    ///
-    /// Paint consumers read it inside their bindings, so the culled set
-    /// follows `live_viewport` while any gesture pans the view (a pane
-    /// pan's follow loop, or the auto-pan tick's quantized mirror) and
-    /// the committed viewport otherwise. Before the canvas
-    /// has a size the rectangle is empty, so culling starts blank rather
-    /// than mounting everything for one frame.
-    pub(super) fn visible_rect(&self) -> Option<Rect> {
-        visible_rect_from(
-            self.core.only_render_visible,
-            self.core.size,
-            self.viewport.live_viewport,
-            self.viewport.viewport,
-        )
-    }
-
-    /// The untracked twin of [`State::visible_rect`], for event handlers.
-    ///
-    /// Handlers must not subscribe to the culling signals: a tracked read
-    /// there would rerun the handler's owner on every viewport change.
-    /// The computation is shared; only the reads differ.
-    pub(super) fn visible_rect_untracked(&self) -> Option<Rect> {
-        if !self.core.only_render_visible.get_untracked() {
-            return None;
-        }
-
-        let size = self.core.size.get_untracked();
-        let viewport = self
-            .viewport
-            .live_viewport
-            .get_untracked()
-            .unwrap_or_else(|| self.viewport.viewport.get_untracked());
-
-        Some(cull_rect(size, viewport))
-    }
-}
-
-/// The tracked culling rectangle from its four inputs, shared by
-/// [`State::visible_rect`] and the visibility memo's computed.
+/// The tracked culling rectangle from its four inputs, read by the
+/// visibility memos' computeds.
 ///
 /// The reads happen here, in this order, so both callers subscribe to
 /// exactly the same inputs: with culling off the toggle alone is read and
@@ -599,10 +601,11 @@ pub(super) fn provide_scope(state: &State) {
         pan_y: state.viewport.pan_y,
         zoom_display: state.viewport.zoom_display,
         size: state.core.size,
-        placed: state.core.placed,
+        placed: state.live_placed,
+        routed_edges: state.routed_edges,
+        edges_by_id: state.edges_by_id,
         edges: state.core.edges,
         selection: state.core.selection,
-        live_drag: state.gestures.live_drag,
         background: state.core.background,
         resize: state.core.resize,
         node_types: state.core.node_types,
@@ -744,6 +747,127 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     };
 
     let gestures = gestures::GestureState::init(&core, &viewport);
+
+    // The live placed generation, built here because its drag input
+    // lives on the gesture state: the committed snapshot with the
+    // running drag's commit boxes folded in, recomputed once per follow
+    // frame for every layer that reads it. At rest it is the committed
+    // snapshot itself, so readers see one generation either way. The
+    // node islands stay on the committed memo (see `State::live_placed`).
+    let live_placed = {
+        let committed = core.placed;
+        let live_drag = gestures.live_drag;
+
+        computed(move || match live_drag.get() {
+            Some(live) => {
+                domain_placement::fold_live_boxes(&committed.get(), &live.ids, &live.commits)
+            }
+            None => committed.get(),
+        })
+    };
+
+    // The shared routed-edge generation: one routing per edge per input
+    // change, however many consumers read it. Its tracked reads are the
+    // whole key — live placed generation, edges, hub registry version
+    // and connection mode; the view defaults are a mount-frozen value,
+    // captured rather than tracked. Built here because it reads the hub
+    // and the folded generation, both of which exist by now.
+    let routed_edges = {
+        let placed = live_placed;
+        let edges = core.edges;
+        let hub = gestures.hub.clone();
+        let defaults = gestures.default_edge_options.clone();
+        let connection_rule = core.props.connection_rule;
+
+        computed(move || {
+            if let Some(version) = hub.registry().version() {
+                let _ = version.get();
+            }
+
+            let placed_now = placed.get();
+            let mode = listeners::current_connection_mode(connection_rule);
+
+            Rc::new(
+                edges
+                    .get()
+                    .iter()
+                    .map(|edge| {
+                        domain_placement::route_edge(
+                            edge,
+                            &placed_now,
+                            hub.registry(),
+                            defaults.as_ref(),
+                            mode,
+                        )
+                    })
+                    .collect(),
+            )
+        })
+    };
+
+    // The edges-by-id index: first occurrence per id, mirroring
+    // `PlacedIndexes` semantics for nodes. Event and commit paths look
+    // edges up by id through this instead of scanning the edge list per
+    // lookup; paint paths, which already iterate, are untouched.
+    let edges_by_id = {
+        let edges = core.edges;
+
+        computed(move || {
+            let list = edges.get();
+            let mut by_id: rustc_hash::FxHashMap<String, usize> =
+                rustc_hash::FxHashMap::with_capacity_and_hasher(
+                    list.len(),
+                    rustc_hash::FxBuildHasher,
+                );
+
+            for (index, edge) in list.iter().enumerate() {
+                by_id.entry(edge.id.clone()).or_insert(index);
+            }
+
+            Rc::new(by_id)
+        })
+    };
+
+    // The two paint-z keys (see the `State` field docs): one compute
+    // function over the committed snapshot, differing only in the
+    // tracked-vs-snapshot selection read and in which elevate prop keys
+    // them. The ancestor walks run once per key per input change,
+    // shared by both canvases (tracked) or both islands (snapshot).
+    let paint_z = {
+        let placed = core.placed;
+        let mode = core.z_index_mode;
+        let elevate = core.elevate_edges_on_select;
+        let selection = core.selection;
+
+        computed(move || {
+            let current = selection.get();
+            Rc::new(domain_placement::PaintZ::new(
+                &placed.get(),
+                mode.get(),
+                elevate.get(),
+                &current.nodes,
+                &current.edges,
+            ))
+        })
+    };
+    let paint_z_snapshot = {
+        let placed = core.placed;
+        let mode = core.z_index_mode;
+        let elevate = core.elevate_nodes_on_select;
+        let selection = core.selection;
+
+        computed(move || {
+            let current = selection.get_untracked();
+            Rc::new(domain_placement::PaintZ::new(
+                &placed.get(),
+                mode.get(),
+                elevate.get(),
+                &current.nodes,
+                &current.edges,
+            ))
+        })
+    };
+
     listeners::arm_lock(&core, &gestures, &viewport);
     provide_context(gestures.hub.clone());
     listeners::mirror(&core, &gestures, &viewport);
@@ -757,6 +881,11 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         gestures,
         node_visibility,
         edge_visibility,
+        live_placed,
+        routed_edges,
+        edges_by_id,
+        paint_z,
+        paint_z_snapshot,
         wiring,
     };
 
@@ -834,13 +963,6 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         .on_pinch_end(edges::pinch_end(&state))
         .on_press(input::pane_press(&state))
         .on_context_menu(overlays::context_menu(&state));
-
-    if state.core.live_gestures.get_untracked() {
-        root = root.on_touch(gestures::live_touch_handler(
-            &state,
-            gestures::LiveSource::Pane,
-        ));
-    }
 
     root = root.child(overlays::background_grid(
         &state,

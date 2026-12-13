@@ -24,7 +24,9 @@ use super::super::emit::{deferred, deferred_seq};
 use super::super::focus::pointer_focused;
 use super::super::input::multi_modifier;
 use super::super::payload::{accessible_label, accessible_role, gate_open, node_draggable};
-use super::super::placement::{BuiltInKind, ancestor_closure, sort_nodes_for_paint};
+use super::super::placement::{
+    BuiltInKind, ancestor_closure, fold_live_boxes, sort_nodes_for_paint,
+};
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
 use super::super::{NshFlowViewEvent, input_allowed};
@@ -164,7 +166,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     let nodes_draggable = state.core.props.nodes_draggable;
     let selection = state.core.selection;
     let selectable = state.core.elements_selectable;
-    let elevate_nodes = state.core.elevate_nodes_on_select;
     let press_nodes = state.core.nodes;
     let press_edges = state.core.edges;
     let press_selection = state.core.selection;
@@ -173,19 +174,9 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     let nodes = state.core.nodes;
     let placed = state.core.placed;
     let node_visibility = state.node_visibility;
+    let paint_z_snapshot = state.paint_z_snapshot;
     let gates = state.gestures.gates;
-    let drag_live_x = state.gestures.drag_live_x;
-    let drag_live_y = state.gestures.drag_live_y;
-    let drag_flow_x = state
-        .gestures
-        .drag_x
-        .sub(&state.viewport.auto_x)
-        .div(&state.viewport.zoom_display);
-    let drag_flow_y = state
-        .gestures
-        .drag_y
-        .sub(&state.viewport.auto_y)
-        .div(&state.viewport.zoom_display);
+    let drag_offsets = state.gestures.drag_offsets;
     let viewport = state.viewport.viewport;
     let size = state.core.size;
     let limits = state.core.limits;
@@ -200,9 +191,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     let nodes_connectable = state.core.props.nodes_connectable;
     let interactive = state.core.interactive;
     let interactive_prop = state.core.interactive_prop;
-    // Read once, like the canvas root and `nodeOrigin`: a later island
-    // rebuild must not pick up a toggled prop without a remount.
-    let live_gestures = state.core.live_gestures.get_untracked();
     let owned = state.clone();
 
     dynamic(move || {
@@ -224,6 +212,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
         let current_ids: BTreeSet<String> = current.iter().map(|node| node.id.clone()).collect();
         gates.with(|map| map.retain(|id, _| current_ids.contains(id)));
+        drag_offsets.with(|map| map.retain(|id, _| current_ids.contains(id)));
 
         let current_placed = placed.get();
 
@@ -245,20 +234,30 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         // tracked read would rerun this island at drag start and orphan
         // the claimed pan.
         let carry = drag_carry_ids(&owned);
+
+        // A rebuild landing mid-drag seeds each frame's offset pair from
+        // the live fold, so a rebuilt node continues at its current
+        // delta instead of restarting at zero for a frame. Untracked,
+        // like the carry read above: subscribing here would rerun the
+        // island per follow frame.
+        let initial_fold = owned
+            .gestures
+            .live_drag
+            .get_untracked()
+            .map(|live| fold_live_boxes(&current_placed, &live.ids, &live.commits));
+
         let accumulated = accumulate_drag_visible(
             &owned.gestures.drag_visible,
             &derived.rect_visible_ids,
             carry.as_deref(),
         );
 
-        let elevated = elevate_nodes.get();
-        let selected = selection.get_untracked();
-
         // Parents build before children, and selected nodes build last
         // within their depth, so a parent is never buried under its own
-        // child. The selection signal is read untracked for the same reason
-        // the border binding is: a tracked read would re-run this island at
-        // a drag start and orphan the claimed pan.
+        // child. The paint-z snapshot memo keys that order on an
+        // untracked selection read for the same reason the border
+        // binding reads untracked: a tracked read would re-run this
+        // island at a drag start and orphan the claimed pan.
         // An ancestor may be in the set only to keep the depth order; a
         // hidden one still draws nothing, as the reference's hidden node
         // renders nothing.
@@ -314,13 +313,8 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             carried_nodes
         };
 
-        sort_nodes_for_paint(
-            &mut visible_nodes,
-            owned.core.z_index_mode.get(),
-            elevated,
-            &selected.nodes,
-            &current_placed,
-        );
+        let paint_z = paint_z_snapshot.get();
+        sort_nodes_for_paint(&mut visible_nodes, &paint_z);
 
         for entry in visible_nodes {
             let node = entry.payload;
@@ -361,16 +355,23 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             gates.with(|map| {
                 map.insert(node_id.clone(), gate);
             });
-            let offset_x = if live_gestures {
-                drag_live_x.mul(&gate)
-            } else {
-                drag_flow_x.mul(&gate)
-            };
-            let offset_y = if live_gestures {
-                drag_live_y.mul(&gate)
-            } else {
-                drag_flow_y.mul(&gate)
-            };
+
+            // This node's own live offset pair: seeded from the fold
+            // when a drag is already running, then written by the
+            // follow loop per frame with the node's own commit delta
+            // (its ancestor's, for a descendant). Through the gate, a
+            // node the gesture does not carry never moves.
+            let initial = initial_fold
+                .as_ref()
+                .and_then(|folded| folded.delta_of(&node_id))
+                .unwrap_or_default();
+            let node_offset_x = animated_value(px(initial.x));
+            let node_offset_y = animated_value(px(initial.y));
+            drag_offsets.with(|map| {
+                map.insert(node_id.clone(), (node_offset_x, node_offset_y));
+            });
+            let offset_x = node_offset_x.mul(&gate);
+            let offset_y = node_offset_y.mul(&gate);
             let event_node = Rc::new(NodeRender {
                 x: bounds.x,
                 y: bounds.y,
@@ -747,13 +748,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         drag_hidden,
                     ))
                     .on_pan_end(super::gestures::node_drag_end(&owned, pressed));
-            }
-
-            if live_gestures {
-                frame = frame.on_touch(super::gestures::live_touch_handler(
-                    &owned,
-                    super::gestures::LiveSource::Node,
-                ));
             }
 
             frame = frame

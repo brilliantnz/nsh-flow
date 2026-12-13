@@ -26,13 +26,13 @@ pub use bridge::{
     DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeIdFormat, EdgeKind, EdgeMarker,
     EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent,
     FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide, HandleType,
-    HandleVariant, InitEvent, KeySpec, LiveGestureEvent, MarkerType, MoveEvent, NodeConnection,
-    NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodeResizeEvent,
-    NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
-    ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
-    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
-    SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
-    Snapshot, ToggleHandler, ZIndexMode, node_bounds,
+    HandleVariant, InitEvent, KeySpec, MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent,
+    NodeDragEvent, NodePointerEvent, NodeRender, NodeResizeEvent, NodesDeleteEvent,
+    PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition, ReconnectEndEvent, ReconnectEvent,
+    ReconnectOptions, ReconnectStartEvent, ResizeControlVariant, ResizeDirection, ResizeHandler,
+    ResizeParams, ResizeParamsWithDirection, ResizePosition, SelectionContextMenuEvent,
+    SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize, Snapshot, ToggleHandler,
+    ZIndexMode, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -133,11 +133,11 @@ mod tests {
         ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch,
         DeleteEvent, DeleteSet, EdgeContextMenuEvent, EdgeIdFormat, EdgePointerEvent, EdgeRender,
         EdgesDeleteEvent, ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError,
-        FlowErrorCode, HandleType, InitEvent, KeySpec, LiveGestureEvent, MoveEvent,
-        NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent,
-        PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect,
-        ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
-        SelectionMode, ShouldResize, ToggleHandler, Viewport, ZIndexMode,
+        FlowErrorCode, HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent,
+        NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
+        PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect, ResizeHandler,
+        SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
+        ToggleHandler, Viewport, ZIndexMode,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::core::elements::NodeExtent;
@@ -576,12 +576,53 @@ mod tests {
         Ok(())
     }
 
-    /// The live sample readout, with the gesture source chosen by the host.
-    fn live_gesture_view(live_gestures: bool, box_select: bool) -> impl IntoElement {
-        let samples = signal(0_u32);
-        let first = signal(String::from("-"));
-        let last = signal(String::from("live -"));
+    /// A readout host for per-frame reports. With handlers it counts
+    /// `onNodeDrag`/`onMove` reports; without, it registers neither (the
+    /// stop handler always registers, so commits stay observable). A
+    /// probe edge rides along so geometry following is observable
+    /// either way (its layout corner is the straight edge's midpoint).
+    fn live_report_view(with_handlers: bool) -> impl IntoElement {
+        let drags = signal(0_u32);
+        let moves = signal(0_u32);
+        let last_drag = signal(String::from("-"));
         let committed = signal(false);
+
+        let mut b = NodeRender::new("b", 500.0, 150.0, "Node B");
+        b.width = Some(150.0);
+        b.height = Some(56.0);
+        let edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            edge_type: Some("probe".to_owned()),
+            kind: Some(crate::bridge::EdgeKind::Straight),
+            ..EdgeRender::default()
+        };
+
+        let mut flow = nsh_flow_view()
+            .nodes(vec![NodeRender::new("a", 200.0, 150.0, "Node A"), b])
+            .edges(vec![edge]);
+
+        if with_handlers {
+            flow = flow
+                .on_node_drag(move |event: &NodeDragEvent| {
+                    drags.update(|count| *count += 1);
+                    last_drag.set(format!("{:.0},{:.0}", event.node.x, event.node.y));
+                })
+                .on_move(move |_event: &MoveEvent| {
+                    moves.update(|count| *count += 1);
+                });
+        }
+
+        flow = flow
+            .on_node_drag_stop(move |_event: &NodeDragEvent| {
+                committed.set(true);
+            })
+            .child(
+                nsh_flow_edge_type()
+                    .kind("probe".to_owned())
+                    .render(|_edge: &EdgeRender| text("probe").test_id("probe-edge")),
+            );
 
         view()
             .size_full()
@@ -589,227 +630,138 @@ mod tests {
             .child(
                 text(move || {
                     format!(
-                        "samples {} first {} last {} committed {}",
-                        samples.get(),
-                        first.get(),
-                        last.get(),
+                        "drags {} moves {} last {} committed {}",
+                        drags.get(),
+                        moves.get(),
+                        last_drag.get(),
                         committed.get()
                     )
                 })
-                .test_id("live-readout"),
+                .test_id("live-report"),
             )
-            .child(
-                nsh_flow_view()
-                    .nodes(vec![NodeRender::new("a", 200.0, 150.0, "Node A")])
-                    .live_gestures(live_gestures)
-                    .selection_on_drag(box_select)
-                    .on_live_gesture(move |event: &LiveGestureEvent| {
-                        samples.update(|count| *count += 1);
-
-                        if samples.get_untracked() == 1 {
-                            first.set(format!("{:.0},{:.0}", event.point.x, event.point.y));
-                        }
-
-                        last.set(format!(
-                            "{:.0},{:.0} delta {:.0},{:.0}",
-                            event.point.x, event.point.y, event.delta.x, event.delta.y
-                        ));
-                    })
-                    .on_node_drag_stop(move |_event: &NodeDragEvent| {
-                        committed.set(true);
-                    }),
-            )
+            .child(flow)
     }
 
-    /// A host that reports live gesture samples.
+    /// A host listening to the per-frame drag and move reports.
     #[component]
-    fn LiveGestureHost() -> impl IntoElement {
-        live_gesture_view(true, false)
+    fn LiveReportHost() -> impl IntoElement {
+        live_report_view(true)
     }
 
-    /// A host that leaves `live_gestures` at its default off.
+    /// The same host registering no per-frame handlers.
     #[component]
-    fn LiveGestureOffHost() -> impl IntoElement {
-        live_gesture_view(false, false)
+    fn LiveReportOffHost() -> impl IntoElement {
+        live_report_view(false)
     }
 
-    /// A host whose background drag draws a selection box.
-    #[component]
-    fn LiveBoxHost() -> impl IntoElement {
-        live_gesture_view(true, true)
-    }
-
-    #[test]
-    fn live_gestures_report_per_move_samples_while_the_pan_runs() -> Result<(), String> {
-        let mut app = start_desktop(Root::of::<LiveGestureHost>())?;
-        app.wait_for("Node A")?;
-        wait_log(&mut app, "samples 0 first - last live - committed false")?;
-
-        app.drag("Node A", point(px(80.0), px(60.0)), DragOptions::default())?;
-        wait_log(&mut app, "committed true")?;
-
-        let readout = app
-            .screen()
-            .texts()
-            .iter()
-            .find(|text| text.starts_with("samples "))
-            .map_or_else(String::new, |text| (*text).to_owned());
-
-        let samples: u32 = readout
-            .split("samples ")
-            .nth(1)
-            .and_then(|rest| rest.split(' ').next())
-            .and_then(|count| count.parse().ok())
-            .unwrap_or(0);
-        if samples < 2 {
-            return Err(format!("expected per-move samples, got {readout}"));
-        }
-
-        let last = readout
-            .split("last ")
-            .nth(1)
-            .and_then(|rest| rest.split(' ').next())
-            .unwrap_or("-");
-        let (x, y) = last.split_once(',').map_or((-1.0, -1.0), |(x, y)| {
-            (
-                x.parse::<f64>().unwrap_or(-1.0),
-                y.parse::<f64>().unwrap_or(-1.0),
-            )
-        });
-
-        // The pointer started at the node's center (275,178) and moved
-        // 80,60; within one drag step the last absolute sample is there.
-        if !(345.0..=355.0).contains(&x) || !(228.0..=238.0).contains(&y) {
-            return Err(format!("the live point was {last}, not the drag's 355,238"));
-        }
-
-        Ok(())
-    }
-
-    /// The live readout's text.
-    fn live_text(app: &Headless) -> String {
-        app.screen()
-            .texts()
-            .iter()
-            .find(|text| text.starts_with("samples "))
-            .map_or_else(String::new, |text| (*text).to_owned())
-    }
-
-    /// The samples count of a live readout.
-    fn live_samples(readout: &str) -> u32 {
+    /// One count out of a live-report readout (`drags N moves M ...`).
+    fn report_count(readout: &str, label: &str) -> u32 {
         readout
-            .split("samples ")
+            .split(label)
             .nth(1)
             .and_then(|rest| rest.split(' ').next())
             .and_then(|count| count.parse().ok())
             .unwrap_or(0)
     }
 
-    /// The `x,y` pair after `label` in a live readout.
-    fn live_pair(readout: &str, label: &str) -> (f64, f64) {
-        let pair = readout
-            .split(label)
-            .nth(1)
-            .and_then(|rest| rest.split(' ').next())
-            .unwrap_or("-");
-
-        pair.split_once(',').map_or((-1.0, -1.0), |(x, y)| {
-            (
-                x.parse::<f64>().unwrap_or(-1.0),
-                y.parse::<f64>().unwrap_or(-1.0),
-            )
-        })
+    /// The live-report readout's text.
+    fn live_text(app: &Headless) -> String {
+        app.screen()
+            .texts()
+            .iter()
+            .find(|text| text.starts_with("drags "))
+            .map_or_else(String::new, |text| (*text).to_owned())
     }
 
     #[test]
-    fn a_pane_pan_keeps_the_grabbed_point_while_the_delta_grows() -> Result<(), String> {
-        let mut app = start_desktop(Root::of::<LiveGestureHost>())?;
+    fn a_listening_host_receives_per_frame_reports_while_gestures_run() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveReportHost>())?;
         app.wait_for("Node A")?;
+        wait_log(&mut app, "drags 0 moves 0 last - committed false")?;
 
-        app.drag("flow", point(px(80.0), px(60.0)), DragOptions::default())?;
-        app.wait_until("a pane pan sample", Duration::from_secs(2), |screen| {
+        // Per-frame drag reports arrive while the gesture is still held:
+        // no stop has fired, so a moved readout can only be a live report.
+        app.drag_and_hold(
+            "label:node a",
+            point(px(60.0), px(40.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until("per-frame drag reports", Duration::from_secs(2), |screen| {
             screen
                 .texts()
                 .iter()
-                .any(|text| text.starts_with("samples ") && !text.starts_with("samples 0 "))
+                .any(|text| report_count(text, "drags ") >= 2 && text.contains("committed false"))
         })?;
 
-        let readout = live_text(&app);
-        if live_samples(&readout) < 2 {
-            return Err(format!("expected per-move pane samples, got {readout}"));
-        }
-
-        // The content follows the pointer, so the grabbed flow point stays
-        // put while the delta grows.
-        let first = live_pair(&readout, "first ");
-        let last = live_pair(&readout, "last ");
-        if first != last {
-            return Err(format!(
-                "a pane pan keeps the grabbed point: first {first:?}, last {last:?}"
-            ));
-        }
-
-        let delta = live_pair(&readout, "delta ");
-        if delta.0 < 40.0 || delta.1 < 30.0 {
-            return Err(format!(
-                "the pane delta must reach the drag's 80,60; got {delta:?}"
-            ));
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn a_selection_box_moves_the_live_point_with_the_pointer() -> Result<(), String> {
-        let mut app = start_desktop(Root::of::<LiveBoxHost>())?;
-        app.wait_for("Node A")?;
-
-        app.drag("flow", point(px(80.0), px(60.0)), DragOptions::default())?;
-        app.wait_until("a box sample", Duration::from_secs(2), |screen| {
-            screen
-                .texts()
-                .iter()
-                .any(|text| text.starts_with("samples ") && !text.starts_with("samples 0 "))
-        })?;
-
-        let readout = live_text(&app);
-        let first = live_pair(&readout, "first ");
-        let last = live_pair(&readout, "last ");
-        if first == last {
-            return Err(format!(
-                "a selection box moves the point with the pointer, got {readout}"
-            ));
-        }
-
-        let delta = live_pair(&readout, "delta ");
-        if delta.0 < 40.0 || delta.1 < 30.0 {
-            return Err(format!(
-                "the box delta must reach the drag's 80,60; got {delta:?}"
-            ));
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn live_gestures_off_emits_no_samples() -> Result<(), String> {
-        let mut app = start_desktop(Root::of::<LiveGestureOffHost>())?;
-        app.wait_for("Node A")?;
-
-        app.drag("Node A", point(px(80.0), px(60.0)), DragOptions::default())?;
+        app.drop_held()?;
         wait_log(&mut app, "committed true")?;
 
+        // A pane pan reports its moves per frame too, through the one
+        // pairing sink.
+        app.drag("flow", point(px(80.0), px(60.0)), DragOptions::default())?;
+        app.wait_until("per-frame pan reports", Duration::from_secs(2), |screen| {
+            screen
+                .texts()
+                .iter()
+                .any(|text| report_count(text, "moves ") >= 2)
+        })?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn geometry_follows_without_any_live_handlers() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveReportOffHost>())?;
+        app.wait_for("Node A")?;
+        let before = probe_corner(&app)?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(60.0), px(40.0)),
+            DragOptions::default(),
+        )?;
+
+        // Geometry follows unconditionally: the probe label rides the
+        // drag before any commit. (Whether the per-frame emits were
+        // suppressed is not observable from outside — with no handler
+        // registered the readout simply never moves either way.)
+        app.wait_until("the live label offset", Duration::from_secs(2), |screen| {
+            screen
+                .layout("id:probe-edge")
+                .ok()
+                .flatten()
+                .is_some_and(|layout| f64::from(layout.bounds.origin.x.0) > before.0 + 1.0)
+        })?;
+
+        // A straight edge's label is its midpoint: the node moved 60,40,
+        // so the midpoint moved half of it while the gesture is held.
+        let during = probe_corner(&app)?;
+        assert_offset(before, during, (30.0, 20.0), "the live label")?;
+
         let readout = live_text(&app);
-        if !readout.starts_with("samples 0 ") {
-            return Err(format!("expected no live samples when off, got {readout}"));
+        if !readout.starts_with("drags 0 moves 0 ") {
+            return Err(format!(
+                "expected no per-frame reports without handlers, got {readout}"
+            ));
         }
+
+        app.drop_held()?;
+        wait_log(&mut app, "committed true")?;
+
+        let after = probe_corner(&app)?;
+        assert_offset(
+            during,
+            after,
+            (0.0, 0.0),
+            "the committed label settles where the live one was",
+        )?;
 
         Ok(())
     }
 
     /// Two nodes joined by a straight edge whose content is a registered
     /// edge kind, so the label's layout position is the edge's midpoint.
-    fn live_edge_view(live_gestures: bool) -> impl IntoElement {
+    fn live_edge_view() -> impl IntoElement {
         let mut a = NodeRender::new("a", 100.0, 100.0, "Node A");
         a.width = Some(150.0);
         a.height = Some(56.0);
@@ -829,7 +781,6 @@ mod tests {
             nsh_flow_view()
                 .nodes(vec![a, b])
                 .edges(vec![edge])
-                .live_gestures(live_gestures)
                 .render_node(|node: &NodeRender| text(node.label.clone()))
                 .child(
                     nsh_flow_edge_type()
@@ -839,16 +790,10 @@ mod tests {
         )
     }
 
-    /// A host whose edge content follows a live node drag.
+    /// A default host whose edge content follows a node drag.
     #[component]
-    fn LiveEdgeHost() -> impl IntoElement {
-        live_edge_view(true)
-    }
-
-    /// The same host with `live_gestures` at its default off.
-    #[component]
-    fn LiveEdgeOffHost() -> impl IntoElement {
-        live_edge_view(false)
+    fn DefaultEdgeLabelHost() -> impl IntoElement {
+        live_edge_view()
     }
 
     /// The laid-out corner of the probe edge's content.
@@ -857,8 +802,8 @@ mod tests {
     }
 
     #[test]
-    fn a_live_drag_carries_the_edge_label_before_the_commit() -> Result<(), String> {
-        let mut app = start_desktop(Root::of::<LiveEdgeHost>())?;
+    fn a_dragged_node_carries_its_edge_label_by_default() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<DefaultEdgeLabelHost>())?;
         app.wait_for("Node A")?;
         let before = probe_corner(&app)?;
 
@@ -892,31 +837,9 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn without_live_gestures_a_dragged_node_leaves_its_edge_label() -> Result<(), String> {
-        let mut app = start_desktop(Root::of::<LiveEdgeOffHost>())?;
-        app.wait_for("Node A")?;
-        let before = probe_corner(&app)?;
-
-        app.drag_and_hold(
-            "label:node a",
-            point(px(60.0), px(40.0)),
-            DragOptions::default(),
-        )?;
-
-        let during = probe_corner(&app)?;
-        assert_offset(before, during, (0.0, 0.0), "the label before the commit")?;
-
-        app.drop_held()?;
-        let after = probe_corner(&app)?;
-        assert_offset(before, after, (30.0, 20.0), "the committed label")?;
-
-        Ok(())
-    }
-
     /// Two nodes joined by a straight edge whose content is a registered
     /// edge kind, so its laid-out position shows the live drag's offset.
-    fn live_snap_view(live_gestures: bool, extent: Option<Extent>) -> impl IntoElement {
+    fn live_snap_view(extent: Option<Extent>) -> impl IntoElement {
         let mut a = NodeRender::new("a", 100.0, 100.0, "Node A");
         a.width = Some(150.0);
         a.height = Some(56.0);
@@ -937,7 +860,6 @@ mod tests {
             .edges(vec![edge])
             .snap_to_grid(true)
             .snap_grid(Some(Point { x: 50.0, y: 50.0 }))
-            .live_gestures(live_gestures)
             .render_node(|node: &NodeRender| text(node.label.clone()).test_id("live-node-content"));
 
         if let Some(extent) = extent {
@@ -956,7 +878,7 @@ mod tests {
     /// A host whose live drag snaps to the grid.
     #[component]
     fn LiveSnapHost() -> impl IntoElement {
-        live_snap_view(true, None)
+        live_snap_view(None)
     }
 
     /// A controller-backed host with one labeled edge, for the live drag's
@@ -1015,7 +937,6 @@ mod tests {
             .child(
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
-                    .live_gestures(true)
                     .on_selection_change(move |event: &crate::bridge::SelectionEvent| {
                         selection_text.set(format!(
                             "sel {}n {}e",
@@ -1059,24 +980,15 @@ mod tests {
         Ok(())
     }
 
-    /// The same host with `live_gestures` at its default off.
-    #[component]
-    fn LiveSnapOffHost() -> impl IntoElement {
-        live_snap_view(false, None)
-    }
-
     /// A host whose live drag is clamped by a node extent.
     #[component]
     fn LiveExtentHost() -> impl IntoElement {
-        live_snap_view(
-            true,
-            Some(Extent::Rect(Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 300.0,
-                height: 300.0,
-            })),
-        )
+        live_snap_view(Some(Extent::Rect(Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 300.0,
+        })))
     }
 
     /// A host that reports the running node drag's positions.
@@ -1095,7 +1007,6 @@ mod tests {
             .child(
                 nsh_flow_view()
                     .nodes(nodes)
-                    .live_gestures(true)
                     .render_node(|node: &NodeRender| text(node.label.clone()))
                     .on_node_drag(move |event: &NodeDragEvent| {
                         readout.set(format!(
@@ -1190,30 +1101,6 @@ mod tests {
     }
 
     #[test]
-    fn without_live_gestures_the_label_waits_for_the_commit() -> Result<(), String> {
-        let mut app = start_desktop(Root::of::<LiveSnapOffHost>())?;
-        app.wait_for("Node A")?;
-        let before = corner(&app, "id:probe-edge")?;
-
-        app.drag_and_hold(
-            "label:node a",
-            point(px(37.0), px(23.0)),
-            DragOptions::default(),
-        )?;
-
-        // Without live gestures the painted layers wait for the commit; the
-        // node frame still takes the raw pointer motion.
-        let during = corner(&app, "id:probe-edge")?;
-        assert_offset(before, during, (0.0, 0.0), "the label before the commit")?;
-
-        app.drop_held()?;
-        let after = corner(&app, "id:probe-edge")?;
-        assert_offset(before, after, (25.0, 0.0), "the committed label")?;
-
-        Ok(())
-    }
-
-    #[test]
     fn a_live_drag_clamps_at_the_extent() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<LiveExtentHost>())?;
         app.wait_for("Node A")?;
@@ -1240,6 +1127,105 @@ mod tests {
         app.drop_held()?;
         let after = corner(&app, "id:probe-edge")?;
         assert_offset(during, after, (0.0, 0.0), "the commit keeps the live box")?;
+
+        Ok(())
+    }
+
+    /// Two selected nodes under a view extent: a narrow reference and a
+    /// wide carried node whose clamps differ, so a shared-offset frame
+    /// would ride the reference delta while its own commit delta differs.
+    #[component]
+    fn LiveClampFrameHost() -> impl IntoElement {
+        let mut a = NodeRender::new("a", 10.0, 20.0, "Node A");
+        a.width = Some(20.0);
+        a.height = Some(56.0);
+        a.selected = true;
+
+        let mut b = NodeRender::new("b", 100.0, 20.0, "Node B");
+        b.width = Some(150.0);
+        b.height = Some(56.0);
+        b.selected = true;
+
+        let readout = signal("clampmove -".to_owned());
+
+        view()
+            .flex_1()
+            .child(
+                text(move || readout.get())
+                    .test_id("clamp-move")
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                nsh_flow_view()
+                    .nodes(vec![a, b])
+                    .node_extent(Some(Extent::Rect(Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 300.0,
+                        height: 200.0,
+                    })))
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
+                    .on_node_drag(move |event: &NodeDragEvent| {
+                        if let Some(carried) = event.nodes.iter().find(|node| node.id == "b") {
+                            readout.set(format!(
+                                "clampmove {},{}",
+                                carried.x.round(),
+                                carried.y.round()
+                            ));
+                        }
+                    }),
+            )
+    }
+
+    #[test]
+    fn a_carried_nodes_live_report_rides_its_own_clamped_delta() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LiveClampFrameHost>())?;
+        // Node A's 20pt frame clips its own text headless, so Node B is
+        // the mounted proof; A's frame is still pressable by label below.
+        app.wait_for("Node B")?;
+        let before_a = corner(&app, "label:node a")?;
+        let before_b = corner(&app, "label:node b")?;
+
+        app.drag_and_hold(
+            "label:node a",
+            point(px(500.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+
+        // Headless layout bounds are layout bounds: they exclude the
+        // animated frame transforms, so a frame's mid-drag corner is not
+        // observable there (verified: corners stay at their committed
+        // layout spots throughout the hold, then jump to the commit).
+        // What is observable mid-drag is the per-frame report the follow
+        // loop threads from the same commits it stamps into the frames'
+        // per-node offsets: the carried node's reported position clamps
+        // at its own 150, never the reference delta's 370. The pair-write
+        // itself is covered by the shared-function invariant — one
+        // `live_deltas` map feeds both the folded generation and the
+        // frame offsets — pinned directly by the fold tests
+        // (`the_live_fold_clamps_a_carried_box_like_the_commit`, the
+        // descendant fold test) and `live_deltas_matches_the_commits`.
+        app.wait_until(
+            "the carried node's clamped live position",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .texts()
+                    .iter()
+                    .any(|text| text.starts_with("clampmove 150,"))
+            },
+        )?;
+
+        app.drop_held()?;
+        app.wait(Duration::from_millis(100))?;
+
+        // Post-commit the layout corners land on the same per-item
+        // clamps: reference +270 (base 10 → 280), carried +50 (100 → 150).
+        let after_a = corner(&app, "label:node a")?;
+        assert_offset(before_a, after_a, (270.0, 0.0), "the committed reference")?;
+
+        let after_b = corner(&app, "label:node b")?;
+        assert_offset(before_b, after_b, (50.0, 0.0), "the committed carried node")?;
 
         Ok(())
     }
@@ -1522,14 +1508,26 @@ mod tests {
         let mut app = start_desktop(Root::of::<EventLogHost>())?;
         wait_log(&mut app, "init 1")?;
 
-        app.drag(
+        app.drag_and_hold(
             "label:node a",
-            { point(px(20.0), px(20.0)) },
+            { point(px(60.0), px(40.0)) },
             DragOptions::default(),
         )?;
         wait_log(&mut app, "seldragstart 2")?;
+
+        // Per-move selection reports arrive while the gesture is still
+        // held, before any stop has fired.
+        app.wait_until(
+            "per-move selection drag reports",
+            Duration::from_secs(2),
+            |screen| {
+                let joined = screen.texts().join(" ");
+                joined.matches("seldrag 2").count() >= 2 && !joined.contains("seldragstop")
+            },
+        )?;
+
+        app.drop_held()?;
         wait_log(&mut app, "nodedragstop 2")?;
-        wait_log(&mut app, "seldrag 2")?;
         wait_log(&mut app, "seldragstop 2")?;
 
         Ok(())
@@ -6951,6 +6949,17 @@ mod tests {
 
     /// The readout column a resize host shows: size, position, event counts,
     /// controller updates and the last resize payload.
+    /// The `(starts, resizes, ends)` counts out of a resize lifecycle
+    /// readout (`s1 r3 e1`), when the text is one.
+    fn resize_lifecycle_counts(text: &str) -> Option<(u32, u32, u32)> {
+        let mut parts = text.split(' ');
+        let starts = parts.next()?.strip_prefix('s')?.parse().ok()?;
+        let resizes = parts.next()?.strip_prefix('r')?.parse().ok()?;
+        let ends = parts.next()?.strip_prefix('e')?.parse().ok()?;
+
+        Some((starts, resizes, ends))
+    }
+
     fn resize_readouts(
         size_text: Signal<String>,
         position_text: Signal<String>,
@@ -6987,10 +6996,6 @@ mod tests {
     /// One resizable node, with a `NshFlowNodeResizer` mounted in its content and
     /// readouts for its size, its callbacks and the controller's updates.
     #[derive(Clone, Copy)]
-    #[expect(
-        clippy::struct_excessive_bools,
-        reason = "one switch per resize behavior a test asks for"
-    )]
     struct ResizeHostConfig {
         /// Whether the canvas accepts input.
         interactive: bool,
@@ -7000,9 +7005,6 @@ mod tests {
 
         /// Whether the app's guard refuses every resize.
         guarded: bool,
-
-        /// Whether live gestures preview the box every frame.
-        live: bool,
     }
 
     impl Default for ResizeHostConfig {
@@ -7011,7 +7013,6 @@ mod tests {
                 interactive: true,
                 keep_aspect: false,
                 guarded: false,
-                live: false,
             }
         }
     }
@@ -7081,7 +7082,6 @@ mod tests {
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
                     .interactive(config.interactive)
-                    .live_gestures(config.live)
                     .render_node(move |node: &NodeRender| {
                         let mut resize_control = nsh_flow_node_resizer()
                             .node_id(Some("a".to_owned()))
@@ -7146,14 +7146,6 @@ mod tests {
         })
     }
 
-    #[component]
-    fn LiveResizeHost() -> impl IntoElement {
-        build_resize_host(ResizeHostConfig {
-            live: true,
-            ..ResizeHostConfig::default()
-        })
-    }
-
     fn start_resize(root: Root) -> Result<Headless, String> {
         let mut app = start_desktop(root)?;
         app.wait_for("Node A")?;
@@ -7177,7 +7169,18 @@ mod tests {
             Duration::from_secs(1),
             |screen| screen.texts().contains(&"a 190x76"),
         )?;
-        app.wait_for("s1 r1 e1")?;
+        // One start, one end, and at least the commit's resize report
+        // (per-frame preview reports may add more).
+        app.wait_until(
+            "resize lifecycle counts",
+            Duration::from_secs(2),
+            |screen| {
+                screen.texts().iter().any(|text| {
+                    resize_lifecycle_counts(text)
+                        .is_some_and(|(s, r, e)| s == 1 && r >= 1 && e == 1)
+                })
+            },
+        )?;
         app.wait_for("resize 190x76")?;
 
         Ok(())
@@ -7263,28 +7266,52 @@ mod tests {
     }
 
     #[test]
-    fn a_should_resize_veto_leaves_the_node_and_reports_no_resize() -> Result<(), String> {
+    fn a_should_resize_veto_restores_the_node_after_previewing() -> Result<(), String> {
         let mut app = start_resize(Root::of::<GuardedResizeHost>())?;
         app.wait_for("a 150x56")?;
 
-        app.drag(
+        app.drag_and_hold(
             "id:resize-a-handle-bottom-right",
             point(px(40.0), px(20.0)),
             DragOptions::default(),
         )?;
 
+        // The guard is only consulted at the end, so the preview grows
+        // the box (and reports it per frame) while the gesture is held.
+        app.wait_until(
+            "the preview to grow the box",
+            Duration::from_secs(2),
+            |screen| {
+                screen
+                    .texts()
+                    .iter()
+                    .any(|text| text.starts_with("a ") && *text != "a 150x56")
+            },
+        )?;
+
+        app.drop_held()?;
+
         // The gesture announced its start and end, so the pair stays
-        // balanced, but no resize committed and the node never changed.
-        app.wait_for("s1 r0 e1")?;
+        // balanced, but the veto committed no resize: the preview went
+        // back to the start box, so the node ends unchanged and the end
+        // event carries that restored box.
+        app.wait_until(
+            "resize lifecycle counts",
+            Duration::from_secs(2),
+            |screen| {
+                screen.texts().iter().any(|text| {
+                    resize_lifecycle_counts(text).is_some_and(|(s, _r, e)| s == 1 && e == 1)
+                })
+            },
+        )?;
         app.wait_for("a 150x56")?;
-        app.wait_for("updates 0")?;
 
         Ok(())
     }
 
     #[test]
-    fn live_resize_previews_the_box_each_frame() -> Result<(), String> {
-        let mut app = start_resize(Root::of::<LiveResizeHost>())?;
+    fn a_resize_previews_the_box_each_frame_by_default() -> Result<(), String> {
+        let mut app = start_resize(Root::of::<ResizeHost>())?;
         app.wait_for("a 150x56")?;
         let control_before = corner(&app, "id:resize-a-handle-bottom-right")?;
 
@@ -7306,6 +7333,19 @@ mod tests {
             })
         })?;
 
+        // The spec handler heard the preview per frame, before any drop:
+        // at least two resize reports while the gesture is still held.
+        app.wait_until(
+            "per-frame resize reports",
+            Duration::from_secs(2),
+            |screen| {
+                screen.texts().iter().any(|text| {
+                    resize_lifecycle_counts(text)
+                        .is_some_and(|(s, r, e)| s == 1 && r >= 2 && e == 0)
+                })
+            },
+        )?;
+
         if !app.screen().texts().contains(&"a 270x136") {
             return Err(format!(
                 "the preview must reach the drag's box, got {:?}",
@@ -7326,7 +7366,18 @@ mod tests {
 
         app.drop_held()?;
         app.wait_for("a 270x136")?;
-        app.wait_for("s1 r1 e1")?;
+        // Exactly one start and one end; the resize reports are the
+        // preview frames plus the commit, so at least two by now.
+        app.wait_until(
+            "resize lifecycle counts",
+            Duration::from_secs(2),
+            |screen| {
+                screen.texts().iter().any(|text| {
+                    resize_lifecycle_counts(text)
+                        .is_some_and(|(s, r, e)| s == 1 && r >= 2 && e == 1)
+                })
+            },
+        )?;
         app.wait_for("resize 270x136")?;
 
         Ok(())
@@ -7350,7 +7401,6 @@ mod tests {
         view().flex_1().child(
             nsh_flow_view()
                 .nodes(vec![group, child, growing, wide])
-                .live_gestures(true)
                 .render_node(|node: &NodeRender| {
                     view()
                         .child(

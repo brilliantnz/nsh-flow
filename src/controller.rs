@@ -20,9 +20,9 @@ use nsh_core::element::{Arg, CallbackArgs, JsHost, JsIn, JsOwned, PropError, Ret
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    Connection, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
-    ControllerNodePatch, DefaultEdgeOptions, Deletion, EdgeIdFormat, Extent, FitViewOptions,
-    NodeConnection, ReconnectOptions, Snapshot,
+    Connection, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerEdgeUpdate,
+    ControllerNode, ControllerNodePatch, ControllerNodeUpdate, DefaultEdgeOptions, Deletion,
+    EdgeIdFormat, Extent, FitViewOptions, NodeConnection, ReconnectOptions, Snapshot,
 };
 use crate::core::changes::{
     EdgeChange, NodeChange, PatchField, apply_edge_changes_owned, apply_node_changes_owned,
@@ -276,6 +276,66 @@ fn resolve_data(
         (PatchField::Clear, PatchField::Clear) => {
             Some(crate::bridge::without_data_label(JsonValue::Null))
         }
+    }
+}
+
+/// One node patch prepared against the node's current state: the core
+/// changes it writes, plus the draggable and kind side-map writes.
+///
+/// Shared by `update_node` and `update_nodes` so a batch resolves payloads
+/// exactly as the single form does. The payload fields come out before the
+/// core patch is built, so the final payload is resolved once here instead
+/// of twice: the core patch must not also write `data`, or a label change
+/// built from the old payload would overwrite the new one.
+struct PreparedNodePatch {
+    /// The core changes the patch writes, in application order.
+    changes: Vec<NodeChange<JsonValue>>,
+
+    /// The draggable side-map write the patch carries.
+    draggable: PatchField<bool>,
+
+    /// The kind side-map write the patch carries.
+    kind: PatchField<String>,
+}
+
+/// Prepares `patch` against `current`, the node it writes.
+fn prepare_node_patch(
+    current: &Node<JsonValue>,
+    id: &str,
+    patch: ControllerNodePatch,
+) -> PreparedNodePatch {
+    let origin = current.position;
+
+    let mut patch = patch;
+    let data = std::mem::take(&mut patch.data);
+    let label = std::mem::take(&mut patch.label);
+    let kind = std::mem::take(&mut patch.kind);
+    let draggable = patch.draggable;
+    let node_patch = patch.into_node_patch(origin);
+
+    let resolved_data = resolve_data(data, label, &current.data);
+
+    let mut changes = vec![NodeChange::Update {
+        id: id.to_owned(),
+        patch: node_patch,
+    }];
+
+    if let Some(data) = resolved_data {
+        // The label lives in the node's data, so a data or label patch
+        // writes the one resolved payload. A non-object payload has no
+        // keys to write, so a label patch leaves it as it is instead of
+        // replacing it with the label object.
+        changes.push(NodeChange::Data {
+            id: id.to_owned(),
+            data,
+            replace: true,
+        });
+    }
+
+    PreparedNodePatch {
+        changes,
+        draggable,
+        kind,
     }
 }
 
@@ -781,68 +841,138 @@ impl Controller {
     /// `null` clears it (see [`ControllerNodePatch`]). An update of one axis
     /// leaves the other coordinate alone. An unknown id changes nothing
     /// and notifies no one.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "a TSX member takes its argument by value"
+    )]
     pub fn update_node(&mut self, id: String, patch: ControllerNodePatch) {
         let Some(current) = self.nodes.iter().find(|node| node.id == id) else {
             return;
         };
 
-        let origin = current.position;
+        let prepared = prepare_node_patch(current, &id, patch);
 
-        // Take the payload fields out before building the core patch, so the
-        // final payload is resolved once below instead of twice: the core
-        // patch must not also write `data`, or a label change built from the
-        // old payload would overwrite the new one.
-        let mut patch = patch;
-        let data = std::mem::take(&mut patch.data);
-        let label = std::mem::take(&mut patch.label);
-        let kind = std::mem::take(&mut patch.kind);
-        let draggable = patch.draggable;
-        let node_patch = patch.into_node_patch(origin);
+        self.nodes = apply_node_changes_owned(std::mem::take(&mut self.nodes), &prepared.changes);
 
-        let resolved_data = resolve_data(data, label, &current.data);
+        self.apply_node_side_maps(&id, prepared.draggable, prepared.kind);
 
-        let mut changes = vec![NodeChange::Update {
-            id: id.clone(),
-            patch: node_patch,
-        }];
+        self.notify_nodes();
+    }
 
-        if let Some(data) = resolved_data {
-            // The label lives in the node's data, so a data or label patch
-            // writes the one resolved payload. A non-object payload has no
-            // keys to write, so a label patch leaves it as it is instead of
-            // replacing it with the label object.
-            changes.push(NodeChange::Data {
-                id: id.clone(),
-                data,
-                replace: true,
-            });
+    /// Writes every patch in `updates`, then reports the result once.
+    ///
+    /// Each entry follows [`Controller::update_node`]'s rules. Entries
+    /// for one id resolve sequentially against the evolving node, so a
+    /// batch carrying an x entry then a y entry for one id lands both
+    /// axes, and a data entry then a label entry lands both — exactly
+    /// as the same entries through repeated `update_node` calls; the
+    /// prepared changes then apply in entry order in one list rebuild.
+    /// Unknown ids are skipped, and a batch that changes nothing
+    /// notifies no one. Listeners hear the final list exactly once,
+    /// where the same entries through `update_node` would rebuild and
+    /// notify per entry.
+    pub fn update_nodes(&mut self, updates: Vec<ControllerNodeUpdate>) {
+        // One id-to-index map for the whole batch (first occurrence
+        // wins, as `update_node`'s find resolves), built before any
+        // mutation so the prepare phase stays immutable.
+        let mut node_index: HashMap<&str, usize> = HashMap::with_capacity(self.nodes.len());
+
+        for (index, node) in self.nodes.iter().enumerate() {
+            node_index.entry(node.id.as_str()).or_insert(index);
+        }
+
+        // Entries grouped by id in first-appearance order, each group
+        // keeping its entry order for the sequential resolution below.
+        let mut groups: Vec<(String, Vec<ControllerNodePatch>)> = Vec::new();
+        let mut group_index: HashMap<String, usize> = HashMap::new();
+
+        for update in updates {
+            let ControllerNodeUpdate { id, patch } = update;
+
+            if let Some(&group) = group_index.get(&id) {
+                groups[group].1.push(patch);
+            } else {
+                group_index.insert(id.clone(), groups.len());
+                groups.push((id, vec![patch]));
+            }
+        }
+
+        let mut changes: Vec<NodeChange<JsonValue>> = Vec::new();
+        let mut side_maps: Vec<(String, PatchField<bool>, PatchField<String>)> = Vec::new();
+
+        for (id, patches) in groups {
+            let Some(&index) = node_index.get(id.as_str()) else {
+                continue;
+            };
+
+            if patches.len() == 1 {
+                let mut patches = patches;
+
+                if let Some(patch) = patches.pop() {
+                    let prepared = prepare_node_patch(&self.nodes[index], &id, patch);
+                    changes.extend(prepared.changes);
+                    side_maps.push((id, prepared.draggable, prepared.kind));
+                }
+            } else if !patches.is_empty() {
+                // A repeated id resolves against its evolving state:
+                // each entry prepares against the working node the
+                // previous entry left, mirroring sequential calls.
+                let mut working = self.nodes[index].clone();
+
+                for patch in patches {
+                    let prepared = prepare_node_patch(&working, &id, patch);
+                    let applied = apply_node_changes_owned(vec![working], &prepared.changes);
+                    let Some(node) = applied.into_iter().next() else {
+                        break;
+                    };
+                    working = node;
+                    changes.extend(prepared.changes);
+                    side_maps.push((id.clone(), prepared.draggable, prepared.kind));
+                }
+            }
+        }
+
+        if changes.is_empty() {
+            return;
         }
 
         self.nodes = apply_node_changes_owned(std::mem::take(&mut self.nodes), &changes);
 
-        if self.nodes.iter().any(|node| node.id == id) {
-            match draggable {
-                PatchField::Keep => {}
-                PatchField::Set(draggable) => {
-                    self.draggables.insert(id.clone(), draggable);
-                }
-                PatchField::Clear => {
-                    self.draggables.remove(&id);
-                }
-            }
-
-            match kind {
-                PatchField::Keep => {}
-                PatchField::Set(kind) => {
-                    self.kinds.insert(id, kind);
-                }
-                PatchField::Clear => {
-                    self.kinds.remove(&id);
-                }
-            }
+        for (id, draggable, kind) in side_maps {
+            self.apply_node_side_maps(&id, draggable, kind);
         }
 
         self.notify_nodes();
+    }
+
+    /// Applies one prepared patch's side-map writes. Callers only reach
+    /// here for nodes that resolved before the apply, and node updates
+    /// never remove nodes, so the node is always present.
+    fn apply_node_side_maps(
+        &mut self,
+        id: &str,
+        draggable: PatchField<bool>,
+        kind: PatchField<String>,
+    ) {
+        match draggable {
+            PatchField::Keep => {}
+            PatchField::Set(draggable) => {
+                self.draggables.insert(id.to_owned(), draggable);
+            }
+            PatchField::Clear => {
+                self.draggables.remove(id);
+            }
+        }
+
+        match kind {
+            PatchField::Keep => {}
+            PatchField::Set(kind) => {
+                self.kinds.insert(id.to_owned(), kind);
+            }
+            PatchField::Clear => {
+                self.kinds.remove(id);
+            }
+        }
     }
 
     /// Replaces or merges the node's data payload.
@@ -884,6 +1014,47 @@ impl Controller {
                 patch: patch.into_edge_patch(),
             }],
         );
+
+        self.notify_edges();
+    }
+
+    /// Writes every patch in `updates`, then reports the result once.
+    ///
+    /// Each entry follows [`Controller::update_edge`]'s rules; the changes
+    /// apply in entry order in one list rebuild, so a repeated id's later
+    /// entry wins. Unknown ids are skipped, and a batch that changes
+    /// nothing notifies no one. Listeners hear the final list exactly
+    /// once, where the same entries through `update_edge` would rebuild
+    /// and notify per entry.
+    pub fn update_edges(&mut self, updates: Vec<ControllerEdgeUpdate>) {
+        // One id-to-index map for the whole batch (first occurrence
+        // wins), built before any mutation.
+        let mut edge_index: HashMap<&str, usize> = HashMap::with_capacity(self.edges.len());
+
+        for (index, edge) in self.edges.iter().enumerate() {
+            edge_index.entry(edge.id.as_str()).or_insert(index);
+        }
+
+        let mut changes: Vec<EdgeChange<JsonValue>> = Vec::new();
+
+        for update in updates {
+            let ControllerEdgeUpdate { id, patch } = update;
+
+            if !edge_index.contains_key(id.as_str()) {
+                continue;
+            }
+
+            changes.push(EdgeChange::Update {
+                id,
+                patch: patch.into_edge_patch(),
+            });
+        }
+
+        if changes.is_empty() {
+            return;
+        }
+
+        self.edges = apply_edge_changes_owned(std::mem::take(&mut self.edges), &changes);
 
         self.notify_edges();
     }
@@ -2355,6 +2526,272 @@ mod tests {
             .expect("the node still exists");
         assert_close(moved.x, 50.0, "a y-only update keeps x");
         assert_close(moved.y, 80.0, "a y-only update writes y");
+    }
+
+    #[test]
+    fn update_nodes_applies_every_patch_and_notifies_once() {
+        let mut flow = controller(
+            vec![
+                node("a", 10.0, 20.0),
+                node("b", 100.0, 200.0),
+                node("c", 300.0, 400.0),
+            ],
+            vec![],
+        );
+        let notices = Rc::new(std::cell::Cell::new(0_usize));
+        let count = Rc::clone(&notices);
+        let _stop = flow.on_nodes_change_native(move |_nodes| count.set(count.get() + 1));
+
+        flow.update_nodes(vec![
+            ControllerNodeUpdate {
+                id: "a".to_owned(),
+                patch: ControllerNodePatch {
+                    x: 50.0.into(),
+                    selected: true.into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+            ControllerNodeUpdate {
+                id: "missing".to_owned(),
+                patch: ControllerNodePatch {
+                    x: 1.0.into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+            ControllerNodeUpdate {
+                id: "b".to_owned(),
+                patch: ControllerNodePatch {
+                    y: 250.0.into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+        ]);
+
+        assert_eq!(notices.get(), 1, "one batch notifies exactly once");
+
+        let a = flow.get_node("a".to_owned()).expect("a exists");
+        assert_close(a.x, 50.0, "the batched x write lands");
+        assert_close(a.y, 20.0, "the unset axis keeps its value");
+        assert!(a.selected, "the batched selection write lands");
+
+        let b = flow.get_node("b".to_owned()).expect("b exists");
+        assert_close(b.x, 100.0, "the other axis keeps its value");
+        assert_close(b.y, 250.0, "the batched y write lands");
+
+        let c = flow.get_node("c".to_owned()).expect("c exists");
+        assert_close(c.x, 300.0, "an unpatched node keeps its box");
+
+        flow.update_nodes(vec![ControllerNodeUpdate {
+            id: "missing".to_owned(),
+            patch: ControllerNodePatch {
+                x: 2.0.into(),
+                ..ControllerNodePatch::default()
+            },
+        }]);
+        assert_eq!(notices.get(), 1, "an unknown-only batch notifies no one");
+    }
+
+    #[test]
+    fn update_nodes_duplicate_ids_apply_sequentially() {
+        let mut flow = controller(
+            vec![ControllerNode {
+                data: object(&[("kind", JsonValue::from("start"))]),
+                ..node("a", 10.0, 20.0)
+            }],
+            vec![],
+        );
+
+        // Two entries on different axes land both, as sequential calls do.
+        flow.update_nodes(vec![
+            ControllerNodeUpdate {
+                id: "a".to_owned(),
+                patch: ControllerNodePatch {
+                    x: 50.0.into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+            ControllerNodeUpdate {
+                id: "a".to_owned(),
+                patch: ControllerNodePatch {
+                    y: 250.0.into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+        ]);
+
+        let moved = flow.get_node("a".to_owned()).expect("a exists");
+        assert_close(moved.x, 50.0, "the first entry's axis lands");
+        assert_close(moved.y, 250.0, "the second entry's axis lands");
+
+        // A data entry then a label entry: both are present afterwards,
+        // because the label resolved against the data the first entry left.
+        flow.update_nodes(vec![
+            ControllerNodeUpdate {
+                id: "a".to_owned(),
+                patch: ControllerNodePatch {
+                    data: object(&[("extra", JsonValue::from(true))]).into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+            ControllerNodeUpdate {
+                id: "a".to_owned(),
+                patch: ControllerNodePatch {
+                    label: "L2".to_owned().into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+        ]);
+
+        let labelled = flow.get_node("a".to_owned()).expect("a exists");
+        assert_eq!(
+            labelled.data,
+            object(&[
+                ("extra", JsonValue::from(true)),
+                ("label", JsonValue::from("L2")),
+            ]),
+            "the label lands on the payload the data entry left",
+        );
+
+        // And the reverse order follows the sequence too: a data entry
+        // after a label entry replaces the payload wholesale.
+        flow.update_nodes(vec![
+            ControllerNodeUpdate {
+                id: "a".to_owned(),
+                patch: ControllerNodePatch {
+                    label: "L3".to_owned().into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+            ControllerNodeUpdate {
+                id: "a".to_owned(),
+                patch: ControllerNodePatch {
+                    data: object(&[("only", JsonValue::from(1))]).into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+        ]);
+
+        let replaced = flow.get_node("a".to_owned()).expect("a exists");
+        assert_eq!(
+            replaced.data,
+            object(&[("only", JsonValue::from(1))]),
+            "the later data entry replaces, exactly as sequential calls do",
+        );
+    }
+
+    #[test]
+    fn update_nodes_unknown_interleaved_duplicate_keeps_last_kind() {
+        let mut flow = controller(vec![node("a", 10.0, 20.0)], vec![]);
+        let notices = Rc::new(std::cell::Cell::new(0_usize));
+        let count = Rc::clone(&notices);
+        let _stop = flow.on_nodes_change_native(move |_nodes| count.set(count.get() + 1));
+
+        flow.update_nodes(vec![
+            ControllerNodeUpdate {
+                id: "a".to_owned(),
+                patch: ControllerNodePatch {
+                    kind: "alpha".to_owned().into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+            ControllerNodeUpdate {
+                id: "missing".to_owned(),
+                patch: ControllerNodePatch {
+                    x: 99.0.into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+            ControllerNodeUpdate {
+                id: "a".to_owned(),
+                patch: ControllerNodePatch {
+                    kind: "beta".to_owned().into(),
+                    ..ControllerNodePatch::default()
+                },
+            },
+        ]);
+
+        assert_eq!(notices.get(), 1, "the whole batch notifies exactly once");
+
+        let updated = flow.get_node("a".to_owned()).expect("a exists");
+        assert_eq!(
+            updated.kind.as_deref(),
+            Some("beta"),
+            "the last duplicate entry's kind wins",
+        );
+        assert_close(updated.x, 10.0, "the skipped entry wrote nothing");
+    }
+
+    #[test]
+    fn update_edges_applies_every_patch_and_notifies_once() {
+        let mut flow = controller(vec![], vec![edge("e1", "a", "b"), edge("e2", "c", "d")]);
+        let notices = Rc::new(std::cell::Cell::new(0_usize));
+        let count = Rc::clone(&notices);
+        let _stop = flow.on_edges_change_native(move |_edges| count.set(count.get() + 1));
+
+        flow.update_edges(vec![
+            ControllerEdgeUpdate {
+                id: "e1".to_owned(),
+                patch: ControllerEdgePatch {
+                    selected: true.into(),
+                    ..ControllerEdgePatch::default()
+                },
+            },
+            ControllerEdgeUpdate {
+                id: "missing".to_owned(),
+                patch: ControllerEdgePatch {
+                    selected: true.into(),
+                    ..ControllerEdgePatch::default()
+                },
+            },
+            ControllerEdgeUpdate {
+                id: "e2".to_owned(),
+                patch: ControllerEdgePatch {
+                    selected: true.into(),
+                    ..ControllerEdgePatch::default()
+                },
+            },
+        ]);
+
+        assert_eq!(notices.get(), 1, "one batch notifies exactly once");
+        assert!(
+            flow.get_edge("e1".to_owned()).expect("e1 exists").selected,
+            "the first batched flag lands",
+        );
+        assert!(
+            flow.get_edge("e2".to_owned()).expect("e2 exists").selected,
+            "the second batched flag lands",
+        );
+    }
+
+    #[test]
+    fn update_edges_repeated_id_later_entry_wins() {
+        let mut flow = controller(vec![], vec![edge("e1", "a", "b")]);
+        let notices = Rc::new(std::cell::Cell::new(0_usize));
+        let count = Rc::clone(&notices);
+        let _stop = flow.on_edges_change_native(move |_edges| count.set(count.get() + 1));
+
+        flow.update_edges(vec![
+            ControllerEdgeUpdate {
+                id: "e1".to_owned(),
+                patch: ControllerEdgePatch {
+                    selected: true.into(),
+                    ..ControllerEdgePatch::default()
+                },
+            },
+            ControllerEdgeUpdate {
+                id: "e1".to_owned(),
+                patch: ControllerEdgePatch {
+                    selected: false.into(),
+                    ..ControllerEdgePatch::default()
+                },
+            },
+        ]);
+
+        assert_eq!(notices.get(), 1, "one batch notifies exactly once");
+        assert!(
+            !flow.get_edge("e1".to_owned()).expect("e1 exists").selected,
+            "the later duplicate entry wins, as sequential calls do",
+        );
     }
 
     #[test]

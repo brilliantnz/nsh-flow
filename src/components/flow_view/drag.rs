@@ -5,7 +5,7 @@
 //! Applying visuals moves the animated layers and records the viewport.
 
 use super::payload::node_draggable;
-use super::placement::{PayloadIndex, PlacedNodes, place_nodes};
+use super::placement::{PlacedNodes, place_nodes};
 use super::selection::{Selection, commit_selection};
 use super::{
     AnimatedValue, BTreeMap, ControllerHandle, DEFAULT_SNAP_GRID, DragItem, DragState,
@@ -79,14 +79,9 @@ pub(super) fn drag_offset(
 ///
 /// Other carried boxes keep the shared offset; each is clamped again at the
 /// commit, which is the authority.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the offset depends on the drag set and the same switches the commit uses"
-)]
 pub(super) fn live_drag_offset(
     items: &[DragItem],
     placed: &PlacedNodes,
-    payload: &[NodeRender],
     screen: Point,
     zoom: f64,
     snap: bool,
@@ -103,7 +98,7 @@ pub(super) fn live_drag_offset(
     let bounds = entry.rect;
 
     let clamp = match entry.payload.extent {
-        Some(_) => extent_box(entry.payload, placed, &PayloadIndex::new(payload)),
+        Some(_) => extent_box(entry.payload, placed),
         None => extent,
     };
 
@@ -127,14 +122,9 @@ pub(super) fn live_drag_offset(
 
 /// The flow boxes a committed drag writes: the base position plus the
 /// gesture's flow-space offset, snapped and clamped.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "a drag carries its set, both node lists, and the commit switches"
-)]
 pub(super) fn drag_commits(
     items: &[DragItem],
     placed: &PlacedNodes,
-    payload: &[NodeRender],
     screen: Point,
     zoom: f64,
     snap: bool,
@@ -142,7 +132,6 @@ pub(super) fn drag_commits(
     extent: Option<Rect>,
 ) -> Vec<NodeBoxCommit> {
     let offset = drag_offset(items, screen, zoom, snap, grid);
-    let payload_index = PayloadIndex::new(payload);
 
     items
         .iter()
@@ -156,7 +145,7 @@ pub(super) fn drag_commits(
             // node without one follows the view's rectangle, as the reference
             // resolves a per-node extent first.
             let clamp = match entry.payload.extent {
-                Some(_) => extent_box(entry.payload, placed, &payload_index),
+                Some(_) => extent_box(entry.payload, placed),
                 None => extent,
             };
 
@@ -207,7 +196,6 @@ impl MoveTarget {
         let placed = place_nodes(Rc::clone(&payload), self.node_origin);
         let commits = move_commits(
             &placed,
-            &payload,
             &self.selection.get_untracked(),
             dx,
             dy,
@@ -242,7 +230,6 @@ impl MoveTarget {
 )]
 pub(super) fn move_commits(
     placed: &PlacedNodes,
-    payload: &[NodeRender],
     selection: &Selection,
     dx: f64,
     dy: f64,
@@ -288,7 +275,6 @@ pub(super) fn move_commits(
     drag_commits(
         &items,
         placed,
-        payload,
         Point { x: dx, y: dy },
         1.0,
         snap,
@@ -356,27 +342,33 @@ pub(super) fn payload_position(
     }
 }
 
-/// Clears the drag set, closes every node's gate, and puts both shared
-/// offsets — the platform-written one and the snapped live one — back at
-/// zero.
+/// Clears the drag set, closes every node's gate, and puts the shared
+/// platform-written offset and every per-node offset back at zero.
+///
+/// The gates and offsets maps themselves are retained across drags for
+/// reuse (mounted nodes keep their entries between gestures); only
+/// their values reset here, so a rest state reads all-zero.
 pub(super) fn reset_drag(
     drag_x: AnimatedValue,
     drag_y: AnimatedValue,
-    drag_live_x: AnimatedValue,
-    drag_live_y: AnimatedValue,
     drag_state: Signal<Option<DragState>>,
     gates: Stored<BTreeMap<String, AnimatedValue>>,
+    drag_offsets: Stored<BTreeMap<String, (AnimatedValue, AnimatedValue)>>,
     dragging: Stored<bool>,
 ) {
     batch(|| {
         drag_x.set(0.0);
         drag_y.set(0.0);
-        drag_live_x.set(0.0);
-        drag_live_y.set(0.0);
         drag_state.set(None);
         gates.with(|gates| {
             for gate in gates.values() {
                 gate.set(0.0);
+            }
+        });
+        drag_offsets.with(|offsets| {
+            for (offset_x, offset_y) in offsets.values() {
+                offset_x.set(0.0);
+                offset_y.set(0.0);
             }
         });
         dragging.replace(false);
@@ -438,7 +430,7 @@ mod tests {
                 y: 200.0,
             },
         ];
-        let (placed, nodes) = placed_of(vec![
+        let (placed, _nodes) = placed_of(vec![
             NodeRender::new("a", 10.0, 20.0, "A"),
             NodeRender::new("b", 100.0, 200.0, "B"),
         ]);
@@ -446,7 +438,6 @@ mod tests {
         let commits = drag_commits(
             &items,
             &placed,
-            &nodes,
             Point { x: 40.0, y: 20.0 },
             1.0,
             false,
@@ -481,7 +472,7 @@ mod tests {
                 y: 200.0,
             },
         ];
-        let (placed, nodes) = placed_of(vec![
+        let (placed, _nodes) = placed_of(vec![
             NodeRender::new("a", 10.0, 20.0, "A"),
             NodeRender::new("b", 100.0, 200.0, "B"),
         ]);
@@ -490,7 +481,6 @@ mod tests {
         let commits = drag_commits(
             &items,
             &placed,
-            &nodes,
             Point { x: 37.0, y: 23.0 },
             1.0,
             true,
@@ -518,7 +508,7 @@ mod tests {
             x: 10.0,
             y: 20.0,
         }];
-        let (placed, nodes) = placed_of(vec![NodeRender::new("a", 10.0, 20.0, "A")]);
+        let (placed, _nodes) = placed_of(vec![NodeRender::new("a", 10.0, 20.0, "A")]);
         let extent = Rect {
             x: 0.0,
             y: 0.0,
@@ -529,7 +519,6 @@ mod tests {
         let commits = drag_commits(
             &items,
             &placed,
-            &nodes,
             Point { x: 500.0, y: 500.0 },
             1.0,
             false,
@@ -573,7 +562,7 @@ mod tests {
                 y: 200.0,
             },
         ];
-        let (placed, nodes) = placed_of(
+        let (placed, _nodes) = placed_of(
             [
                 NodeRender::new("a", 10.0, 20.0, "A"),
                 NodeRender::new("b", 100.0, 200.0, "B"),
@@ -590,7 +579,7 @@ mod tests {
             "10,20 + 37,23 snaps to 40,40",
         );
 
-        let commits = drag_commits(&items, &placed, &nodes, screen, 1.0, true, grid, None);
+        let commits = drag_commits(&items, &placed, screen, 1.0, true, grid, None);
         let written: Vec<(f64, f64)> = commits.iter().map(|commit| (commit.x, commit.y)).collect();
         assert_eq!(
             written,
@@ -606,7 +595,7 @@ mod tests {
             x: 10.0,
             y: 20.0,
         }];
-        let (placed, nodes) = placed_of([NodeRender::new("a", 10.0, 20.0, "A")].into());
+        let (placed, _nodes) = placed_of([NodeRender::new("a", 10.0, 20.0, "A")].into());
         let extent = Rect {
             x: 0.0,
             y: 0.0,
@@ -617,7 +606,6 @@ mod tests {
         let offset = live_drag_offset(
             &items,
             &placed,
-            &nodes,
             Point { x: 100.0, y: 100.0 },
             1.0,
             false,
@@ -646,7 +634,7 @@ mod tests {
                 y: 200.0,
             },
         ];
-        let (placed, nodes) = placed_of(
+        let (placed, _nodes) = placed_of(
             [
                 NodeRender::new("a", 10.0, 20.0, "A"),
                 NodeRender::new("b", 100.0, 200.0, "B"),
@@ -657,7 +645,7 @@ mod tests {
 
         for (snap, grid) in [(false, None), (true, Some(Point { x: 20.0, y: 20.0 }))] {
             let offset = drag_offset(&items, screen, 1.0, snap, grid);
-            let commits = drag_commits(&items, &placed, &nodes, screen, 1.0, snap, grid, None);
+            let commits = drag_commits(&items, &placed, screen, 1.0, snap, grid, None);
 
             for (item, commit) in items.iter().zip(commits.iter()) {
                 assert_eq!(
@@ -685,7 +673,7 @@ mod tests {
         ];
         let mut narrow = NodeRender::new("b", 100.0, 20.0, "B");
         narrow.width = Some(20.0);
-        let (placed, nodes) = placed_of([NodeRender::new("a", 10.0, 20.0, "A"), narrow].into());
+        let (placed, _nodes) = placed_of([NodeRender::new("a", 10.0, 20.0, "A"), narrow].into());
         let extent = Rect {
             x: 0.0,
             y: 0.0,
@@ -696,31 +684,13 @@ mod tests {
 
         // The commit keeps the per-item clamp: the wide reference stops at
         // 150 and the narrow node at 280, as before the live layer existed.
-        let commits = drag_commits(
-            &items,
-            &placed,
-            &nodes,
-            screen,
-            1.0,
-            false,
-            None,
-            Some(extent),
-        );
+        let commits = drag_commits(&items, &placed, screen, 1.0, false, None, Some(extent));
         assert_eq!((commits[0].x, commits[0].y), (150.0, 20.0));
         assert_eq!((commits[1].x, commits[1].y), (280.0, 20.0));
 
         // The live offset clamps the reference alone; it moves the preview
         // to the same 150 the commit writes.
-        let live = live_drag_offset(
-            &items,
-            &placed,
-            &nodes,
-            screen,
-            1.0,
-            false,
-            None,
-            Some(extent),
-        );
+        let live = live_drag_offset(&items, &placed, screen, 1.0, false, None, Some(extent));
         assert_eq!(live, Point { x: 140.0, y: 0.0 });
     }
 
@@ -741,7 +711,7 @@ mod tests {
         let mut narrow = NodeRender::new("a", 10.0, 20.0, "A");
         narrow.width = Some(20.0);
         let wide = NodeRender::new("b", 100.0, 20.0, "B");
-        let (placed, nodes) = placed_of([narrow, wide].into());
+        let (placed, _nodes) = placed_of([narrow, wide].into());
         let extent = Rect {
             x: 0.0,
             y: 0.0,
@@ -752,33 +722,200 @@ mod tests {
 
         // The narrow reference clamps to 280, so the live offset is 270; the
         // wide carried node paints at 370 while its commit clamps to 150.
-        let live = live_drag_offset(
-            &items,
-            &placed,
-            &nodes,
-            screen,
-            1.0,
-            false,
-            None,
-            Some(extent),
-        );
+        let live = live_drag_offset(&items, &placed, screen, 1.0, false, None, Some(extent));
         assert_eq!(live.x, 270.0);
 
-        let commits = drag_commits(
-            &items,
-            &placed,
-            &nodes,
-            screen,
-            1.0,
-            false,
-            None,
-            Some(extent),
-        );
+        let commits = drag_commits(&items, &placed, screen, 1.0, false, None, Some(extent));
         assert_eq!(commits[0].x, 280.0);
         assert_eq!(commits[1].x, 150.0);
         assert!(
             items[1].x + live.x > commits[1].x,
             "a carried box may lead its own clamp until the commit",
+        );
+    }
+
+    #[test]
+    fn the_live_fold_clamps_a_carried_box_like_the_commit() {
+        use crate::components::flow_view::placement::fold_live_boxes;
+
+        let items = [
+            DragItem {
+                id: "a".into(),
+                x: 10.0,
+                y: 20.0,
+            },
+            DragItem {
+                id: "b".into(),
+                x: 100.0,
+                y: 20.0,
+            },
+        ];
+        let mut narrow = NodeRender::new("a", 10.0, 20.0, "A");
+        narrow.width = Some(20.0);
+        let wide = NodeRender::new("b", 100.0, 20.0, "B");
+        let (placed, _nodes) = placed_of([narrow, wide].into());
+        let extent = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+        };
+        let screen = Point { x: 500.0, y: 0.0 };
+
+        let commits = drag_commits(&items, &placed, screen, 1.0, false, None, Some(extent));
+        let carried = std::collections::BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+        let folded = fold_live_boxes(&placed, &carried, &commits);
+
+        // The narrow reference clamps to 280 and the wide carried node to
+        // 150: the folded live boxes are the commit boxes per item, where
+        // the shared live offset alone would paint the carried node at 370.
+        for commit in &commits {
+            let folded_box = folded
+                .box_of(&commit.id)
+                .expect("every committed node is placed");
+
+            assert_eq!(
+                (folded_box.x, folded_box.y),
+                (commit.x, commit.y),
+                "the folded box of {} matches its commit",
+                commit.id,
+            );
+        }
+
+        assert_eq!(folded.box_of("b").map(|rect| rect.x), Some(150.0));
+    }
+
+    #[test]
+    fn the_live_fold_moves_a_carried_descendant_by_its_ancestors_delta() {
+        use crate::components::flow_view::placement::fold_live_boxes;
+
+        // A parent at (10, 20) holding a child at relative (5, 5): the
+        // child's absolute box is (15, 25) before any fold.
+        let mut child = NodeRender::new("b", 5.0, 5.0, "B");
+        child.parent_id = Some("a".to_owned());
+        let (placed, _nodes) = placed_of(
+            [
+                NodeRender::new("a", 10.0, 20.0, "A"),
+                child,
+                NodeRender::new("c", 400.0, 20.0, "C"),
+            ]
+            .into(),
+        );
+
+        assert_eq!(
+            placed.box_of("b").map(|rect| (rect.x, rect.y)),
+            Some((15.0, 25.0)),
+            "the child sits at its parent's corner plus its relative offset",
+        );
+
+        // Only the parent carries a commit — a child below a dragged
+        // parent has no commit of its own, exactly as at drag start. An
+        // unrelated node carries a different commit, so the child's
+        // delta can only come from its own ancestor walk.
+        let delta = Point { x: 50.0, y: 25.0 };
+        let other_delta = Point { x: 100.0, y: 40.0 };
+        let carried =
+            std::collections::BTreeSet::from(["a".to_owned(), "b".to_owned(), "c".to_owned()]);
+        let folded = fold_live_boxes(
+            &placed,
+            &carried,
+            &[
+                NodeBoxCommit {
+                    id: "a".to_owned(),
+                    x: 10.0 + delta.x,
+                    y: 20.0 + delta.y,
+                    width: None,
+                    height: None,
+                },
+                NodeBoxCommit {
+                    id: "c".to_owned(),
+                    x: 400.0 + other_delta.x,
+                    y: 20.0 + other_delta.y,
+                    width: None,
+                    height: None,
+                },
+            ],
+        );
+
+        assert_eq!(
+            folded.box_of("b").map(|rect| (rect.x, rect.y)),
+            Some((15.0 + delta.x, 25.0 + delta.y)),
+            "the descendant follows its committed ancestor's delta",
+        );
+        assert_eq!(
+            folded.delta_of("b"),
+            Some(delta),
+            "the descendant records the ancestor's delta",
+        );
+        assert_eq!(
+            folded.delta_of("a"),
+            Some(delta),
+            "the committed parent records the same delta",
+        );
+        assert_eq!(
+            folded.box_of("c").map(|rect| (rect.x, rect.y)),
+            Some((400.0 + other_delta.x, 20.0 + other_delta.y)),
+            "the unrelated node follows its own commit",
+        );
+        assert_eq!(
+            folded.delta_of("c"),
+            Some(other_delta),
+            "the unrelated node records its own delta, not the child's",
+        );
+    }
+
+    #[test]
+    fn live_deltas_matches_the_commits() {
+        use std::collections::BTreeSet;
+
+        use crate::components::flow_view::placement::live_deltas;
+
+        let items = [
+            DragItem {
+                id: "a".into(),
+                x: 10.0,
+                y: 20.0,
+            },
+            DragItem {
+                id: "b".into(),
+                x: 100.0,
+                y: 20.0,
+            },
+        ];
+        let mut narrow = NodeRender::new("a", 10.0, 20.0, "A");
+        narrow.width = Some(20.0);
+        let wide = NodeRender::new("b", 100.0, 20.0, "B");
+        let (placed, _nodes) = placed_of([narrow, wide].into());
+        let extent = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 300.0,
+            height: 200.0,
+        };
+
+        let commits = drag_commits(
+            &items,
+            &placed,
+            Point { x: 500.0, y: 0.0 },
+            1.0,
+            false,
+            None,
+            Some(extent),
+        );
+        let carried = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+        let deltas = live_deltas(&placed, &carried, &commits);
+
+        // The exact per-item deltas the follow loop stamps into the
+        // frames' offset pairs: reference 270, carried node 50.
+        assert_eq!(
+            deltas.get("a").copied(),
+            Some(Point { x: 270.0, y: 0.0 }),
+            "the reference delta is its clamped commit minus its base",
+        );
+        assert_eq!(
+            deltas.get("b").copied(),
+            Some(Point { x: 50.0, y: 0.0 }),
+            "the carried delta is its own clamped commit minus its base",
         );
     }
 
@@ -789,12 +926,11 @@ mod tests {
             x: 10.0,
             y: 20.0,
         }];
-        let (placed, nodes) = placed_of([NodeRender::new("a", 10.0, 20.0, "A")].into());
+        let (placed, _nodes) = placed_of([NodeRender::new("a", 10.0, 20.0, "A")].into());
 
         let offset = live_drag_offset(
             &items,
             &placed,
-            &nodes,
             Point { x: 100.0, y: 50.0 },
             2.0,
             false,
@@ -824,7 +960,7 @@ mod tests {
 
     #[test]
     fn move_commits_shift_only_the_selected_nodes() {
-        let (placed, nodes) = placed_of(vec![
+        let (placed, _nodes) = placed_of(vec![
             NodeRender::new("a", 40.0, 60.0, "A"),
             NodeRender::new("b", 300.0, 60.0, "B"),
         ]);
@@ -833,9 +969,7 @@ mod tests {
             ..Selection::default()
         };
 
-        let commits = move_commits(
-            &placed, &nodes, &selection, 5.0, 5.0, 1.0, false, None, None, true,
-        );
+        let commits = move_commits(&placed, &selection, 5.0, 5.0, 1.0, false, None, None, true);
 
         assert_eq!(commits.len(), 1, "only the selected node moves");
         assert_eq!(commits[0].id, "a");
@@ -844,7 +978,7 @@ mod tests {
 
     #[test]
     fn a_shifted_snap_move_takes_four_cells() {
-        let (placed, nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
+        let (placed, _nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
         let selection = Selection {
             nodes: BTreeSet::from(["a".to_owned()]),
             ..Selection::default()
@@ -853,7 +987,6 @@ mod tests {
 
         let commits = move_commits(
             &placed,
-            &nodes,
             &selection,
             5.0,
             0.0,
@@ -876,21 +1009,18 @@ mod tests {
         let mut locked = NodeRender::new("a", 40.0, 60.0, "A");
         locked.draggable = Some(false);
         let open = NodeRender::new("b", 300.0, 60.0, "B");
-        let (placed, nodes) = placed_of(vec![locked, open]);
+        let (placed, _nodes) = placed_of(vec![locked, open]);
         let selection = Selection {
             nodes: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
             ..Selection::default()
         };
 
-        let commits = move_commits(
-            &placed, &nodes, &selection, 5.0, 0.0, 1.0, false, None, None, true,
-        );
+        let commits = move_commits(&placed, &selection, 5.0, 0.0, 1.0, false, None, None, true);
         assert_eq!(commits.len(), 1, "a node that forbids dragging stays");
         assert_eq!(commits[0].id, "b");
 
-        let locked_globally = move_commits(
-            &placed, &nodes, &selection, 5.0, 0.0, 1.0, false, None, None, false,
-        );
+        let locked_globally =
+            move_commits(&placed, &selection, 5.0, 0.0, 1.0, false, None, None, false);
         assert!(
             locked_globally.is_empty(),
             "a view that forbids dragging moves nothing",
@@ -899,7 +1029,7 @@ mod tests {
 
     #[test]
     fn move_commits_snap_to_whole_cells() {
-        let (placed, nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
+        let (placed, _nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
         let selection = Selection {
             nodes: BTreeSet::from(["a".to_owned()]),
             ..Selection::default()
@@ -908,7 +1038,6 @@ mod tests {
 
         let commits = move_commits(
             &placed,
-            &nodes,
             &selection,
             5.0,
             5.0,
@@ -927,7 +1056,6 @@ mod tests {
 
         let commits = move_commits(
             &placed,
-            &nodes,
             &selection,
             0.0,
             0.0,
@@ -946,7 +1074,7 @@ mod tests {
 
     #[test]
     fn move_commits_clamp_the_whole_box_to_the_extent() {
-        let (placed, nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
+        let (placed, _nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
         let selection = Selection {
             nodes: BTreeSet::from(["a".to_owned()]),
             ..Selection::default()
@@ -960,7 +1088,6 @@ mod tests {
 
         let commits = move_commits(
             &placed,
-            &nodes,
             &selection,
             200.0,
             200.0,

@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use nsh_core::prelude::*;
 
-use crate::bridge::{NodeDragEvent, NodeRender};
+use crate::bridge::NodeDragEvent;
 use crate::core::viewport::Point;
 
 use super::super::drag::select_pressed_node;
@@ -20,18 +20,21 @@ use super::super::{AutoPanStart, DragItem, DragState, NshFlowViewEvent, input_al
 use super::State;
 
 /// The ids a drag starting from `items` carries: the set itself plus every
-/// descendant below it in `payloads`.
+/// descendant below it in `placed`.
 ///
 /// Computed once at drag start and shared by the drag state, the live
 /// layers and the node islands for the whole gesture. Ids are assumed
 /// unique, as elsewhere in the graph; duplicate ids resolve by descendant
 /// membership.
-fn carried_ids(items: &[DragItem], payloads: &[NodeRender]) -> Rc<BTreeSet<String>> {
+fn carried_ids(
+    items: &[DragItem],
+    placed: &crate::components::flow_view::placement::PlacedNodes,
+) -> Rc<BTreeSet<String>> {
     let mut carried: BTreeSet<String> = items.iter().map(|item| item.id.clone()).collect();
 
     carried.extend(descendant_ids_many(
+        placed,
         items.iter().map(|item| item.id.as_str()),
-        payloads,
     ));
 
     Rc::new(carried)
@@ -68,7 +71,6 @@ pub(super) fn node_drag_start(
     let drag_y = state.gestures.drag_y;
     let interactive = state.core.interactive;
     let interactive_prop = state.core.interactive_prop;
-    let live_gestures = state.core.live_gestures.get_untracked();
     let follow = state.clone();
 
     move |event: &PanEvent| {
@@ -158,7 +160,7 @@ pub(super) fn node_drag_start(
         // only the set itself is committed, because a child's absolute move
         // is derived from its moved parent. The carried set is computed
         // once here and shared with the drag state and the live layers.
-        let carried = carried_ids(&items, current_placed.payloads());
+        let carried = carried_ids(&items, &current_placed);
 
         start_gates.with(|gates| {
             for (id, gate) in gates {
@@ -186,11 +188,9 @@ pub(super) fn node_drag_start(
             "DragState and follow_drag must share one carried set",
         );
 
-        // The edges and labels around the dragged set follow the same offset
-        // the node frames move by, before the gesture commits.
-        if live_gestures {
-            super::gestures::follow_drag(&follow, carried);
-        }
+        // The edges and labels around the dragged set follow the same
+        // commits the node frames move by, before the gesture commits.
+        super::gestures::follow_drag(&follow, carried);
 
         // The band is measured from the canvas edge, so the press point
         // loses the canvas's page origin.
@@ -222,6 +222,7 @@ pub(super) fn node_drag_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bridge::NodeRender;
 
     fn node(id: &str, parent: Option<&str>) -> NodeRender {
         let mut node = NodeRender::new(id, 0.0, 0.0, id);
@@ -254,9 +255,16 @@ mod tests {
         ]
     }
 
+    fn placed_of(nodes: Vec<NodeRender>) -> crate::components::flow_view::placement::PlacedNodes {
+        crate::components::flow_view::placement::place_nodes(
+            Rc::new(nodes),
+            crate::core::viewport::Point::default(),
+        )
+    }
+
     #[test]
     fn a_dragged_parent_carries_its_child_and_grandchild_only() {
-        let carried = carried_ids(&[item("root")], &subflow_fixture());
+        let carried = carried_ids(&[item("root")], &placed_of(subflow_fixture()));
 
         assert_eq!(
             *carried,
@@ -267,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_dragged_child_carries_its_descendants_but_not_its_parent() {
-        let carried = carried_ids(&[item("mid")], &subflow_fixture());
+        let carried = carried_ids(&[item("mid")], &placed_of(subflow_fixture()));
 
         assert_eq!(
             *carried,
@@ -280,7 +288,7 @@ mod tests {
     fn a_parent_cycle_still_terminates() {
         let nodes = vec![node("a", Some("b")), node("b", Some("a"))];
 
-        let carried = carried_ids(&[item("a")], &nodes);
+        let carried = carried_ids(&[item("a")], &placed_of(nodes));
 
         assert_eq!(
             *carried,

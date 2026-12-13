@@ -4,10 +4,9 @@
 //! Both are children of [`NshFlowView`](crate::NshFlowView). They register their
 //! controls with the canvas instead of drawing them, so the canvas can place
 //! them in the same pan-and-zoom layer as the nodes. Each control claims its
-//! own native pan and follows the pointer; with `live_gestures` off the node's
-//! box is committed once, when the gesture ends, and with it on the box is
-//! previewed every frame from the control's live pan values, then committed
-//! from the same math at the end.
+//! own native pan and follows the pointer; the node's box is previewed every
+//! frame from the control's live pan values, then committed from the same
+//! math at the end.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -21,9 +20,7 @@ use crate::bridge::{
     ResizePosition, ShouldResize,
 };
 use crate::components::flow_view::placement::PlacedNodes;
-use crate::components::flow_view::{
-    NshFlowViewEvent, NshFlowViewScope, Selection, extent_box, input_allowed,
-};
+use crate::components::flow_view::{NshFlowViewScope, Selection, extent_box, input_allowed};
 use crate::components::geom::px;
 use crate::components::tokens;
 use crate::controller::ControllerHandle;
@@ -273,9 +270,10 @@ pub(crate) struct ResizeLayerParts {
     /// The same nodes placed in flow coordinates.
     pub(crate) placed: Memo<PlacedNodes>,
 
-    /// The running node drag's carried ids and flow offset, so the controls
-    /// follow their node while it is dragged.
-    pub(crate) live_drag: Signal<Option<crate::components::flow_view::LiveDrag>>,
+    /// The live placed generation (committed boxes with a running node
+    /// drag folded in), so a control's rect follows its node while the
+    /// node is dragged, with no offset arithmetic of its own.
+    pub(crate) live_placed: Memo<PlacedNodes>,
 
     /// The fraction of a node's own size its position refers to.
     pub(crate) node_origin: Point,
@@ -301,36 +299,25 @@ pub(crate) struct ResizeLayerParts {
     /// The committed viewport.
     pub(crate) viewport: Signal<Viewport>,
 
-    /// The displayed zoom, for a control's native follow.
-    pub(crate) zoom_display: AnimatedNode,
-
     /// The zoom source, for clamped current-value reads. `AnimatedNode`
     /// exposes no value read (nsh-core `animated.rs` only implements
     /// arithmetic on nodes), so numeric sites read this and clamp with
-    /// `limits`, mirroring `zoom_display` exactly.
+    /// `limits`, mirroring the displayed zoom node exactly.
     pub(crate) zoom_source: AnimatedValue,
 
     /// The frozen mount-time zoom limits, for clamping live zoom reads.
     /// Value sites clamp the source read with these bounds, mirroring
-    /// `zoom_display`.
+    /// the displayed zoom node.
     pub(crate) limits: ZoomRange,
 
     /// The controller, when the canvas has one.
     pub(crate) controller: Option<ControllerHandle>,
-
-    /// Reports a resize event to the app.
-    pub(crate) emit: Rc<dyn Fn(NshFlowViewEvent)>,
 
     /// Whether the canvas accepts input.
     pub(crate) interactive: Signal<bool>,
 
     /// The app's own input switch.
     pub(crate) interactive_prop: Prop<bool>,
-
-    /// Whether live gestures are on: a pressed control previews the box every
-    /// frame instead of only at the commit. Snapshotted when the layer is
-    /// built, like the prop's mount-time contract.
-    pub(crate) live_gestures: bool,
 
     /// Bumped when the controls must settle after the node list moved
     /// without them tracking it.
@@ -350,9 +337,6 @@ pub(crate) struct ResizeLayerParts {
 pub(crate) struct ResizeGesture {
     /// Distinguishes this gesture from a later one on the same control.
     id: u64,
-
-    /// Whether this gesture previews every frame, snapshotted at its start.
-    live: bool,
 
     /// The node the gesture resizes.
     node: String,
@@ -420,7 +404,7 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
                     *control,
                     entry,
                     bounds,
-                    parts.placed,
+                    parts.live_placed,
                 ));
             }
         }
@@ -481,80 +465,42 @@ fn resize_cursor(position: ResizePosition, direction: Option<ResizeDirection>) -
     }
 }
 
-/// The geometry of one control: the placed box while a live gesture previews
-/// every frame, else its built rect riding the control's own pan.
+/// The geometry of one control: its rect on the folded live generation.
 ///
-/// A live gesture rewrites the node's box each frame, so the rect follows it
-/// and the dragged control needs no pan translation: the rect already reaches
-/// the pointer. Without live gestures the box stays committed, so the control
-/// keeps its built rect and the pan moves it.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "geometry follows the node, control, rect, size and live pan together"
-)]
+/// The resize preview rewrites the node's box each frame and a running
+/// node drag folds its boxes into the same generation, so the rect
+/// follows either one and the pressed control needs no pan translation:
+/// the rect already reaches the pointer.
 fn control_geometry(
-    parts: &ResizeLayerParts,
     node: super::flow_view::placement::PlacedNode<'_>,
     control: ResizeControlSpec,
     rect: Rect,
     handle_size: f64,
-    follow_x: &AnimatedNode,
-    follow_y: &AnimatedNode,
     placed: Memo<PlacedNodes>,
 ) -> View {
     let live_rect = {
         let node_id = node.payload.id.clone();
-        let live_drag = parts.live_drag;
+
         computed(move || {
-            let offset = live_drag
-                .with(|live| {
-                    live.as_ref()
-                        .filter(|live| live.ids.contains(&node_id))
-                        .map(|live| live.offset)
-                })
-                .unwrap_or_default();
             // The last entry's box: the string map this replaced collected
             // last-wins, so the lookup keeps that reading for duplicate ids.
-            let rect = placed
+            placed
                 .get()
                 .last_box_of(&node_id)
                 .filter(|bounds| usable_box(*bounds))
-                .map_or(rect, |bounds| control_rect(bounds, control, handle_size));
-
-            Rect {
-                x: rect.x + offset.x,
-                y: rect.y + offset.y,
-                ..rect
-            }
+                .map_or(rect, |bounds| control_rect(bounds, control, handle_size))
         })
     };
 
-    let mut control_view = view().absolute();
-
-    if parts.live_gestures {
-        control_view = control_view
-            .left(move || nsh_core::element::px(px(live_rect.get().x)))
-            .top(move || nsh_core::element::px(px(live_rect.get().y)))
-            .w(move || nsh_core::element::px(px(live_rect.get().width)))
-            .h(move || nsh_core::element::px(px(live_rect.get().height)));
-    } else {
-        control_view = control_view
-            .left(nsh_core::element::px(px(rect.x)))
-            .top(nsh_core::element::px(px(rect.y)))
-            .w(nsh_core::element::px(px(rect.width)))
-            .h(nsh_core::element::px(px(rect.height)))
-            .bind_translate_x(follow_x)
-            .bind_translate_y(follow_y);
-    }
-
-    control_view
+    view()
+        .absolute()
+        .left(move || nsh_core::element::px(px(live_rect.get().x)))
+        .top(move || nsh_core::element::px(px(live_rect.get().y)))
+        .w(move || nsh_core::element::px(px(live_rect.get().width)))
+        .h(move || nsh_core::element::px(px(live_rect.get().height)))
 }
 
 /// Draws one control of one registration, with its own pan claim.
-#[expect(
-    clippy::too_many_lines,
-    reason = "one control's handle and line forms read clearest together"
-)]
 fn control_view(
     parts: &ResizeLayerParts,
     spec: &Rc<ResizeSpec>,
@@ -570,8 +516,6 @@ fn control_view(
     let rect = control_rect(bounds, control, handle_size);
     let pan_x = animated_value(0.0);
     let pan_y = animated_value(0.0);
-    let follow_x = pan_x.div(&parts.zoom_display);
-    let follow_y = pan_y.div(&parts.zoom_display);
     let gesture = stored(None::<ResizeGesture>);
     let gesture_id = Rc::new(Cell::new(0_u64));
     // Whether a gesture still holds its count. A plain cell, so the cleanup
@@ -601,16 +545,7 @@ fn control_view(
     let test_id = control_test_id(&node.payload.id, control);
     let pan_parts = parts.clone();
 
-    let control_view = control_geometry(
-        parts,
-        node,
-        control,
-        rect,
-        handle_size,
-        &follow_x,
-        &follow_y,
-        placed,
-    );
+    let control_view = control_geometry(node, control, rect, handle_size, placed);
 
     let mut control_view = control_view
         .hit_slop(EdgeInsets::all(nsh_core::element::px(px(CONTROL_HIT_SLOP))))
@@ -758,10 +693,8 @@ fn resize_start_handler(
         let node_id = node.id.clone();
         let id = gesture_id.get().wrapping_add(1);
         gesture_id.set(id);
-        let live = parts.live_gestures;
         gesture.replace(Some(ResizeGesture {
             id,
-            live,
             node: node_id.clone(),
             start,
             render: node,
@@ -774,7 +707,7 @@ fn resize_start_handler(
             .with(|active| *active = active.saturating_add(1));
         running.set(true);
 
-        if live && let Some(started) = gesture.with(|state| state.clone()) {
+        if let Some(started) = gesture.with(|state| state.clone()) {
             start_live_resize(
                 &parts,
                 &spec,
@@ -788,9 +721,8 @@ fn resize_start_handler(
         }
 
         let params = ResizeParams::from_rect(start);
-        if let Some(event) = resize_event(&node_list, &node_id, params) {
+        if let Some(event) = resize_event(&placed, &node_list, &node_id, params) {
             fire_handler(spec.on_start.as_ref(), &event);
-            (parts.emit)(NshFlowViewEvent::NodeResizeStart(event));
         }
     }
 }
@@ -1027,6 +959,25 @@ fn start_live_resize(
                 }
 
                 commit_live_resize(&parts, &loop_node, next);
+
+                // The spec handler hears the preview per frame, so an
+                // app tracking content size mid-gesture sees the same
+                // boxes the canvas shows. The guard is only consulted at
+                // the end: a veto restores the start box and the end
+                // event carries that restored box, so per-frame events
+                // during preview are the previewed boxes, veto or not.
+                // Gated on the handler being present, so a handlerless
+                // resizer pays no event construction per frame.
+                if spec.on_resize.is_some()
+                    && let Some(event) = resize_event(
+                        &parts.placed.get_untracked(),
+                        &parts.nodes.get_untracked(),
+                        &loop_node,
+                        ResizeParams::from_rect(next),
+                    )
+                {
+                    fire_handler(spec.on_resize.as_ref(), &event);
+                }
             }
         });
     });
@@ -1083,8 +1034,6 @@ fn snapped_resize_delta(
 
 /// The box a resize keeps the node inside: its own extent, else the view's.
 fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
-    use crate::components::flow_view::placement::PayloadIndex;
-
     let placed = parts.placed.get_untracked();
     let Some(entry) = placed.get(id) else {
         return parts
@@ -1102,9 +1051,7 @@ fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
             .and_then(crate::bridge::Extent::rect);
     }
 
-    let payload = parts.nodes.get_untracked();
-
-    extent_box(entry.payload, &placed, &PayloadIndex::new(&payload))
+    extent_box(entry.payload, &placed)
 }
 
 /// Clamps a resized box into `extent` while the opposite edge stays fixed.
@@ -1160,9 +1107,8 @@ fn clamp_resized(next: Rect, start: Rect, position: ResizePosition, extent: Opti
 ///
 /// It is a child of [`NshFlowView`](crate::NshFlowView): it registers four corner
 /// handles and four side lines with the canvas and draws nothing itself. The
-/// controls claim their own pan; with `live_gestures` off the node's box is
-/// committed when the gesture ends, and with it on the box previews every
-/// frame and the end commits the same box.
+/// controls claim their own pan; the node's box previews every frame and
+/// the end commits the same box.
 #[component]
 pub fn NshFlowNodeResizer(props: NshFlowNodeResizerProps) -> impl IntoElement {
     let Some(scope) = use_context::<NshFlowViewScope>() else {
@@ -1222,9 +1168,8 @@ pub fn NshFlowNodeResizer(props: NshFlowNodeResizerProps) -> impl IntoElement {
 /// It is a child of [`NshFlowView`](crate::NshFlowView): it registers a single
 /// control with the canvas and draws nothing itself, so an app can build its
 /// own subset of the [`NshFlowNodeResizer`]'s eight controls. Like the
-/// resizer, the control claims its own pan: with `live_gestures` off the
-/// node's box is committed when the gesture ends, and with it on the box
-/// previews every frame and the end commits the same box.
+/// resizer, the control claims its own pan: the node's box previews
+/// every frame and the end commits the same box.
 #[component]
 pub fn NshFlowNodeResizeControl(props: NshFlowNodeResizeControlProps) -> impl IntoElement {
     let Some(scope) = use_context::<NshFlowViewScope>() else {

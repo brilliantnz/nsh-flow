@@ -966,6 +966,26 @@ impl ControllerEdgePatch {
     }
 }
 
+/// One node patch with its target id, for a batched `updateNodes` call.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ControllerNodeUpdate {
+    /// The node the patch writes.
+    pub id: String,
+
+    /// The patch to write onto the node.
+    pub patch: ControllerNodePatch,
+}
+
+/// One edge patch with its target id, for a batched `updateEdges` call.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct ControllerEdgeUpdate {
+    /// The edge the patch writes.
+    pub id: String,
+
+    /// The patch to write onto the edge.
+    pub patch: ControllerEdgePatch,
+}
+
 /// A patch field from TSX: absent keeps, `null` clears, a value sets.
 ///
 /// This is the bridge half of [`PatchField`]: the core type stays free of

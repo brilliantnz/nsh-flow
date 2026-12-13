@@ -12,7 +12,6 @@ use super::payload::{node_deletable, node_selectable};
 use super::placement::PlacedNodes;
 use super::{BTreeSet, ControllerHandle, EdgeRender, Node, NodeRender, Signal, batch};
 use crate::bridge::KeySpec;
-use crate::core::subflows::children_index;
 use crate::core::viewport::Point;
 
 /// The view-side selection: the selected node ids and the selected edge
@@ -170,29 +169,35 @@ pub(super) fn commit_selection(controller: Option<&ControllerHandle>, next: &Sel
     };
 
     handle.with_mut(|flow| {
-        for node in flow.get_nodes() {
-            if node.selected != next.contains_node(&node.id) {
-                flow.update_node(
-                    node.id.clone(),
-                    crate::bridge::ControllerNodePatch {
-                        selected: next.contains_node(&node.id).into(),
-                        ..crate::bridge::ControllerNodePatch::default()
-                    },
-                );
-            }
-        }
+        // One batch per kind: every changed flag lands with one rebuild
+        // and one notify, instead of one per column the selection touched.
+        let node_patches: Vec<crate::bridge::ControllerNodeUpdate> = flow
+            .get_nodes()
+            .iter()
+            .filter(|node| node.selected != next.contains_node(&node.id))
+            .map(|node| crate::bridge::ControllerNodeUpdate {
+                id: node.id.clone(),
+                patch: crate::bridge::ControllerNodePatch {
+                    selected: next.contains_node(&node.id).into(),
+                    ..crate::bridge::ControllerNodePatch::default()
+                },
+            })
+            .collect();
+        flow.update_nodes(node_patches);
 
-        for edge in flow.get_edges() {
-            if edge.selected != next.contains_edge(&edge.id) {
-                flow.update_edge(
-                    edge.id.clone(),
-                    crate::bridge::ControllerEdgePatch {
-                        selected: next.contains_edge(&edge.id).into(),
-                        ..crate::bridge::ControllerEdgePatch::default()
-                    },
-                );
-            }
-        }
+        let edge_patches: Vec<crate::bridge::ControllerEdgeUpdate> = flow
+            .get_edges()
+            .iter()
+            .filter(|edge| edge.selected != next.contains_edge(&edge.id))
+            .map(|edge| crate::bridge::ControllerEdgeUpdate {
+                id: edge.id.clone(),
+                patch: crate::bridge::ControllerEdgePatch {
+                    selected: next.contains_edge(&edge.id).into(),
+                    ..crate::bridge::ControllerEdgePatch::default()
+                },
+            })
+            .collect();
+        flow.update_edges(edge_patches);
     });
 }
 
@@ -243,20 +248,24 @@ pub(super) fn toggle_id(mut set: BTreeSet<String>, id: String) -> BTreeSet<Strin
 /// and hides its own children from the walk, as the reference's
 /// `getElementsToRemove` does.
 pub(super) fn with_descendants<'a>(
-    nodes: &[NodeRender],
+    placed: &PlacedNodes,
     seed: impl Iterator<Item = &'a str>,
 ) -> BTreeSet<String> {
-    let index = children_index(nodes, |node| node.parent_id.as_deref());
-    let known: BTreeSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
+    let payloads = placed.payloads();
     let mut included: BTreeSet<String> = seed
-        .filter(|id| known.contains(id))
+        .filter(|id| placed.get(id).is_some())
         .map(str::to_owned)
         .collect();
     let mut frontier: Vec<String> = included.iter().cloned().collect();
 
+    // The walk fronts by id over the snapshot's children adjacency: a
+    // node's children hang off its last entry, exactly as the former
+    // parent-id map grouped them.
     while let Some(parent) = frontier.pop() {
-        if let Some(children) = index.get(parent.as_str()) {
-            for node in children {
+        if let Some(index) = placed.last_index_of(&parent) {
+            for &child in placed.children_of(index) {
+                let node = &payloads[child];
+
                 if node_deletable(node) && included.insert(node.id.clone()) {
                     frontier.push(node.id.clone());
                 }

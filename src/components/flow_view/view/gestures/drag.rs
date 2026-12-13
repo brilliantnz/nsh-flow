@@ -10,7 +10,9 @@ use crate::bridge::{Extent, NodeDragEvent, NodeRender};
 use crate::components::geom::px;
 use crate::core::viewport::Point;
 
-use super::super::super::drag::{drag_commits, live_drag_offset, payload_position, reset_drag};
+use super::super::super::NodeBoxCommit;
+use super::super::super::drag::{drag_commits, payload_position, reset_drag};
+use super::super::super::placement::{PlacedNodes, live_deltas, place_nodes};
 use super::super::super::selection::{Selection, selected_payloads};
 use super::super::super::{DragItem, NshFlowViewEvent, input_allowed};
 use super::super::State;
@@ -63,6 +65,7 @@ pub(in super::super) fn node_drag_end(
     let end_selection = state.core.selection;
     let end_dragging = state.gestures.dragging;
     let end_gates = state.gestures.gates;
+    let end_offsets = state.gestures.drag_offsets;
     let end_viewport = state.viewport.viewport;
     let end_snap_to_grid = state.core.props.snap_to_grid;
     let end_snap_grid = state.core.props.snap_grid;
@@ -70,9 +73,8 @@ pub(in super::super) fn node_drag_end(
     let end_controller = state.core.controller.clone();
     let end_drag_x = state.gestures.drag_x;
     let end_drag_y = state.gestures.drag_y;
-    let end_drag_live_x = state.gestures.drag_live_x;
-    let end_drag_live_y = state.gestures.drag_live_y;
     let end_live = state.gestures.live_drag;
+    let end_pending = Rc::clone(&state.core.pending_props_nodes);
     let end_auto = Rc::clone(&state.wiring.end_auto_pan);
     let interactive = state.core.interactive;
     let interactive_prop = state.core.interactive_prop;
@@ -105,19 +107,18 @@ pub(in super::super) fn node_drag_end(
             nodes: payload_nodes.clone(),
         }));
 
-        if payload_nodes.len() > 1 {
-            let drag_event = crate::bridge::SelectionDragEvent {
-                nodes: payload_nodes.clone(),
-            };
+        // Same multi gate as the per-frame `SelectionDrag` report (on the
+        // drag items, not the payload length) so move and stop cannot
+        // unpair if a node leaves the list mid-drag.
+        if items.len() > 1 {
+            // Per-move `SelectionDrag` reports already rode the follow
+            // loop; the stop keeps its deferred transport alone.
             let stop_event = crate::bridge::SelectionDragEvent {
                 nodes: payload_nodes,
             };
             super::super::super::emit::deferred_scope_seq(
                 stop_cx,
-                vec![
-                    NshFlowViewEvent::SelectionDrag(drag_event),
-                    NshFlowViewEvent::SelectionDragStop(stop_event),
-                ],
+                vec![NshFlowViewEvent::SelectionDragStop(stop_event)],
             );
         }
     };
@@ -127,8 +128,6 @@ pub(in super::super) fn node_drag_end(
             batch(|| {
                 end_drag_x.set(0.0);
                 end_drag_y.set(0.0);
-                end_drag_live_x.set(0.0);
-                end_drag_live_y.set(0.0);
                 end_live.set(None);
             });
             return;
@@ -148,12 +147,12 @@ pub(in super::super) fn node_drag_end(
             reset_drag(
                 end_drag_x,
                 end_drag_y,
-                end_drag_live_x,
-                end_drag_live_y,
                 end_state,
                 end_gates,
+                end_offsets,
                 end_dragging,
             );
+            super::super::super::apply_pending_props_nodes(end_nodes, &end_pending);
             super::super::super::refresh_nodes(
                 end_controller.as_ref(),
                 end_nodes,
@@ -168,12 +167,12 @@ pub(in super::super) fn node_drag_end(
             reset_drag(
                 end_drag_x,
                 end_drag_y,
-                end_drag_live_x,
-                end_drag_live_y,
                 end_state,
                 end_gates,
+                end_offsets,
                 end_dragging,
             );
+            super::super::super::apply_pending_props_nodes(end_nodes, &end_pending);
             super::super::super::refresh_nodes(
                 end_controller.as_ref(),
                 end_nodes,
@@ -195,7 +194,6 @@ pub(in super::super) fn node_drag_end(
         let commits = drag_commits(
             &dragged.items,
             &end_placed,
-            &end_nodes.get_untracked(),
             Point {
                 x: screen_x,
                 y: screen_y,
@@ -206,21 +204,37 @@ pub(in super::super) fn node_drag_end(
             end_extent.get_untracked().and_then(Extent::rect),
         );
 
+        // An app list written mid-drag settles first, so the commit writes
+        // the dragged boxes into the app's latest list instead of the
+        // stale pre-write one. The commits are absolute boxes and stay
+        // valid either way, but the settled list gets a fresh placed
+        // snapshot for the parent-relative conversion inside
+        // `commit_boxes`; with nothing pending the pre-drag snapshot is
+        // reused unchanged.
+        let settled = super::super::super::apply_pending_props_nodes(end_nodes, &end_pending);
+        let settled_placed;
+
+        let commit_placed = if settled {
+            settled_placed = place_nodes(end_nodes.get_untracked(), end_origin);
+            &settled_placed
+        } else {
+            &end_placed
+        };
+
         super::super::super::commit_boxes(
             end_controller.as_ref(),
             end_nodes,
             &commits,
-            &end_placed,
+            commit_placed,
             end_origin,
         );
 
         reset_drag(
             end_drag_x,
             end_drag_y,
-            end_drag_live_x,
-            end_drag_live_y,
             end_state,
             end_gates,
+            end_offsets,
             end_dragging,
         );
         super::super::super::refresh_nodes(
@@ -239,10 +253,16 @@ pub(in super::super) fn node_drag_end(
 /// The node frames move through animated values the platform writes without
 /// calling back. Reads per frame mirror them into a signal the edge and
 /// label layers subscribe to, so edges stay attached to a dragged node
-/// without waiting for the commit. The offset is the one the commit writes:
-/// the shared pan translation, less the auto-pan correction, over the zoom,
-/// then the reference node's snap and extent clamp. The node frames read the
-/// same offset, so the last live frame and the commit land on one box.
+/// without waiting for the commit. The frame's commits are computed once
+/// here: the shared pan translation, less the auto-pan correction, over
+/// the zoom, snapped and clamped per item exactly as the commit writes
+/// them. The live signal carries those commits into the folded placed
+/// generation, and the per-frame report below reuses them, so the offset
+/// work runs once per frame. Each carried node's frame reads its own
+/// commit delta (descendants: their ancestor's) written into its
+/// per-node offset pair, so every frame lands on the box the folded
+/// generation carries — the reference item's is the same delta the
+/// shared snapped branch has always written.
 #[expect(
     clippy::too_many_lines,
     reason = "one frame loop ties the live reads to the painted offset and the report"
@@ -256,13 +276,11 @@ pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>
     let zoom_limits = state.core.limits;
     let drag_state = state.gestures.drag_state;
     let placed = state.core.placed;
-    let nodes = state.core.nodes;
     let snap = state.core.props.snap_to_grid;
     let grid = state.core.props.snap_grid;
     let extent = state.core.props.node_extent;
     let live = state.gestures.live_drag;
-    let drag_live_x = state.gestures.drag_live_x;
-    let drag_live_y = state.gestures.drag_live_y;
+    let drag_offsets = state.gestures.drag_offsets;
     let start_drag = drag_state.get_untracked();
     let items = start_drag
         .as_ref()
@@ -277,7 +295,7 @@ pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>
 
     state.gestures.follow_owner.run(move || {
         spawn(async move {
-            let mut last: Option<Point> = None;
+            let mut last: Option<(Point, Rc<Vec<NodeBoxCommit>>)> = None;
 
             loop {
                 next_frame().await;
@@ -332,34 +350,91 @@ pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>
                     x: x - auto.x,
                     y: y - auto.y,
                 };
-                let offset = if zoom_now.is_finite() && zoom_now > 0.0 {
-                    live_drag_offset(
+
+                // One commit computation per frame: the folded generation
+                // and the per-frame report both read these boxes, and the
+                // node frames' snapped branch follows the reference
+                // item's commit delta.
+                let placed_now = placed.get_untracked();
+                let snap_now = snap.get_untracked();
+                let grid_now = grid.get_untracked();
+                let frame_commits = if zoom_now.is_finite() && zoom_now > 0.0 {
+                    drag_commits(
                         &items,
-                        &placed.get_untracked(),
-                        &nodes.get_untracked(),
+                        &placed_now,
                         screen,
                         zoom_now,
-                        snap.get_untracked(),
-                        grid.get_untracked(),
+                        snap_now,
+                        grid_now,
                         extent.get_untracked().and_then(Extent::rect),
                     )
                 } else {
-                    Point::default()
+                    Vec::new()
                 };
 
-                if last == Some(offset) {
+                // No commit for the reference item this frame (it left
+                // the placed snapshot, or the zoom is unusable): there is
+                // no folded box to follow, so clear the live signal
+                // instead of painting a raw offset that diverges from
+                // the folded generation. The dedupe memory clears with
+                // it, so the next committed frame always republishes.
+                let Some(offset) = items.first().and_then(|reference| {
+                    frame_commits
+                        .iter()
+                        .find(|commit| commit.id == reference.id)
+                        .map(|commit| Point {
+                            x: commit.x - reference.x,
+                            y: commit.y - reference.y,
+                        })
+                }) else {
+                    last = None;
+
+                    // The frame channels zero with the generation, so
+                    // the node frames never strand one step behind it.
+                    batch(|| {
+                        drag_offsets.with(|offsets| {
+                            for (offset_x, offset_y) in offsets.values() {
+                                offset_x.set(0.0);
+                                offset_y.set(0.0);
+                            }
+                        });
+                        live.set(None);
+                    });
+                    continue;
+                };
+                let commits = Rc::new(frame_commits);
+
+                if last.as_ref().is_some_and(|(seen_offset, seen_commits)| {
+                    *seen_offset == offset && **seen_commits == *commits
+                }) {
                     continue;
                 }
 
-                last = Some(offset);
+                last = Some((offset, Rc::clone(&commits)));
+
+                // The frames' own deltas, from the same computation the
+                // fold uses: every mounted node's pair takes its delta
+                // (zero when the gesture does not carry it), so a carried
+                // node clamped differently from the reference rides its
+                // own clamped box.
+                let deltas = live_deltas(&placed_now, &carried, &commits);
                 let next = LiveDrag {
                     ids: Rc::clone(&carried),
-                    offset,
+                    commits: Rc::clone(&commits),
                 };
 
                 batch(|| {
-                    drag_live_x.set(px(offset.x));
-                    drag_live_y.set(px(offset.y));
+                    drag_offsets.with(|offsets| {
+                        for (id, (offset_x, offset_y)) in offsets.iter() {
+                            if !carried.contains(id) {
+                                continue;
+                            }
+
+                            let delta = deltas.get(id).copied().unwrap_or_default();
+                            offset_x.set(px(delta.x));
+                            offset_y.set(px(delta.y));
+                        }
+                    });
                     live.set(Some(next));
                 });
 
@@ -368,15 +443,10 @@ pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>
                         &emit,
                         &items,
                         pressed.as_deref(),
-                        nodes,
-                        placed,
+                        &commits,
+                        &placed_now,
                         selected,
                         node_origin,
-                        screen,
-                        zoom_now,
-                        snap,
-                        grid,
-                        extent,
                     );
                 }
             }
@@ -386,48 +456,28 @@ pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>
 
 /// Reports a running drag at its current positions.
 ///
-/// The event carries the boxes the commit will write, so a host that follows
-/// it tracks the gesture instead of waiting for the release. Nothing is
-/// reported when the drag set is empty or the pressed node left the list.
-#[expect(
-    clippy::too_many_arguments,
-    clippy::rc_buffer,
-    reason = "a live report mirrors the commit's inputs plus the emitter; shared list needs Rc::make_mut"
-)]
+/// The event carries the boxes the commit will write — the same commits
+/// the follow frame computed for the folded generation, threaded in by
+/// the caller — so a host that follows it tracks the gesture instead of
+/// waiting for the release. Nothing is reported when the drag set is
+/// empty or the pressed node left the list.
 fn emit_live_drag(
     emit: &Rc<dyn Fn(NshFlowViewEvent)>,
     items: &[DragItem],
     pressed: Option<&str>,
-    nodes: Signal<Rc<Vec<NodeRender>>>,
-    placed: Memo<crate::components::flow_view::placement::PlacedNodes>,
+    commits: &[NodeBoxCommit],
+    placed_now: &PlacedNodes,
     selected: Signal<Selection>,
     node_origin: Point,
-    screen: Point,
-    zoom: f64,
-    snap: Prop<bool>,
-    grid: Prop<Option<Point>>,
-    extent: Prop<Option<Extent>>,
 ) {
     let Some(pressed) = pressed else {
         return;
     };
 
-    let nodes_now = nodes.get_untracked();
-    let placed_now = placed.get_untracked();
-    let commits = drag_commits(
-        items,
-        &placed_now,
-        &nodes_now,
-        screen,
-        zoom,
-        snap.get_untracked(),
-        grid.get_untracked(),
-        extent.get_untracked().and_then(Extent::rect),
-    );
     let selected_now = selected.get_untracked();
     let mut commit_by_id: HashMap<&str, _> = HashMap::with_capacity(commits.len());
 
-    for commit in &commits {
+    for commit in commits {
         commit_by_id.entry(commit.id.as_str()).or_insert(commit);
     }
 
@@ -441,8 +491,7 @@ fn emit_live_drag(
     let Some(pressed_commit) = commit_by_id.get(pressed) else {
         return;
     };
-    let pressed_position =
-        payload_position(pressed_commit, &commit_by_id, &placed_now, node_origin);
+    let pressed_position = payload_position(pressed_commit, &commit_by_id, placed_now, node_origin);
     let node = NodeRender {
         x: pressed_position.x,
         y: pressed_position.y,
@@ -459,7 +508,7 @@ fn emit_live_drag(
 
             let entry = placed_now.get(&item.id)?;
             let commit = commit_by_id.get(item.id.as_str())?;
-            let position = payload_position(commit, &commit_by_id, &placed_now, node_origin);
+            let position = payload_position(commit, &commit_by_id, placed_now, node_origin);
 
             Some(NodeRender {
                 x: position.x,
@@ -472,8 +521,18 @@ fn emit_live_drag(
 
     emit(NshFlowViewEvent::NodeDrag(NodeDragEvent {
         node,
-        nodes: payload,
+        nodes: payload.clone(),
     }));
+
+    // A multi-node drag is also a selection drag: it reports per frame
+    // from this same deduped path (the caller only reaches here on a
+    // changed frame), with the same boxes. The stop pair at gesture end
+    // carries only `SelectionDragStop` now.
+    if items.len() > 1 {
+        emit(NshFlowViewEvent::SelectionDrag(
+            crate::bridge::SelectionDragEvent { nodes: payload },
+        ));
+    }
 }
 
 #[cfg(test)]

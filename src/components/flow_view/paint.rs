@@ -3,13 +3,13 @@
 //! Edge sets, markers, the in-progress connection line and the selection
 //! marquee paint in flow coordinates under the shared pan and zoom.
 
-use super::placement::{PaintZ, PlacedNodes, RoutedEdge, edge_in_layer, edge_visible, route_edge};
+use super::placement::{EdgeVisibility, EdgeVisibilitySet, PaintZ, RoutedEdge};
 use super::{
     ANIMATED_DASH, ANIMATED_DASH_GAP, AccessibilityRole, Accessible, ActiveConnection,
     AnimatedNode, AnimatedValue, AnyElement, BoxGesture, CONNECTION_CURVATURE_FRACTION,
     CONNECTION_DASH, CONNECTION_GAP, CanvasArg, ConnectionContext, ConnectionLineKind,
     ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
-    Interactive, IntoElement, MarkerType, Memo, Painter, PanEvent, Rect, RegisteredHandle,
+    Interactive, IntoElement, MarkerType, Memo, Painter, PanEvent, RegisteredHandle,
     SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal, Styled, color, handle_anchor,
     marker_triangle, theme, tokens, view,
 };
@@ -70,91 +70,85 @@ pub(crate) fn live_transform(
     }
 }
 
-/// The edges one layer paints, in paint order: its edges stable-sorted by z.
+/// The indices of the edges one layer paints, in paint order: its edges
+/// stable-sorted by z.
 ///
 /// Partitioning before sorting paints the same sequence as sorting every
 /// edge and then keeping the layer's: `PaintZ::edge_z` reads only the edge
-/// and the placed snapshot's tables (never another edge, never this edge's
+/// and the precomputed z tables (never another edge, never this edge's
 /// position), the stable sort keeps equal-z edges in payload order, and
 /// filtering preserves payload order — so sort-then-filter and
 /// filter-then-sort both yield the layer's subsequence of the one stable
 /// order. Only the layer's subset pays the sort.
-fn layer_edges_in_paint_order<'edge>(
-    edges: &'edge [EdgeRender],
-    placed: &PlacedNodes,
+fn layer_edges_in_paint_order(
+    edges: &[EdgeRender],
+    visibility: &[EdgeVisibility],
     paint: &EdgePaint<'_>,
-    z: &PaintZ<'_>,
-) -> Vec<&'edge EdgeRender> {
-    let mut ordered: Vec<&EdgeRender> = edges
-        .iter()
-        .filter(|edge| edge_in_layer(paint.layer, edge, placed, paint.mode))
+    z: &PaintZ,
+) -> Vec<usize> {
+    let mut ordered: Vec<usize> = (0..edges.len())
+        .filter(|&index| {
+            visibility
+                .get(index)
+                .is_some_and(|entry| entry.in_layer(paint.layer, paint.mode))
+        })
         .collect();
 
-    ordered.sort_by_key(|edge| z.edge_z(edge));
+    ordered.sort_by_key(|&index| z.edge_z(&edges[index]));
     ordered
 }
 
 /// Paints the edges `paint.layer` selects onto `painter`.
+///
+/// Routing, visibility classification and paint z all arrive precomputed
+/// from the view's shared memos (`routed`, `visibility`, `z`): this pass
+/// only orders, culls by the stored classification (with the incident
+/// drag bypass combined here, as the labels do), and strokes. The routed
+/// entries align with `edges` by index.
 pub(super) fn paint_edge_set(
     mut painter: Painter,
     edges: &[EdgeRender],
-    placed: &PlacedNodes,
-    visible: Option<Rect>,
     paint: &EdgePaint<'_>,
+    routed: &[Option<RoutedEdge>],
+    visibility: &EdgeVisibilitySet,
+    z: &PaintZ,
 ) -> Painter {
     // Edges paint by z-index, ties in graph order. A selected edge gains
     // 1000 when elevation is on and the mode is not manual, and an edge
     // touching a parented or elevated-selected endpoint rides that node's z,
     // so a selection is never buried under another edge at a crossing.
-    let z = PaintZ::new(placed, paint.mode, paint.elevate, paint.selected);
-    // Endpoint lookups and the parented check read the placed snapshot's
-    // built-in indexes: no per-pass index build, no node scan per edge.
     // The default marker ink parses once for the whole pass, not per marker.
     let default_marker_ink = paint.default_marker_color.and_then(Ink::parse);
-    let ordered = layer_edges_in_paint_order(edges, placed, paint, &z);
+    let ordered = layer_edges_in_paint_order(edges, &visibility.edges, paint, z);
 
-    for edge in ordered {
-        let Some((source_node, target_node)) = placed.pair(edge) else {
+    for index in ordered {
+        let edge = &edges[index];
+        let Some(entry) = visibility.edges.get(index) else {
             continue;
         };
 
         // An edge incident to the dragged set paints even when its
         // committed endpoint boxes sit outside the visible rect: the
-        // endpoint follows the drag, so culling it would break the edge
-        // at the cursor mid-gesture. This bypass intentionally applies
-        // only with live gestures (`paint.offsets` present): with them
-        // off the dragged endpoint cannot route live anyway (a
-        // pre-existing limitation), so incident edges follow the rect
-        // test while the node itself stays force-kept mounted. A hidden
+        // endpoints follow the drag, so culling it would break the edge
+        // at the cursor mid-gesture. The stored classification carries
+        // the drag candidacy; the bypass combines with it here. A hidden
         // edge or endpoint never paints, drag or not.
-        if !edge_visible(
-            edge,
-            source_node,
-            target_node,
-            visible,
-            paint.offsets.map(|offsets| offsets.ids),
-        ) {
+        if !entry.shown(edge, paint.drag_ids) {
             continue;
         }
 
-        // One routing, one option resolution: the routed edge carries the
-        // path-only route (no sampling polyline), the resolved options
-        // paint reads (animated dash, markers, parsed marker inks) and the
-        // endpoints the marker tips anchor on.
-        let Some(routed_edge) = route_edge(
-            edge,
-            placed,
-            paint.hub,
-            paint.defaults,
-            paint.connection_mode,
-            paint.offsets,
-        ) else {
+        let Some(routed_edge) = routed.get(index).and_then(Option::as_ref) else {
             continue;
         };
         let routed = &routed_edge.path;
         let resolved = &routed_edge.resolved;
 
-        let stroke = if edge_is_bright(edge.selected, paint.hovered, paint.focused, &edge.id) {
+        let stroke = if edge_is_bright(
+            paint.selected_edges.contains(&edge.id),
+            paint.hovered,
+            paint.focused,
+            &edge.id,
+        ) {
             paint.selected_stroke
         } else {
             paint.stroke
@@ -186,7 +180,7 @@ pub(super) fn paint_edge_set(
 
         painter = paint_edge_markers(
             painter,
-            &routed_edge,
+            routed_edge,
             paint.marker_fallback,
             default_marker_ink,
             paint.width,
@@ -295,14 +289,14 @@ fn paint_marker(
 /// (the path-only route builds no polyline to read them from).
 fn paint_edge_markers(
     painter: Painter,
-    routed_edge: &RoutedEdge<'_>,
+    routed_edge: &RoutedEdge,
     fallback: Ink,
     default_ink: Option<Ink>,
     edge_width: f32,
 ) -> Painter {
     let mut painter = painter;
 
-    if let Some(marker) = routed_edge.resolved.marker_start {
+    if let Some(marker) = routed_edge.resolved.marker_start.as_ref() {
         painter = paint_marker(
             painter,
             marker,
@@ -313,7 +307,7 @@ fn paint_edge_markers(
         );
     }
 
-    if let Some(marker) = routed_edge.resolved.marker_end {
+    if let Some(marker) = routed_edge.resolved.marker_end.as_ref() {
         painter = paint_marker(
             painter,
             marker,
@@ -625,6 +619,7 @@ pub(super) fn paint_marquee(
 mod tests {
     use super::*;
     use crate::core::edges::EdgeEndpoint;
+    use crate::core::viewport::Rect;
 
     #[test]
     fn animated_line_fraction_differs_from_the_exact_static_controls() {
@@ -736,14 +731,34 @@ mod tests {
         // The first stroke style a paint pass emits is the edge's stroke:
         // the dimmed default, or the selected ink when bright.
         let stroke_of = |edge: &EdgeRender, hovered: Option<&str>| {
+            use super::super::placement::{derive_edge_visibility, route_edge};
+
+            let routed = vec![route_edge(
+                edge,
+                &placed,
+                &registry,
+                None,
+                crate::core::hit::ConnectionMode::Strict,
+            )];
+            let visibility = derive_edge_visibility(&placed, std::slice::from_ref(edge), None);
+            let z = PaintZ::new(
+                &placed,
+                crate::bridge::ZIndexMode::default(),
+                false,
+                &selected_nodes,
+                &std::collections::BTreeSet::new(),
+            );
+            // Production reads the selection set; this harness derives
+            // it from the payload flag it toggles per case.
+            let selected_edges = if edge.selected {
+                std::collections::BTreeSet::from(["e1".to_owned()])
+            } else {
+                std::collections::BTreeSet::new()
+            };
             let drawing = paint_edge_set(
                 Painter::new(),
                 std::slice::from_ref(edge),
-                &placed,
-                None,
                 &EdgePaint {
-                    hub: &registry,
-                    defaults: None,
                     stroke: dim,
                     width: 1.0,
                     selected_stroke: bright,
@@ -752,13 +767,14 @@ mod tests {
                     focused: None,
                     hovered,
                     dash_offset: CanvasArg::from(px(0.0)),
-                    connection_mode: crate::core::hit::ConnectionMode::Strict,
-                    elevate: false,
                     mode: crate::bridge::ZIndexMode::default(),
-                    selected: &selected_nodes,
+                    selected_edges: &selected_edges,
                     layer: EdgeLayer::BelowNodes,
-                    offsets: None,
+                    drag_ids: None,
                 },
+                &routed,
+                &visibility,
+                &z,
             )
             .finish();
 
@@ -785,6 +801,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario pins partition-then-sort equivalence and the concrete Basic sequences"
+    )]
     fn partitioning_by_layer_before_sorting_keeps_the_paint_order() {
         use std::rc::Rc;
 
@@ -805,7 +825,6 @@ mod tests {
             NodeRender::new("d", 500.0, 0.0, "D"),
         ];
         let placed = place_nodes(Rc::new(nodes), Point::default());
-        let registry = crate::components::connect::HandleRegistry::default();
         let selected_nodes = std::collections::BTreeSet::new();
 
         let edge = |id: &str, source: &str, target: &str, z_index: Option<i32>| EdgeRender {
@@ -830,8 +849,6 @@ mod tests {
         ];
 
         let paint_for = |layer: EdgeLayer, mode: ZIndexMode| EdgePaint {
-            hub: &registry,
-            defaults: None,
             stroke: Hsla::from(Ink::TRANSPARENT),
             width: 1.0,
             selected_stroke: Hsla::from(Ink::TRANSPARENT),
@@ -840,36 +857,50 @@ mod tests {
             focused: None,
             hovered: None,
             dash_offset: CanvasArg::from(px(0.0)),
-            connection_mode: crate::core::hit::ConnectionMode::Strict,
-            elevate: true,
             mode,
-            selected: &selected_nodes,
+            selected_edges: &selected_nodes,
             layer,
-            offsets: None,
+            drag_ids: None,
         };
 
-        // The oracle is the former flow: stable-sort every edge by z, then
-        // keep the layer's. Partition-then-sort must yield its subsequence.
+        // The layer split rides the shared classification in both the
+        // helper under test and the oracle. The oracle is the former
+        // flow: stable-sort every edge by z, then keep the layer's.
+        // Partition-then-sort must yield its subsequence.
+        let classified = super::super::placement::derive_edge_visibility(&placed, &edges, None);
         let oracle_ids = |layer: EdgeLayer, mode: ZIndexMode| {
-            let z = PaintZ::new(&placed, mode, true, &selected_nodes);
-            let mut all: Vec<&EdgeRender> = edges.iter().collect();
+            let z = PaintZ::new(
+                &placed,
+                mode,
+                true,
+                &selected_nodes,
+                &std::collections::BTreeSet::new(),
+            );
+            let mut all: Vec<usize> = (0..edges.len()).collect();
 
-            all.sort_by_key(|edge| z.edge_z(edge));
+            all.sort_by_key(|&index| z.edge_z(&edges[index]));
 
             all.into_iter()
-                .filter(|edge| edge_in_layer(layer, edge, &placed, mode))
-                .map(|edge| edge.id.clone())
+                .filter(|&index| classified.edges[index].in_layer(layer, mode))
+                .map(|index| edges[index].id.clone())
                 .collect::<Vec<String>>()
         };
 
         for mode in [ZIndexMode::Basic, ZIndexMode::Manual] {
             for layer in [EdgeLayer::BelowNodes, EdgeLayer::AboveNodes] {
-                let z = PaintZ::new(&placed, mode, true, &selected_nodes);
+                let z = PaintZ::new(
+                    &placed,
+                    mode,
+                    true,
+                    &selected_nodes,
+                    &std::collections::BTreeSet::new(),
+                );
                 let paint = paint_for(layer, mode);
-                let actual: Vec<String> = layer_edges_in_paint_order(&edges, &placed, &paint, &z)
-                    .into_iter()
-                    .map(|edge| edge.id.clone())
-                    .collect();
+                let actual: Vec<String> =
+                    layer_edges_in_paint_order(&edges, &classified.edges, &paint, &z)
+                        .into_iter()
+                        .map(|index| edges[index].id.clone())
+                        .collect();
 
                 assert_eq!(
                     actual,
@@ -882,12 +913,18 @@ mod tests {
         // The concrete Basic sequences pin the z values and the payload
         // tie order the oracle itself could drift from.
         let basic_ids = |layer: EdgeLayer| {
-            let z = PaintZ::new(&placed, ZIndexMode::Basic, true, &selected_nodes);
+            let z = PaintZ::new(
+                &placed,
+                ZIndexMode::Basic,
+                true,
+                &selected_nodes,
+                &std::collections::BTreeSet::new(),
+            );
             let paint = paint_for(layer, ZIndexMode::Basic);
 
-            layer_edges_in_paint_order(&edges, &placed, &paint, &z)
+            layer_edges_in_paint_order(&edges, &classified.edges, &paint, &z)
                 .into_iter()
-                .map(|edge| edge.id.as_str())
+                .map(|index| edges[index].id.as_str())
                 .collect::<Vec<&str>>()
         };
 
@@ -911,7 +948,7 @@ mod tests {
     fn an_offscreen_edge_incident_to_a_drag_paints_but_a_stranger_is_culled() {
         use nsh_core::canvas::CanvasOp;
 
-        use super::super::placement::{EdgeLayer, NodeOffsets};
+        use super::super::placement::EdgeLayer;
         use crate::bridge::NodeRender;
         use crate::components::flow_view::placement::place_nodes;
 
@@ -958,15 +995,35 @@ mod tests {
         ];
 
         let painted_strokes =
-            |set: &[EdgeRender], visible: Rect, offsets: Option<NodeOffsets<'_>>| {
+            |set: &[EdgeRender],
+             visible: Rect,
+             drag_ids: Option<&std::collections::BTreeSet<String>>| {
+                use super::super::placement::{derive_edge_visibility, route_edge};
+
+                let routed: Vec<Option<RoutedEdge>> = set
+                    .iter()
+                    .map(|edge| {
+                        route_edge(
+                            edge,
+                            &placed,
+                            &registry,
+                            None,
+                            crate::core::hit::ConnectionMode::Strict,
+                        )
+                    })
+                    .collect();
+                let visibility = derive_edge_visibility(&placed, set, Some(visible));
+                let z = PaintZ::new(
+                    &placed,
+                    crate::bridge::ZIndexMode::default(),
+                    false,
+                    &selected_nodes,
+                    &std::collections::BTreeSet::new(),
+                );
                 let drawing = paint_edge_set(
                     Painter::new(),
                     set,
-                    &placed,
-                    Some(visible),
                     &EdgePaint {
-                        hub: &registry,
-                        defaults: None,
                         stroke: ink,
                         width: 1.0,
                         selected_stroke: ink,
@@ -975,13 +1032,14 @@ mod tests {
                         focused: None,
                         hovered: None,
                         dash_offset: CanvasArg::from(px(0.0)),
-                        connection_mode: crate::core::hit::ConnectionMode::Strict,
-                        elevate: false,
                         mode: crate::bridge::ZIndexMode::default(),
-                        selected: &selected_nodes,
+                        selected_edges: &selected_nodes,
                         layer: EdgeLayer::BelowNodes,
-                        offsets,
+                        drag_ids,
                     },
+                    &routed,
+                    &visibility,
+                    &z,
                 )
                 .finish();
 
@@ -993,10 +1051,6 @@ mod tests {
             };
 
         let carried = std::collections::BTreeSet::from(["a".to_owned()]);
-        let offsets = NodeOffsets {
-            ids: &carried,
-            offset: Point::default(),
-        };
 
         assert_eq!(
             painted_strokes(&edges, far_visible, None),
@@ -1004,7 +1058,7 @@ mod tests {
             "an offscreen edge is culled when no drag carries an endpoint",
         );
         assert_eq!(
-            painted_strokes(&edges, far_visible, Some(offsets)),
+            painted_strokes(&edges, far_visible, Some(&carried)),
             2,
             "only edges incident to the dragged node paint; the stranger stays culled",
         );
@@ -1019,7 +1073,7 @@ mod tests {
             "an edge to a culled endpoint still paints its in-rect segment (union-box rule)",
         );
         assert_eq!(
-            painted_strokes(&edges[1..2], ab_visible, Some(offsets)),
+            painted_strokes(&edges[1..2], ab_visible, Some(&carried)),
             1,
             "the same edge paints while a drag carries its visible endpoint",
         );

@@ -3,11 +3,10 @@
 //! Z-index stacking for nodes and edges, and which canvas layer paints
 //! each edge.
 
-use super::super::{
-    BTreeSet, CanvasArg, ConnectionMode, DefaultEdgeOptions, EdgeRender, HandleRegistry, Ink,
-    NodeRender, ZIndexMode,
-};
-use super::{NodeOffsets, PlacedNode, PlacedNodes};
+use super::super::{BTreeSet, CanvasArg, EdgeRender, Ink, NodeRender, ZIndexMode};
+use rustc_hash::{FxBuildHasher, FxHashMap};
+
+use super::{PlacedNode, PlacedNodes};
 
 /// Orders nodes for painting: their z-index under `mode`, ties in graph
 /// order.
@@ -15,15 +14,7 @@ use super::{NodeOffsets, PlacedNode, PlacedNodes};
 /// A selected node gains 1000 when `elevate` is on and the mode is not
 /// `manual`. Every other mode also stacks a sub-flow's child above its parent,
 /// so a parent is never buried under its own content.
-pub(crate) fn sort_nodes_for_paint(
-    nodes: &mut [PlacedNode<'_>],
-    mode: ZIndexMode,
-    elevate: bool,
-    selected: &BTreeSet<String>,
-    all: &PlacedNodes,
-) {
-    let paint = PaintZ::new(all, mode, elevate, selected);
-
+pub(crate) fn sort_nodes_for_paint(nodes: &mut [PlacedNode<'_>], paint: &PaintZ) {
     nodes.sort_by_key(|entry| paint.node_z_at(entry.index));
 }
 
@@ -33,24 +24,39 @@ pub(crate) fn sort_nodes_for_paint(
 /// item by 1000 (when elevation is on), stacks a node above its parent, and
 /// adds a parented or elevated-selected endpoint's z to its edges — the
 /// reference's `calculateZ` and `getElevatedEdgeZIndex`.
-pub(crate) struct PaintZ<'a> {
-    placed: &'a PlacedNodes,
+///
+/// Owned end to end (no borrow of the placed snapshot): the endpoint
+/// contribution is keyed by id here, resolved through the snapshot's
+/// last-wins index at construction, so a `PaintZ` can live in a shared
+/// memo behind one `Rc` and be read per replay without re-walking any
+/// parent chain.
+#[derive(Clone, PartialEq)]
+pub(crate) struct PaintZ {
     mode: ZIndexMode,
     elevate: bool,
+
+    /// The selected edge ids, for the selected-edge lift in `edge_z`:
+    /// read from the selection signal at construction (like the node
+    /// lift reads selected nodes), never from payload flags, which lag
+    /// until a commit stamps them.
+    selected_edges: BTreeSet<String>,
+
     /// Every payload's painted z-index, in graph order, computed once here:
     /// a sort reads it per comparison, so no read may walk a parent chain.
     z_by_index: Vec<i32>,
-    /// Every payload's contribution to an edge, in graph order: its z when
+
+    /// Each distinct id's contribution to an edge: its last entry's z when
     /// parented or lifted, nothing otherwise.
-    endpoint_by_index: Vec<i32>,
+    endpoint_by_id: FxHashMap<String, i32>,
 }
 
-impl<'a> PaintZ<'a> {
+impl PaintZ {
     pub(crate) fn new(
-        placed: &'a PlacedNodes,
+        placed: &PlacedNodes,
         mode: ZIndexMode,
         elevate: bool,
-        selected: &'a BTreeSet<String>,
+        selected: &BTreeSet<String>,
+        selected_edges: &BTreeSet<String>,
     ) -> Self {
         let payloads = placed.payloads();
         let lifts = |node: &NodeRender| {
@@ -117,7 +123,7 @@ impl<'a> PaintZ<'a> {
             }
         }
 
-        let endpoint_by_index = payloads
+        let endpoint_by_index: Vec<i32> = payloads
             .iter()
             .enumerate()
             .map(|(index, node)| {
@@ -129,12 +135,23 @@ impl<'a> PaintZ<'a> {
             })
             .collect();
 
+        // Key the contributions by id at each id's canonical (last) entry,
+        // the same entry `endpoint_z` resolved through the snapshot index.
+        let mut endpoint_by_id: FxHashMap<String, i32> =
+            FxHashMap::with_capacity_and_hasher(placed.distinct_ids(), FxBuildHasher);
+
+        for (index, node) in payloads.iter().enumerate() {
+            if placed.last_index_of(&node.id) == Some(index) {
+                endpoint_by_id.insert(node.id.clone(), endpoint_by_index[index]);
+            }
+        }
+
         Self {
-            placed,
             mode,
             elevate,
+            selected_edges: selected_edges.clone(),
             z_by_index,
-            endpoint_by_index,
+            endpoint_by_id,
         }
     }
 
@@ -146,9 +163,7 @@ impl<'a> PaintZ<'a> {
     /// The contribution of the node `id` names to an edge: its z when it is
     /// parented or lifted, nothing otherwise.
     fn endpoint_z(&self, id: &str) -> i32 {
-        self.placed
-            .last_index_of(id)
-            .map_or(0, |index| self.endpoint_by_index[index])
+        self.endpoint_by_id.get(id).copied().unwrap_or(0)
     }
 
     /// An edge's painted z-index: its own, the selection lift, and the larger
@@ -160,11 +175,12 @@ impl<'a> PaintZ<'a> {
             return own;
         }
 
-        let lifted = own.saturating_add(if self.elevate && edge.selected {
-            1000
-        } else {
-            0
-        });
+        let lifted =
+            own.saturating_add(if self.elevate && self.selected_edges.contains(&edge.id) {
+                1000
+            } else {
+                0
+            });
 
         lifted.saturating_add(
             self.endpoint_z(&edge.source)
@@ -183,16 +199,11 @@ pub(crate) enum EdgeLayer {
     AboveNodes,
 }
 
-/// What one edge layer needs from the canvas: its hub, the stroke, and the
-/// focus and dash state of this commit.
+/// What one edge layer needs from the canvas to paint: the stroke, and
+/// the focus and dash state of this commit. Routing, visibility and
+/// paint z ride the shared memos the canvas reads alongside this.
 #[derive(Clone)]
 pub(crate) struct EdgePaint<'a> {
-    /// The handle registry edges route through.
-    pub(crate) hub: &'a HandleRegistry,
-
-    /// The view's default edge options.
-    pub(crate) defaults: Option<&'a DefaultEdgeOptions>,
-
     /// The edge stroke.
     pub(crate) stroke: nsh_core::color::Hsla,
 
@@ -220,53 +231,21 @@ pub(crate) struct EdgePaint<'a> {
     /// motion.
     pub(crate) dash_offset: CanvasArg,
 
-    /// How handles may pair, which decides where an edge may anchor.
-    pub(crate) connection_mode: ConnectionMode,
-
-    /// Whether selected edges paint above the others.
-    pub(crate) elevate: bool,
-
-    /// How the edge's `z_index` and selection combine.
+    /// How the edge's `z_index` and selection combine (the layer split).
     pub(crate) mode: ZIndexMode,
 
-    /// The selected node ids, for an edge's endpoint lift.
-    pub(crate) selected: &'a BTreeSet<String>,
+    /// The selected edge ids from the selection signal, for the bright
+    /// selected stroke. Payload `selected` flags lag until a commit
+    /// stamps them, so paint never reads them for edges.
+    pub(crate) selected_edges: &'a BTreeSet<String>,
 
     /// Which edges this layer paints.
     pub(crate) layer: EdgeLayer,
 
-    /// The live offsets of a running node drag, so an endpoint follows it
-    /// before the commit.
-    pub(crate) offsets: Option<NodeOffsets<'a>>,
-}
-
-/// Whether `edge` belongs to `layer`: each edge paints once, so the layer
-/// above the nodes takes the edges that touch a group's child and the layer
-/// below takes the rest.
-pub(crate) fn edge_in_layer(
-    layer: EdgeLayer,
-    edge: &EdgeRender,
-    placed: &PlacedNodes,
-    mode: ZIndexMode,
-) -> bool {
-    // `manual` has no above layer: every edge paints below, ordered by its
-    // own z-index.
-    if mode == ZIndexMode::Manual {
-        return layer == EdgeLayer::BelowNodes;
-    }
-
-    let in_subflow = edge_in_subflow(edge, placed);
-
-    match layer {
-        EdgeLayer::AboveNodes => in_subflow,
-        EdgeLayer::BelowNodes => !in_subflow,
-    }
-}
-
-/// Whether one endpoint of `edge` lives inside a group, per the placed
-/// snapshot's parented set.
-pub(super) fn edge_in_subflow(edge: &EdgeRender, placed: &PlacedNodes) -> bool {
-    placed.is_parented(edge.source.as_str()) || placed.is_parented(edge.target.as_str())
+    /// The ids a running node drag carries, for the incident-edge culling
+    /// bypass. The endpoints themselves route against the folded live
+    /// boxes (see `fold_live_boxes`), so no offset rides along.
+    pub(crate) drag_ids: Option<&'a BTreeSet<String>>,
 }
 
 #[cfg(test)]
@@ -304,7 +283,8 @@ mod tests {
         let placed = super::super::place_nodes(Rc::new(nodes.to_vec()), Point::default());
         let selected: BTreeSet<String> = selected.iter().map(|id| (*id).to_owned()).collect();
         let mut ordered: Vec<PlacedNode<'_>> = placed.iter().collect();
-        sort_nodes_for_paint(&mut ordered, mode, elevate, &selected, &placed);
+        let paint = PaintZ::new(&placed, mode, elevate, &selected, &BTreeSet::new());
+        sort_nodes_for_paint(&mut ordered, &paint);
 
         ordered
             .iter()
@@ -414,7 +394,13 @@ mod tests {
             ordered_node("d", None, None),
         ]);
         let selected = BTreeSet::new();
-        let paint = PaintZ::new(&placed, ZIndexMode::Basic, true, &selected);
+        let paint = PaintZ::new(
+            &placed,
+            ZIndexMode::Basic,
+            true,
+            &selected,
+            &BTreeSet::new(),
+        );
 
         assert_eq!(
             paint.node_z_at(0),
@@ -499,45 +485,39 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        assert!(edge_in_layer(
-            EdgeLayer::AboveNodes,
-            &child_edge,
-            &placed,
-            ZIndexMode::Basic
-        ));
-        assert!(!edge_in_layer(
-            EdgeLayer::BelowNodes,
-            &child_edge,
-            &placed,
-            ZIndexMode::Basic
-        ));
-        assert!(edge_in_layer(
-            EdgeLayer::BelowNodes,
-            &root_edge,
-            &placed,
-            ZIndexMode::Basic
-        ));
-        assert!(!edge_in_layer(
-            EdgeLayer::AboveNodes,
-            &root_edge,
-            &placed,
-            ZIndexMode::Basic
-        ));
+        // The layer split rides the shared visibility classification:
+        // each edge belongs to exactly one band under it.
+        let classified =
+            super::super::derive_edge_visibility(&placed, &[child_edge, root_edge], None);
+        let (child_entry, root_entry) = (classified.edges[0], classified.edges[1]);
+
+        assert!(
+            child_entry.in_layer(EdgeLayer::AboveNodes, ZIndexMode::Basic),
+            "a child's edge paints above the nodes",
+        );
+        assert!(
+            !child_entry.in_layer(EdgeLayer::BelowNodes, ZIndexMode::Basic),
+            "a child's edge does not also paint below",
+        );
+        assert!(
+            root_entry.in_layer(EdgeLayer::BelowNodes, ZIndexMode::Basic),
+            "a root edge paints below the nodes",
+        );
+        assert!(
+            !root_entry.in_layer(EdgeLayer::AboveNodes, ZIndexMode::Basic),
+            "a root edge does not paint above",
+        );
 
         // Manual mode paints every edge below, whatever it touches.
-        for edge in [&child_edge, &root_edge] {
-            assert!(edge_in_layer(
-                EdgeLayer::BelowNodes,
-                edge,
-                &placed,
-                ZIndexMode::Manual
-            ));
-            assert!(!edge_in_layer(
-                EdgeLayer::AboveNodes,
-                edge,
-                &placed,
-                ZIndexMode::Manual
-            ));
+        for entry in [child_entry, root_entry] {
+            assert!(
+                entry.in_layer(EdgeLayer::BelowNodes, ZIndexMode::Manual),
+                "manual mode paints below",
+            );
+            assert!(
+                !entry.in_layer(EdgeLayer::AboveNodes, ZIndexMode::Manual),
+                "manual mode has no above layer",
+            );
         }
     }
 
@@ -566,7 +546,14 @@ mod tests {
         let selected_nodes = BTreeSet::new();
 
         let z = |mode: ZIndexMode, edge: &EdgeRender| {
-            PaintZ::new(&placed, mode, true, &selected_nodes).edge_z(edge)
+            PaintZ::new(
+                &placed,
+                mode,
+                true,
+                &selected_nodes,
+                &BTreeSet::from(["e1".to_owned()]),
+            )
+            .edge_z(edge)
         };
 
         assert!(
@@ -601,7 +588,13 @@ mod tests {
             ..EdgeRender::default()
         };
         let selected = BTreeSet::new();
-        let paint = PaintZ::new(&placed, ZIndexMode::Basic, true, &selected);
+        let paint = PaintZ::new(
+            &placed,
+            ZIndexMode::Basic,
+            true,
+            &selected,
+            &BTreeSet::new(),
+        );
 
         assert!(
             paint.edge_z(&edge) > paint.edge_z(&plain),
@@ -631,9 +624,12 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        assert!(edge_in_subflow(&child_edge, &placed), "a child's edge");
+        let classified =
+            super::super::derive_edge_visibility(&placed, &[child_edge, root_edge], None);
+
+        assert!(classified.edges[0].in_subflow, "a child's edge");
         assert!(
-            !edge_in_subflow(&root_edge, &placed),
+            !classified.edges[1].in_subflow,
             "an edge between roots stays under the nodes"
         );
     }
@@ -716,9 +712,12 @@ mod tests {
             },
         ];
 
-        for edge in &edges {
+        // The classification's subflow flag is the set check under test.
+        let classified = super::super::derive_edge_visibility(&placed, &edges, None);
+
+        for (edge, entry) in edges.iter().zip(classified.edges.iter()) {
             assert_eq!(
-                edge_in_subflow(edge, &placed),
+                entry.in_subflow,
                 scanned(edge),
                 "the set check agrees with the scan for edge {} ({} -> {})",
                 edge.id,
@@ -728,7 +727,9 @@ mod tests {
         }
 
         // An empty graph parents nothing.
-        assert!(!edge_in_subflow(&edges[0], &PlacedNodes::default()));
+        let empty =
+            super::super::derive_edge_visibility(&PlacedNodes::default(), &edges[..1], None);
+        assert!(!empty.edges[0].in_subflow);
 
         // Both endpoints parented still paints above, through the `||`.
         let both = EdgeRender {
@@ -737,6 +738,7 @@ mod tests {
             target: "x".to_owned(),
             ..EdgeRender::default()
         };
-        assert!(edge_in_subflow(&both, &placed));
+        let both_classified = super::super::derive_edge_visibility(&placed, &[both], None);
+        assert!(both_classified.edges[0].in_subflow);
     }
 }

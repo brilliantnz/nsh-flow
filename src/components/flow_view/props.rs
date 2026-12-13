@@ -231,22 +231,6 @@ pub struct NshFlowViewProps {
     #[prop(default = true)]
     pub live_tracking: Prop<bool>,
 
-    /// Whether canvas and node gestures report per-move samples (default:
-    /// false).
-    ///
-    /// When on, raw touches are observed without claiming the gesture, so
-    /// the native pan stays the only owner, and every recognized move
-    /// reports through `onLiveGesture`. A node drag also carries the edges
-    /// and edge labels around the dragged nodes until the commit; with it
-    /// off they wait for the gesture's end. A resize previews its box every
-    /// frame while it runs instead of only committing at the end. Pane pans
-    /// keep the grabbed point with a growing delta; node drags and selection
-    /// boxes move the point with the pointer. Connection and handle gestures
-    /// are not sampled. Read once at mount, like `nodeOrigin`: toggling it
-    /// later needs a remount.
-    #[prop(default)]
-    pub live_gestures: Prop<bool>,
-
     /// The rule every connection on the canvas must pass (default: strict
     /// pairing, no cap, no cycle).
     pub connection_rule: Prop<Option<ConnectionRule>>,
@@ -257,7 +241,8 @@ pub struct NshFlowViewProps {
 
     /// Defaults every edge falls back to when it sets no `kind`,
     /// `path_options`, or marker itself. Absent leaves the built-in bezier
-    /// route and no markers.
+    /// route and no markers. Read once at mount: changing it afterwards
+    /// does not re-route edges — remount the canvas to apply new defaults.
     pub default_edge_options: Prop<Option<DefaultEdgeOptions>>,
 
     /// The ink for markers without their own color; when this prop is

@@ -1,191 +1,36 @@
-//! Live gesture mirroring: the touch samples, the running drag offsets the
-//! layers follow, and the pan follow loop.
+//! Live gesture mirroring: the running drag offsets the layers follow,
+//! and the pan follow loop.
 
-use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use nsh_core::prelude::*;
-use nsh_core::{TouchEvent, TouchPhase};
 
 use crate::components::geom::px;
 use crate::core::viewport::{Point, Viewport};
 
-use super::super::super::NshFlowViewEvent;
-use super::super::super::emit::deferred;
-use super::super::super::placement::NodeOffsets;
+use super::super::super::NodeBoxCommit;
 use super::super::State;
 use super::lifecycle::{Gesture, owns_live_viewport, pairing};
 use super::read_together;
 
-/// What a live sample belongs to.
-#[derive(Debug, Clone, Copy)]
-pub(in super::super) enum LiveSource {
-    /// A node drag.
-    Node,
-    /// The canvas: a pane pan or a selection box.
-    Pane,
-}
-
-/// Reports each recognized move of a canvas or node gesture when
-/// `live_gestures` is on.
-///
-/// Raw touches are observed without claiming them, so the native pan stays
-/// the only owner. The press anchors the mapping; only moves report. A node
-/// drag or a selection box moves the point with the pointer; a pane pan keeps
-/// the grabbed point, since the content follows the pointer. Auto-pan during
-/// it folds in only at the gesture's end.
-pub(in super::super) fn live_touch_handler(
-    state: &State,
-    source: LiveSource,
-) -> impl Fn(&TouchEvent) + 'static {
-    let state = state.clone();
-    // The finger the gesture is about, and the flow point, page point and
-    // zoom where it went down.
-    let start: Cell<Option<(u32, Point, Point, f64)>> = Cell::new(None);
-
-    move |event: &TouchEvent| {
-        if !super::super::super::input_allowed(state.core.interactive, state.core.interactive_prop)
-        {
-            return;
-        }
-
-        if matches!(event.phase, TouchPhase::End | TouchPhase::Cancel) {
-            // Only the tracked finger's lift ends the mapping: another
-            // finger leaving mid-gesture must not stop the samples.
-            let tracked = start.get().map(|(id, ..)| id);
-            let ended = event
-                .points
-                .iter()
-                .any(|point| point.changed && Some(point.id) == tracked);
-
-            if tracked.is_none() || ended {
-                start.set(None);
-            }
-
-            return;
-        }
-
-        if !matches!(event.phase, TouchPhase::Start | TouchPhase::Move) {
-            return;
-        }
-
-        let Some(pointer) = event
-            .points
-            .iter()
-            .find(|point| point.changed && start.get().is_none_or(|(id, ..)| point.id == id))
-        else {
-            return;
-        };
-
-        let viewport = state.viewport.viewport.get_untracked();
-        if !viewport.zoom.is_finite() || viewport.zoom <= 0.0 {
-            return;
-        }
-
-        let zoom = viewport.zoom;
-        let page = Point {
-            x: f64::from(pointer.page.x.0),
-            y: f64::from(pointer.page.y.0),
-        };
-
-        // A malformed sample must not poison the mapping every later move
-        // derives from.
-        if !page.x.is_finite() || !page.y.is_finite() {
-            return;
-        }
-
-        if event.phase == TouchPhase::Start {
-            let page_origin = state.gestures.page_origin.with(|origin| *origin);
-            let flow = viewport.screen_to_flow(Point {
-                x: page.x - page_origin.x,
-                y: page.y - page_origin.y,
-            });
-
-            start.set(Some((pointer.id, flow, page, zoom)));
-            return;
-        }
-
-        let Some((id, start_flow, start_page, start_zoom)) = start.get() else {
-            return;
-        };
-
-        if pointer.id != id {
-            return;
-        }
-
-        // The gesture is only classifiable once the platform recognized it:
-        // a node drag when drag_state is set, a pane pan or box otherwise.
-        let dragging = state.gestures.drag_state.get_untracked().is_some();
-        let current = state.gestures.gesture.get_untracked();
-        let in_box = matches!(current, Gesture::Box { .. });
-        let panning = current.pans();
-        match source {
-            LiveSource::Node if !dragging => return,
-            LiveSource::Pane if dragging || !panning => return,
-            _ => {}
-        }
-
-        let moved = Point {
-            x: start_flow.x + (page.x - start_page.x) / start_zoom,
-            y: start_flow.y + (page.y - start_page.y) / start_zoom,
-        };
-        let point = if dragging || in_box {
-            moved
-        } else {
-            start_flow
-        };
-        let delta = Point {
-            x: (page.x - start_page.x) / start_zoom,
-            y: (page.y - start_page.y) / start_zoom,
-        };
-
-        // A pane pan moves the picture natively. The display-frame loop can
-        // stall while the platform runs its drag tracking, so mirror the
-        // reached viewport here as well: the canvas paint reads it to repaint
-        // at the live position, and the host hears its moves.
-        if !dragging && !in_box {
-            let next = Viewport {
-                x: viewport.x + (page.x - start_page.x),
-                y: viewport.y + (page.y - start_page.y),
-                zoom,
-            };
-
-            if state
-                .viewport
-                .live_viewport
-                .with(|previous| previous.as_ref() != Some(&next))
-            {
-                state.viewport.live_viewport.set(Some(next));
-                pairing(&state).report_deferred(next);
-            }
-        }
-
-        deferred(
-            &state.core.emit,
-            NshFlowViewEvent::LiveGesture(crate::bridge::LiveGestureEvent { point, delta }),
-        );
-    }
-}
-
 /// A running node drag as the layers around it follow it.
+///
+/// The commits are the per-item boxes the drag commit will write at the
+/// gesture's current offset (snapped and clamped per item), so the folded
+/// placed generation the layers read carries exactly the boxes the commit
+/// lands on — no consumer applies its own offset arithmetic any more.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct LiveDrag {
     /// The ids the drag carries: its set and everything below it.
     pub(crate) ids: Rc<BTreeSet<String>>,
 
-    /// The flow-space offset every carried node follows.
-    pub(crate) offset: Point,
-}
-
-impl LiveDrag {
-    /// The offsets edge routing reads.
-    pub(in super::super) fn offsets(&self) -> NodeOffsets<'_> {
-        NodeOffsets {
-            ids: self.ids.as_ref(),
-            offset: self.offset,
-        }
-    }
+    /// The committed boxes at the current offset, one per dragged item.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the frame's commits are shared by every generation reader, never copied per read"
+    )]
+    pub(crate) commits: Rc<Vec<NodeBoxCommit>>,
 }
 
 /// Mirrors a running pan into `live_viewport` and reports it once per frame.

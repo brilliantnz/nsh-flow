@@ -4,6 +4,7 @@
 //! that removes the set through the controller or the local signals.
 
 use super::payload::{edge_deletable, node_deletable};
+use super::placement::{PlacedNodes, place_nodes};
 use super::selection::{Selection, with_descendants};
 use super::{
     AriaStrings, BTreeSet, BeforeDelete, BeforeDeleteInner, ControllerHandle, DefaultEdgeOptions,
@@ -12,13 +13,14 @@ use super::{
 };
 
 pub(super) fn delete_set(
-    nodes: &[NodeRender],
+    placed: &PlacedNodes,
     edges: &[EdgeRender],
     selection: &Selection,
     defaults: Option<&DefaultEdgeOptions>,
 ) -> DeleteSet {
+    let nodes = placed.payloads();
     let included = with_descendants(
-        nodes,
+        placed,
         nodes
             .iter()
             .filter(|node| selection.contains_node(&node.id) && node_deletable(node))
@@ -159,12 +161,13 @@ pub(super) struct DeleteAnnouncement {
 /// the selection moved still deletes the elements the press selected.
 /// The deletion set for explicitly named ids, filtered by `deletable`.
 pub(super) fn substitute_delete_set(
-    nodes: &[NodeRender],
+    placed: &PlacedNodes,
     edges: &[EdgeRender],
     node_ids: &[String],
     edge_ids: &[String],
     defaults: Option<&DefaultEdgeOptions>,
 ) -> DeleteSet {
+    let nodes = placed.payloads();
     let wanted_nodes: BTreeSet<&str> = node_ids.iter().map(String::as_str).collect();
     let wanted_edges: BTreeSet<&str> = edge_ids.iter().map(String::as_str).collect();
 
@@ -172,7 +175,7 @@ pub(super) fn substitute_delete_set(
     // selection remap belongs to the selection-based set only. The subtree
     // rule still applies, so naming a group never orphans its children.
     let included = with_descendants(
-        nodes,
+        placed,
         nodes
             .iter()
             .filter(|node| wanted_nodes.contains(node.id.as_str()) && node_deletable(node))
@@ -207,11 +210,16 @@ pub(super) fn substitute_delete_set(
     clippy::rc_buffer,
     reason = "shared list needs Rc::make_mut for copy-on-write commits"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "a delete request carries its signals, guard and set together"
+)]
 pub(super) fn request_delete(
     controller: Option<ControllerHandle>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
     edges: Signal<Rc<Vec<EdgeRender>>>,
     selection: Signal<Selection>,
+    node_origin: crate::core::viewport::Point,
     guard: DeleteGuard,
     emit: &Rc<dyn Fn(NshFlowViewEvent)>,
     set: DeleteSet,
@@ -237,7 +245,7 @@ pub(super) fn request_delete(
                         nodes: node_ids,
                         edges: edge_ids,
                     } => substitute_delete_set(
-                        &nodes.get_untracked(),
+                        &place_nodes(nodes.get_untracked(), node_origin),
                         &edges.get_untracked(),
                         &node_ids,
                         &edge_ids,
@@ -271,7 +279,7 @@ pub(super) fn request_delete(
                         crate::bridge::DeleteDecision::Deny => return,
                         crate::bridge::DeleteDecision::Substitute { nodes, edges } => {
                             substitute_delete_set(
-                                &task_nodes,
+                                &place_nodes(Rc::clone(&task_nodes), node_origin),
                                 &task_edges,
                                 &nodes,
                                 &edges,
@@ -316,8 +324,12 @@ mod tests {
             ..EdgeRender::default()
         };
 
+        let placed = place_nodes(
+            Rc::new(vec![node, blocked]),
+            crate::core::viewport::Point::default(),
+        );
         let set = substitute_delete_set(
-            &[node, blocked],
+            &placed,
             &[edge],
             &["a".to_owned()],
             &["missing".to_owned()],
@@ -358,7 +370,11 @@ mod tests {
             nodes: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
             edges: BTreeSet::from(["e1".to_owned(), "e2".to_owned()]),
         };
-        let set = delete_set(&[first, second], &[blocked, removable], &selection, None);
+        let placed = place_nodes(
+            Rc::new(vec![first, second]),
+            crate::core::viewport::Point::default(),
+        );
+        let set = delete_set(&placed, &[blocked, removable], &selection, None);
 
         assert_eq!(
             set.nodes
@@ -390,7 +406,8 @@ mod tests {
         beneath.parent_id = Some("x".to_owned());
         let nodes = vec![parent, child, blocked, beneath];
 
-        let set = substitute_delete_set(&nodes, &[], &["p".to_owned()], &[], None);
+        let placed = place_nodes(Rc::new(nodes), crate::core::viewport::Point::default());
+        let set = substitute_delete_set(&placed, &[], &["p".to_owned()], &[], None);
         let removed: Vec<&str> = set.nodes.iter().map(|node| node.id.as_str()).collect();
 
         assert_eq!(

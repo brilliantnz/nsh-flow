@@ -11,6 +11,8 @@ use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
+use rustc_hash::FxHashMap;
+
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
@@ -25,7 +27,7 @@ use super::super::input::multi_modifier;
 use super::super::paint::{TransformOrder, live_transform, paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, gate_open};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, EdgeVisibilitySet, fit_bounds, resolved_edge_options, route_edge,
+    EdgeLayer, EdgePaint, EdgeVisibilitySet, fit_bounds, resolved_edge_options,
 };
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{PINCH_STEP_EPSILON, pinch_settled_viewport, pinch_step_zoom};
@@ -34,7 +36,6 @@ use super::super::{
     NshFlowViewEvent, input_allowed,
 };
 use super::State;
-use super::listeners::current_connection_mode;
 use super::viewport::pinch_cancel_viewport;
 
 /// Starts, stops and restarts the platform dash animation on transitions.
@@ -378,14 +379,24 @@ fn margin_free_paint(edge_count: usize) -> bool {
 /// only edges touching a group's child, only once the graph has a sub-flow
 /// at all, and never in `manual` mode (where every edge paints below,
 /// ordered by its own z-index). Its `manual` guard runs before anything
-/// else is read, and its sub-flow guard before the edge, selection and
-/// drag reads, so a guarded replay subscribes to nothing past the guard it
+/// else is read, and its sub-flow guard before the memo, edge and drag
+/// reads, so a guarded replay subscribes to nothing past the guard it
 /// stopped at. The layer below paints every other edge unguarded.
+///
+/// Routing, visibility and paint z come from the shared memos: this
+/// closure tracks those memos (whose own keys are the placed generation,
+/// edges, hub version, mode, elevate and selection) plus the drag for
+/// the incident bypass and the focus/hover signals for styling. Handle
+/// registration repaints through the routed memo's version key, exactly
+/// as the direct version read did.
 pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() -> Painter + 'static {
-    let paint_hub = state.gestures.hub.clone();
-    let paint_defaults = state.gestures.default_edge_options.clone();
-    let placed = state.core.placed;
+    // The folded live generation, read only for the sub-flow guard: the
+    // routed memo already keys on it for the routes themselves.
+    let placed = state.live_placed;
     let edges = state.core.edges;
+    let routed_edges = state.routed_edges;
+    let visibility = state.edge_visibility;
+    let paint_z = state.paint_z;
     let paint_selection = state.core.selection;
     let focused_edge = state.gestures.focused_edge;
     let hovered_edge = state.core.hovered_edge;
@@ -398,23 +409,15 @@ pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() ->
     let gesture_y = state.viewport.gesture_offset_y;
     let default_marker_color = state.gestures.default_marker_color;
     let dash_phase = state.core.dash_phase;
-    let elevate_edges_on_select = state.core.elevate_edges_on_select;
     let z_index_mode = state.core.z_index_mode;
-    let connection_rule = state.core.props.connection_rule;
     let live_drag = state.gestures.live_drag;
-    let owned = state.clone();
 
     move || {
         // A sub-flow edge only lifts itself above the nodes outside `manual`,
         // where the edge's own z-index decides and this layer stays put.
-        if layer == EdgeLayer::AboveNodes && z_index_mode.get() == ZIndexMode::Manual {
+        let mode = z_index_mode.get();
+        if layer == EdgeLayer::AboveNodes && mode == ZIndexMode::Manual {
             return Painter::new();
-        }
-
-        // Subscribe to handle measurement so an offset handle's edges repaint
-        // when the handle registers, not on the next unrelated commit.
-        if let Some(version) = paint_hub.registry().version() {
-            let _ = version.get();
         }
 
         // Read the marker default live, like the labels read their edges,
@@ -427,83 +430,71 @@ pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() ->
             theme().primary
         }));
 
-        // Borrow the payloads and the selection instead of cloning them: a
-        // deep clone of every node and edge per paint would be its largest
-        // allocation.
-        placed.with(|nodes| {
-            // The above-nodes layer paints nothing until the graph has a
-            // sub-flow; the guard runs before the edge reads below, and a
-            // guarded replay subscribes to no edge, selection or drag state.
-            if layer == EdgeLayer::AboveNodes && !nodes.has_subflow() {
-                return Painter::new();
-            }
+        // The above-nodes layer paints nothing until the graph has a
+        // sub-flow; the guard runs before the memo and edge reads below,
+        // and a guarded replay subscribes to no edge, memo or drag state.
+        if layer == EdgeLayer::AboveNodes && !placed.get().has_subflow() {
+            return Painter::new();
+        }
 
-            edges.with(|edge_list| {
-                paint_selection.with(|edge_selection| {
-                    live_drag.with(|live| {
-                        let visible = owned.visible_rect();
+        let routed = routed_edges.get();
+        let classified = visibility.get();
+        let z = paint_z.get();
+        let edge_selection = paint_selection.get();
+        let edge_list = edges.get();
+        let live = live_drag.get();
 
-                        // This canvas sits at the root; the painter carries
-                        // the whole live transform so a native pan repaints it
-                        // at its live position instead of freezing. The order
-                        // follows `margin_free_paint` over every edge in the
-                        // graph (both layers decide by the same total): under
-                        // the limit the picture paints scale-first, above it
-                        // translate-first — see `MARGIN_FREE_EDGE_LIMIT`.
-                        // `zoom_display` is clamped to the mount-time zoom
-                        // limits (`ZoomRange::try_new` rejects non-positive
-                        // bounds and falls back to 0.5–2.0), so the divisor in
-                        // the scale-first spelling is always positive.
-                        let live_x = pan_x.add(&auto_x).add(&gesture_x);
-                        let live_y = pan_y.add(&auto_y).add(&gesture_y);
-                        let painter = Painter::new().line_width(width).stroke_color(stroke);
-                        let painter = live_transform(
-                            painter,
-                            &live_x,
-                            &live_y,
-                            &zoom_display,
-                            if margin_free_paint(edge_list.len()) {
-                                TransformOrder::ScaleFirst
-                            } else {
-                                TransformOrder::TranslateFirst
-                            },
-                        );
+        // This canvas sits at the root; the painter carries the whole
+        // live transform so a native pan repaints it at its live position
+        // instead of freezing. The order follows `margin_free_paint`
+        // over every edge in the graph (both layers decide by the same
+        // total): under the limit the picture paints scale-first, above
+        // it translate-first — see `MARGIN_FREE_EDGE_LIMIT`.
+        // `zoom_display` is clamped to the mount-time zoom limits
+        // (`ZoomRange::try_new` rejects non-positive bounds and falls
+        // back to 0.5–2.0), so the divisor in the scale-first spelling
+        // is always positive.
+        let live_x = pan_x.add(&auto_x).add(&gesture_x);
+        let live_y = pan_y.add(&auto_y).add(&gesture_y);
+        let painter = Painter::new().line_width(width).stroke_color(stroke);
+        let painter = live_transform(
+            painter,
+            &live_x,
+            &live_y,
+            &zoom_display,
+            if margin_free_paint(edge_list.len()) {
+                TransformOrder::ScaleFirst
+            } else {
+                TransformOrder::TranslateFirst
+            },
+        );
 
-                        paint_edge_set(
-                            painter,
-                            edge_list,
-                            nodes,
-                            visible,
-                            &EdgePaint {
-                                hub: paint_hub.registry(),
-                                defaults: paint_defaults.as_ref(),
-                                stroke,
-                                width,
-                                selected_stroke,
-                                marker_fallback: color(tokens::color(tokens::MARKER, || {
-                                    theme().muted_foreground
-                                }))
-                                .into(),
-                                default_marker_color: marker_color.as_deref(),
-                                focused: focused_edge.get().as_deref(),
-                                hovered: hovered_edge.get().as_deref(),
-                                dash_offset: if reduce_motion() {
-                                    CanvasArg::from(px(0.0))
-                                } else {
-                                    CanvasArg::from(&dash_phase)
-                                },
-                                connection_mode: current_connection_mode(connection_rule),
-                                elevate: elevate_edges_on_select.get(),
-                                mode: z_index_mode.get(),
-                                selected: &edge_selection.nodes,
-                                layer,
-                                offsets: live.as_ref().map(super::gestures::LiveDrag::offsets),
-                            },
-                        )
-                    })
-                })
-            })
-        })
+        paint_edge_set(
+            painter,
+            &edge_list,
+            &EdgePaint {
+                stroke,
+                width,
+                selected_stroke,
+                marker_fallback: color(tokens::color(tokens::MARKER, || theme().muted_foreground))
+                    .into(),
+                default_marker_color: marker_color.as_deref(),
+                focused: focused_edge.get().as_deref(),
+                hovered: hovered_edge.get().as_deref(),
+                dash_offset: if reduce_motion() {
+                    CanvasArg::from(px(0.0))
+                } else {
+                    CanvasArg::from(&dash_phase)
+                },
+                mode,
+                selected_edges: &edge_selection.edges,
+                layer,
+                drag_ids: live.as_ref().map(|drag| drag.ids.as_ref()),
+            },
+            &routed,
+            &classified,
+            &z,
+        )
     }
 }
 
@@ -526,8 +517,8 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
     let gesture_x = state.viewport.gesture_offset_x;
     let gesture_y = state.viewport.gesture_offset_y;
     let line_kind = state.gestures.connection_line_kind;
-    let line_style = state.gestures.connection_line_style.clone();
-    let line_component = state.gestures.connection_line_component.clone();
+    let line_style = state.gestures.connection_line_style;
+    let line_component = state.gestures.connection_line_component;
     let hub = state.gestures.hub.clone();
     let live_pointer = state.gestures.live_pointer;
     let connection_rule = state.core.props.connection_rule;
@@ -538,9 +529,14 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
         // when it moves, so subscribe to the rule here as well.
         let _ = connection_rule.get();
 
-        if line_component.is_some() {
+        // The line props read live per replay: a prop change mid-gesture
+        // repaints the line in the new kind/style (or hands it to the
+        // custom renderer) instead of finishing the gesture frozen.
+        if line_component.get().is_some() {
             return Painter::new();
         }
+        let line_kind = line_kind.get();
+        let line_style = line_style.get();
 
         let Some(active) = connection_state.get() else {
             return Painter::new();
@@ -947,7 +943,11 @@ pub(super) fn pinch_end(state: &State) -> impl Fn(&GestureEvent) + 'static {
 #[expect(clippy::too_many_lines, reason = "one focus stop per painted edge")]
 pub(super) fn focus_stops(state: &State) -> AnyElement {
     let edges = state.core.edges;
-    let placed = state.core.placed;
+    // The shared routed generation, like every other routing consumer:
+    // a stop sits at its edge's live midpoint while a drag carries it.
+    // Reading it also subscribes these stops to handle registration,
+    // which they previously missed.
+    let routed_edges = state.routed_edges;
     let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
     let edges_focusable = state.core.edges_focusable;
     let aria = state.core.aria;
@@ -956,9 +956,6 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
     let pointer_focus = state.gestures.pointer_focus;
     let interactive = state.core.interactive;
     let interactive_prop = state.core.interactive_prop;
-    let hub = state.gestures.hub.clone();
-    let focus_defaults = state.gestures.default_edge_options.clone();
-    let connection_rule = state.core.props.connection_rule;
     let elements_selectable = state.core.elements_selectable;
     let multi_selection_key_code = state.core.multi_selection_key_code;
     let edge_controller = state.core.controller.clone();
@@ -968,24 +965,36 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
 
     dynamic(move || {
         let edge_list = edges.get();
-        let node_list = placed.get();
+        let routed_edges = routed_edges.get();
         // The shared derivation, read unconditionally where the visible
         // rectangle used to be read: the memo's key (placed, edges,
         // rectangle) is a subset of this dynamic's own tracked reads, and
-        // it holds no drag state, so the stops still never follow a drag.
+        // it holds no drag state. The stops' positions below do follow a
+        // running drag, through the routed generation read above; the
+        // stored rectangle verdict only decides which edges keep a stop.
         let derived = visibility.get();
+
+        // Keyed by edge id (see the labels): index alignment across
+        // separate memo reads could pair a stop with a neighbour's route.
+        let mut routed_by_id: FxHashMap<&str, &super::super::placement::RoutedEdge> =
+            FxHashMap::default();
+
+        for routed in routed_edges.iter().flatten() {
+            routed_by_id.entry(routed.id.as_str()).or_insert(routed);
+        }
+
         let mut stops: Vec<AnyElement> = Vec::new();
 
         if !disable_keyboard_a11y.get() {
-            let connection_mode = current_connection_mode(connection_rule);
-
             for (edge, entry) in edge_list.iter().zip(derived.edges.iter()) {
-                // The pair check stays first, ahead of the focusable read:
-                // a graph with no resolvable edge never subscribed this
-                // dynamic to the focusable prop, and still must not.
-                if node_list.pair(edge).is_none() {
+                // The routed-presence check stays first, ahead of the
+                // focusable read: a graph with no resolvable edge never
+                // subscribed this dynamic to the focusable prop, and
+                // still must not. A routed entry implies both endpoints
+                // resolved, exactly as the former pair check required.
+                let Some(routed) = routed_by_id.get(edge.id.as_str()).copied() else {
                     continue;
-                }
+                };
 
                 if !edge_focusable(edge, edges_focusable.get()) {
                     continue;
@@ -1006,19 +1015,9 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                     continue;
                 }
 
-                // The stops stay on the committed boxes: a drag owns the
-                // pointer, so nothing can focus them mid-gesture, and the
-                // commit rebuilds them with the painted edge.
-                let Some(routed) = route_edge(
-                    edge,
-                    &node_list,
-                    hub.registry(),
-                    focus_defaults.as_ref(),
-                    connection_mode,
-                    None,
-                ) else {
-                    continue;
-                };
+                // The stops sit on the shared routed generation, the
+                // same boxes the painted edge uses, so a stop never
+                // lags the line it belongs to.
                 let middle = routed.label_anchor();
 
                 let edge_id = edge.id.clone();
@@ -1159,10 +1158,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
 pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     let registered = state.core.edge_types;
     let edge_list = state.core.edges;
-    let node_list = state.core.placed;
-    let hub = state.gestures.hub.clone();
-    let type_defaults = state.gestures.default_edge_options.clone();
-    let connection_rule = state.core.props.connection_rule;
+    let routed_edges = state.routed_edges;
     let live_drag = state.gestures.live_drag;
     let mode = state.core.z_index_mode;
     // The content draws at flow coordinates on a root layer, so it carries
@@ -1179,28 +1175,30 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     dynamic(move || {
         let registered = registered.get();
 
-        // A handle that registers at a new place moves the label point this
-        // content routes to; rerun when its measurement lands.
-        if let Some(version) = hub.registry().version() {
-            let _ = version.get();
-        }
-
         let mut items: Vec<AnyElement> = Vec::new();
 
         if !registered.is_empty() {
             let edge_list = edge_list.get();
-            let node_list = node_list.get();
+            let routed_edges = routed_edges.get();
             let live = live_drag.get();
             let mode = mode.get();
-            let connection_mode = current_connection_mode(connection_rule);
 
-            // The shared derivation, read only inside this guard: with no
+            // The shared derivations, read only inside this guard: with no
             // registered kind this dynamic subscribes to the registry
             // alone, exactly as it subscribed to nothing past the registry
-            // before. The kind gate above and the layer split below stay
-            // consumer work; the incident bypass combines with the stored
-            // classification against the tracked drag read.
+            // before. Handle registration reruns this through the routed
+            // memo's version key. The kind gate above and the layer split
+            // below stay consumer work; the incident bypass combines with
+            // the stored classification against the tracked drag read.
             let derived = custom_visibility.get();
+
+            // Keyed by edge id, as in the labels and focus stops.
+            let mut routed_by_id: FxHashMap<&str, &super::super::placement::RoutedEdge> =
+                FxHashMap::default();
+
+            for routed in routed_edges.iter().flatten() {
+                routed_by_id.entry(routed.id.as_str()).or_insert(routed);
+            }
 
             for (edge, classified) in edge_list.iter().zip(derived.edges.iter()) {
                 if !classified.in_layer(layer, mode) {
@@ -1221,14 +1219,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                     continue;
                 }
 
-                let Some(routed) = route_edge(
-                    edge,
-                    &node_list,
-                    hub.registry(),
-                    type_defaults.as_ref(),
-                    connection_mode,
-                    live.as_ref().map(super::gestures::LiveDrag::offsets),
-                ) else {
+                let Some(routed) = routed_by_id.get(edge.id.as_str()).copied() else {
                     continue;
                 };
 

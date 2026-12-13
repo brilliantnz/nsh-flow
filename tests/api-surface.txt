@@ -155,6 +155,8 @@ field ControllerEdgePatch.source_handle: PatchField<String>
 field ControllerEdgePatch.target: PatchField<String>
 field ControllerEdgePatch.target_handle: PatchField<String>
 field ControllerEdgePatch.z_index: PatchField<i32>
+field ControllerEdgeUpdate.id: String
+field ControllerEdgeUpdate.patch: ControllerEdgePatch
 field ControllerNode.aria_label: Option<String>
 field ControllerNode.aria_role: Option<String>
 field ControllerNode.connectable: Option<bool>
@@ -210,6 +212,8 @@ field ControllerNodePatch.width: PatchField<f64>
 field ControllerNodePatch.x: PatchField<f64>
 field ControllerNodePatch.y: PatchField<f64>
 field ControllerNodePatch.z_index: PatchField<i32>
+field ControllerNodeUpdate.id: String
+field ControllerNodeUpdate.patch: ControllerNodePatch
 field DefaultEdgeOptions.animated: Option<bool>
 field DefaultEdgeOptions.deletable: Option<bool>
 field DefaultEdgeOptions.kind: Option<EdgeKind>
@@ -272,8 +276,6 @@ field FlowError.code: FlowErrorCode
 field FlowError.id: String
 field FlowError.message: String
 field InitEvent.viewport: Viewport
-field LiveGestureEvent.delta: Point
-field LiveGestureEvent.point: Point
 field MoveEvent.viewport: Viewport
 field NodeConnection.edge_id: String
 field NodeConnection.source: String
@@ -425,7 +427,6 @@ struct FlowError
 struct Geometry
 struct InitEvent
 struct KeySpec
-struct LiveGestureEvent
 struct MarkerSpec
 struct MiniMapNodePress
 struct MoveEvent
@@ -563,7 +564,6 @@ variant NshFlowViewEvent.EdgeMouseMove
 variant NshFlowViewEvent.EdgesChange
 variant NshFlowViewEvent.EdgesDelete
 variant NshFlowViewEvent.Init
-variant NshFlowViewEvent.LiveGesture
 variant NshFlowViewEvent.Move
 variant NshFlowViewEvent.MoveEnd
 variant NshFlowViewEvent.MoveStart
@@ -576,9 +576,6 @@ variant NshFlowViewEvent.NodeDragStop
 variant NshFlowViewEvent.NodeMouseEnter
 variant NshFlowViewEvent.NodeMouseLeave
 variant NshFlowViewEvent.NodeMouseMove
-variant NshFlowViewEvent.NodeResize
-variant NshFlowViewEvent.NodeResizeEnd
-variant NshFlowViewEvent.NodeResizeStart
 variant NshFlowViewEvent.NodesChange
 variant NshFlowViewEvent.NodesDelete
 variant NshFlowViewEvent.PaneContextMenu

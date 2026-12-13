@@ -8,10 +8,11 @@
 use super::payload::edge_hidden;
 use super::{
     BTreeSet, ConnectionMode, EdgeEndpoint, EdgeRender, FlowPosition, HandleKind, HandleRegistry,
-    NodeRender, Rect, ZIndexMode, get_bounds_of_rects, get_overlapping_area, handle_anchor,
+    NodeBoxCommit, NodeRender, Rect, ZIndexMode, get_bounds_of_rects, get_overlapping_area,
+    handle_anchor,
 };
 use crate::core::elements::Size;
-use crate::core::subflows::{Placement, absolute_boxes_by_index, children_index};
+use crate::core::subflows::{Placement, absolute_boxes_by_index};
 use crate::core::viewport::Point;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::rc::Rc;
@@ -45,6 +46,12 @@ pub(crate) struct PlacedNodes {
     boxes: Rc<Vec<Rect>>,
     /// The derived indexes over this snapshot, built once at construction.
     indexes: Rc<PlacedIndexes>,
+
+    /// The per-id flow delta from the committed boxes to this snapshot's
+    /// boxes: empty except for a live-folded generation (see
+    /// [`fold_live_boxes`]), where a registered handle measured at the
+    /// committed box shifts by its node's delta to land on the live box.
+    deltas: Rc<FxHashMap<String, Point>>,
 }
 
 /// The derived graph indexes of one placed snapshot.
@@ -68,6 +75,11 @@ struct PlacedIndexes {
     /// entry naming the payload's `parent_id`, or `None` when it has no
     /// parent or names a missing one.
     parent_of: Vec<Option<usize>>,
+
+    /// The child payload positions per parent position, in graph order:
+    /// the inverse of `parent_of`, built in the same pass so descendant
+    /// walks never rebuild a children map per consumer.
+    children_of: Vec<Vec<usize>>,
 
     /// The ids of the nodes that have a parent: the sub-flow children.
     ///
@@ -115,6 +127,7 @@ impl PlacedNodes {
             payloads,
             boxes: Rc::new(boxes),
             indexes: Rc::new(indexes),
+            deltas: Rc::new(FxHashMap::default()),
         }
     }
 
@@ -172,6 +185,17 @@ impl PlacedNodes {
         self.get(id).map(|entry| entry.rect)
     }
 
+    /// The flow delta `id` follows in this generation, when the generation
+    /// is folded live and carries it.
+    ///
+    /// A committed generation carries no deltas, so every lookup misses;
+    /// a folded one carries each moved node's delta from its committed
+    /// box, which is what a registered handle anchor (measured at the
+    /// committed box) shifts by to land on the live box.
+    pub(crate) fn delta_of(&self, id: &str) -> Option<Point> {
+        self.deltas.get(id).copied()
+    }
+
     /// The last entry naming `id`, if any.
     ///
     /// The last-wins counterpart of [`Self::get`] for the readers that have
@@ -191,6 +215,12 @@ impl PlacedNodes {
     /// exists.
     pub(crate) fn parent_of(&self, index: usize) -> Option<usize> {
         self.indexes.parent_of[index]
+    }
+
+    /// The child payload positions of the payload at `index`, in graph
+    /// order: every payload whose resolved parent is this entry.
+    pub(crate) fn children_of(&self, index: usize) -> &[usize] {
+        &self.indexes.children_of[index]
     }
 
     /// Whether `id` names a node with a parent (any copy, for duplicates).
@@ -247,7 +277,7 @@ impl PlacedIndexes {
             }
         }
 
-        let parent_of = payloads
+        let parent_of: Vec<Option<usize>> = payloads
             .iter()
             .map(|node| {
                 node.parent_id
@@ -256,9 +286,18 @@ impl PlacedIndexes {
             })
             .collect();
 
+        let mut children_of: Vec<Vec<usize>> = vec![Vec::new(); payloads.len()];
+
+        for (index, parent) in parent_of.iter().enumerate() {
+            if let Some(parent) = parent {
+                children_of[*parent].push(index);
+            }
+        }
+
         Self {
             by_id,
             parent_of,
+            children_of,
             parented_ids,
             container_ids,
             has_subflow,
@@ -285,6 +324,140 @@ pub(super) fn place_nodes(payloads: Rc<Vec<NodeRender>>, node_origin: Point) -> 
     let rects = absolute_boxes_by_index(&placements, node_origin);
 
     PlacedNodes::new(payloads, rects)
+}
+
+/// The live generation of `committed`: the same payloads and indexes, with
+/// the running drag's boxes folded in.
+///
+/// `commits` are the per-item boxes the drag commit will write (snapped
+/// and clamped per item, exactly as the commit computes them), so every
+/// consumer that reads this generation — paint, labels, the minimap,
+/// hit-testing, focus stops — sees the same boxes the commit lands on,
+/// with no per-consumer offset arithmetic. A carried descendant that has
+/// no commit of its own follows its nearest committed ancestor's delta,
+/// because its absolute move is derived from that ancestor's. The
+/// generation also records each moved id's delta from its committed box
+/// ([`PlacedNodes::delta_of`]) for the registered-handle anchors routing
+/// shifts by. An empty commit set returns `committed` itself.
+pub(crate) fn fold_live_boxes(
+    committed: &PlacedNodes,
+    carried: &BTreeSet<String>,
+    commits: &[NodeBoxCommit],
+) -> PlacedNodes {
+    if commits.is_empty() {
+        return committed.clone();
+    }
+
+    let deltas = live_deltas(committed, carried, commits);
+
+    // A committed entry's folded box is its committed box plus its delta:
+    // for a commit id the delta lands exactly on the commit's corner
+    // (duplicate copies share one box from the resolver, so the shared
+    // first-entry delta applies to every copy).
+    let boxes: Vec<Rect> = committed
+        .iter()
+        .map(|entry| match deltas.get(entry.payload.id.as_str()) {
+            Some(delta) => Rect {
+                x: entry.rect.x + delta.x,
+                y: entry.rect.y + delta.y,
+                ..entry.rect
+            },
+            None => entry.rect,
+        })
+        .collect();
+
+    PlacedNodes {
+        payloads: Rc::clone(&committed.payloads),
+        boxes: Rc::new(boxes),
+        indexes: Rc::clone(&committed.indexes),
+        deltas: Rc::new(deltas),
+    }
+}
+
+/// The per-id flow deltas of a running drag: each moved node's delta from
+/// its committed box to the box its commit writes.
+///
+/// A committed item's delta is its commit's corner minus its committed
+/// box; a carried descendant without a commit of its own follows its
+/// nearest committed ancestor's delta, because its absolute move is
+/// derived from that ancestor's. The fold and the node frames' per-node
+/// offsets both read this one computation, so the painted frames and the
+/// folded layers can never disagree about where a carried node sits.
+pub(crate) fn live_deltas(
+    committed: &PlacedNodes,
+    carried: &BTreeSet<String>,
+    commits: &[NodeBoxCommit],
+) -> FxHashMap<String, Point> {
+    // First commit per id wins, matching the commit writers.
+    let mut commit_by_id: FxHashMap<&str, &NodeBoxCommit> =
+        FxHashMap::with_capacity_and_hasher(commits.len(), FxBuildHasher);
+
+    for commit in commits {
+        commit_by_id.entry(commit.id.as_str()).or_insert(commit);
+    }
+
+    // Each committed item's delta from its committed box, by id.
+    let mut delta_by_id: FxHashMap<String, Point> =
+        FxHashMap::with_capacity_and_hasher(commits.len(), FxBuildHasher);
+
+    for (id, commit) in &commit_by_id {
+        if let Some(entry) = committed.get(id) {
+            delta_by_id.insert(
+                (*id).to_owned(),
+                Point {
+                    x: commit.x - entry.rect.x,
+                    y: commit.y - entry.rect.y,
+                },
+            );
+        }
+    }
+
+    // The nearest committed ancestor's delta for the payload at `index`,
+    // walking the parent links. The step bound is the distinct-id count,
+    // so a parent cycle stops where the other walks stop.
+    let ancestor_delta = |index: usize| -> Option<Point> {
+        let mut current = committed.parent_of(index);
+        let mut steps = committed.distinct_ids();
+
+        while let Some(parent) = current {
+            if let Some(delta) = delta_by_id.get(committed.payloads()[parent].id.as_str()) {
+                return Some(*delta);
+            }
+
+            if steps == 0 {
+                return None;
+            }
+
+            steps -= 1;
+            current = committed.parent_of(parent);
+        }
+
+        None
+    };
+
+    let mut deltas: FxHashMap<String, Point> =
+        FxHashMap::with_capacity_and_hasher(carried.len(), FxBuildHasher);
+
+    for entry in committed.iter() {
+        let id = entry.payload.id.as_str();
+
+        // The delta this entry follows, when it moves: its own commit's,
+        // else its nearest committed ancestor's. A zero delta records
+        // harmlessly; routing and the frames shift by it either way.
+        let delta = if commit_by_id.contains_key(id) {
+            delta_by_id.get(id).copied()
+        } else if carried.contains(id) {
+            ancestor_delta(entry.index)
+        } else {
+            None
+        };
+
+        if let Some(delta) = delta {
+            deltas.entry(entry.payload.id.clone()).or_insert(delta);
+        }
+    }
+
+    deltas
 }
 
 /// One render node as the sub-flow resolver reads it.
@@ -487,7 +660,7 @@ impl EdgeVisibility {
 
     /// Whether the edge paints in `layer` under `mode`: `manual` has no
     /// above-nodes layer; otherwise the above layer takes the edges that
-    /// touch a group's child. Same split as `edge_in_layer`.
+    /// touch a group's child.
     pub(crate) fn in_layer(self, layer: EdgeLayer, mode: ZIndexMode) -> bool {
         match layer {
             EdgeLayer::AboveNodes => mode != ZIndexMode::Manual && self.in_subflow,
@@ -614,53 +787,6 @@ pub(crate) fn ancestor_closure(placed: &PlacedNodes, seed: &BTreeSet<String>) ->
     closed
 }
 
-/// A live gesture's flow offset for the nodes it carries.
-///
-/// Edges route against committed boxes; while a node drag runs, the carried
-/// nodes move in flow space without a commit, so an endpoint on one of them
-/// follows through this offset instead of waiting for the gesture to end.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct NodeOffsets<'a> {
-    /// The ids the gesture carries.
-    pub(crate) ids: &'a BTreeSet<String>,
-
-    /// The flow offset every carried node follows.
-    pub(crate) offset: Point,
-}
-
-impl NodeOffsets<'_> {
-    /// The offset `id` follows, if the gesture carries it.
-    pub(crate) fn of(&self, id: &str) -> Option<Point> {
-        self.ids.contains(id).then_some(self.offset)
-    }
-}
-
-/// An id index over the payload list.
-///
-/// Extent clamps read the parent's declared size from the payloads while the
-/// corner comes from the placed boxes, so the two indexes stay apart.
-pub(crate) struct PayloadIndex<'a> {
-    by_id: FxHashMap<&'a str, &'a NodeRender>,
-}
-
-impl<'a> PayloadIndex<'a> {
-    /// Indexes `nodes` by id, first registration wins.
-    pub(crate) fn new(nodes: &'a [NodeRender]) -> Self {
-        let mut by_id = FxHashMap::with_capacity_and_hasher(nodes.len(), FxBuildHasher);
-
-        for node in nodes {
-            by_id.entry(node.id.as_str()).or_insert(node);
-        }
-
-        Self { by_id }
-    }
-
-    /// The payload `id` names, first registration wins.
-    pub(crate) fn get(&self, id: &str) -> Option<&'a NodeRender> {
-        self.by_id.get(id).copied()
-    }
-}
-
 /// The endpoint an edge uses at one node: its registered handle when one is
 /// eligible for the edge's handle id, else — when the node has no live
 /// handles because it is culled — its retired handle recomputed on its
@@ -677,9 +803,11 @@ impl<'a> PayloadIndex<'a> {
 /// the local shape for nodes that draw no handles.
 ///
 /// The registered handle carries its side and offset, so a node-declared
-/// handle with an offset paints and hit-tests at the same point. A carried
-/// node's live offset applies to either source: the node list and the handle
-/// registry both hold committed boxes.
+/// handle with an offset paints and hit-tests at the same point. The
+/// registry holds handles measured at committed boxes, so a live-folded
+/// generation's per-node delta shifts a registered anchor onto the live
+/// box; the retired-handle and fallback sources already recompute on the
+/// generation's boxes, so they need no shift.
 fn edge_endpoint(
     edge_node: &str,
     kind: HandleKind,
@@ -687,7 +815,6 @@ fn edge_endpoint(
     placed: &PlacedNodes,
     registry: &HandleRegistry,
     connection_mode: ConnectionMode,
-    offsets: Option<NodeOffsets<'_>>,
 ) -> Option<EdgeEndpoint> {
     // The shared resolution (see `connect::resolve_endpoint_handle`): a
     // falsy id never exact-matches, it anchors on the first registered
@@ -700,9 +827,16 @@ fn edge_endpoint(
         connection_mode,
     );
 
-    let mut endpoint = if let Some(handle) = handle {
+    let endpoint = if let Some(handle) = handle {
+        let mut point = handle_anchor(&handle);
+
+        if let Some(delta) = placed.delta_of(edge_node) {
+            point.x += delta.x;
+            point.y += delta.y;
+        }
+
         EdgeEndpoint {
-            point: handle_anchor(&handle),
+            point,
             side: handle.position,
         }
     } else {
@@ -738,50 +872,48 @@ fn edge_endpoint(
                 side: dead.position,
             }
         } else {
-            // A node's declared fallback side wins over the reference default:
-            // source-right / target-left.
-            let side = match kind {
-                HandleKind::Source => entry
-                    .payload
-                    .source_position
-                    .map_or(FlowPosition::Right, FlowPosition::from),
-                HandleKind::Target => entry
-                    .payload
-                    .target_position
-                    .map_or(FlowPosition::Left, FlowPosition::from),
+            // The shared synthetic fallback: a node's declared side wins
+            // over the reference default (source-right / target-left),
+            // anchored at that side's midpoint — the same helper the
+            // reconnect resolution uses, so paint and reconnect can
+            // never disagree on an unhandled end.
+            let declared = match kind {
+                HandleKind::Source => entry.payload.source_position.map(FlowPosition::from),
+                HandleKind::Target => entry.payload.target_position.map(FlowPosition::from),
             };
+            let synthetic = crate::components::connect::synthetic_handle(
+                edge_node, kind, handle_id, bounds, declared,
+            );
 
             EdgeEndpoint {
-                point: bounds.side_midpoint(side),
-                side,
+                point: handle_anchor(&synthetic),
+                side: synthetic.position,
             }
         }
     };
-
-    if let Some(offset) = offsets.and_then(|offsets| offsets.of(edge_node)) {
-        endpoint.point = Point {
-            x: endpoint.point.x + offset.x,
-            y: endpoint.point.y + offset.y,
-        };
-    }
 
     Some(endpoint)
 }
 
 /// The ids below any of `ids`: every node whose parent chain reaches one.
+///
+/// Walks the snapshot's built-in children adjacency by parent id (a
+/// node's children hang off its last entry, as `parent_of` resolves
+/// them), so no per-call children map is rebuilt.
 pub(super) fn descendant_ids_many<'a>(
+    placed: &PlacedNodes,
     ids: impl Iterator<Item = &'a str>,
-    nodes: &[NodeRender],
 ) -> BTreeSet<String> {
-    let index = children_index(nodes, |node| node.parent_id.as_deref());
     let mut descendants = BTreeSet::new();
     let mut frontier: Vec<String> = ids.map(str::to_owned).collect();
 
     while let Some(current) = frontier.pop() {
-        if let Some(children) = index.get(current.as_str()) {
-            for node in children {
-                if descendants.insert(node.id.clone()) {
-                    frontier.push(node.id.clone());
+        if let Some(index) = placed.last_index_of(&current) {
+            for &child in placed.children_of(index) {
+                let child_id = &placed.payloads()[child].id;
+
+                if descendants.insert(child_id.clone()) {
+                    frontier.push(child_id.clone());
                 }
             }
         }
@@ -1079,6 +1211,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario pins the fold shift on both endpoint sources and the uncarried case"
+    )]
     fn a_live_offset_moves_a_registered_handle_and_a_fallback_midpoint() {
         use crate::components::connect::{RegisteredEntry, handle_rect};
         use crate::core::hit::RegisteredHandle;
@@ -1120,30 +1256,47 @@ mod tests {
         // registered handles no longer falls back when the requested handle
         // is absent.
         let plain = NodeRender::new("b", bounds.x, bounds.y, "B");
-        let placed = place_nodes(Rc::new(vec![node, plain]), Point::default());
-        let ids = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+        let committed = place_nodes(Rc::new(vec![node, plain]), Point::default());
         let offset = Point { x: 10.0, y: -5.0 };
-        let offsets = NodeOffsets { ids: &ids, offset };
 
-        let shifted = |node_id, kind, handle_id, offsets| {
+        let shifted = |node_id, kind, handle_id, generation: &PlacedNodes| {
             edge_endpoint(
                 node_id,
                 kind,
                 handle_id,
-                &placed,
+                generation,
                 &registry,
                 ConnectionMode::Strict,
-                offsets,
             )
             .expect("the node exists")
             .point
         };
 
         // A registered handle's anchor is measured at the committed box, so
-        // the live offset applies on top of it.
-        let anchor = shifted("a", HandleKind::Source, Some("out"), None);
+        // the folded generation's delta shifts it onto the live box.
+        let anchor = shifted("a", HandleKind::Source, Some("out"), &committed);
+        let folded = fold_live_boxes(
+            &committed,
+            &BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            &[
+                NodeBoxCommit {
+                    id: "a".to_owned(),
+                    x: bounds.x + offset.x,
+                    y: bounds.y + offset.y,
+                    width: None,
+                    height: None,
+                },
+                NodeBoxCommit {
+                    id: "b".to_owned(),
+                    x: bounds.x + offset.x,
+                    y: bounds.y + offset.y,
+                    width: None,
+                    height: None,
+                },
+            ],
+        );
         assert_eq!(
-            shifted("a", HandleKind::Source, Some("out"), Some(offsets)),
+            shifted("a", HandleKind::Source, Some("out"), &folded),
             Point {
                 x: anchor.x + offset.x,
                 y: anchor.y + offset.y,
@@ -1151,11 +1304,11 @@ mod tests {
             "the registered handle follows the drag",
         );
 
-        // The side midpoint reads the committed node box; the same offset
-        // moves it.
-        let midpoint = shifted("b", HandleKind::Target, None, None);
+        // The side midpoint recomputes on the folded box; the same delta
+        // moves it, with no extra shift.
+        let midpoint = shifted("b", HandleKind::Target, None, &committed);
         assert_eq!(
-            shifted("b", HandleKind::Target, None, Some(offsets)),
+            shifted("b", HandleKind::Target, None, &folded),
             Point {
                 x: midpoint.x + offset.x,
                 y: midpoint.y + offset.y,
@@ -1164,12 +1317,19 @@ mod tests {
         );
 
         // A node the gesture does not carry keeps its committed endpoint.
-        let other = NodeOffsets {
-            ids: &BTreeSet::new(),
-            offset,
-        };
+        let uncarried = fold_live_boxes(
+            &committed,
+            &BTreeSet::from(["a".to_owned()]),
+            &[NodeBoxCommit {
+                id: "a".to_owned(),
+                x: bounds.x + offset.x,
+                y: bounds.y + offset.y,
+                width: None,
+                height: None,
+            }],
+        );
         assert_eq!(
-            shifted("b", HandleKind::Target, None, Some(other)),
+            shifted("b", HandleKind::Target, None, &uncarried),
             midpoint,
             "an uncarried node does not move",
         );

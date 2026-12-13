@@ -11,7 +11,7 @@ use crate::bridge::{MoveEvent, PaneEvent};
 use crate::core::viewport::{Point, Viewport};
 
 use super::super::super::NshFlowViewEvent;
-use super::super::super::emit::{deferred, deferred_scope};
+use super::super::super::emit::deferred_scope;
 use super::super::super::selection::{Selection, apply_selection};
 use super::super::State;
 use super::pan::{RightPan, rest_pan_values};
@@ -161,14 +161,6 @@ impl PartialEq for Gesture {
     }
 }
 
-impl Gesture {
-    /// Whether a pane pan reports moves: a running pan, or a box (whose
-    /// marquee follows the pointer while the view pans under it).
-    pub(super) fn pans(&self) -> bool {
-        matches!(self, Gesture::Pan { .. } | Gesture::Box { .. })
-    }
-}
-
 /// Pairs `MoveStart`/`Move`/`MoveEnd` for one gesture burst.
 ///
 /// A path that begins a burst opens it once (pan and pinch supersede with a
@@ -219,12 +211,6 @@ impl MovePairing {
     /// Emits one `Move` for the viewport the gesture reached.
     pub(in super::super) fn report(&self, viewport: Viewport) {
         (self.emit)(NshFlowViewEvent::Move(MoveEvent { viewport }));
-    }
-
-    /// Defers one `Move`, for the touch mirror that already defers its
-    /// samples; the burst still reports through the pairing.
-    pub(in super::super) fn report_deferred(&self, viewport: Viewport) {
-        deferred(&self.emit, NshFlowViewEvent::Move(MoveEvent { viewport }));
     }
 
     /// Opens a pan, superseding whatever ran; returns its generation for the

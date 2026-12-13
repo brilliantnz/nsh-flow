@@ -16,6 +16,7 @@ import {
   type ControllerNode,
   type EdgeRender,
   type NodeRender,
+  type NodeResizeEvent,
   type NshFlowViewProps,
   type Viewport,
 } from 'nsh-flow';
@@ -434,15 +435,39 @@ export function renderHandlesNode(node: NodeRender) {
 }
 
 // The ordinary box with the corner resizers: node a clamps at its minimum,
-// node c keeps its aspect ratio.
-export function renderResizeNode(node: NodeRender) {
+// node c keeps its aspect ratio. The spec resize handlers ride along when
+// the fixture wires them (the view-level trio is gone; the resizer spec is
+// the one resize channel, now including per-frame previews).
+export function renderResizeNode(
+  node: NodeRender,
+  handlers?: {
+    onResizeStart?: (event: NodeResizeEvent) => void;
+    onResize?: (event: NodeResizeEvent) => void;
+    onResizeEnd?: (event: NodeResizeEvent) => void;
+  },
+) {
   return (
     <View class="relative h-full">
       <View class="h-full flex-row items-center justify-between gap-1">
         {node.id === 'a' ? (
-          <NshFlowNodeResizer nodeId="a" minWidth={100} minHeight={40} />
+          <NshFlowNodeResizer
+            nodeId="a"
+            minWidth={100}
+            minHeight={40}
+            onResizeStart={handlers?.onResizeStart}
+            onResize={handlers?.onResize}
+            onResizeEnd={handlers?.onResizeEnd}
+          />
         ) : node.id === 'c' ? (
-          <NshFlowNodeResizer nodeId="c" minWidth={100} minHeight={40} keepAspectRatio />
+          <NshFlowNodeResizer
+            nodeId="c"
+            minWidth={100}
+            minHeight={40}
+            keepAspectRatio
+            onResizeStart={handlers?.onResizeStart}
+            onResize={handlers?.onResize}
+            onResizeEnd={handlers?.onResizeEnd}
+          />
         ) : null}
         <NshFlowHandle node={node.id} kind="target" position="left" id="in" />
         {nodeLabel(node, node.id)}
@@ -522,11 +547,6 @@ function baseHandlers(
           'none',
       );
     },
-    onNodeResize: (event) => {
-      sink?.lastResize.set(
-        `${event.node.id} ${Math.round(event.params.width)}x${Math.round(event.params.height)}`,
-      );
-    },
     onConnectStart: (event) => {
       sink?.lastStart.set(`${event.node}:${event.handle ?? '-'} ${event.kind}`);
       record?.(`connect start ${event.node}:${event.handle ?? '-'} ${event.kind}`);
@@ -566,10 +586,6 @@ function logHandlers(
 ): Partial<NshFlowViewProps> {
   return {
     ...baseHandlers(flow, sink, record, null),
-    liveGestures: true,
-    onLiveGesture: (event) => {
-      record(`live ${Math.round(event.point.x)},${Math.round(event.point.y)}`);
-    },
     onInit: (event) => {
       record(`init ${event.viewport.zoom.toFixed(2)}`);
     },
@@ -678,12 +694,6 @@ function logHandlers(
     },
     onNodeDragStop: (event) => {
       record(`node drag stop ${event.node.id}`);
-    },
-    onNodeResizeStart: (event) => {
-      record(`resize start ${event.node.id}`);
-    },
-    onNodeResizeEnd: (event) => {
-      record(`resize end ${event.node.id}`);
     },
     onReconnectStart: (event) => {
       record(`reconnect start ${event.edge.id} ${event.side}`);

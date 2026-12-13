@@ -71,7 +71,6 @@ import {
   panOnScrollMode,
   reconnectEdge,
   reconnectRadius,
-  recordLiveGesture,
   recordVerbose,
   reverseEdge,
   selectedEdge,
@@ -264,7 +263,6 @@ export function Canvas() {
         class="flex-1 min-h-0"
         fitView
         fitViewOptions={{ padding: FIT_PADDING, minZoom: 0.2, maxZoom: 1.4 }}
-        liveGestures
         renderNode={(node) => <NodeCard node={node} />}
         snapToGrid={snapEnabled()}
         snapGrid={{ x: 16, y: 16 }}
@@ -313,10 +311,6 @@ export function Canvas() {
         }}
         attribution={false}
         beforeDelete={decideDelete}
-        onViewportChange={(event) => {
-          viewport.set(event.viewport);
-          recordEvent('viewport', 'viewport', formatViewport(event.viewport));
-        }}
         onMoveStart={(event) => {
           noteViewportGesture();
           recordVerbose('viewport', 'move start', formatViewport(event.viewport));
@@ -366,11 +360,6 @@ export function Canvas() {
             `${Math.round(event.position.x)},${Math.round(event.position.y)}`,
           )
         }
-        onLiveGesture={(event) =>
-          recordLiveGesture(
-            `${Math.round(event.point.x)},${Math.round(event.point.y)} Δ${Math.round(event.delta.x)},${Math.round(event.delta.y)}`,
-          )
-        }
         onNodeClick={(event) => recordEvent('node', 'click', event.node.id)}
         onNodeDoubleClick={(event) => recordEvent('node', 'double click', event.node.id)}
         onNodeContextMenu={(event) =>
@@ -413,27 +402,6 @@ export function Canvas() {
           liveDrag.set(null);
           recordEvent('node', 'drag stop', event.node.id);
         }}
-        onNodeResizeStart={(event) =>
-          recordEvent(
-            'resize',
-            'start',
-            `${event.node.id} ${Math.round(event.params.width)}×${Math.round(event.params.height)}`,
-          )
-        }
-        onNodeResize={(event) =>
-          recordEvent(
-            'resize',
-            'commit',
-            `${event.node.id} ${Math.round(event.params.width)}×${Math.round(event.params.height)}`,
-          )
-        }
-        onNodeResizeEnd={(event) =>
-          recordEvent(
-            'resize',
-            'end',
-            `${event.node.id} ${Math.round(event.params.width)}×${Math.round(event.params.height)}`,
-          )
-        }
         onConnectStart={noteConnectStart}
         onConnect={(event) => connectEdge(event.connection)}
         onConnectEnd={finishConnect}
@@ -579,7 +547,7 @@ export function Canvas() {
               onResize={(event) =>
                 recordEvent(
                   'resize',
-                  'resizer commit',
+                  'resizer resize',
                   `${event.node.id} ${Math.round(event.params.width)}×${Math.round(event.params.height)}`,
                 )
               }

@@ -66,6 +66,8 @@ export function loadSeed(): void {
 // Mirrors of the controller. Listeners fire after a batch, never per frame.
 export const nodes = signal<ControllerNode[]>(flow.getNodes());
 export const edges = signal<ControllerEdge[]>(flow.getEdges());
+// Written at commit cadence by the controller listener below and at
+// live cadence by the canvas onMove handler; nothing else writes it.
 export const viewport = signal<Viewport>(flow.getViewport());
 export const canvasSize = signal({ width: 0, height: 0 });
 
@@ -92,18 +94,18 @@ export const selectionText = computed(() => {
   return `${nodeCount} node${nodeCount === 1 ? '' : 's'} · ${edgeCount} edge${edgeCount === 1 ? '' : 's'}`;
 });
 
+// Graph counts only: the viewport deliberately stays out of this
+// computed, so a per-frame viewport write never rescans the graph.
+// Viewport readouts read the `viewport` signal directly.
 export const stats = computed(() => {
   const nodeList = nodes();
   const edgeList = edges();
-  const current = viewport();
 
   return {
     nodes: nodeList.length,
     edges: edgeList.length,
     groups: nodeList.filter((node) => nodeKind(node) === 'group').length,
     selected: selectedNodes().length + selectedEdges().length,
-    zoom: current.zoom,
-    viewport: current,
   };
 });
 
@@ -966,7 +968,6 @@ export const connectionLineKind = signal<EdgeKind>('bezier');
 export const showMinimapEdges = signal(true);
 export const protectStart = signal(true);
 export const verboseEvents = signal(false);
-export const logLiveGestures = signal(false);
 export const showZoomButtons = signal(true);
 export const showFitButton = signal(true);
 export const showInteractiveButton = signal(true);
@@ -1006,11 +1007,6 @@ export function recordVerbose(
   detail = '',
 ): void {
   if (verboseEvents()) recordEvent(category, name, detail);
-}
-
-/** Records a live gesture only when the Canvas tab asks for it. */
-export function recordLiveGesture(detail: string): void {
-  if (logLiveGestures()) recordEvent('gesture', 'live gesture', detail);
 }
 
 // Save and restore through the controller's snapshot, kept in memory.

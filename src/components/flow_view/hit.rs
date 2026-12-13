@@ -4,10 +4,8 @@
 //! edge within its interaction width.
 
 use super::payload::{edge_hit_width, gate_open};
-use super::placement::{PlacedNodes, edge_endpoints, edge_visible, resolved_edge_options};
-use super::{
-    ConnectionMode, DefaultEdgeOptions, EdgeHit, EdgeRender, HandleRegistry, Rect, distance_to_edge,
-};
+use super::placement::{EdgeVisibilitySet, PlacedNodes, RoutedEdge};
+use super::{EdgeHit, EdgeRender, distance_to_edge};
 use crate::core::viewport::Point;
 
 /// The topmost visible node, if any, at `flow`: its payload with its box.
@@ -38,33 +36,26 @@ pub(super) enum EdgeHitGate {
 
 /// The id of the painted edge nearest `point`, within `width`.
 ///
-/// Hit testing reads the committed boxes, not a live drag's offsets: a node
-/// drag owns the pointer, so an edge hit cannot arrive while it runs.
-/// Hits follow the painted line: an edge whose endpoint union box lies
-/// outside `visible` never hits, so the test takes the same visible rect
-/// the paint pass culls by, with no dragged-set bypass (a drag owns the
-/// pointer, so no hit can arrive while one runs).
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the hit test reads the placed graph, the registry, the view options, the visible rect and the gate together"
-)]
+/// Hit testing reads the shared routed generation and visibility
+/// classifications (callers read both memos untracked): a hit lands on
+/// the painted line even mid-drag. Hits follow the painted line: an
+/// edge the classification culls never hits, with no dragged-set bypass
+/// (a drag owns the pointer, so no hit can arrive while one runs).
 pub(super) fn edge_at_flow_point(
-    placed: &PlacedNodes,
     edges: &[EdgeRender],
-    registry: &HandleRegistry,
-    defaults: Option<&DefaultEdgeOptions>,
-    connection_mode: ConnectionMode,
+    routed: &[Option<RoutedEdge>],
+    visibility: &EdgeVisibilitySet,
     point: Point,
     width: f64,
-    visible: Option<Rect>,
     gate: EdgeHitGate,
 ) -> Option<String> {
     let mut nearest: Option<(&str, f64)> = None;
 
-    // Endpoint lookups read the placed snapshot's built-in index: no index
-    // build on every pointer move.
-    for edge in edges {
-        let resolved = resolved_edge_options(edge, defaults);
+    for (index, edge) in edges.iter().enumerate() {
+        let Some(routed_edge) = routed.get(index).and_then(Option::as_ref) else {
+            continue;
+        };
+        let resolved = &routed_edge.resolved;
         let selectable = match gate {
             EdgeHitGate::Press { global_selectable } => {
                 gate_open(edge.hidden, resolved.selectable, global_selectable)
@@ -76,30 +67,23 @@ pub(super) fn edge_at_flow_point(
             continue;
         }
 
-        let Some((source_node, target_node)) = placed.pair(edge) else {
+        // An unpainted edge cannot be hovered or pressed: the stored
+        // classification carries the hidden and culling verdicts,
+        // exactly as in paint, with no dragged-set bypass.
+        let Some(entry) = visibility.edges.get(index) else {
             continue;
         };
 
-        // An unpainted edge cannot be hovered or pressed: a hidden edge
-        // or endpoint stays out (the selectable gate above already
-        // excluded a hidden edge), and its endpoint union box must
-        // overlap the visible rect, exactly as in paint. No dragged-set
-        // bypass: a drag owns the pointer, so no hit can arrive while
-        // one runs.
-        if !edge_visible(edge, source_node, target_node, visible, None) {
+        if !entry.shown(edge, None) {
             continue;
         }
 
-        let Some((source, target)) = edge_endpoints(edge, placed, registry, connection_mode, None)
-        else {
-            continue;
-        };
         let distance = distance_to_edge(
             point,
             EdgeHit {
                 id: edge.id.as_str(),
-                source,
-                target,
+                source: routed_edge.source,
+                target: routed_edge.target,
                 kind: resolved.kind,
                 options: resolved.path_options,
             },
@@ -128,6 +112,8 @@ mod tests {
 
     #[test]
     fn an_edge_hit_follows_the_painted_visibility_rule() {
+        use crate::core::viewport::Rect;
+
         let sized = |id: &str, x: f64, label: &str| NodeRender {
             width: Some(150.0),
             height: Some(56.0),
@@ -139,7 +125,7 @@ mod tests {
             sized("c", 2000.0, "C"),
         ];
         let placed = place_nodes(Rc::new(nodes), Point::default());
-        let registry = HandleRegistry::default();
+        let registry = crate::components::connect::HandleRegistry::default();
         let edge = |id: &str, source: &str, target: &str| EdgeRender {
             id: id.to_owned(),
             source: source.to_owned(),
@@ -157,16 +143,29 @@ mod tests {
             height: 100.0,
         };
 
-        let hit = |point: Point, visible: Option<Rect>| {
+        let hit = |point: Point, visible: Option<crate::core::viewport::Rect>| {
+            use crate::components::flow_view::placement::{derive_edge_visibility, route_edge};
+
+            let routed: Vec<Option<RoutedEdge>> = edges
+                .iter()
+                .map(|edge| {
+                    route_edge(
+                        edge,
+                        &placed,
+                        &registry,
+                        None,
+                        crate::core::hit::ConnectionMode::Strict,
+                    )
+                })
+                .collect();
+            let visibility = derive_edge_visibility(&placed, &edges, visible);
+
             edge_at_flow_point(
-                &placed,
                 &edges,
-                &registry,
-                None,
-                ConnectionMode::Strict,
+                &routed,
+                &visibility,
                 point,
                 10.0,
-                visible,
                 EdgeHitGate::Hover,
             )
         };

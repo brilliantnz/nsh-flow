@@ -1532,6 +1532,19 @@ const ALIGNMENT_REMOVALS: &[&str] = &[
     "struct NodeToolbarProps",
     "struct PanelProps",
     "trait FlowData",
+    // `LiveGesture` is removed: per-frame reports ride `NodeDrag`/`Move`,
+    // and live geometry is unconditional, so the sample event has no
+    // consumer left.
+    "field LiveGestureEvent.delta: Point",
+    "field LiveGestureEvent.point: Point",
+    "struct LiveGestureEvent",
+    "variant NshFlowViewEvent.LiveGesture",
+    // The view-level resize trio is removed: resize reports ride the
+    // resizer spec handlers (`onResizeStart`/`onResize`/`onResizeEnd`),
+    // which are now the only resize channel.
+    "variant NshFlowViewEvent.NodeResize",
+    "variant NshFlowViewEvent.NodeResizeEnd",
+    "variant NshFlowViewEvent.NodeResizeStart",
 ];
 
 /// The snapshot path from `CARGO_MANIFEST_DIR`.
