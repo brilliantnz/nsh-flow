@@ -3,8 +3,8 @@
 [![CI](https://github.com/brilliantnz/nsh-flow/actions/workflows/ci.yml/badge.svg)](https://github.com/brilliantnz/nsh-flow/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-> **Status.** This project is still in active development and has no release
-> yet. The API may still change.
+> **Status.** This project is still in active development.
+> The API is still evolving and may still change before 1.0.
 
 A flow/graph canvas library for [Native Shell (NSH)](https://nsh.dev) apps. It
 provides nodes, edges, handles, viewport math, and interaction states in one
@@ -40,7 +40,7 @@ demo.
 ## Features
 
 - **Canvas view** with pan and zoom, selection, connect validation, live
-  gesture events, fit view, translate extent, and viewport animation.
+  drag following, fit view, translate extent, and viewport animation.
 - **Overlays** as first-class components, including dotted, lined, and cross
   backgrounds, zoom controls, a pannable and zoomable minimap, panels, node and
   edge toolbars, edge labels, flow-space portals, attribution, and styled
@@ -189,8 +189,8 @@ fn App() -> impl IntoElement {
 | Theme tokens | 51 optional `nshf-*` custom properties in the app theme's `cssVars` restyle every painted surface (edges, markers, handles, connections, nodes, groups, background, minimap, controls, labels); unset tokens keep the library defaults. Starter file in `themes/default.json`; full list in [`themes/README.md`](themes/README.md)                                                                                                                           |
 
 Rust names are `snake_case`. The same API is `camelCase` from TSX, so
-`flow_to_screen` is `Geometry.flowToScreen` and `on_live_gesture` is
-`onLiveGesture`.
+`flow_to_screen` is `Geometry.flowToScreen` and `on_node_drag` is
+`onNodeDrag`.
 
 ## Examples and tests
 
