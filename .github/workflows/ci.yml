@@ -137,7 +137,7 @@ jobs:
           rust_changed="$RUNNER_TEMP/rust-changed.txt"
           grep -v '^tests/app/' "$changed" > "$rust_changed" || true
 
-          if grep -qE '^(src/|benches/|themes/|tests/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|rustfmt\.toml$|\.cargo/|\.github/|scripts/nsh\.mjs$)' "$rust_changed"; then
+          if grep -qE '^(src/|benches/|themes/|tests/|examples/flow-studio-rs/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|rustfmt\.toml$|\.cargo/|\.github/|scripts/nsh\.mjs$|scripts/check-example-parity\.mjs$)' "$rust_changed"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "rust=true: Rust-relevant paths changed"
           else
@@ -146,7 +146,7 @@ jobs:
           fi
 
           # TSX scope.
-          if grep -qE '^(tests/app/|src/|themes/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/config\.toml$|scripts/check-packaging\.sh$|scripts/nsh\.mjs$|package\.json$|\.github/workflows/ci\.yml$|\.github/actions/)' "$changed"; then
+          if grep -qE '^(tests/app/|examples/flow-studio-tsx/|examples/flow-studio-rs/|src/|themes/|Cargo\.toml$|Cargo\.lock$|rust-toolchain\.toml$|\.cargo/config\.toml$|scripts/check-packaging\.sh$|scripts/nsh\.mjs$|scripts/check-example-parity\.mjs$|package\.json$|\.github/workflows/ci\.yml$|\.github/actions/)' "$changed"; then
             echo "tsx=true" >> "$GITHUB_OUTPUT"
             echo "tsx=true: TSX-relevant paths changed"
           else
@@ -190,6 +190,13 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+      # The RS example is its own workspace against this same target dir.
+      - name: Format Flow Studio RS example
+        run: cargo fmt --manifest-path examples/flow-studio-rs/Cargo.toml --all -- --check
+
+      - name: Clippy Flow Studio RS example
+        run: cargo clippy --manifest-path examples/flow-studio-rs/Cargo.toml --all-targets --locked -- -D warnings
+
   # Needs gate only, so formatting still runs on docs-only changes.
   nonrust:
     name: Formatting
@@ -210,6 +217,11 @@ jobs:
 
       - name: Check formatting
         run: pnpm fmt:check
+
+      # The parity table is the contract between the two Flow Studio
+      # examples; it runs here so even a docs-only change is checked.
+      - name: Check example parity
+        run: node scripts/check-example-parity.mjs
 
   tsx:
     name: TSX (Test App)
@@ -267,6 +279,16 @@ jobs:
       - name: Test test app (full suite)
         if: ${{ inputs.full || github.event_name == 'schedule' }}
         working-directory: tests/app
+        run: nsh test
+
+      # The Rust mirror of the TSX studio: same nsh setup, its own
+      # workspace, so it builds against the shared target directory.
+      - name: Check Flow Studio RS example
+        working-directory: examples/flow-studio-rs
+        run: nsh check
+
+      - name: Test Flow Studio RS example
+        working-directory: examples/flow-studio-rs
         run: nsh test
 
       # Temporary diagnostic: confirm generated artifact paths on the runner.
