@@ -1,0 +1,44 @@
+[workspace]
+
+[package]
+name = "nsh-app-flow-studio-rs"
+description = "Flow Studio in pure Rust: the nsh-flow example app (examples/flow-studio-tsx is its TSX form)."
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+log = "0.4"
+nsh-base = "0.9"
+nsh-core = "0.9"
+nsh-flow = { path = "../.." }
+# The Lucide glyphs, the same crate family the TSX studio draws through
+# `nsh-icon-lucide` (it pulls `nsh-icon` itself; only the icons this app
+# names are linked).
+nsh-icon-lucide = "0.2"
+
+# The native backend, on by default so `cargo run` and `nsh run` work
+# bare. CI builds the lib and tests with --no-default-features: the
+# Linux backend needs GTK 4.14 system libraries that ubuntu-latest does
+# not ship, and the headless tests never link a platform backend.
+[features]
+default = ["native"]
+native = ["dep:nsh-platform-linux", "dep:nsh-platform-macos", "dep:nsh-platform-windows"]
+
+[[bin]]
+name = "nsh-app-flow-studio-rs"
+path = "src/main.rs"
+required-features = ["native"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+nsh-platform-linux = { version = "0.9", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+nsh-platform-macos = { version = "0.9", optional = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+nsh-platform-windows = { version = "0.9", optional = true }
+
+[dev-dependencies]
+nsh-engine = { version = "0.9", default-features = false }
+nsh-testing = { version = "0.9", default-features = false }

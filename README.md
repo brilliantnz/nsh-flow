@@ -34,6 +34,15 @@ tokens in one real application.
 pnpm example:studio run
 ```
 
+[`examples/flow-studio-rs/`](examples/flow-studio-rs/) is the same studio written
+as a pure-Rust NSH app, mirroring the TSX demo feature for feature. The TSX app
+stays the source of truth; `examples/flow-studio-rs/PARITY.md` tracks the
+mapping between the two and `node scripts/check-example-parity.mjs` verifies it.
+
+```sh
+pnpm example:studio-rs run
+```
+
 The `tests/app/` directory is a separate thing, a headless test harness, not a
 demo.
 
@@ -196,6 +205,10 @@ Rust names are `snake_case`. The same API is `camelCase` from TSX, so
 
 - [`examples/flow-studio-tsx/`](examples/flow-studio-tsx/) is the demo app, a
   full TSX workflow studio with its design notes in `DESIGN.md`.
+- [`examples/flow-studio-rs/`](examples/flow-studio-rs/) is the pure-Rust mirror
+  of the demo app (same studio, no TSX); its `PARITY.md` maps every feature to
+  the TSX original and `node scripts/check-example-parity.mjs` keeps the two in
+  sync.
 - `tests/app/` is the TSX test harness. It exercises every component and
   interaction headlessly for CI and local development, and is driven through
   the `pnpm tests:app` scripts (see Development) instead of raw `nsh`
@@ -232,6 +245,7 @@ pnpm tests:app test                             # full suite; args pass through 
 pnpm app:test                                   # alias of tests:app test
 pnpm tests:app run App.tsx --target macos        # run an entry on a target
 pnpm example:studio run --target web             # example apps work the same way
+pnpm example:studio-rs check|test|run            # pure-Rust demo app, same pattern
 pnpm nsh check tests/app                         # raw passthrough from the root
 
 bash scripts/check-packaging.sh                 # fresh app installs the local crate

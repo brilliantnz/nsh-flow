@@ -10,6 +10,8 @@ Two TSX consumers live in this repository.
 
 - `examples/flow-studio-tsx/` is the demo app, a real workflow studio built on
   the public surface.
+- `examples/flow-studio-rs/` is its pure-Rust mirror: the same studio written
+  as a Rust NSH app, kept feature-for-feature in sync with the TSX demo.
 - `tests/app/` is the test harness, where every component and interaction is
   exercised headlessly, doubling as the TSX test suite.
 
@@ -116,6 +118,21 @@ These rules apply to both TSX apps. The demo app lives in
 - `DESIGN.md` records the visual language, layout, and motion inventory. Update
   it when the design changes.
 - Run it with `pnpm example:studio run`.
+- `examples/flow-studio-rs/` mirrors the TSX studio 1:1 with TSX as the source
+  of truth. Any change to either example MUST update the other and
+  `examples/flow-studio-rs/PARITY.md` in the same change, then run
+  `node scripts/check-example-parity.mjs` and both examples' check/test
+  (`pnpm example:studio check|test` and `pnpm example:studio-rs check|test`).
+  Intentional platform adaptations are recorded as `adapted` rows in
+  PARITY.md — never silent divergence.
+- Run the Rust example with `pnpm example:studio-rs run`. It is its own
+  workspace, so the root cargo gates do not cover it: when you touch it, also
+  run `cargo fmt --check`, `cargo check --all-targets`, and
+  `cargo clippy --all-targets -- -D warnings` inside `examples/flow-studio-rs/`
+  (CI runs fmt/clippy/check/test over the example's lib and tests with
+  --no-default-features, since its platform deps need GTK 4.14 system
+  libraries the Linux runner lacks — plus the
+  parity script; full `nsh check|test` runs locally).
 
 ### Test app (`tests/app/`)
 
