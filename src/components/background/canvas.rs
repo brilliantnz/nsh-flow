@@ -829,18 +829,20 @@ mod tests {
         // points); the canvas butt-capped arm ends at its extent. The
         // two must agree at every size/zoom, or the same cross would
         // render at different lengths per path.
-        for (size, zoom) in [(4.0, 1.0), (4.0, 0.5), (1.0, 8.0), (10.0, 0.25)] {
-            let arm = floor_extent(BackgroundVariant::Cross, size, zoom)
-                .expect("usable size and zoom have an extent");
-            let half = baked_line_width(BackgroundVariant::Cross, size, zoom)
-                .expect("usable size and zoom have a width")
-                / 2.0;
-            let shader_arm = arm.max(half).max(2.0 / zoom);
+        for size in [0.5, 1.0, 2.0, 4.0, 10.0, 64.0] {
+            for zoom in [0.1, 0.25, 0.5, 1.0, 2.0, 8.0, 16.0] {
+                let arm = floor_extent(BackgroundVariant::Cross, size, zoom)
+                    .expect("usable size and zoom have an extent");
+                let half = baked_line_width(BackgroundVariant::Cross, size, zoom)
+                    .expect("usable size and zoom have a width")
+                    / 2.0;
+                let shader_arm = arm.max(half).max(2.0 / zoom);
 
-            assert_eq!(
-                shader_arm, arm,
-                "shader arm must equal canvas arm at size {size}, zoom {zoom}",
-            );
+                assert_eq!(
+                    shader_arm, arm,
+                    "shader arm must equal canvas arm at size {size}, zoom {zoom}",
+                );
+            }
         }
     }
 

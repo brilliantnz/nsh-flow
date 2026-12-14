@@ -125,8 +125,8 @@ enum GridProgram {
 }
 
 /// Testing-only switch (experiment branch): when the
-/// `NSHF_FORCE_CANVAS_GRID` environment variable is set to a value other
-/// than `0`, the grid always takes the painted-canvas fallback, so the
+/// `NSHF_FORCE_CANVAS_GRID` environment variable is set to a non-empty
+/// value other than `0`, the grid always takes the painted-canvas fallback, so the
 /// canvas path can be exercised on platforms whose GPU would otherwise
 /// select the shader. Unset (the default everywhere), behavior is
 /// unchanged. Read once per process, so the first call wins; a test
