@@ -129,7 +129,9 @@ These rules apply to both TSX apps. The demo app lives in
   workspace, so the root cargo gates do not cover it: when you touch it, also
   run `cargo fmt --check`, `cargo check --all-targets`, and
   `cargo clippy --all-targets -- -D warnings` inside `examples/flow-studio-rs/`
-  (CI runs the same, plus `nsh check|test` and the parity script).
+  (CI runs fmt/clippy/check/test over the example's lib and tests — its bin
+  target needs GTK 4.14 system libraries the Linux runner lacks — plus the
+  parity script; full `nsh check|test` runs locally).
 
 ### Test app (`tests/app/`)
 

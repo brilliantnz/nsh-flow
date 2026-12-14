@@ -191,11 +191,14 @@ jobs:
         run: cargo test --locked
 
       # The RS example is its own workspace against this same target dir.
+      # Lib+tests only: the bin target pulls nsh-platform-linux, which
+      # needs GTK 4.14 system libraries ubuntu-latest does not ship. The
+      # full app including the bin is checked locally via nsh check|test.
       - name: Format Flow Studio RS example
         run: cargo fmt --manifest-path examples/flow-studio-rs/Cargo.toml --all -- --check
 
       - name: Clippy Flow Studio RS example
-        run: cargo clippy --manifest-path examples/flow-studio-rs/Cargo.toml --all-targets --locked -- -D warnings
+        run: cargo clippy --manifest-path examples/flow-studio-rs/Cargo.toml --lib --tests --locked -- -D warnings
 
   # Needs gate only, so formatting still runs on docs-only changes.
   nonrust:
@@ -281,15 +284,18 @@ jobs:
         working-directory: tests/app
         run: nsh test
 
-      # The Rust mirror of the TSX studio: same nsh setup, its own
-      # workspace, so it builds against the shared target directory.
+      # The Rust mirror of the TSX studio: its own workspace, built
+      # against the shared target directory. Lib+tests only, same GTK
+      # system-library limitation as the Rust job; the full nsh
+      # check|test (including the bin and the macOS visual capture)
+      # runs locally.
       - name: Check Flow Studio RS example
         working-directory: examples/flow-studio-rs
-        run: nsh check
+        run: cargo check --lib --tests --locked
 
       - name: Test Flow Studio RS example
         working-directory: examples/flow-studio-rs
-        run: nsh test
+        run: cargo test --lib --tests --locked
 
       # Temporary diagnostic: confirm generated artifact paths on the runner.
       - name: List generated runner artifacts
