@@ -10,7 +10,7 @@ use super::{
     Axis, DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, PathKind, PathOptions, RoutedPath,
     SmoothStepOptions, edge_center, handle_direction, is_between,
 };
-use crate::core::viewport::Point;
+use crate::core::viewport::{Point, Rect};
 
 /// Chooses the dominant travel direction between two gapped points.
 fn get_direction(source: Point, source_position: FlowPosition, target: Point) -> Point {
@@ -296,6 +296,55 @@ enum RouteSampling {
     PathOnly,
 }
 
+/// The smallest rectangle covering every candidate point.
+///
+/// Every route caller passes at least the two endpoints, so the empty case
+/// only keeps this helper total: it falls back to a zero-area rectangle at
+/// the origin and never panics.
+fn bounds_of_points(points: impl IntoIterator<Item = Point>) -> Rect {
+    let mut candidates = points.into_iter();
+    let first = candidates.next().unwrap_or_default();
+
+    let mut bounds = Rect::from_points(first, first);
+
+    for point in candidates {
+        bounds = bounds.union(Rect::from_points(point, point));
+    }
+
+    bounds
+}
+
+/// `bounds` grown by a few ulps of its largest coordinate.
+///
+/// A sampled cubic evaluates its Bernstein weights in floating point, so a
+/// sample on a hull edge can land an ulp outside the exact hull (a
+/// horizontal curve at `y = 50` samples at `y = 50.00000000000001`). The
+/// growth covers that rounding. It can only admit extra points to a
+/// distance check, never change one, so the result is unchanged at any
+/// size; 32 ulps is far past the handful a four-term weighted sum rounds
+/// by, and far below any interaction width.
+fn padded_for_sampling(bounds: Rect) -> Rect {
+    if !bounds.is_finite() {
+        return bounds;
+    }
+
+    let scale = bounds
+        .x
+        .abs()
+        .max((bounds.x + bounds.width).abs())
+        .max(bounds.y.abs())
+        .max((bounds.y + bounds.height).abs())
+        .max(1.0);
+    let padding = scale * f64::EPSILON * 32.0;
+
+    Rect {
+        x: bounds.x - padding,
+        y: bounds.y - padding,
+        width: bounds.width + 2.0 * padding,
+        height: bounds.height + 2.0 * padding,
+    }
+}
+
 /// Paints the route `kind` asks for, with its sampling polyline and end
 /// tangents.
 ///
@@ -308,12 +357,11 @@ pub fn routed_path(
     target: EdgeEndpoint,
     options: PathOptions,
 ) -> RoutedPath {
-    routed_path_inner(kind, source, target, options, RouteSampling::Sampled)
+    routed_path_inner(kind, source, target, options, RouteSampling::Sampled).0
 }
 
-/// The route `kind` asks for without its sampling polyline: the same path
-/// string, end tangents and label data as [`routed_path`], with `points`
-/// empty.
+/// The path-only route `kind` asks for: its [`RoutedPath`] plus the route
+/// bounds computed in the same pass.
 ///
 /// Paint, labels, focus stops and custom edge content read only the path
 /// string, the tangents and the label point, so they route through here and
@@ -322,17 +370,44 @@ pub fn routed_path(
 /// endpoint instead: the sampled polyline's first and last points are
 /// exactly the source and target endpoints for every kind (pinned by the
 /// parity test below).
-#[must_use = "the routed path is returned; no state is changed"]
-pub(crate) fn routed_path_only(
+///
+/// The bounds are a candidate-hull superset for the curved kinds and exact
+/// for the orthogonal kinds:
+///
+/// - `Bezier` and `SimpleBezier`: the source, both control points the cubic
+///   sampling interpolates, and the target, grown by a few ulps for the
+///   sampling arithmetic. A cubic point is a convex combination of those
+///   four points, so the rectangle spans the curve.
+/// - `Straight`: the two endpoints, which span the segment exactly.
+/// - `Step` and `SmoothStep`: every route point `smoothstep_parts` builds.
+///   The sampled polyline is those points, so route-point containment holds
+///   by construction (and is pinned by the containment test below). Each
+///   rounded corner is a quadratic curve through tangent points on the
+///   adjoining segments with the corner itself as control; that every arc
+///   point lies inside the rectangle follows by the convexity argument (an
+///   arc point is a convex combination of its tangent points and the
+///   corner), not by the test — distance measurement uses the corner
+///   polyline in any case.
+///
+/// Degenerate routes still produce a valid rectangle: coincident endpoints
+/// give a zero-area rectangle at that point.
+#[must_use = "the routed path and its bounds are returned; no state is changed"]
+pub(crate) fn routed_path_only_with_bounds(
     kind: PathKind,
     source: EdgeEndpoint,
     target: EdgeEndpoint,
     options: PathOptions,
-) -> RoutedPath {
-    routed_path_inner(kind, source, target, options, RouteSampling::PathOnly)
+) -> (RoutedPath, Rect) {
+    let (path, bounds) = routed_path_inner(kind, source, target, options, RouteSampling::PathOnly);
+
+    (
+        path,
+        bounds.expect("the path-only route always computes its bounds"),
+    )
 }
 
-/// The one route builder behind [`routed_path`] and [`routed_path_only`].
+/// The one route builder behind [`routed_path`] and
+/// [`routed_path_only_with_bounds`].
 ///
 /// The kinds share this implementation so the two variants cannot drift:
 /// `PathOnly` runs the identical path, tangent and label computation and
@@ -340,13 +415,26 @@ pub(crate) fn routed_path_only(
 /// route points internally (the path string bends around them and the
 /// tangents read them); dropping the vec afterwards saves only its
 /// retention, while the curved kinds skip the sampling itself.
+///
+/// The bounds are computed in this same pass from the candidate points each
+/// arm already builds, and returned as `Some` only on the path-only form;
+/// see [`routed_path_only_with_bounds`] for the candidate sets, where
+/// route-point containment is test-proven and rounded-corner arc
+/// containment is by the convexity argument stated there. The sampled form
+/// returns `None`: its callers discard the rectangle, so it must not charge
+/// the public sampled route for a hull nobody reads — and `None` makes any
+/// future misuse loud instead of silently reading a zero rectangle.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one match builds every kind so the sampled and path-only variants cannot drift"
+)]
 fn routed_path_inner(
     kind: PathKind,
     source: EdgeEndpoint,
     target: EdgeEndpoint,
     options: PathOptions,
     sampling: RouteSampling,
-) -> RoutedPath {
+) -> (RoutedPath, Option<Rect>) {
     match kind {
         PathKind::Bezier => {
             let curvature = options.curvature.unwrap_or(DEFAULT_CURVATURE);
@@ -354,47 +442,83 @@ fn routed_path_inner(
             let (source_tangent, target_tangent) =
                 cubic_tangents(source.point, target.point, source_control, target_control);
 
-            RoutedPath {
-                path: bezier_path(source, target, curvature),
-                points: match sampling {
-                    RouteSampling::Sampled => {
-                        sample_cubic(source.point, source_control, target_control, target.point)
-                    }
-                    RouteSampling::PathOnly => Vec::new(),
+            // The candidate hull uses the same control points `sample_cubic`
+            // interpolates below, so the curve can never leave it.
+            let bounds = match sampling {
+                RouteSampling::PathOnly => Some(padded_for_sampling(bounds_of_points([
+                    source.point,
+                    source_control,
+                    target_control,
+                    target.point,
+                ]))),
+                RouteSampling::Sampled => None,
+            };
+
+            (
+                RoutedPath {
+                    path: bezier_path(source, target, curvature),
+                    points: match sampling {
+                        RouteSampling::Sampled => {
+                            sample_cubic(source.point, source_control, target_control, target.point)
+                        }
+                        RouteSampling::PathOnly => Vec::new(),
+                    },
+                    source_tangent,
+                    target_tangent,
                 },
-                source_tangent,
-                target_tangent,
-            }
+                bounds,
+            )
         }
         PathKind::SimpleBezier => {
             let (source_control, target_control) = simple_bezier_control_points(source, target);
             let (source_tangent, target_tangent) =
                 cubic_tangents(source.point, target.point, source_control, target_control);
 
-            RoutedPath {
-                path: simple_bezier_path(source, target),
-                points: match sampling {
-                    RouteSampling::Sampled => {
-                        sample_cubic(source.point, source_control, target_control, target.point)
-                    }
-                    RouteSampling::PathOnly => Vec::new(),
+            let bounds = match sampling {
+                RouteSampling::PathOnly => Some(padded_for_sampling(bounds_of_points([
+                    source.point,
+                    source_control,
+                    target_control,
+                    target.point,
+                ]))),
+                RouteSampling::Sampled => None,
+            };
+
+            (
+                RoutedPath {
+                    path: simple_bezier_path(source, target),
+                    points: match sampling {
+                        RouteSampling::Sampled => {
+                            sample_cubic(source.point, source_control, target_control, target.point)
+                        }
+                        RouteSampling::PathOnly => Vec::new(),
+                    },
+                    source_tangent,
+                    target_tangent,
                 },
-                source_tangent,
-                target_tangent,
-            }
+                bounds,
+            )
         }
         PathKind::Straight => {
             let (source_tangent, target_tangent) = polyline_tangents(&[source.point, target.point]);
 
-            RoutedPath {
-                path: straight_path(source.point, target.point),
-                points: match sampling {
-                    RouteSampling::Sampled => vec![source.point, target.point],
-                    RouteSampling::PathOnly => Vec::new(),
+            let bounds = match sampling {
+                RouteSampling::PathOnly => Some(Rect::from_points(source.point, target.point)),
+                RouteSampling::Sampled => None,
+            };
+
+            (
+                RoutedPath {
+                    path: straight_path(source.point, target.point),
+                    points: match sampling {
+                        RouteSampling::Sampled => vec![source.point, target.point],
+                        RouteSampling::PathOnly => Vec::new(),
+                    },
+                    source_tangent,
+                    target_tangent,
                 },
-                source_tangent,
-                target_tangent,
-            }
+                bounds,
+            )
         }
         PathKind::Step => {
             let smooth = SmoothStepOptions {
@@ -408,15 +532,25 @@ fn routed_path_inner(
             let (path, points) = smoothstep_parts(source, target, smooth);
             let (source_tangent, target_tangent) = polyline_tangents(&points);
 
-            RoutedPath {
-                path,
-                points: match sampling {
-                    RouteSampling::Sampled => points,
-                    RouteSampling::PathOnly => Vec::new(),
+            // The sampled polyline is exactly these route points. With a
+            // zero border radius there are no arcs to span beyond them.
+            let bounds = match sampling {
+                RouteSampling::PathOnly => Some(bounds_of_points(points.iter().copied())),
+                RouteSampling::Sampled => None,
+            };
+
+            (
+                RoutedPath {
+                    path,
+                    points: match sampling {
+                        RouteSampling::Sampled => points,
+                        RouteSampling::PathOnly => Vec::new(),
+                    },
+                    source_tangent,
+                    target_tangent,
                 },
-                source_tangent,
-                target_tangent,
-            }
+                bounds,
+            )
         }
         PathKind::SmoothStep => {
             let default = SmoothStepOptions::default();
@@ -429,15 +563,30 @@ fn routed_path_inner(
             let (path, points) = smoothstep_parts(source, target, smooth);
             let (source_tangent, target_tangent) = polyline_tangents(&points);
 
-            RoutedPath {
-                path,
-                points: match sampling {
-                    RouteSampling::Sampled => points,
-                    RouteSampling::PathOnly => Vec::new(),
+            // The sampled polyline is exactly these route points, so
+            // route-point containment is by construction. Each rounded
+            // corner arcs from a tangent point on one adjoining segment,
+            // through the corner as its quadratic control, to a tangent
+            // point on the next segment; that it stays inside the
+            // rectangle is the convexity argument in
+            // `routed_path_only_with_bounds`, not something the test proves.
+            let bounds = match sampling {
+                RouteSampling::PathOnly => Some(bounds_of_points(points.iter().copied())),
+                RouteSampling::Sampled => None,
+            };
+
+            (
+                RoutedPath {
+                    path,
+                    points: match sampling {
+                        RouteSampling::Sampled => points,
+                        RouteSampling::PathOnly => Vec::new(),
+                    },
+                    source_tangent,
+                    target_tangent,
                 },
-                source_tangent,
-                target_tangent,
-            }
+                bounds,
+            )
         }
     }
 }
@@ -573,7 +722,8 @@ mod tests {
             for (source, target, fixture) in fixtures {
                 for kind in kinds {
                     let sampled = routed_path(kind, source, target, options);
-                    let only = routed_path_only(kind, source, target, options);
+                    let (only, _bounds) =
+                        routed_path_only_with_bounds(kind, source, target, options);
 
                     assert_eq!(
                         only.path, sampled.path,
@@ -601,6 +751,113 @@ mod tests {
                         Some(&target.point),
                         "{kind:?} ({fixture}, {options_name}): the sampled polyline ends exactly at the target endpoint, so a marker tip may read the endpoint",
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn route_bounds_contain_every_sampled_point() {
+        let endpoint = |x: f64, y: f64, side: FlowPosition| EdgeEndpoint {
+            point: Point { x, y },
+            side,
+        };
+        let fixtures = [
+            (
+                endpoint(0.0, 0.0, FlowPosition::Right),
+                endpoint(100.0, 100.0, FlowPosition::Left),
+                "right to left, diagonal",
+            ),
+            (
+                endpoint(0.0, 0.0, FlowPosition::Bottom),
+                endpoint(0.0, 100.0, FlowPosition::Top),
+                "bottom to top, vertical",
+            ),
+            (
+                endpoint(0.0, 0.0, FlowPosition::Right),
+                endpoint(10.0, 60.0, FlowPosition::Right),
+                "right to right, same-side overlap",
+            ),
+            (
+                endpoint(200.0, 50.0, FlowPosition::Left),
+                endpoint(100.0, 50.0, FlowPosition::Left),
+                "left to left, facing away",
+            ),
+            (
+                endpoint(50.0, 50.0, FlowPosition::Right),
+                endpoint(50.0, 50.0, FlowPosition::Right),
+                "same point, same side",
+            ),
+            (
+                endpoint(100.0, 100.0, FlowPosition::Left),
+                endpoint(0.0, 0.0, FlowPosition::Right),
+                "reversed endpoints",
+            ),
+            (
+                endpoint(300.0, 200.0, FlowPosition::Top),
+                endpoint(50.0, 20.0, FlowPosition::Bottom),
+                "top to bottom, reversed travel",
+            ),
+            (
+                endpoint(-40.0, -30.0, FlowPosition::Right),
+                endpoint(-40.0, 90.0, FlowPosition::Left),
+                "negative coordinates, shared x",
+            ),
+        ];
+        let kinds = [
+            PathKind::Bezier,
+            PathKind::SimpleBezier,
+            PathKind::Straight,
+            PathKind::Step,
+            PathKind::SmoothStep,
+        ];
+        let options_cases = [
+            ("default options", PathOptions::default()),
+            (
+                "large radius and curvature",
+                PathOptions {
+                    curvature: Some(1.5),
+                    border_radius: Some(80.0),
+                    offset: Some(30.0),
+                    step_position: Some(0.25),
+                    center: Some(Point { x: 7.0, y: 9.0 }),
+                },
+            ),
+            (
+                "zero radius",
+                PathOptions {
+                    border_radius: Some(0.0),
+                    ..PathOptions::default()
+                },
+            ),
+        ];
+
+        for (options_name, options) in options_cases {
+            for (source, target, fixture) in fixtures {
+                for kind in kinds {
+                    let sampled = routed_path(kind, source, target, options);
+                    let (only, bounds) =
+                        routed_path_only_with_bounds(kind, source, target, options);
+
+                    assert!(
+                        only.points.is_empty(),
+                        "{kind:?} ({fixture}, {options_name}): the bounds route carries no sampled points",
+                    );
+                    assert_eq!(
+                        only.path, sampled.path,
+                        "{kind:?} ({fixture}, {options_name}): the bounds route keeps the sampled path",
+                    );
+                    assert!(
+                        bounds.is_finite(),
+                        "{kind:?} ({fixture}, {options_name}): the bounds stay finite, got {bounds:?}",
+                    );
+
+                    for point in &sampled.points {
+                        assert!(
+                            bounds.contains_point(*point),
+                            "{kind:?} ({fixture}, {options_name}): sampled point {point:?} lies outside bounds {bounds:?}",
+                        );
+                    }
                 }
             }
         }
