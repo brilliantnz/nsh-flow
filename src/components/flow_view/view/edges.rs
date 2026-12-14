@@ -717,6 +717,13 @@ enum PinchEndAction {
 /// step was dropped at the epsilon gate or the limit, and the committed
 /// viewport already is the correct final. A gesture end settles from the
 /// start only when it is allowed and no step applied.
+///
+/// Every end that can run where the native binding owns the zoom source
+/// leaves it inside the limits: a settle applies its clamped viewport, and
+/// a cancel resyncs on native-visual platforms. A phase end finishes
+/// without a write-back because in NSH 0.9.0 it only arrives on platforms
+/// whose display is written from Rust (see
+/// `a_phase_end_never_closes_a_native_visual_pinch`).
 fn pinch_end_action(source: PinchEndSource, stepped: bool, gated: bool) -> PinchEndAction {
     if gated {
         return PinchEndAction::Cancel;
@@ -1257,8 +1264,12 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
 mod tests {
     use super::*;
 
+    use nsh_core::platform::Os;
+
     use crate::components::flow_view::placement::PlacedNodes;
     use crate::core::viewport::Rect;
+
+    use super::super::viewport::{PinchPlatform, pinch_platform};
 
     #[test]
     fn margin_free_paint_caps_at_the_edge_limit() {
@@ -1312,6 +1323,29 @@ mod tests {
             Settle,
             "an allowed unstepped gesture end must settle from the start",
         );
+    }
+
+    #[test]
+    fn a_phase_end_never_closes_a_native_visual_pinch() {
+        // The `PinchEvent` phase end is the only pinch end that finishes
+        // without a source write-back. In NSH 0.9.0 `PinchEvent` phases are
+        // delivered only for touchpad pinches: `onPinch` is documented for
+        // macOS, Linux, the GPUI backend and Safari (Windows and the other
+        // browsers report a touchpad pinch as Control + wheel), touchscreen
+        // pinches are `onPinchStart`/`onPinchEnd` gesture events, and only
+        // the macOS, Linux and web platform crates emit pinch phases. Every
+        // phase-delivering platform is therefore a Rust-written display,
+        // never one that binds the native zoom source, so the source cannot
+        // overshoot where a phase end arrives. Re-audit on every NSH bump: a
+        // platform that starts delivering phases while binding the native
+        // zoom needs the write-back first.
+        for os in [Os::MacOs, Os::Linux, Os::Web] {
+            assert_ne!(
+                pinch_platform(Some(os)),
+                PinchPlatform::NativeVisual,
+                "{os:?} delivers pinch phases, so it must not bind the native zoom source",
+            );
+        }
     }
 
     #[test]
