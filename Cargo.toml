@@ -60,6 +60,10 @@ name = "grid_math"
 harness = false
 
 [[bench]]
+name = "grid_paint"
+harness = false
+
+[[bench]]
 name = "resize"
 harness = false
 

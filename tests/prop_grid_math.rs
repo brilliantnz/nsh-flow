@@ -1,12 +1,12 @@
-//! Grid-math properties (Phase 0 baseline).
+//! Grid-math properties.
 //!
 //! Pins the background coarsening contracts through local mirrors of the
-//! spacing/mark-count math in `src/components/background.rs:408-507`:
+//! spacing/mark-count math in `src/components/background.rs`:
 //! `first_mark` keeps the offset phase, doubled spacing stays a subset of the
 //! fine grid, fitted spacing fits one frame, and marks fit the screen-space
 //! bound. Those helpers are private and the painter is `pub(crate)`, so the
 //! math is replicated here instead of called; no visibility was widened for
-//! this phase. If the painter's coarsening constants change, this mirror must
+//! this. If the painter's coarsening constants change, this mirror must
 //! change with it. Every run uses a fixed seed with a limited case count, so
 //! a failure replays byte-identically without a seed file.
 
@@ -36,7 +36,11 @@ const COARSEN_STEP: f64 = 2.0;
 const MAX_COARSEN: u32 = 32;
 
 /// The overscan multiple per side (mirrors `background.rs`).
-const PATTERN_OVERSCAN: f64 = 2.0;
+const PATTERN_OVERSCAN: f64 = 0.5;
+
+/// The smallest gap the pattern keeps on screen, in screen points (mirrors
+/// `background.rs`).
+const MIN_SCREEN_GAP: f64 = 8.0;
 
 /// Local mirror of `first_mark` in `background.rs` (see module docs).
 fn first_mark(start: f64, offset: f64, spacing: f64) -> f64 {
@@ -89,9 +93,10 @@ fn fitted_spacing(
     right: f64,
     bottom: f64,
     gap: f64,
+    zoom: f64,
     variant: BackgroundVariant,
 ) -> Option<f64> {
-    if !gap.is_finite() || gap <= 0.0 {
+    if !gap.is_finite() || gap <= 0.0 || !zoom.is_finite() || zoom <= 0.0 {
         return None;
     }
 
@@ -102,9 +107,11 @@ fn fitted_spacing(
             return None;
         }
 
-        let marks = mark_count(left, top, right, bottom, spacing, variant);
+        let screen_gap = spacing * zoom;
 
-        if marks <= MAX_MARKS {
+        if screen_gap >= MIN_SCREEN_GAP
+            && mark_count(left, top, right, bottom, spacing, variant) <= MAX_MARKS
+        {
             return Some(spacing);
         }
 
@@ -210,11 +217,15 @@ fn fitted_spacing_fits_one_frame() {
             ][variant_i];
             let (left, top, right, bottom) = overscanned_rect(zoom);
 
-            if let Some(spacing) = fitted_spacing(left, top, right, bottom, gap, variant) {
+            if let Some(spacing) = fitted_spacing(left, top, right, bottom, gap, zoom, variant) {
                 let marks = mark_count(left, top, right, bottom, spacing, variant);
                 prop_assert!(
                     marks <= MAX_MARKS,
                     "fitted spacing {spacing} must fit one frame, got {marks} marks"
+                );
+                prop_assert!(
+                    spacing * zoom >= MIN_SCREEN_GAP,
+                    "fitted spacing {spacing} at zoom {zoom} must keep a screen gap of at least {MIN_SCREEN_GAP}"
                 );
             }
 

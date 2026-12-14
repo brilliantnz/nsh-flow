@@ -1,17 +1,18 @@
-//! Grid spacing/mark-count math micro-benchmarks (Phase 0 baseline).
+//! Grid spacing/mark-count math micro-benchmarks.
 //!
-//! Mirrors the math shapes of `src/components/background.rs:408-507`
+//! Mirrors the math shapes of `src/components/background.rs`
 //! (`fitted_spacing` / `mark_count` / `first_mark` / `axis_marks`) at 900x600,
 //! gaps 4 / 20, and zooms 0.25-2.0.
 //!
-//! Divergence (deliberate, Phase 0): those helpers are private functions, and
-//! the full `paint_background` is `pub(crate)`, so this bench replicates the
-//! minimal math locally instead of calling it. No visibility was widened for
-//! this phase. If the painter's coarsening constants (`MAX_MARKS`,
-//! `COARSEN_STEP`, `MAX_COARSEN`, `PATTERN_OVERSCAN`) change, this mirror must
-//! change with them; the property tests in `tests/perf_properties.rs` pin the
-//! observable contracts (offset phase, doubled-spacing subset, mark bound) so
-//! drift fails loudly.
+//! Divergence (deliberate): those helpers are private functions, and the full
+//! `paint_background` is `pub(crate)`, so this bench replicates the minimal
+//! math locally instead of calling it. No visibility was widened for
+//! benching. If the painter's coarsening constants (`MAX_MARKS`,
+//! `MIN_SCREEN_GAP`, `COARSEN_STEP`, `MAX_COARSEN`, `PATTERN_OVERSCAN`)
+//! change, this mirror must change with them; the property tests in
+//! `tests/prop_grid_math.rs` pin the observable contracts (offset phase,
+//! doubled-spacing subset, mark bound) so drift fails loudly. The actual
+//! `Painter` recording cost is measured separately in `benches/grid_paint.rs`.
 
 use std::hint::black_box;
 
@@ -28,7 +29,11 @@ const COARSEN_STEP: f64 = 2.0;
 const MAX_COARSEN: u32 = 32;
 
 /// The overscan multiple per side (mirrors `background.rs`).
-const PATTERN_OVERSCAN: f64 = 2.0;
+const PATTERN_OVERSCAN: f64 = 0.5;
+
+/// The smallest gap the pattern keeps on screen, in screen points (mirrors
+/// `background.rs`).
+const MIN_SCREEN_GAP: f64 = 8.0;
 
 /// The number of marks a grid with `spacing` fills the rectangle with.
 ///
@@ -59,8 +64,9 @@ fn mark_count(
     }
 }
 
-/// The spacing the pattern is painted at: `gap`, doubled until one frame can
-/// draw its marks.
+/// The spacing the pattern is painted at: `gap`, doubled until one screen
+/// step is at least [`MIN_SCREEN_GAP`] and one frame stays within
+/// [`MAX_MARKS`].
 ///
 /// Mirrors `fitted_spacing` in `background.rs`.
 fn fitted_spacing(
@@ -69,9 +75,10 @@ fn fitted_spacing(
     right: f64,
     bottom: f64,
     gap: f64,
+    zoom: f64,
     variant: BackgroundVariant,
 ) -> Option<f64> {
-    if !gap.is_finite() || gap <= 0.0 {
+    if !gap.is_finite() || gap <= 0.0 || !zoom.is_finite() || zoom <= 0.0 {
         return None;
     }
 
@@ -82,9 +89,11 @@ fn fitted_spacing(
             return None;
         }
 
-        let marks = mark_count(left, top, right, bottom, spacing, variant);
+        let screen_gap = spacing * zoom;
 
-        if marks <= MAX_MARKS {
+        if screen_gap >= MIN_SCREEN_GAP
+            && mark_count(left, top, right, bottom, spacing, variant) <= MAX_MARKS
+        {
             return Some(spacing);
         }
 
@@ -151,7 +160,7 @@ fn overscanned_rect(zoom: f64) -> (f64, f64, f64, f64) {
 /// One frame of grid math: spacing, phase, and per-axis counts.
 fn frame_math(zoom: f64, gap: f64, variant: BackgroundVariant) -> Option<(f64, f64, u32, u32)> {
     let (left, top, right, bottom) = overscanned_rect(zoom);
-    let spacing = fitted_spacing(left, top, right, bottom, gap, variant)?;
+    let spacing = fitted_spacing(left, top, right, bottom, gap, zoom, variant)?;
     let start_x = first_mark(left, 0.0, spacing);
     let start_y = first_mark(top, 0.0, spacing);
     let columns = axis_marks(start_x, right, spacing);
