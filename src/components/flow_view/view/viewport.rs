@@ -95,8 +95,11 @@ pub(super) struct ViewportState {
     ///
     /// Every painted scale binds this node, never [`ViewportState::zoom`].
     /// On Rust-driven platforms the source is already clamped, so the two
-    /// agree; on native-visual platforms the display hard-stops at the
-    /// limits while the source overshoots until the gesture end resyncs it.
+    /// agree; on native-visual platforms the source can overshoot the
+    /// limits mid-gesture while the display holds at them. The node is a
+    /// static clamp, a pure function of the source, so resyncing the source
+    /// at gesture end does not itself move the picture; reversing past a
+    /// limit still holds the display until the source re-enters the range.
     /// The bounds are frozen at build, like the `zoom_on_pinch` binding
     /// itself: a later limit-prop change does not rebuild the clamp.
     pub(super) zoom_display: AnimatedNode,
@@ -156,7 +159,14 @@ impl ViewportState {
         let pan_x = animated_value(px(initial.x));
         let pan_y = animated_value(px(initial.y));
         let zoom = animated_value(px(initial.zoom));
-        let zoom_display = zoom.diff_clamp(px(limits.min_zoom()), px(limits.max_zoom()));
+        // A static clamp, not a stateful `diff_clamp`: the display is a pure
+        // function of the source, so a gesture-end resync of the source does
+        // not itself move the picture, and a reverse past a limit holds at
+        // the limit until the source re-enters the range. `interpolate`
+        // clamps extrapolation on both sides by default, which is exactly
+        // the clamp the display needs.
+        let (min_zoom, max_zoom) = (px(limits.min_zoom()), px(limits.max_zoom()));
+        let zoom_display = zoom.interpolate(&[min_zoom, max_zoom], &[min_zoom, max_zoom]);
         let pinch_sink = animated_value(px(1.0));
         let gesture_x = animated_value(0.0);
         let gesture_y = animated_value(0.0);
