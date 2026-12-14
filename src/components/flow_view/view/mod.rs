@@ -516,7 +516,7 @@ fn visible_rect_from(
     let size = size.get();
     // A running pan has already moved the view: culling reads its
     // viewport so nothing pops in or out mid-drag.
-    let viewport = live_viewport.get().unwrap_or_else(|| viewport.get());
+    let viewport = super::effective_viewport(live_viewport, viewport);
 
     Some(cull_rect(size, viewport))
 }

@@ -1570,14 +1570,19 @@ fn component_modules_have_files_and_registry_entries() {
         modules_seen += 1;
 
         let file = PathBuf::from(format!("src/components/{}.rs", item.name));
+        let folder_entry = PathBuf::from(format!("src/components/{}/mod.rs", item.name));
 
-        if !sources.iter().any(|source| source.relative == file) {
+        if !sources
+            .iter()
+            .any(|source| source.relative == file || source.relative == folder_entry)
+        {
             failures.push(format!(
-                "{}:{}: `pub mod {};` has no {}",
+                "{}:{}: `pub mod {};` has no {} or {}",
                 modules.relative.display(),
                 item.line + 1,
                 item.name,
                 file.display(),
+                folder_entry.display(),
             ));
         }
     }

@@ -22,7 +22,7 @@ use nsh_core::color::Hsla;
 use nsh_core::element::AnimatedNode;
 use nsh_core::shader::{Shader, ShaderError};
 
-use super::BackgroundVariant;
+use super::{BackgroundVariant, variant_thickness};
 
 /// The program for every variant.
 ///
@@ -69,20 +69,33 @@ fn shade(uv: vec2f) -> vec4f {
         // Lines: one hairline per axis through every pattern point.
         d = min(abs(cell.x), abs(cell.y)) - half;
     } else {
-        // Cross: two arms of `arm` half-length, `size` thick, per point. The
-        // arm keeps at least two screen points so a zoomed-out cross still
+        // Cross: a flat plus per point — two boxes of `size` thickness whose
+        // arms end flat at `arm` from the center, with no cap bulging past
+        // it, matching the canvas painter's butt-capped strokes. The arm
+        // keeps at least two screen points so a zoomed-out cross still
         // reads as a plus instead of collapsing into a dot.
         let arm = max(uniforms.arm, max(half, 2.0));
-        let across = length(vec2f(max(abs(cell.x) - arm, 0.0), cell.y));
-        let down = length(vec2f(cell.x, max(abs(cell.y) - arm, 0.0)));
-        d = min(across, down) - half;
+        let qx = abs(cell.x);
+        let qy = abs(cell.y);
+        let horiz = length(vec2f(max(qx - arm, 0.0), max(qy - half, 0.0)))
+            + min(max(qx - arm, qy - half), 0.0);
+        let vert = length(vec2f(max(qx - half, 0.0), max(qy - arm, 0.0)))
+            + min(max(qx - half, qy - arm), 0.0);
+        d = min(horiz, vert);
     }
 
     let a = 1.0 - smoothstep(-px, px, d);
-    return vec4f(
-        mix(uniforms.fill.rgb, uniforms.ink.rgb, a),
-        mix(uniforms.fill.a, uniforms.ink.a, a)
-    );
+    // Mix in premultiplied space, then unpremultiply: the result stays
+    // straight alpha (the shader convention), but mixing the straight
+    // colors directly would blend toward the fill's rgb where coverage
+    // is partial — with a transparent fill that rgb is black, so every
+    // mark edge darkened into a visible ring around a flat center.
+    let alpha = mix(uniforms.fill.a, uniforms.ink.a, a);
+    if (alpha <= 0.0001) {
+        return vec4f(0.0);
+    }
+    let rgb = mix(uniforms.fill.rgb * uniforms.fill.a, uniforms.ink.rgb * uniforms.ink.a, a) / alpha;
+    return vec4f(rgb, alpha);
 }
 ";
 
@@ -192,15 +205,10 @@ impl GridPattern {
         }
     }
 
-    /// The thickness in flow points: a dot is as wide as its diameter, a line
-    /// draws one point thinner so a grid reads lighter than the dots, and a
-    /// cross's arms stay thin.
+    /// The thickness in flow points, by the shared per-variant rule in
+    /// [`variant_thickness`].
     fn thickness(&self) -> f64 {
-        match self.variant {
-            BackgroundVariant::Dots => self.size,
-            BackgroundVariant::Lines => (self.size - 1.0).clamp(1.0, 2.0),
-            BackgroundVariant::Cross => self.size.min(2.0),
-        }
+        variant_thickness(self.variant, self.size)
     }
 }
 
