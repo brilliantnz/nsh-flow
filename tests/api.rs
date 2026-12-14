@@ -34,6 +34,11 @@
 //! unchanged item name. While the crate is 0.1.x the list only grows; the
 //! reviewed removals are the one exception, listed in `ALIGNMENT_REMOVALS`.
 //! Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
+//!
+//! The snapshot pins the default surface only: a `pub mod` gated on a
+//! cargo feature (`#[cfg(feature = ...)]`) is off in the default build,
+//! so it is not listed. The source-hygiene checks still scan such a
+//! module's public items (docs, naming, color literals).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::env;
@@ -1405,7 +1410,18 @@ fn public_surface() -> BTreeSet<String> {
     let mut surface = BTreeSet::new();
 
     for item in pub_items(lib) {
-        if item.kind == ItemKind::Mod {
+        // Only the `stats` module is exempt from the default surface: it
+        // exists only with `--features stats`, so listing it would read
+        // as default API. Any other feature-gated module must be
+        // allowlisted here deliberately, so new gated API fails loudly
+        // instead of hiding. Assumes one single-condition
+        // `#[cfg(feature = "...")]` directly above the `pub mod`
+        // (attributes contiguous, no doc line between); anything else
+        // shows up in the snapshot and gets reviewed by hand.
+        let feature_gated =
+            item.name == "stats" && lib.attributes_above(item.line).contains("cfg(feature");
+
+        if item.kind == ItemKind::Mod && !feature_gated {
             surface.insert(format!("{} {}", item.kind.label(), item.name));
         }
     }
