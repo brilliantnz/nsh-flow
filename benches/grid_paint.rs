@@ -2,7 +2,8 @@
 //!
 //! Measures the actual `Painter` path-building cost of one grid frame: the
 //! per-mark `move_to`/`arc` (dots), `move_to`/`line_to` (lines, crosses)
-//! recording loops `paint_background` runs in `src/components/background.rs`.
+//! recording loops `paint_background` runs in
+//! `src/components/background/canvas.rs`.
 //! `paint_background` is `pub(crate)`, so the loops are mirrored here with
 //! constant coordinates and constant mark sizes: recording cost is per
 //! recorded op, not per rasterized pixel, so a constant radius or arm

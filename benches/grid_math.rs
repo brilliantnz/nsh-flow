@@ -1,6 +1,6 @@
 //! Grid spacing/mark-count math micro-benchmarks.
 //!
-//! Mirrors the math shapes of `src/components/background.rs`
+//! Mirrors the math shapes of `src/components/background/canvas.rs`
 //! (`fitted_spacing` / `mark_count` / `first_mark` / `axis_marks`) at 900x600,
 //! gaps 4 / 20, and zooms 0.25-2.0.
 //!

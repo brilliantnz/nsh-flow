@@ -1,7 +1,7 @@
 //! Grid-math properties.
 //!
 //! Pins the background coarsening contracts through local mirrors of the
-//! spacing/mark-count math in `src/components/background.rs`:
+//! spacing/mark-count math in `src/components/background/canvas.rs`:
 //! `first_mark` keeps the offset phase, doubled spacing stays a subset of the
 //! fine grid, fitted spacing fits one frame, and marks fit the screen-space
 //! bound. Those helpers are private and the painter is `pub(crate)`, so the

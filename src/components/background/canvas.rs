@@ -824,6 +824,27 @@ mod tests {
     }
 
     #[test]
+    fn shader_cross_arm_matches_the_canvas_arm() {
+        // The shader floors its box arm at max(arm, half, two screen
+        // points); the canvas butt-capped arm ends at its extent. The
+        // two must agree at every size/zoom, or the same cross would
+        // render at different lengths per path.
+        for (size, zoom) in [(4.0, 1.0), (4.0, 0.5), (1.0, 8.0), (10.0, 0.25)] {
+            let arm = floor_extent(BackgroundVariant::Cross, size, zoom)
+                .expect("usable size and zoom have an extent");
+            let half = baked_line_width(BackgroundVariant::Cross, size, zoom)
+                .expect("usable size and zoom have a width")
+                / 2.0;
+            let shader_arm = arm.max(half).max(2.0 / zoom);
+
+            assert_eq!(
+                shader_arm, arm,
+                "shader arm must equal canvas arm at size {size}, zoom {zoom}",
+            );
+        }
+    }
+
+    #[test]
     fn floor_extent_rejects_unusable_inputs() {
         for zoom in [0.0, -1.0, f64::NAN, f64::INFINITY] {
             assert_eq!(
