@@ -17,6 +17,10 @@ export const runCurrent = signal<string | null>(null);
 export const runSpeed = signal(380);
 
 let timer: number | null = null;
+// Bumped whenever a run begins or stops, so a timer scheduled by an older
+// run can tell it is stale and stand down instead of advancing the new
+// run (the clearTimeout/cancel path alone has a fire-then-clear race).
+let runGeneration = 0;
 let originalAnimated = new Map<string, boolean>();
 
 function clearTimer(): void {
@@ -112,6 +116,8 @@ function computeOrder(from: string | undefined, graph: RunGraph): string[] {
 function begin(from?: string): boolean {
   if (runStatus() === 'running') stopRun(false);
 
+  runGeneration++;
+
   const edges = flow.getEdges();
   const graph = buildRunGraph(edges);
   const order = computeOrder(from, graph);
@@ -165,7 +171,11 @@ function advance(): void {
   recordEvent('run', 'step', `${step + 1}/${order.length} ${id}`);
 
   if (runMode() === 'auto') {
+    const generation = runGeneration;
+
     timer = setTimeout(() => {
+      if (generation !== runGeneration) return;
+
       timer = null;
       advance();
     }, runSpeed());
@@ -198,6 +208,7 @@ export function stepRun(from?: string): void {
     if (!begin(from)) return;
   } else {
     clearTimer();
+    runGeneration++;
   }
 
   runMode.set('step');
@@ -207,6 +218,7 @@ export function stepRun(from?: string): void {
 /** Stops the run and restores the edges it animated. */
 export function stopRun(record = true): void {
   clearTimer();
+  runGeneration++;
 
   const current = runCurrent();
 
