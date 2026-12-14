@@ -10,6 +10,7 @@
     "app:test": "node scripts/nsh.mjs tests/app test",
     "app:run": "node scripts/nsh.mjs tests/app run",
     "example:studio": "node scripts/nsh.mjs examples/flow-studio-tsx",
+    "example:studio-rs": "node scripts/nsh.mjs examples/flow-studio-rs",
     "prepare": "lefthook install"
   },
   "devDependencies": {
