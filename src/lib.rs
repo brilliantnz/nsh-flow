@@ -18,6 +18,15 @@ pub mod controller;
 // `ElementData` link resolves in the parent module's scope.
 pub mod core;
 
+/// Render counters for tests and benchmarks, behind the `stats` feature.
+///
+/// Hidden test/bench instrumentation only: off by default, so this module
+/// is not part of the default public surface and default builds contain
+/// no counter code.
+#[cfg(feature = "stats")]
+#[doc(hidden)]
+pub mod stats;
+
 pub use bridge::{
     AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
     Connection, ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, ConnectionMode,

@@ -25,6 +25,11 @@ autobenches = false
 [lib]
 path = "src/lib.rs"
 
+[features]
+# Test/bench-only render counters (`nsh_flow::stats`): off by default, so the
+# module and every increment site are compiled out of default builds.
+stats = []
+
 [dependencies]
 log = "0.4"
 nsh-base = { version = "0.9" }
@@ -89,6 +94,10 @@ harness = false
 
 [[bench]]
 name = "controller"
+harness = false
+
+[[bench]]
+name = "render_stats"
 harness = false
 
 [lints.rust]

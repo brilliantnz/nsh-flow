@@ -383,6 +383,9 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             .rect(bounds_of(0.0, 0.0, width, height))
             .fill();
 
+        #[cfg(feature = "stats")]
+        crate::stats::record_minimap_draw_calls(1);
+
         // Tracked reads: the picture follows node and viewport commits, and
         // the folded generation moves the carried boxes before the commit.
         let nodes = paint_scope.placed.get();
@@ -409,6 +412,9 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                     .move_to(points(from.x), points(from.y))
                     .line_to(points(to.x), points(to.y))
                     .stroke();
+
+                #[cfg(feature = "stats")]
+                crate::stats::record_minimap_draw_calls(1);
             }
         }
 
@@ -431,6 +437,9 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                 .rect(rect)
                 .fill();
 
+            #[cfg(feature = "stats")]
+            crate::stats::record_minimap_draw_calls(1);
+
             if let Some(stroke) = node_stroke {
                 let width = stroke_width(
                     node_stroke_width,
@@ -443,6 +452,9 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                     .begin_path()
                     .rect(rect)
                     .stroke();
+
+                #[cfg(feature = "stats")]
+                crate::stats::record_minimap_draw_calls(1);
             }
         }
 
@@ -483,6 +495,14 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                 viewport_height,
             ))
             .fill();
+
+        // The four mask bands above are four fills, counted together.
+        #[cfg(feature = "stats")]
+        crate::stats::record_minimap_draw_calls(4);
+
+        // The viewport stroke that follows.
+        #[cfg(feature = "stats")]
+        crate::stats::record_minimap_draw_calls(1);
 
         painter
             .stroke_color(viewport_color)

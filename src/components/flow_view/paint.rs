@@ -124,6 +124,9 @@ pub(super) fn paint_edge_set(
     for index in ordered {
         let edge = &edges[index];
         let Some(entry) = visibility.edges.get(index) else {
+            #[cfg(feature = "stats")]
+            crate::stats::record_edge_culled();
+
             continue;
         };
 
@@ -134,10 +137,16 @@ pub(super) fn paint_edge_set(
         // the drag candidacy; the bypass combines with it here. A hidden
         // edge or endpoint never paints, drag or not.
         if !entry.shown(edge, paint.drag_ids) {
+            #[cfg(feature = "stats")]
+            crate::stats::record_edge_culled();
+
             continue;
         }
 
         let Some(routed_edge) = routed.get(index).and_then(Option::as_ref) else {
+            #[cfg(feature = "stats")]
+            crate::stats::record_edge_culled();
+
             continue;
         };
         let routed = &routed_edge.path;
@@ -163,6 +172,12 @@ pub(super) fn paint_edge_set(
         } else {
             painter = painter.line_dash(&[]);
         }
+
+        // One painted edge per pass: the focus ring below re-strokes the
+        // same path, but the counters count edges and path characters,
+        // not stroke operations, so the ring adds neither.
+        #[cfg(feature = "stats")]
+        crate::stats::record_edge_painted(routed.path.path.len());
 
         painter = painter.stroke_svg(&routed.path.path);
 
@@ -1081,6 +1096,201 @@ mod tests {
             painted_strokes(&edges, ab_visible, None),
             2,
             "the two union-overlapping edges paint; the both-outside stranger does not",
+        );
+    }
+
+    #[cfg(feature = "stats")]
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scenario table ties the counters to the painted-stroke counts per cull case"
+    )]
+    fn paint_counters_agree_with_the_paint_pass() {
+        use nsh_core::canvas::CanvasOp;
+
+        use super::super::placement::{EdgeLayer, route_edge};
+        use crate::bridge::NodeRender;
+        use crate::components::flow_view::placement::place_nodes;
+
+        // Holding the stats test guard keeps the counter unit test (the
+        // only other test that resets) out of this snapshot window.
+        // Other painting tests run in parallel and only add counts, so
+        // painted/culled/path assertions are lower bounds on the delta,
+        // tied to the stroke counts this same paint pass recorded.
+        let _guard = crate::stats::test_guard();
+
+        let ink = nsh_core::element::Hsla::from(Ink::parse("red").expect("a named color parses"));
+        let sized = |id: &str, x: f64, label: &str| NodeRender {
+            width: Some(150.0),
+            height: Some(56.0),
+            ..NodeRender::new(id, x, 0.0, label)
+        };
+        let nodes = vec![
+            sized("a", 0.0, "A"),
+            sized("b", 200.0, "B"),
+            sized("c", 400.0, "C"),
+            sized("d", 600.0, "D"),
+        ];
+        let placed = place_nodes(std::rc::Rc::new(nodes), Point::default());
+        let registry = crate::components::connect::HandleRegistry::default();
+        let selected_nodes = std::collections::BTreeSet::new();
+        let far_visible = Rect {
+            x: 5000.0,
+            y: 5000.0,
+            width: 100.0,
+            height: 100.0,
+        };
+        let ab_visible = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 360.0,
+            height: 100.0,
+        };
+        let edge = |id: &str, source: &str, target: &str| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            ..EdgeRender::default()
+        };
+        // e1 and e2 overlap the `ab_visible` rect; e3 sits outside it.
+        let edges = vec![
+            edge("e1", "a", "b"),
+            edge("e2", "a", "c"),
+            edge("e3", "c", "d"),
+        ];
+
+        // The painted-stroke count of one pass, as the cull scenario
+        // test above counts it.
+        let painted_strokes = |set: &[EdgeRender], visible: Rect| {
+            use super::super::placement::{derive_edge_visibility, route_edge};
+
+            let routed: Vec<Option<RoutedEdge>> = set
+                .iter()
+                .map(|edge| {
+                    route_edge(
+                        edge,
+                        &placed,
+                        &registry,
+                        None,
+                        crate::core::hit::ConnectionMode::Strict,
+                    )
+                })
+                .collect();
+            let visibility = derive_edge_visibility(&placed, set, Some(visible));
+            let z = PaintZ::new(
+                &placed,
+                crate::bridge::ZIndexMode::default(),
+                false,
+                &selected_nodes,
+                &std::collections::BTreeSet::new(),
+            );
+            let drawing = paint_edge_set(
+                Painter::new(),
+                set,
+                &EdgePaint {
+                    stroke: ink,
+                    width: 1.0,
+                    selected_stroke: ink,
+                    marker_fallback: Ink::TRANSPARENT,
+                    default_marker_color: None,
+                    focused: None,
+                    hovered: None,
+                    dash_offset: CanvasArg::from(px(0.0)),
+                    mode: crate::bridge::ZIndexMode::default(),
+                    selected_edges: &selected_nodes,
+                    layer: EdgeLayer::BelowNodes,
+                    drag_ids: None,
+                },
+                &routed,
+                &visibility,
+                &z,
+            )
+            .finish();
+
+            drawing
+                .ops
+                .iter()
+                .filter(|op| matches!(op, CanvasOp::StrokeStyle(_)))
+                .count()
+        };
+
+        // Every edge is offscreen: nothing paints, all three entered
+        // the pass and were culled inside it.
+        let before = crate::stats::snapshot();
+        let strokes = painted_strokes(&edges, far_visible);
+        let after = crate::stats::snapshot();
+
+        assert_eq!(strokes, 0, "the offscreen pass strokes nothing");
+        assert!(
+            after.edges_culled >= before.edges_culled + 3,
+            "all three offscreen edges are culled in the pass: before {before:?} after {after:?}",
+        );
+
+        // The two overlapping edges paint and the stranger is culled:
+        // the painted delta covers the recorded stroke count.
+        let before = crate::stats::snapshot();
+        let strokes = painted_strokes(&edges, ab_visible);
+        let after = crate::stats::snapshot();
+        let strokes_u64 = u64::try_from(strokes).expect("a stroke count fits in a u64");
+
+        assert_eq!(strokes, 2, "the overlapping pass strokes two edges");
+        assert!(
+            after.edges_painted >= before.edges_painted + strokes_u64,
+            "painted edges cover the recorded strokes: before {before:?} after {after:?} strokes {strokes}",
+        );
+        assert!(
+            after.edges_culled > before.edges_culled,
+            "the both-outside stranger is culled: before {before:?} after {after:?}",
+        );
+        assert!(
+            after.edge_path_chars > before.edge_path_chars,
+            "painted edges add path characters: before {before:?} after {after:?}",
+        );
+
+        // Repeating one visible edge fifty times makes this test's own
+        // signal dominate any concurrent paint, and pins the character
+        // sum to fifty times that edge's routed path length: the delta
+        // covers 50 * e1_chars and stays well under twice it, so the
+        // helper adds the path once per painted edge, never twice. The
+        // focused ring cannot run here (it reads the ambient theme,
+        // which needs the engine thread); the single record site above
+        // the ring branch is what keeps it from double-counting.
+        let routed_e1 = route_edge(
+            &edges[0],
+            &placed,
+            &registry,
+            None,
+            crate::core::hit::ConnectionMode::Strict,
+        )
+        .expect("e1 routes between placed nodes");
+        let e1_chars =
+            u64::try_from(routed_e1.path.path.path.len()).expect("a path length fits in a u64");
+
+        let before = crate::stats::snapshot();
+
+        for _ in 0..50 {
+            painted_strokes(&edges[..1], ab_visible);
+        }
+
+        let after = crate::stats::snapshot();
+        let painted_delta = after.edges_painted.saturating_sub(before.edges_painted);
+        let chars_delta = after.edge_path_chars.saturating_sub(before.edge_path_chars);
+
+        assert!(
+            painted_delta >= 50,
+            "fifty passes paint e1 fifty times: before {before:?} after {after:?}",
+        );
+        assert!(
+            painted_delta < 100,
+            "each pass counts e1 once, not twice: delta {painted_delta} before {before:?} after {after:?}",
+        );
+        assert!(
+            chars_delta >= e1_chars * 50,
+            "fifty passes add fifty e1 path lengths: delta {chars_delta} e1 chars {e1_chars} before {before:?} after {after:?}",
+        );
+        assert!(
+            chars_delta < e1_chars * 100,
+            "each pass adds the path characters once: delta {chars_delta} e1 chars {e1_chars} before {before:?} after {after:?}",
         );
     }
 
