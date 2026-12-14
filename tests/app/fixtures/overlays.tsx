@@ -67,7 +67,7 @@ export function OverlaysFixture() {
         )}
         {readout('overlay-minimap-press', () => minimapPress())}
       </View>
-      <View class="flex-1 min-w-0 min-h-0 flex-col rounded-(--radius) border border-border bg-background">
+      <View class="flex-1 min-w-0 min-h-0 flex-col bg-background">
         <FlowCanvas flow={flow} sink={sink}>
           <NshFlowBackground variant={grid()} />
           <NshFlowMiniMap
