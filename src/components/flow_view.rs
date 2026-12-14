@@ -825,6 +825,19 @@ pub(crate) fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool, mac
     current * 2.0_f64.powf(-f64::from(delta_y) * per_unit * pinch)
 }
 
+/// The viewport a running pan has reached, or the committed one at rest:
+/// the live panorama culling, the minimap picture and the painted grid all
+/// read it, so a drag moves them before the commit. Only the owning pan's
+/// follow loop writes the live value and clears it as the pan ends
+/// (`gestures/live.rs`), so reading the committed signal only on the
+/// `None` arm subscribes exactly the inputs this run depends on.
+pub(crate) fn effective_viewport(
+    live_viewport: Signal<Option<Viewport>>,
+    viewport: Signal<Viewport>,
+) -> Viewport {
+    live_viewport.get().unwrap_or_else(|| viewport.get())
+}
+
 /// The flow rectangle the canvas shows; empty before the canvas has a usable
 /// size or zoom.
 pub(crate) fn visible_flow_rect(viewport: Viewport, size: (f64, f64)) -> Rect {

@@ -12,7 +12,7 @@ use nsh_core::prelude::*;
 use crate::bridge::{EdgeRender, NodeRender, PanelPosition};
 use crate::components::flow_view::placement::PlacedNodes;
 use crate::components::flow_view::{
-    NshFlowViewScope, viewport_changed, visible_flow_rect, wheel_zoom_target,
+    NshFlowViewScope, effective_viewport, viewport_changed, visible_flow_rect, wheel_zoom_target,
 };
 use crate::components::geom::{bounds_of, points, px};
 use crate::components::overlays::panel_slot_live;
@@ -388,10 +388,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         let nodes = paint_scope.placed.get();
         // A running pan reports its viewport before the commit, so the
         // rectangle follows the drag instead of jumping when it ends.
-        let viewport = paint_scope
-            .live_viewport
-            .get()
-            .unwrap_or_else(|| paint_scope.viewport.get());
+        let viewport = effective_viewport(paint_scope.live_viewport, paint_scope.viewport);
         let (canvas_width, canvas_height) = paint_scope.size.get();
 
         let Some(bounds) = graph_bounds.get() else {

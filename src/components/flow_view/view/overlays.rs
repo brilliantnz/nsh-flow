@@ -7,6 +7,7 @@
 //! the rest.
 
 use std::rc::Rc;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use rustc_hash::FxHashMap;
@@ -20,7 +21,8 @@ use crate::bridge::{
     ConnectionLineRender, EdgeContextMenuEvent, NodeContextMenuEvent, PaneEvent, PanelPosition,
     SelectionContextMenuEvent,
 };
-use crate::components::background::{BackgroundSpec, paint_background, resolved_pattern_ink};
+use crate::components::background::canvas::{CachedGrid, grid_frame_key, paint_background};
+use crate::components::background::{BackgroundSpec, resolved_pattern_ink};
 use crate::components::geom::px;
 use crate::components::handle::nsh_flow_handle;
 use crate::components::overlays::{
@@ -40,7 +42,7 @@ use super::super::payload::{edge_label, edge_reconnectable, usable_width};
 use super::super::placement::{BuiltInKind, EdgeLayer};
 use super::super::{
     BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, DEFAULT_RECONNECT_RADIUS, NshFlowViewEvent,
-    input_allowed, visible_flow_rect,
+    effective_viewport, input_allowed, visible_flow_rect,
 };
 use super::State;
 use super::gestures::{
@@ -51,8 +53,9 @@ use super::gestures::{
 ///
 /// The grid is the first painted layer: behind the edges and the nodes,
 /// and moved by the same animated transform, so it follows a gesture
-/// natively. It covers the visible rectangle plus overscan, and the
-/// committed viewport recenters it when a gesture ends.
+/// natively. It covers the visible rectangle plus overscan; the canvas
+/// fallback reads the live viewport, so a running gesture recenters its
+/// field before the commit lands.
 pub(super) fn background_grid(
     state: &State,
     auto_gesture_x: AnimatedNode,
@@ -60,6 +63,7 @@ pub(super) fn background_grid(
 ) -> impl IntoElement {
     let background = state.core.background;
     let viewport = state.viewport.viewport;
+    let live_viewport = state.viewport.live_viewport;
     let size = state.core.size;
     let pan_x = state.viewport.pan_x;
     let pan_y = state.viewport.pan_y;
@@ -78,6 +82,7 @@ pub(super) fn background_grid(
         pan_y,
         zoom: zoom_display,
         viewport,
+        live_viewport,
         size,
     };
 
@@ -119,8 +124,28 @@ enum GridProgram {
     Unavailable,
 }
 
+/// Testing-only switch (experiment branch): when the
+/// `NSHF_FORCE_CANVAS_GRID` environment variable is set to a non-empty
+/// value other than `0`, the grid always takes the painted-canvas fallback, so the
+/// canvas path can be exercised on platforms whose GPU would otherwise
+/// select the shader. Unset (the default everywhere), behavior is
+/// unchanged. Read once per process, so the first call wins; a test
+/// that sets the variable after any grid has mounted sees no change.
+/// Ineffective on web, where the canvas path is already forced.
+fn force_canvas_grid() -> bool {
+    static FORCED: OnceLock<bool> = OnceLock::new();
+
+    *FORCED.get_or_init(|| {
+        std::env::var("NSHF_FORCE_CANVAS_GRID").is_ok_and(|value| value != "0" && !value.is_empty())
+    })
+}
+
 /// The compiled grid program, or `None` when this platform cannot draw one.
 fn shader_program(program: Stored<Option<GridProgram>>) -> Option<Shader> {
+    if force_canvas_grid() {
+        return None;
+    }
+
     match program.with(|cached| cached.clone()) {
         Some(GridProgram::Ready(shader)) => return Some(shader),
         Some(GridProgram::Unavailable) => return None,
@@ -135,13 +160,13 @@ fn shader_program(program: Stored<Option<GridProgram>>) -> Option<Shader> {
         return None;
     }
 
-    match crate::components::background_shader::grid_shader() {
+    match crate::components::background::shader::grid_shader() {
         Ok(shader) => {
             program.replace(Some(GridProgram::Ready(shader.clone())));
 
             Some(shader)
         }
-        Err(error) if crate::components::background_shader::missing_compiler(&error) => None,
+        Err(error) if crate::components::background::shader::missing_compiler(&error) => None,
         Err(error) => {
             log::warn!(target: "nsh_flow::grid", "the grid shader: {error}");
 
@@ -150,6 +175,18 @@ fn shader_program(program: Stored<Option<GridProgram>>) -> Option<Shader> {
             None
         }
     }
+}
+
+/// The total pan both grid layers follow: the committed pan plus the
+/// auto-pan and gesture terms, composed once as animated nodes so the
+/// platform moves either layer with a running gesture natively.
+fn total_pan(
+    auto_gesture_x: &AnimatedNode,
+    auto_gesture_y: &AnimatedNode,
+    pan_x: &AnimatedValue,
+    pan_y: &AnimatedValue,
+) -> (AnimatedNode, AnimatedNode) {
+    (auto_gesture_x.add(pan_x), auto_gesture_y.add(pan_y))
 }
 
 /// The transform and layers a grid frame reads.
@@ -161,6 +198,7 @@ struct GridTransform {
     pan_y: AnimatedValue,
     zoom: AnimatedNode,
     viewport: Signal<Viewport>,
+    live_viewport: Signal<Option<Viewport>>,
     size: Signal<(f64, f64)>,
 }
 
@@ -183,11 +221,10 @@ fn shader_layer(
         ..
     } = transform;
 
-    let pan_total_x = auto_gesture_x.add(&pan_x);
-    let pan_total_y = auto_gesture_y.add(&pan_y);
+    let (pan_total_x, pan_total_y) = total_pan(&auto_gesture_x, &auto_gesture_y, &pan_x, &pan_y);
     let ink = resolved_pattern_ink(spec.color(), spec.variant());
     let fill = spec.bg().map_or(NO_FILL, Hsla::from);
-    let pattern = crate::components::background_shader::GridPattern {
+    let pattern = crate::components::background::shader::GridPattern {
         variant: spec.variant(),
         gap: spec.gap(),
         size: spec.size(),
@@ -195,7 +232,7 @@ fn shader_layer(
         ink,
         fill,
     };
-    let uniforms = crate::components::background_shader::grid_uniforms(
+    let uniforms = crate::components::background::shader::grid_uniforms(
         (&pan_total_x, &pan_total_y),
         &zoom,
         &pattern,
@@ -219,7 +256,7 @@ fn shader_layer(
         .uniform("arm", &uniforms.arm)
         .uniform(
             "mode",
-            crate::components::background_shader::mode_of(&pattern),
+            crate::components::background::shader::mode_of(&pattern),
         )
         .uniform("ink", uniforms.ink)
         .uniform("fill", uniforms.fill)
@@ -230,6 +267,19 @@ fn shader_layer(
 }
 
 /// The grid as a painted mark field, the fallback without shaders.
+///
+/// The painter carries the whole live pan — committed plus auto-pan and
+/// gesture nodes, composed by the shared [`total_pan`] helper the shader
+/// layer uses for its uniforms — so the platform moves the recording with the gesture
+/// without replaying this closure, on every backend. The closure itself
+/// reads the live viewport when a gesture runs (the committed viewport
+/// otherwise), so the recorded field follows a running pan before the
+/// commit, and spacing and mark floors refresh on every reported zoom
+/// step (wheel ticks, per-step pinch) before the commit; a
+/// platform-driven pinch zoom scales the recording by slot and settles
+/// the fits at the pinch end. While the recorded field still covers the
+/// live rectangle under the same baked key, the retained recording
+/// replays instead of rebuilding its paths (see [`CachedGrid`]).
 fn canvas_layer(spec: BackgroundSpec, transform: GridTransform) -> impl IntoElement {
     let GridTransform {
         auto_gesture_x,
@@ -238,39 +288,62 @@ fn canvas_layer(spec: BackgroundSpec, transform: GridTransform) -> impl IntoElem
         pan_y,
         zoom,
         viewport,
+        live_viewport,
         size,
     } = transform;
 
-    // The painted pattern sits in the same gesture translation as the graph,
-    // so a pan moves it with the nodes; the committed viewport recenters its
-    // overscanned area when the gesture ends.
-    view()
-        .absolute()
-        .inset_0()
-        .origin_top_left()
-        .bind_translate_x(&auto_gesture_x)
-        .bind_translate_y(&auto_gesture_y)
-        .pointer_events(PointerEvents::None)
-        .child(
-            canvas(move || {
-                let current = viewport.get();
-                let (width, height) = size.get();
-                let visible = visible_flow_rect(current, (width, height));
+    let retained = stored(Option::<CachedGrid>::None);
+    let (pan_total_x, pan_total_y) = total_pan(&auto_gesture_x, &auto_gesture_y, &pan_x, &pan_y);
 
-                paint_background(
-                    Painter::new(),
-                    spec,
-                    &pan_x,
-                    &pan_y,
-                    &zoom,
-                    visible,
-                    current.zoom,
-                )
-            })
-            .absolute()
-            .inset_0()
-            .pointer_events(PointerEvents::None),
+    canvas(move || {
+        // A running pan has already moved the view: geometry reads its
+        // live viewport so the field follows the drag instead of jumping
+        // at the commit. At rest the live value is `None` and the
+        // committed viewport is the geometry, as before (see
+        // `effective_viewport` for the subscription contract).
+        let current = effective_viewport(live_viewport, viewport);
+        let (width, height) = size.get();
+        let visible = visible_flow_rect(current, (width, height));
+
+        if let Some(key) = grid_frame_key(spec, visible, current.zoom) {
+            let hit = retained.with(|slot| {
+                slot.as_ref()
+                    .filter(|grid| grid.hits(spec, key, visible))
+                    .map(CachedGrid::recorded)
+            });
+
+            if let Some(painter) = hit {
+                return painter;
+            }
+
+            let painter = paint_background(
+                Painter::new(),
+                spec,
+                &pan_total_x,
+                &pan_total_y,
+                &zoom,
+                visible,
+                current.zoom,
+            );
+
+            retained.replace(Some(CachedGrid::new(spec, key, visible, painter.clone())));
+
+            return painter;
+        }
+
+        paint_background(
+            Painter::new(),
+            spec,
+            &pan_total_x,
+            &pan_total_y,
+            &zoom,
+            visible,
+            current.zoom,
         )
+    })
+    .absolute()
+    .inset_0()
+    .pointer_events(PointerEvents::None)
 }
 
 /// No fill behind the pattern: the view's own background shows through.
