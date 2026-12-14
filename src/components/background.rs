@@ -1,5 +1,8 @@
 //! `NshFlowBackground`: the canvas grid behind every edge and node.
 
+/// The grid as a fragment shader.
+pub(crate) mod shader;
+
 use nsh_base::theme;
 use nsh_core::element::{AnimatedNode, AnimatedValue, Color as Ink, Painter, Radians};
 use nsh_core::prelude::*;

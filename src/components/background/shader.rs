@@ -22,7 +22,7 @@ use nsh_core::color::Hsla;
 use nsh_core::element::AnimatedNode;
 use nsh_core::shader::{Shader, ShaderError};
 
-use super::background::BackgroundVariant;
+use super::BackgroundVariant;
 
 /// The program for every variant.
 ///

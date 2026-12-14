@@ -135,13 +135,13 @@ fn shader_program(program: Stored<Option<GridProgram>>) -> Option<Shader> {
         return None;
     }
 
-    match crate::components::background_shader::grid_shader() {
+    match crate::components::background::shader::grid_shader() {
         Ok(shader) => {
             program.replace(Some(GridProgram::Ready(shader.clone())));
 
             Some(shader)
         }
-        Err(error) if crate::components::background_shader::missing_compiler(&error) => None,
+        Err(error) if crate::components::background::shader::missing_compiler(&error) => None,
         Err(error) => {
             log::warn!(target: "nsh_flow::grid", "the grid shader: {error}");
 
@@ -187,7 +187,7 @@ fn shader_layer(
     let pan_total_y = auto_gesture_y.add(&pan_y);
     let ink = resolved_pattern_ink(spec.color(), spec.variant());
     let fill = spec.bg().map_or(NO_FILL, Hsla::from);
-    let pattern = crate::components::background_shader::GridPattern {
+    let pattern = crate::components::background::shader::GridPattern {
         variant: spec.variant(),
         gap: spec.gap(),
         size: spec.size(),
@@ -195,7 +195,7 @@ fn shader_layer(
         ink,
         fill,
     };
-    let uniforms = crate::components::background_shader::grid_uniforms(
+    let uniforms = crate::components::background::shader::grid_uniforms(
         (&pan_total_x, &pan_total_y),
         &zoom,
         &pattern,
@@ -219,7 +219,7 @@ fn shader_layer(
         .uniform("arm", &uniforms.arm)
         .uniform(
             "mode",
-            crate::components::background_shader::mode_of(&pattern),
+            crate::components::background::shader::mode_of(&pattern),
         )
         .uniform("ink", uniforms.ink)
         .uniform("fill", uniforms.fill)
