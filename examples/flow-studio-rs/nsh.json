@@ -1,0 +1,25 @@
+{
+  "name": "Flow Studio RS",
+  "id": "com.example.flowstudiors",
+  "version": "1.0.0",
+  "build": 1,
+  "appearance": "system",
+  "rust": ".",
+  "root": "App",
+  "theme": "theme.json",
+  "window": {
+    "title": "Flow Studio RS",
+    "defaultSize": {
+      "width": 1360,
+      "height": 860
+    },
+    "minSize": {
+      "width": 960,
+      "height": 600
+    },
+    "titleBar": {
+      "style": "hidden",
+      "height": 36
+    }
+  }
+}
