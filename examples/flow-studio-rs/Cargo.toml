@@ -17,14 +17,27 @@ nsh-flow = { path = "../.." }
 # names are linked).
 nsh-icon-lucide = "0.2"
 
+# The native backend, on by default so `cargo run` and `nsh run` work
+# bare. CI builds the lib and tests with --no-default-features: the
+# Linux backend needs GTK 4.14 system libraries that ubuntu-latest does
+# not ship, and the headless tests never link a platform backend.
+[features]
+default = ["native"]
+native = ["dep:nsh-platform-linux", "dep:nsh-platform-macos", "dep:nsh-platform-windows"]
+
+[[bin]]
+name = "nsh-app-flow-studio-rs"
+path = "src/main.rs"
+required-features = ["native"]
+
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = "0.9"
+nsh-platform-linux = { version = "0.9", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = "0.9"
+nsh-platform-macos = { version = "0.9", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = "0.9"
+nsh-platform-windows = { version = "0.9", optional = true }
 
 [dev-dependencies]
 nsh-engine = { version = "0.9", default-features = false }
