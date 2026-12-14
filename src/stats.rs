@@ -42,19 +42,21 @@
 //!   and bounds gates and so had their distance measured. Public
 //!   `distance_to_edge` / `closest_edge` calls never count here.
 //! - `minimap_draw_calls` counts fill and stroke operations issued by
-//!   the minimap canvas closure: the background fill, one stroke per
-//!   drawn edge line, one fill per painted node, one stroke per node
-//!   when a node stroke is present, the four mask bands, and the
-//!   viewport stroke. A full frame with edge lines and a node stroke
-//!   therefore counts `6 + E + 2N` for `E` drawn edge lines and `N`
-//!   painted nodes; without either, the terms drop out. A frame that
-//!   returns early (no graph bounds, no projection, or a degenerate
-//!   visible rect) counts only the operations already issued.
+//!   the minimap paint, one per batched path: the background fill, one
+//!   stroke for every drawn edge line together (when any line draws),
+//!   one fill for every painted node together, one stroke for every
+//!   node together when a node stroke is present, one fill for the
+//!   four mask bands, and the viewport stroke. A full frame with edge
+//!   lines and a node stroke therefore counts 6 operations, however
+//!   many lines and nodes it draws; without either, that term drops
+//!   out. A frame that returns early (no graph bounds, no projection,
+//!   or a degenerate visible rect) counts only the operations already
+//!   issued.
 //!
 //! Later performance work reuses these counters as its instrument: a
-//! change that paints or hit-tests less work should move them, and a
-//! minimap batching change should drop `minimap_draw_calls` while the
-//! painted geometry stays the same.
+//! change that paints or hit-tests less work should move them, and the
+//! minimap's per-ink batching is what `minimap_draw_calls` now counts
+//! (one operation per path, not per geometry item).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

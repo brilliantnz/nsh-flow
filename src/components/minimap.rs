@@ -376,15 +376,26 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             mask_stroke_width,
             tokens::number(tokens::MINIMAP_MASK_STROKE_WIDTH, 1.5),
         );
+        // The node stroke width resolves only with a stroke, as it did
+        // inside the old per-node loop; without one it is never read.
+        let node_stroke_width = node_stroke.map_or(1.0, |_| {
+            stroke_width(
+                node_stroke_width,
+                tokens::number(tokens::MINIMAP_NODE_STROKE_WIDTH, 1.0),
+            )
+        });
 
-        let mut painter = Painter::new()
-            .fill_color(background)
-            .begin_path()
-            .rect(bounds_of(0.0, 0.0, width, height))
-            .fill();
-
-        #[cfg(feature = "stats")]
-        crate::stats::record_minimap_draw_calls(1);
+        let paint = MiniMapPaint {
+            background,
+            node_fill,
+            node_stroke,
+            node_stroke_width,
+            mask,
+            viewport_color,
+            outline_width,
+            width,
+            height,
+        };
 
         // Tracked reads: the picture follows node and viewport commits, and
         // the folded generation moves the carried boxes before the commit.
@@ -394,127 +405,50 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
         let viewport = effective_viewport(paint_scope.live_viewport, paint_scope.viewport);
         let (canvas_width, canvas_height) = paint_scope.size.get();
 
-        let Some(bounds) = graph_bounds.get() else {
-            return painter;
+        let projection = graph_bounds
+            .get()
+            .and_then(|bounds| Projection::fit_with_offset(bounds, width, height, offset_scale));
+
+        // The picture-space boxes the batched node fill and stroke carry.
+        let node_rects: Vec<Rect> = projection.map_or_else(Vec::new, |projection| {
+            nodes
+                .iter()
+                .filter_map(|entry| {
+                    let node_box = usable_box(entry.rect)?;
+                    let top_left = projection.to_picture(Point {
+                        x: node_box.x,
+                        y: node_box.y,
+                    });
+
+                    Some(Rect {
+                        x: top_left.x,
+                        y: top_left.y,
+                        width: node_box.width * projection.scale,
+                        height: node_box.height * projection.scale,
+                    })
+                })
+                .collect()
+        });
+        // The edge signal reads only with a fit and lines on, exactly as
+        // the paint loop read it after both guards.
+        let lines: Vec<(Point, Point)> = if projection.is_some() && show_edges.get() {
+            projection.map_or_else(Vec::new, |projection| {
+                edge_lines(&nodes, &paint_scope.edges.get(), projection)
+            })
+        } else {
+            Vec::new()
         };
-        let Some(projection) = Projection::fit_with_offset(bounds, width, height, offset_scale)
-        else {
-            return painter;
-        };
-
-        if show_edges.get() {
-            let edge_ink = node_stroke.unwrap_or(node_fill).opacity(0.35);
-            painter = painter.stroke_color(edge_ink).line_width(points(1.0));
-
-            for (from, to) in edge_lines(&nodes, &paint_scope.edges.get(), projection) {
-                painter = painter
-                    .begin_path()
-                    .move_to(points(from.x), points(from.y))
-                    .line_to(points(to.x), points(to.y))
-                    .stroke();
-
-                #[cfg(feature = "stats")]
-                crate::stats::record_minimap_draw_calls(1);
-            }
-        }
-
-        for entry in nodes.iter() {
-            let Some(node_box) = usable_box(entry.rect) else {
-                continue;
-            };
-            let top_left = projection.to_picture(Point {
-                x: node_box.x,
-                y: node_box.y,
-            });
-
-            let width = node_box.width * projection.scale;
-            let height = node_box.height * projection.scale;
-            let rect = bounds_of(top_left.x, top_left.y, width, height);
-
-            painter = painter
-                .fill_color(node_fill.opacity(NODE_OPACITY))
-                .begin_path()
-                .rect(rect)
-                .fill();
-
-            #[cfg(feature = "stats")]
-            crate::stats::record_minimap_draw_calls(1);
-
-            if let Some(stroke) = node_stroke {
-                let width = stroke_width(
-                    node_stroke_width,
-                    tokens::number(tokens::MINIMAP_NODE_STROKE_WIDTH, 1.0),
-                );
-
-                painter = painter
-                    .stroke_color(stroke.opacity(NODE_OPACITY))
-                    .line_width(points(width))
-                    .begin_path()
-                    .rect(rect)
-                    .stroke();
-
-                #[cfg(feature = "stats")]
-                crate::stats::record_minimap_draw_calls(1);
-            }
-        }
 
         let visible = visible_flow_rect(viewport, (canvas_width, canvas_height));
-        if visible.width <= 0.0 || visible.height <= 0.0 || !visible.is_finite() {
-            return painter;
-        }
 
-        let top_left = projection.to_picture(Point {
-            x: visible.x,
-            y: visible.y,
-        });
-        let viewport_width = visible.width * projection.scale;
-        let viewport_height = visible.height * projection.scale;
-
-        // The mask outside the viewport rectangle: four bands around it.
-        painter = painter.fill_color(mask.opacity(MASK_OPACITY));
-        painter = painter
-            .begin_path()
-            .rect(bounds_of(0.0, 0.0, width, top_left.y))
-            .fill()
-            .begin_path()
-            .rect(bounds_of(
-                0.0,
-                top_left.y + viewport_height,
-                width,
-                height - top_left.y - viewport_height,
-            ))
-            .fill()
-            .begin_path()
-            .rect(bounds_of(0.0, top_left.y, top_left.x, viewport_height))
-            .fill()
-            .begin_path()
-            .rect(bounds_of(
-                top_left.x + viewport_width,
-                top_left.y,
-                width - top_left.x - viewport_width,
-                viewport_height,
-            ))
-            .fill();
-
-        // The four mask bands above are four fills, counted together.
-        #[cfg(feature = "stats")]
-        crate::stats::record_minimap_draw_calls(4);
-
-        // The viewport stroke that follows.
-        #[cfg(feature = "stats")]
-        crate::stats::record_minimap_draw_calls(1);
-
-        painter
-            .stroke_color(viewport_color)
-            .line_width(points(outline_width))
-            .begin_path()
-            .rect(bounds_of(
-                top_left.x,
-                top_left.y,
-                viewport_width,
-                viewport_height,
-            ))
-            .stroke()
+        paint_minimap(
+            Painter::new(),
+            &paint,
+            projection,
+            &node_rects,
+            &lines,
+            visible,
+        )
     })
     .absolute()
     .inset_0()
@@ -687,6 +621,195 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             .child(press_area),
     )
     .into_element()
+}
+
+/// The resolved inks, widths and picture size one minimap frame paints
+/// with.
+///
+/// Every node box, edge line and mask band takes its ink from here, which
+/// is what lets the paint batch one path per ink.
+#[derive(Debug, Clone, Copy)]
+struct MiniMapPaint {
+    /// The picture's fill.
+    background: Hsla,
+
+    /// A node's fill, before the node opacity the paint applies.
+    node_fill: Hsla,
+
+    /// A node's stroke, before the node opacity; none paints no stroke.
+    node_stroke: Option<Hsla>,
+
+    /// A node's stroke width in picture points, resolved only with a
+    /// stroke (the placeholder without one is never read).
+    node_stroke_width: f64,
+
+    /// The mask outside the viewport rectangle, before its opacity.
+    mask: Hsla,
+
+    /// The viewport rectangle's stroke.
+    viewport_color: Hsla,
+
+    /// The viewport rectangle's stroke width in picture points.
+    outline_width: f64,
+
+    /// The picture's width in points.
+    width: f64,
+
+    /// The picture's height in points.
+    height: f64,
+}
+
+/// Paints one minimap frame onto `painter` and returns it for the canvas.
+///
+/// `node_rects` and `lines` are picture-space geometry the caller derived
+/// from `projection` (empty when there is none); `visible` is the canvas's
+/// visible flow rectangle. The background fills first, so a frame without
+/// a projection stops after it, and a degenerate `visible` stops after the
+/// nodes, before the mask and viewport stroke: the operations already
+/// issued are the ones that count.
+///
+/// Subpaths accumulate in one current path until it fills or strokes, so
+/// every ink paints in a single fill or stroke: one for all edge lines,
+/// one for all node boxes (and one for their stroke), one for the four
+/// mask bands. Overlapping node boxes therefore composite their shared
+/// area once rather than stacking the node opacity per box. Every fill
+/// also paints before any node stroke, so an earlier box's stroke lands
+/// over a later overlapping box's fill where the old interleaved
+/// fill-then-stroke order put that fill on top.
+fn paint_minimap(
+    mut painter: Painter,
+    paint: &MiniMapPaint,
+    projection: Option<Projection>,
+    node_rects: &[Rect],
+    lines: &[(Point, Point)],
+    visible: Rect,
+) -> Painter {
+    debug_assert!(
+        projection.is_some() || (node_rects.is_empty() && lines.is_empty()),
+        "geometry derives from the projection and must be empty without one",
+    );
+
+    painter = painter
+        .fill_color(paint.background)
+        .begin_path()
+        .rect(bounds_of(0.0, 0.0, paint.width, paint.height))
+        .fill();
+
+    #[cfg(feature = "stats")]
+    crate::stats::record_minimap_draw_calls(1);
+
+    let Some(projection) = projection else {
+        return painter;
+    };
+
+    if !lines.is_empty() {
+        let edge_ink = paint.node_stroke.unwrap_or(paint.node_fill).opacity(0.35);
+
+        painter = painter
+            .stroke_color(edge_ink)
+            .line_width(points(1.0))
+            .begin_path();
+
+        for &(from, to) in lines {
+            painter = painter
+                .move_to(points(from.x), points(from.y))
+                .line_to(points(to.x), points(to.y));
+        }
+
+        painter = painter.stroke();
+
+        #[cfg(feature = "stats")]
+        crate::stats::record_minimap_draw_calls(1);
+    }
+
+    if !node_rects.is_empty() {
+        painter = begin_rects(
+            painter.fill_color(paint.node_fill.opacity(NODE_OPACITY)),
+            node_rects,
+        )
+        .fill();
+
+        #[cfg(feature = "stats")]
+        crate::stats::record_minimap_draw_calls(1);
+    }
+
+    if let Some(stroke) = paint.node_stroke
+        && !node_rects.is_empty()
+    {
+        painter = begin_rects(
+            painter
+                .stroke_color(stroke.opacity(NODE_OPACITY))
+                .line_width(points(paint.node_stroke_width)),
+            node_rects,
+        )
+        .stroke();
+
+        #[cfg(feature = "stats")]
+        crate::stats::record_minimap_draw_calls(1);
+    }
+
+    if visible.width <= 0.0 || visible.height <= 0.0 || !visible.is_finite() {
+        return painter;
+    }
+
+    let top_left = projection.to_picture(Point {
+        x: visible.x,
+        y: visible.y,
+    });
+    let viewport_width = visible.width * projection.scale;
+    let viewport_height = visible.height * projection.scale;
+
+    // The mask outside the viewport rectangle: four bands around it, in
+    // one path and one fill.
+    painter = painter
+        .fill_color(paint.mask.opacity(MASK_OPACITY))
+        .begin_path()
+        .rect(bounds_of(0.0, 0.0, paint.width, top_left.y))
+        .rect(bounds_of(
+            0.0,
+            top_left.y + viewport_height,
+            paint.width,
+            paint.height - top_left.y - viewport_height,
+        ))
+        .rect(bounds_of(0.0, top_left.y, top_left.x, viewport_height))
+        .rect(bounds_of(
+            top_left.x + viewport_width,
+            top_left.y,
+            paint.width - top_left.x - viewport_width,
+            viewport_height,
+        ))
+        .fill();
+
+    #[cfg(feature = "stats")]
+    crate::stats::record_minimap_draw_calls(1);
+
+    // The viewport stroke that follows.
+    #[cfg(feature = "stats")]
+    crate::stats::record_minimap_draw_calls(1);
+
+    painter
+        .stroke_color(paint.viewport_color)
+        .line_width(points(paint.outline_width))
+        .begin_path()
+        .rect(bounds_of(
+            top_left.x,
+            top_left.y,
+            viewport_width,
+            viewport_height,
+        ))
+        .stroke()
+}
+
+/// Begins one path carrying every rectangle in `rects` as a subpath, so
+/// the caller's single fill or stroke paints them all.
+fn begin_rects(mut painter: Painter, rects: &[Rect]) -> Painter {
+    painter = painter.begin_path();
+
+    for rect in rects {
+        painter = painter.rect(bounds_of(rect.x, rect.y, rect.width, rect.height));
+    }
+
+    painter
 }
 
 /// The picture lines one per edge, between the two node centers.
@@ -1236,6 +1359,466 @@ mod tests {
             .expect("one usable node has bounds");
         assert_eq!(bounds.x, 60.0 - 24.0);
         assert_eq!(bounds.width, 150.0 + 48.0);
+    }
+
+    /// One paint scene: explicit inks (so no test reads the ambient
+    /// theme), a scale-1 projection (the visible flow rectangle below is
+    /// its own picture rectangle), three node boxes with the first two
+    /// overlapping, two edge lines, and a 200x100 picture.
+    fn batched_scene() -> (
+        MiniMapPaint,
+        Projection,
+        Vec<Rect>,
+        Vec<(Point, Point)>,
+        Rect,
+    ) {
+        let ink = |name: &str| Hsla::from(Ink::parse(name).expect("a named color parses"));
+
+        let paint = MiniMapPaint {
+            background: ink("red"),
+            node_fill: ink("blue"),
+            node_stroke: Some(ink("green")),
+            node_stroke_width: 2.0,
+            mask: ink("yellow"),
+            viewport_color: ink("purple"),
+            outline_width: 1.5,
+            width: 200.0,
+            height: 100.0,
+        };
+        let projection = Projection {
+            scale: 1.0,
+            offset: Point::default(),
+        };
+        let node_rects = vec![
+            Rect {
+                x: 10.0,
+                y: 10.0,
+                width: 40.0,
+                height: 20.0,
+            },
+            Rect {
+                x: 30.0,
+                y: 15.0,
+                width: 40.0,
+                height: 20.0,
+            },
+            Rect {
+                x: 100.0,
+                y: 50.0,
+                width: 30.0,
+                height: 20.0,
+            },
+        ];
+        let lines = vec![
+            (Point { x: 30.0, y: 20.0 }, Point { x: 115.0, y: 60.0 }),
+            (Point { x: 50.0, y: 25.0 }, Point { x: 115.0, y: 60.0 }),
+        ];
+        let visible = Rect {
+            x: 20.0,
+            y: 20.0,
+            width: 100.0,
+            height: 50.0,
+        };
+
+        (paint, projection, node_rects, lines, visible)
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one recorded scene pins the batched counts and geometry for every ink combination"
+    )]
+    fn batched_paint_issues_one_fill_and_stroke_per_ink_with_the_same_geometry() {
+        use nsh_core::canvas::{CanvasOp, Num, Paint, PathOp};
+
+        let (paint, projection, node_rects, lines, visible) = batched_scene();
+
+        let fills = |ops: &[CanvasOp]| {
+            ops.iter()
+                .filter(|op| matches!(op, CanvasOp::Fill(..)))
+                .count()
+        };
+        let strokes = |ops: &[CanvasOp]| {
+            ops.iter()
+                .filter(|op| matches!(op, CanvasOp::Stroke(..)))
+                .count()
+        };
+        let paths = |ops: &[CanvasOp]| {
+            ops.iter()
+                .filter(|op| matches!(op, CanvasOp::BeginPath))
+                .count()
+        };
+        // The style a pass paints with, in op order across both style
+        // properties: pinning this pins each batched pass to its ink and
+        // opacity, not just to its geometry.
+        let styles_of = |ops: &[CanvasOp]| {
+            ops.iter()
+                .filter_map(|op| match op {
+                    CanvasOp::FillStyle(style) | CanvasOp::StrokeStyle(style) => {
+                        Some(style.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<Paint>>()
+        };
+        let widths_of = |ops: &[CanvasOp]| {
+            ops.iter()
+                .filter_map(|op| match op {
+                    CanvasOp::LineWidth(width) => Some(*width),
+                    _ => None,
+                })
+                .collect::<Vec<Num>>()
+        };
+        let paint_of = |ink: Hsla| Paint::Color(ink.into());
+        let rects_of = |ops: &[CanvasOp]| {
+            ops.iter()
+                .filter_map(|op| match op {
+                    CanvasOp::Path(PathOp::Rect(
+                        [
+                            Num::Const(x),
+                            Num::Const(y),
+                            Num::Const(width),
+                            Num::Const(height),
+                        ],
+                    )) => Some([*x, *y, *width, *height]),
+                    _ => None,
+                })
+                .collect::<Vec<[f32; 4]>>()
+        };
+        let segments_of = |ops: &[CanvasOp]| {
+            let points: Vec<(f32, f32)> = ops
+                .iter()
+                .filter_map(|op| match op {
+                    CanvasOp::Path(
+                        PathOp::MoveTo(Num::Const(x), Num::Const(y))
+                        | PathOp::LineTo(Num::Const(x), Num::Const(y)),
+                    ) => Some((*x, *y)),
+                    _ => None,
+                })
+                .collect();
+
+            points
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| (pair[0], pair[1]))
+                .collect::<Vec<((f32, f32), (f32, f32))>>()
+        };
+        let run = |paint: &MiniMapPaint,
+                   projection: Option<Projection>,
+                   lines: &[(Point, Point)],
+                   visible: Rect| {
+            paint_minimap(
+                Painter::new(),
+                paint,
+                projection,
+                &node_rects,
+                lines,
+                visible,
+            )
+            .finish()
+            .ops
+        };
+
+        // The background, the three node boxes (fill pass, then stroke
+        // pass), the four mask bands and the viewport rectangle: the
+        // geometry set the unbatched loop issued item by item.
+        let node_pictures: Vec<[f32; 4]> = vec![
+            [10.0, 10.0, 40.0, 20.0],
+            [30.0, 15.0, 40.0, 20.0],
+            [100.0, 50.0, 30.0, 20.0],
+        ];
+        let mask_bands: Vec<[f32; 4]> = vec![
+            [0.0, 0.0, 200.0, 20.0],
+            [0.0, 70.0, 200.0, 30.0],
+            [0.0, 20.0, 20.0, 50.0],
+            [120.0, 20.0, 80.0, 50.0],
+        ];
+        let mut expected_rects = vec![[0.0, 0.0, 200.0, 100.0]];
+
+        expected_rects.extend(node_pictures.iter().copied());
+        expected_rects.extend(node_pictures.iter().copied());
+        expected_rects.extend(mask_bands.iter().copied());
+        expected_rects.push([20.0, 20.0, 100.0, 50.0]);
+
+        let expected_segments: Vec<((f32, f32), (f32, f32))> =
+            vec![((30.0, 20.0), (115.0, 60.0)), ((50.0, 25.0), (115.0, 60.0))];
+
+        let ops = run(&paint, Some(projection), &lines, visible);
+
+        assert_eq!(
+            fills(&ops) + strokes(&ops),
+            6,
+            "a full frame is one call per inked path (background, edge lines, node fill, \
+             node stroke, mask bands, viewport), not one per item: {ops:?}",
+        );
+        assert_eq!(fills(&ops), 3, "background, nodes and mask fill once each");
+        assert_eq!(
+            strokes(&ops),
+            3,
+            "edge lines, node boxes and the viewport stroke once each",
+        );
+        assert_eq!(paths(&ops), 6, "one begun path per inked pass");
+        assert_eq!(
+            rects_of(&ops),
+            expected_rects,
+            "the batched paths carry the same rectangles the per-item loop issued",
+        );
+        assert_eq!(
+            segments_of(&ops),
+            expected_segments,
+            "every edge line segment is present, batched into one stroke",
+        );
+        // Each pass paints with its own ink at its own opacity, derived
+        // from the fixture's fields exactly as the paint derives them:
+        // background, edge lines (stroke ink at 0.35), node fill, node
+        // stroke, mask bands, viewport.
+        assert_eq!(
+            styles_of(&ops),
+            vec![
+                paint_of(paint.background),
+                paint_of(paint.node_stroke.unwrap_or(paint.node_fill).opacity(0.35)),
+                paint_of(paint.node_fill.opacity(NODE_OPACITY)),
+                paint_of(
+                    paint
+                        .node_stroke
+                        .expect("the fixture has a node stroke")
+                        .opacity(NODE_OPACITY)
+                ),
+                paint_of(paint.mask.opacity(MASK_OPACITY)),
+                paint_of(paint.viewport_color),
+            ],
+            "every batched pass carries its fixture ink at its opacity",
+        );
+        // The edge pass strokes at the literal 1.0 in `paint_minimap`; the
+        // node and viewport passes carry the fixture's widths.
+        assert_eq!(
+            widths_of(&ops),
+            vec![
+                Num::Const(points(1.0).0),
+                Num::Const(points(paint.node_stroke_width).0),
+                Num::Const(points(paint.outline_width).0),
+            ],
+            "edge, node stroke and viewport widths, in pass order",
+        );
+
+        // Without a node stroke the stroke pass drops out entirely; the
+        // geometry loses only its second tracing of the node boxes.
+        let no_stroke = MiniMapPaint {
+            node_stroke: None,
+            ..paint
+        };
+        let ops = run(&no_stroke, Some(projection), &lines, visible);
+        let mut expected_no_stroke = vec![[0.0, 0.0, 200.0, 100.0]];
+
+        expected_no_stroke.extend(node_pictures.iter().copied());
+        expected_no_stroke.extend(mask_bands.iter().copied());
+        expected_no_stroke.push([20.0, 20.0, 100.0, 50.0]);
+
+        assert_eq!(
+            fills(&ops) + strokes(&ops),
+            5,
+            "no node stroke, no node stroke call: {ops:?}",
+        );
+        assert_eq!(
+            rects_of(&ops),
+            expected_no_stroke,
+            "the node boxes trace once instead of twice with no stroke",
+        );
+        assert_eq!(segments_of(&ops), expected_segments);
+        // The node-stroke style and width drop out, and the edge lines
+        // take the node fill ink instead of the missing stroke ink.
+        assert_eq!(
+            styles_of(&ops),
+            vec![
+                paint_of(no_stroke.background),
+                paint_of(
+                    no_stroke
+                        .node_stroke
+                        .unwrap_or(no_stroke.node_fill)
+                        .opacity(0.35)
+                ),
+                paint_of(no_stroke.node_fill.opacity(NODE_OPACITY)),
+                paint_of(no_stroke.mask.opacity(MASK_OPACITY)),
+                paint_of(no_stroke.viewport_color),
+            ],
+            "no node stroke: its style entry is gone and the edges take the fill ink",
+        );
+        assert_eq!(
+            widths_of(&ops),
+            vec![
+                Num::Const(points(1.0).0),
+                Num::Const(points(no_stroke.outline_width).0),
+            ],
+            "no node stroke: its width entry is gone",
+        );
+
+        // Without edge lines no stroke is issued for them at all (never an
+        // empty-path stroke); every rectangle still paints.
+        let ops = run(&paint, Some(projection), &[], visible);
+
+        assert_eq!(
+            fills(&ops) + strokes(&ops),
+            5,
+            "no edge lines, no edge stroke call: {ops:?}",
+        );
+        assert_eq!(
+            rects_of(&ops),
+            expected_rects,
+            "dropping the lines changes no rectangle",
+        );
+        assert!(
+            segments_of(&ops).is_empty(),
+            "no lines means no segments: {ops:?}",
+        );
+        // The edge style and width drop out with the lines; every other
+        // pass keeps its fixture ink and width.
+        assert_eq!(
+            styles_of(&ops),
+            vec![
+                paint_of(paint.background),
+                paint_of(paint.node_fill.opacity(NODE_OPACITY)),
+                paint_of(
+                    paint
+                        .node_stroke
+                        .expect("the fixture has a node stroke")
+                        .opacity(NODE_OPACITY)
+                ),
+                paint_of(paint.mask.opacity(MASK_OPACITY)),
+                paint_of(paint.viewport_color),
+            ],
+            "no edge lines: the edge style entry is gone",
+        );
+        assert_eq!(
+            widths_of(&ops),
+            vec![
+                Num::Const(points(paint.node_stroke_width).0),
+                Num::Const(points(paint.outline_width).0),
+            ],
+            "no edge lines: the edge width entry is gone",
+        );
+    }
+
+    #[test]
+    fn painting_stops_after_the_operations_before_each_guard() {
+        use nsh_core::canvas::{CanvasOp, Num, PathOp};
+
+        let (paint, projection, node_rects, lines, visible) = batched_scene();
+        let calls = |ops: &[CanvasOp]| {
+            ops.iter()
+                .filter(|op| matches!(op, CanvasOp::Fill(..) | CanvasOp::Stroke(..)))
+                .count()
+        };
+        let rects_of = |ops: &[CanvasOp]| {
+            ops.iter()
+                .filter_map(|op| match op {
+                    CanvasOp::Path(PathOp::Rect(
+                        [
+                            Num::Const(x),
+                            Num::Const(y),
+                            Num::Const(width),
+                            Num::Const(height),
+                        ],
+                    )) => Some([*x, *y, *width, *height]),
+                    _ => None,
+                })
+                .collect::<Vec<[f32; 4]>>()
+        };
+
+        // No projection: only the background fill has been issued.
+        let ops = paint_minimap(Painter::new(), &paint, None, &[], &[], visible)
+            .finish()
+            .ops;
+
+        assert_eq!(calls(&ops), 1, "the background fill only: {ops:?}");
+        assert_eq!(
+            rects_of(&ops),
+            vec![[0.0, 0.0, 200.0, 100.0]],
+            "the background rectangle only",
+        );
+
+        // A degenerate visible rectangle stops after the nodes: the mask
+        // bands and the viewport stroke never issue.
+        let degenerate = Rect {
+            width: 0.0,
+            ..visible
+        };
+        let ops = paint_minimap(
+            Painter::new(),
+            &paint,
+            Some(projection),
+            &node_rects,
+            &lines,
+            degenerate,
+        )
+        .finish()
+        .ops;
+
+        assert_eq!(
+            calls(&ops),
+            4,
+            "background, edge lines, node fill and node stroke only: {ops:?}",
+        );
+        assert_eq!(
+            rects_of(&ops).len(),
+            1 + 2 * node_rects.len(),
+            "background plus both node passes, and no mask or viewport rectangle",
+        );
+    }
+
+    #[test]
+    fn an_empty_node_list_issues_no_node_fill_or_stroke() {
+        use nsh_core::canvas::{CanvasOp, Num, PathOp};
+
+        let (paint, projection, _discarded, lines, visible) = batched_scene();
+        let ops = paint_minimap(
+            Painter::new(),
+            &paint,
+            Some(projection),
+            &[],
+            &lines,
+            visible,
+        )
+        .finish()
+        .ops;
+
+        let calls = ops
+            .iter()
+            .filter(|op| matches!(op, CanvasOp::Fill(..) | CanvasOp::Stroke(..)))
+            .count();
+
+        assert_eq!(
+            calls, 4,
+            "background, edge lines, mask and viewport only: {ops:?}",
+        );
+
+        let rects: Vec<[f32; 4]> = ops
+            .iter()
+            .filter_map(|op| match op {
+                CanvasOp::Path(PathOp::Rect(
+                    [
+                        Num::Const(x),
+                        Num::Const(y),
+                        Num::Const(width),
+                        Num::Const(height),
+                    ],
+                )) => Some([*x, *y, *width, *height]),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            rects,
+            vec![
+                [0.0, 0.0, 200.0, 100.0],
+                [0.0, 0.0, 200.0, 20.0],
+                [0.0, 70.0, 200.0, 30.0],
+                [0.0, 20.0, 20.0, 50.0],
+                [120.0, 20.0, 80.0, 50.0],
+                [20.0, 20.0, 100.0, 50.0],
+            ],
+            "background, the four mask bands and the viewport, and no node rectangle",
+        );
     }
 
     #[test]

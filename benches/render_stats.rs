@@ -4,17 +4,18 @@
 //! mounts a headless `NshFlowView` with a minimap child, then asserts the
 //! counters moved: every visible edge paints at least once, the offscreen
 //! edge is culled, painted path characters are non-zero, and the minimap
-//! issues its fill/stroke calls (background, edge lines, node fills and
-//! strokes, mask bands, viewport stroke). This is the before/after
-//! instrument for later paint work: batching the minimap must drop
-//! `minimap_draw_calls` while the painted-edge counts stay put.
+//! issues one fill or stroke per inked path (background, all edge lines,
+//! all node boxes, their stroke, the mask bands, viewport stroke). The
+//! per-ink batching dropped `minimap_draw_calls` from one call per item
+//! to one per path while the painted-edge counts stay put.
 //!
 //! The scene is fixed: six visible nodes in a chain inside the 900x600
 //! headless viewport, one offscreen pair far outside it, culling on
 //! (`onlyRenderVisibleElements`), and a minimap with edge lines and a
 //! node stroke enabled so every minimap call site runs. One full minimap
-//! frame therefore counts 28 calls (1 background + 6 edge lines +
-//! 8 node fills + 8 node strokes + 4 mask bands + 1 viewport stroke).
+//! frame therefore counts 6 calls — 1 background fill, 1 edge-line
+//! stroke, 1 node fill, 1 node stroke, 1 mask fill and 1 viewport stroke
+//! — for the same geometry that once issued 28 calls item by item.
 //!
 //! Without `--features stats` this bench is a plain mount-and-paint
 //! timing bench: the counter reads and asserts compile out and the
@@ -45,9 +46,9 @@ const VIEW_HEIGHT: f32 = 600.0;
 #[cfg(feature = "stats")]
 const VISIBLE_EDGES: u64 = 5;
 
-/// One full minimap frame's draw calls for this scene.
+/// One full minimap frame's batched draw calls for this scene.
 #[cfg(feature = "stats")]
-const MINIMAP_CALLS_PER_FRAME: u64 = 28;
+const MINIMAP_CALLS_PER_FRAME: u64 = 6;
 
 /// A bench node with an explicit 100x40 box.
 fn sized_node(id: &str, x: f64, y: f64, label: &str) -> NodeRender {
