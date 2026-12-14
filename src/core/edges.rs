@@ -16,7 +16,7 @@ pub use bezier::*;
 pub use markers::*;
 pub use smoothstep::*;
 pub use step::routed_path;
-pub(crate) use step::routed_path_only;
+pub(crate) use step::routed_path_only_with_bounds;
 pub use straight::*;
 
 /// One end of an edge: a handle point in flow coordinates plus the side it sits on.

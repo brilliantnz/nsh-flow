@@ -43,7 +43,7 @@ use crate::controller::{Controller, ControllerHandle};
 use crate::core::changes::{EdgeChangeset, EdgePatch, NodeChangeset, NodePatch};
 use crate::core::edges::{
     EdgeEndpoint, FlowPosition, PathKind, PathOptions, RoutedPath, marker_triangle,
-    routed_path_only,
+    routed_path_only_with_bounds,
 };
 use crate::core::elements::{Edge, Node, NodeExtent, Size};
 use crate::core::graph::{get_bounds_of_rects, get_overlapping_area};

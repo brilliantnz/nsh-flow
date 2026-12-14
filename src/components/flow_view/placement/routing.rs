@@ -6,7 +6,7 @@
 use super::super::{
     BTreeSet, ConnectionMode, DefaultEdgeOptions, EdgeEndpoint, EdgeMarker, EdgeRender,
     ErrorHandler, ErrorHandlerInner, FlowError, HandleKind, HandleRegistry, Ink, PathKind,
-    PathOptions, Point, RoutedPath, Stored, routed_path_only,
+    PathOptions, Point, Rect, RoutedPath, Stored, routed_path_only_with_bounds,
 };
 
 use super::{PlacedNodes, edge_endpoint};
@@ -140,6 +140,20 @@ pub(crate) struct RoutedEdge {
 
     /// The resolved target endpoint.
     pub(crate) target: EdgeEndpoint,
+
+    /// The route-time bounds of the painted path, in flow coordinates.
+    ///
+    /// For the curved kinds this is the control-point hull, grown by a
+    /// few ulps for the sampling arithmetic: a superset of the curve,
+    /// because every cubic point is a convex combination of the source,
+    /// both controls and the target. For the straight kind it is
+    /// the endpoints' rectangle, and for the orthogonal kinds it is the
+    /// exact rectangle over every route point (rounded-corner arcs lie
+    /// inside it by a convexity argument: each arc is a convex combination
+    /// of its tangent points and its corner, all route points). Hit
+    /// testing expands this rectangle by an edge's interaction width and
+    /// skips the distance measure for points outside it.
+    pub(crate) bounds: Rect,
 }
 
 impl RoutedEdge {
@@ -163,13 +177,16 @@ pub(crate) fn route_edge(
 ) -> Option<RoutedEdge> {
     let (source, target) = edge_endpoints(edge, placed, registry, connection_mode)?;
     let resolved = resolved_edge_options(edge, defaults);
+    let (path, bounds) =
+        routed_path_only_with_bounds(resolved.kind, source, target, resolved.path_options);
 
     Some(RoutedEdge {
         id: edge.id.clone(),
-        path: routed_path_only(resolved.kind, source, target, resolved.path_options),
+        path,
         resolved,
         source,
         target,
+        bounds,
     })
 }
 

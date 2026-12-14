@@ -34,6 +34,13 @@
 //!   painted edges, at the same site as `edges_painted` and likewise
 //!   once per painted edge (the focus ring reuses the same path string
 //!   but adds no characters).
+//! - `edge_hit_bounds_rejections` counts component-path edge hits
+//!   skipped because the point fell outside the routed bounds expanded
+//!   by the edge's interaction width, before any distance was measured.
+//! - `edge_hit_distance_checks` counts component-path calls to
+//!   `distance_to_edge`: edges that passed the selectable, visibility
+//!   and bounds gates and so had their distance measured. Public
+//!   `distance_to_edge` / `closest_edge` calls never count here.
 //! - `minimap_draw_calls` counts fill and stroke operations issued by
 //!   the minimap canvas closure: the background fill, one stroke per
 //!   drawn edge line, one fill per painted node, one stroke per node
@@ -63,6 +70,12 @@ static EDGE_PATH_CHARS: AtomicU64 = AtomicU64::new(0);
 /// Fill and stroke operations issued by the minimap paint.
 static MINIMAP_DRAW_CALLS: AtomicU64 = AtomicU64::new(0);
 
+/// Component-path edge hits skipped by the routed-bounds gate.
+static EDGE_HIT_BOUNDS_REJECTIONS: AtomicU64 = AtomicU64::new(0);
+
+/// Component-path calls that measured a distance to an edge.
+static EDGE_HIT_DISTANCE_CHECKS: AtomicU64 = AtomicU64::new(0);
+
 /// A point-in-time copy of the render counters.
 ///
 /// Each field is read from its own atomic, so values painted
@@ -82,6 +95,12 @@ pub struct Snapshot {
 
     /// Fill and stroke operations issued by the minimap paint.
     pub minimap_draw_calls: u64,
+
+    /// Component-path edge hits skipped by the routed-bounds gate.
+    pub edge_hit_bounds_rejections: u64,
+
+    /// Component-path calls that measured a distance to an edge.
+    pub edge_hit_distance_checks: u64,
 }
 
 /// Reads every counter once, in field order.
@@ -92,6 +111,8 @@ pub fn snapshot() -> Snapshot {
         edges_culled: EDGES_CULLED.load(Ordering::Relaxed),
         edge_path_chars: EDGE_PATH_CHARS.load(Ordering::Relaxed),
         minimap_draw_calls: MINIMAP_DRAW_CALLS.load(Ordering::Relaxed),
+        edge_hit_bounds_rejections: EDGE_HIT_BOUNDS_REJECTIONS.load(Ordering::Relaxed),
+        edge_hit_distance_checks: EDGE_HIT_DISTANCE_CHECKS.load(Ordering::Relaxed),
     }
 }
 
@@ -105,6 +126,8 @@ pub fn reset() {
     EDGES_CULLED.store(0, Ordering::Relaxed);
     EDGE_PATH_CHARS.store(0, Ordering::Relaxed);
     MINIMAP_DRAW_CALLS.store(0, Ordering::Relaxed);
+    EDGE_HIT_BOUNDS_REJECTIONS.store(0, Ordering::Relaxed);
+    EDGE_HIT_DISTANCE_CHECKS.store(0, Ordering::Relaxed);
 }
 
 /// Counts one painted edge and its routed path characters.
@@ -132,6 +155,18 @@ pub(crate) fn record_minimap_draw_calls(count: u64) {
     MINIMAP_DRAW_CALLS.fetch_add(count, Ordering::Relaxed);
 }
 
+/// Counts one component-path edge hit skipped by the routed-bounds gate.
+#[inline]
+pub(crate) fn record_edge_hit_bounds_rejection() {
+    EDGE_HIT_BOUNDS_REJECTIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts one component-path distance measure against an edge.
+#[inline]
+pub(crate) fn record_edge_hit_distance_check() {
+    EDGE_HIT_DISTANCE_CHECKS.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Serializes the in-crate tests that read or reset the counters.
 ///
 /// Tests holding this guard exclude each other, so no test resets the
@@ -148,8 +183,8 @@ pub(crate) fn test_guard() -> std::sync::MutexGuard<'static, ()> {
 #[cfg(test)]
 mod tests {
     use super::{
-        record_edge_culled, record_edge_painted, record_minimap_draw_calls, reset, snapshot,
-        test_guard,
+        record_edge_culled, record_edge_hit_bounds_rejection, record_edge_hit_distance_check,
+        record_edge_painted, record_minimap_draw_calls, reset, snapshot, test_guard,
     };
 
     #[test]
@@ -185,6 +220,9 @@ mod tests {
         record_edge_painted(0);
         record_edge_culled();
         record_minimap_draw_calls(3);
+        record_edge_hit_bounds_rejection();
+        record_edge_hit_distance_check();
+        record_edge_hit_distance_check();
 
         let after = snapshot();
         assert!(
@@ -202,6 +240,14 @@ mod tests {
         assert!(
             after.minimap_draw_calls >= before.minimap_draw_calls + 3,
             "three minimap calls advance the counter: before {before:?} after {after:?}",
+        );
+        assert!(
+            after.edge_hit_bounds_rejections > before.edge_hit_bounds_rejections,
+            "one bounds rejection advances the counter: before {before:?} after {after:?}",
+        );
+        assert!(
+            after.edge_hit_distance_checks > before.edge_hit_distance_checks + 1,
+            "two distance checks advance the counter by two: before {before:?} after {after:?}",
         );
     }
 }
