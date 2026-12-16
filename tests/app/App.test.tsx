@@ -350,10 +350,18 @@ test('the lock stops node drags until it is released', async () => {
 
   await app.press('label:Lock canvas');
   await app.waitUntil(() => app.accessibility('label:Unlock canvas') !== null);
+
+  // The lock also clears the selection, so the readout drops its markers.
+  const locked = 'a 60,80 · b 300,200 · c 560,100 · d 300,300';
+  await app.waitUntil(() => app.texts().includes(locked));
+
   await app.drag('label:node c', { x: 40, y: 20 });
-  expect(app.texts()).toContain(INITIAL);
+  expect(app.texts()).toContain(locked);
 
   await app.press('label:Unlock canvas');
+  // Required: the lock cleared the selection, so a drag straight out of it
+  // has no selection to drag under; select the node first.
+  await app.press('label:node c');
   await app.drag('label:node c', { x: 40, y: 20 });
   await app.waitUntil(() => app.texts().some((text) => text.includes('c 600,120*')));
 });

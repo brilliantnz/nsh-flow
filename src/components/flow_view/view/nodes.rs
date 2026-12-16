@@ -737,7 +737,9 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
                 frame = frame
                     .pan_values(Some(&drag_x), Some(&drag_y))
-                    .pan_enabled(move || input_allowed(interactive, interactive_prop))
+                    // Tracked: a lock rebuilds the node frame, and an
+                    // untracked gate would freeze it disabled after unlock.
+                    .pan_enabled(move || interactive.get() && interactive_prop.get())
                     .pan_activation(pan_activation(
                         owned.core.node_drag_threshold.get_untracked(),
                     ))
