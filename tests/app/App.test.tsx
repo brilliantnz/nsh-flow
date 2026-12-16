@@ -467,10 +467,24 @@ test('the overlays appear over the canvas', async () => {
   const app = await openFixture('./fixtures/overlays.tsx');
   await app.waitUntil(() => app.texts().some(isViewportReadout));
 
+  // The edge toolbar has no multi-selection guard and edge a-b starts
+  // selected, so its presence proves the toolbar layer mounted and the
+  // selection flowed through before the negative assertion below reads.
+  await app.waitUntil(() => app.texts().includes('Edge actions'));
+
+  // The fixture starts with two nodes selected: the selection-follow node
+  // toolbar stays hidden until the selection narrows to exactly one node.
+  expect(app.texts()).not.toContain('Node actions');
+
+  // Both toolbars follow the selection, and the fixture starts with two
+  // selected nodes plus one selected edge: select a single node, then an edge.
+  await app.press('label:node c');
+  await app.waitUntil(() => app.texts().includes('Node actions'));
+  await app.press('label:edge a-b');
+  await app.waitUntil(() => app.texts().includes('Edge actions'));
+
   expect(app.texts()).toContain('Canvas overlay');
   expect(app.texts()).toContain('nsh-flow');
-  expect(app.texts()).toContain('Node actions');
-  expect(app.texts()).toContain('Edge actions');
   expect(app.texts()).toContain('Edge text');
   expect(app.texts()).toContain('Approved');
   expect(app.texts()).toContain('Edge label');

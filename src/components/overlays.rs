@@ -684,7 +684,7 @@ fn sanitize_offset(offset: f64) -> f64 {
 const DEFAULT_TOOLBAR_OFFSET: f64 = 8.0;
 
 /// The box a node toolbar anchors to: the union of the named nodes, the
-/// named node, or the first selected.
+/// named node, or the sole selected node.
 ///
 /// The placed generation is the folded live one, so the toolbar follows
 /// a carried node before the drag commits with no offset arithmetic.
@@ -696,6 +696,13 @@ fn toolbar_bounds(
 ) -> Option<Rect> {
     if let Some(ids) = group {
         return union_bounds(placed, ids);
+    }
+
+    // Selection-follow mode needs one anchor: a marquee multi-selection has
+    // no single node to hang the toolbar on. An explicit `node` still anchors
+    // whatever else is selected.
+    if node.is_none() && selection.len() != 1 {
+        return None;
     }
 
     let node = anchored_node(placed.payloads(), selection, node)?;
@@ -735,7 +742,11 @@ fn union_bounds(placed: &PlacedNodes, ids: &[String]) -> Option<Rect> {
     union
 }
 
-/// The node a toolbar anchors to: the named one, else the first selected.
+/// The node an anchor resolves to: the named one, else the first selected.
+///
+/// Selection-follow mode never reaches the fallback with a non-singleton
+/// selection: [`toolbar_bounds`] hides the toolbar unless exactly one node
+/// is selected.
 fn anchored_node(
     nodes: &[NodeRender],
     selection: &std::collections::BTreeSet<String>,
@@ -956,6 +967,56 @@ mod tests {
 
         let selected = toolbar_bounds(&placed, &selection, None, None).expect("b is selected");
         assert_eq!((selected.x, selected.y), (300.0, 100.0));
+    }
+
+    #[test]
+    fn a_multi_selection_anchors_no_toolbar() {
+        let placed = placed_of(vec![
+            NodeRender::new("a", 10.0, 20.0, "A"),
+            NodeRender::new("b", 300.0, 100.0, "B"),
+        ]);
+        let both = BTreeSet::from(["a".to_owned(), "b".to_owned()]);
+
+        assert_eq!(
+            toolbar_bounds(&placed, &both, None, None),
+            None,
+            "selection-follow mode needs exactly one selected node",
+        );
+        assert_eq!(
+            toolbar_bounds(&placed, &BTreeSet::new(), None, None),
+            None,
+            "an empty selection anchors nothing",
+        );
+
+        let single = BTreeSet::from(["b".to_owned()]);
+        let bounds = toolbar_bounds(&placed, &single, None, None).expect("b is placed");
+        assert_eq!(
+            (bounds.x, bounds.y),
+            (300.0, 100.0),
+            "a single selection still anchors its node's box",
+        );
+
+        let unplaced = BTreeSet::from(["missing".to_owned()]);
+        assert_eq!(
+            toolbar_bounds(&placed, &unplaced, None, None),
+            None,
+            "a sole selection with no placed box anchors nothing",
+        );
+
+        let named = toolbar_bounds(&placed, &both, Some("a"), None).expect("a is named");
+        assert_eq!(
+            (named.x, named.y),
+            (10.0, 20.0),
+            "an explicit node anchors through a multi-selection",
+        );
+
+        let ids = vec!["a".to_owned(), "b".to_owned()];
+        let group = toolbar_bounds(&placed, &both, None, Some(&ids)).expect("the group has boxes");
+        assert_eq!(
+            (group.x, group.y, group.width, group.height),
+            (10.0, 20.0, 440.0, 136.0),
+            "the group union is unchanged",
+        );
     }
 
     #[test]
