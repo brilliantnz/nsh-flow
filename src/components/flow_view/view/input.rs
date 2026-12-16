@@ -54,7 +54,9 @@ pub(super) fn pan_enabled(state: &State) -> impl Fn() -> bool + 'static {
     let selection_key_code = state.core.selection_key_code;
 
     move || {
-        input_allowed(interactive, interactive_prop)
+        // Tracked reads: a canvas mounted locked must re-enable its background
+        // gesture when it unlocks, and an untracked gate would freeze here.
+        (interactive.get() && interactive_prop.get())
             && (pan_on_drag.get()
                 || (elements_selectable.get()
                     && (selection_on_drag.get()

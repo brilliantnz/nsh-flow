@@ -4836,6 +4836,45 @@ mod tests {
         )
     }
 
+    /// A canvas locked at mount, with a toggle so a test can unlock it.
+    #[component]
+    fn SelectionLockedToggleHost() -> impl IntoElement {
+        let flow = selection_controller();
+        let interactive = signal(false);
+        let nodes_view = signal(flow.with(Controller::get_nodes));
+        let edges_view = signal(flow.with(Controller::get_edges));
+
+        let _stops = watch_selection(&flow, nodes_view, edges_view);
+
+        view()
+            .flex_1()
+            .bg(move || theme().background)
+            .child(
+                button()
+                    .on_press(move || interactive.update(|open| *open = !*open))
+                    .child(text("toggle-lock")),
+            )
+            .child(
+                text(move || selected_ids_of(&nodes_view.get(), &edges_view.get()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .selection_on_drag(true)
+                    .auto_pan_on_selection(false)
+                    .interactive(move || interactive.get())
+                    .child(
+                        view()
+                            .absolute()
+                            .left(px(0.0))
+                            .top(px(0.0))
+                            .size(px(2.0))
+                            .test_id("anchor"),
+                    ),
+            )
+    }
+
     /// The same host whose wheel pans only with Shift held.
     #[component]
     fn SelectionPanKeyHost() -> impl IntoElement {
@@ -5973,6 +6012,31 @@ mod tests {
     }
 
     #[test]
+    fn unlocking_a_canvas_mounted_locked_re_enables_the_background_box() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionLockedToggleHost>())?;
+        app.wait_for("sel - / -")?;
+
+        // Locked at mount, the box never starts: the drag selects nothing.
+        app.drag(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel - / -")?;
+
+        // Unlocking re-enables the gesture: the same drag now selects a.
+        app.press("toggle-lock")?;
+        app.drag(
+            "anchor",
+            point(px(150.0), px(100.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_for("sel a / -")?;
+
+        Ok(())
+    }
+
+    #[test]
     fn elements_selectable_false_gates_selection() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<SelectionOffHost>())?;
         app.wait_for("a 40,60; b 300,60; c 40,240")?;
@@ -6033,6 +6097,7 @@ mod tests {
         let nodes_view = signal(flow.with(Controller::get_nodes));
         let edges_view = signal(flow.with(Controller::get_edges));
         let payload_text = signal("payload -".to_owned());
+        let selection_changes = signal(0_u32);
 
         let _stops = watch_selection(&flow, nodes_view, edges_view);
 
@@ -6144,6 +6209,10 @@ mod tests {
             )
             .child(text(move || payload_text.get()).text_color(move || theme().foreground))
             .child(
+                text(move || format!("changes {}", selection_changes.get()))
+                    .text_color(move || theme().foreground),
+            )
+            .child(
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
                     .selection_on_drag(true)
@@ -6152,6 +6221,7 @@ mod tests {
                     .interactive(move || interactive.get())
                     .on_selection_change(move |event: &SelectionEvent| {
                         payload_text.set(selection_payload_text(event));
+                        selection_changes.update(|count| *count += 1);
                     })
                     // A drag target at the canvas's top-left corner, so a box
                     // can start where a test needs it.
@@ -6512,6 +6582,53 @@ mod tests {
         if !reconnect_dot_present(app.screen(), "e1", "target") {
             return Err("a multi node press must preserve the selected edge".to_owned());
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn locking_clears_selection_and_does_not_restore_it() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.wait_for("payload n:a:true e:-")?;
+        app.wait_for("changes 1")?;
+
+        // Turning interactive off clears the actual state, not just its paint.
+        app.press("pin-lock")?;
+        app.wait_for("sel - / -")?;
+        app.wait_for("payload n:- e:-")?;
+        app.wait_for("changes 2")?;
+
+        if app.screen().selected("label:node a")? {
+            return Err("a locked canvas must clear the node selection".to_owned());
+        }
+
+        // An app write while locked cannot repaint a selection: the clear
+        // effect also tracks the selection, so it clears the new one too.
+        app.press("pin-node-b")?;
+        app.wait_for("sel - / -")?;
+        app.wait_for("payload n:- e:-")?;
+        app.wait_for("changes 4")?;
+
+        if app.screen().selected("label:node b")? {
+            return Err("a locked canvas must clear an app-written selection".to_owned());
+        }
+
+        // Turning it back on restores nothing.
+        app.press("pin-lock")?;
+        app.wait_for("sel - / -")?;
+        app.wait_for("payload n:- e:-")?;
+        app.wait_for("changes 4")?;
+
+        if app.screen().selected("label:node a")? {
+            return Err("unlocking must not resurrect the old selection".to_owned());
+        }
+
+        // Locking an already-clear canvas emits no selection change.
+        app.press("pin-lock")?;
+        app.wait_for("changes 4")?;
 
         Ok(())
     }

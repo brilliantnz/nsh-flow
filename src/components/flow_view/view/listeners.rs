@@ -30,9 +30,9 @@ use super::super::payload::{
     render_controller_edge, render_controller_node, selected_node_ids, selected_render_ids,
 };
 use super::super::placement::{built_in_edge_type_name, built_in_kind_name, report_once};
-use super::super::selection::{Selection, selected_edge_ids, selected_payloads};
+use super::super::selection::{Selection, apply_selection, selected_edge_ids, selected_payloads};
 use super::super::viewport_ops::{clamp_viewport, stored_controller_value};
-use super::super::{AutoPanFold, AutoPanStart, NshFlowViewEvent, Wake, input_allowed};
+use super::super::{AutoPanFold, AutoPanStart, NshFlowViewEvent, Wake};
 use super::{
     CoreState, ViewportState,
     gestures::{Gesture, GestureState, MovePairing, collapse_quiet_right_pan, update_right_pan},
@@ -166,7 +166,10 @@ pub(super) fn build_hub(
         input_allowed: {
             let scope_enabled = core.interactive;
             let prop_enabled = core.interactive_prop;
-            Rc::new(move || input_allowed(scope_enabled, prop_enabled))
+            // Tracked reads: the hub's `pan_enabled` bindings freeze at their
+            // last value when a lock rebuilds them, so the gate itself must
+            // be a dependency or they stay disabled after unlock.
+            Rc::new(move || scope_enabled.get() && prop_enabled.get())
         },
         emit: Rc::clone(&core.emit),
         auto_pan_start: {
@@ -538,6 +541,92 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
     });
 }
 
+/// Clears selection and focus when the canvas stops accepting input.
+///
+/// A lock must not leave indicators behind that no press can dismiss: the
+/// pane press that would clear them is gated too. Only a running box keeps
+/// its own end path in charge, because only a box end writes the selection
+/// (the commit or the press-time restore); a locked box still restores its
+/// press-time selection at the drop, an accepted limitation. Node drags,
+/// resizes and connection drags live outside [`Gesture`], so a lock during
+/// one clears the selection under it: their end paths restore nothing, which
+/// is benign.
+pub(super) fn clear_on_lock(core: &CoreState, gestures: &GestureState) {
+    let interactive = core.interactive;
+    let interactive_prop = core.interactive_prop;
+    let controller = core.controller.clone();
+    let nodes = core.nodes;
+    let edges = core.edges;
+    let selection = core.selection;
+    let focused_node = gestures.focused_node;
+    let focused_edge = gestures.focused_edge;
+    let pointer_focus = gestures.pointer_focus;
+    let gesture = gestures.gesture;
+
+    effect(move || {
+        // Read both signals separately so the effect tracks each one even
+        // when the first already disables input.
+        let enabled = interactive.get();
+        let prop_enabled = interactive_prop.get();
+        if enabled && prop_enabled {
+            return;
+        }
+
+        // Only a box end path writes the selection (commit or press-time
+        // restore), so only a running box keeps its own end path in charge.
+        let box_running = gesture.with_untracked(|current| matches!(current, Gesture::Box { .. }));
+        // Tracked reads: a focus acquired while locked (keyboard, a11y or an
+        // app write) must rerun this and clear too. The pointer-focus record
+        // is a plain stored value, not a signal, so it stays untracked.
+        let focus_set = focused_node.get().is_some()
+            || focused_edge.get().is_some()
+            || pointer_focus.with(|slot| slot.is_some());
+        let current = selection.get();
+        let clear = lock_clear(&current, focus_set, box_running);
+
+        if clear.selection {
+            apply_selection(
+                controller.as_ref(),
+                nodes,
+                edges,
+                selection,
+                &Selection::default(),
+            );
+        }
+
+        if clear.focus {
+            focused_node.set(None);
+            focused_edge.set(None);
+            pointer_focus.replace(None);
+        }
+    });
+}
+
+/// The parts of selection and focus a lock clears.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct LockClear {
+    /// The selection was non-empty.
+    selection: bool,
+
+    /// A focus indicator or the pointer-focus record was set.
+    focus: bool,
+}
+
+/// Decides what a lock clears.
+///
+/// A running box keeps its own end path, and an already-clear canvas stays
+/// untouched, so no spurious selection change is reported.
+fn lock_clear(selection: &Selection, focus_set: bool, box_running: bool) -> LockClear {
+    if box_running {
+        return LockClear::default();
+    }
+
+    LockClear {
+        selection: !selection.is_empty(),
+        focus: focus_set,
+    }
+}
+
 /// Mirrors the `viewport` prop when no controller is given.
 ///
 /// Every change it reports moves the layers without waiting for a gesture.
@@ -807,4 +896,51 @@ pub(super) fn diagnostics(core: &CoreState) {
         // reports again.
         reported.with(|seen| seen.retain(|key| live.contains(key)));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn selected_a() -> Selection {
+        Selection {
+            nodes: ["a".to_owned()].into_iter().collect(),
+            edges: BTreeSet::default(),
+        }
+    }
+
+    #[test]
+    fn a_lock_clears_only_what_is_set() {
+        assert_eq!(
+            lock_clear(&selected_a(), true, false),
+            LockClear {
+                selection: true,
+                focus: true,
+            },
+        );
+
+        assert_eq!(
+            lock_clear(&Selection::default(), false, false),
+            LockClear::default(),
+            "an already-clear canvas is left untouched, so no selection change is reported",
+        );
+    }
+
+    #[test]
+    fn a_running_box_keeps_the_clear_for_its_end_path() {
+        assert_eq!(
+            lock_clear(&selected_a(), true, true),
+            LockClear::default(),
+            "a locked box restores its press-time selection at the drop",
+        );
+
+        assert_eq!(
+            lock_clear(&selected_a(), true, false),
+            LockClear {
+                selection: true,
+                focus: true,
+            },
+            "a pan or wheel end writes no selection, so the lock still clears",
+        );
+    }
 }

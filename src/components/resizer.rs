@@ -553,7 +553,9 @@ fn control_view(
         .test_id(&test_id)
         .accessibility_elements_hidden(true)
         .pan_values(Some(&pan_x), Some(&pan_y))
-        .pan_enabled(move || input_allowed(pan_parts.interactive, pan_parts.interactive_prop));
+        // Tracked reads: a lock that clears the selection rebuilds this
+        // control, and an untracked gate would freeze at the locked value.
+        .pan_enabled(move || pan_parts.interactive.get() && pan_parts.interactive_prop.get());
 
     control_view = match control.variant {
         ResizeControlVariant::Handle => {
