@@ -244,14 +244,14 @@ pub(crate) struct NshFlowViewScope {
 
     /// Whether gestures actually run: the lock and the app's `interactive`
     /// prop together. A lock button reads this, not the lock alone.
-    pub(crate) input_enabled: Signal<bool>,
+    pub(crate) input_enabled: Memo<bool>,
 
     /// The app's own input switch. A lock control cannot change it, so it
     /// hides itself while the app holds the gate shut.
     pub(crate) input_prop: Prop<bool>,
 
     /// The accessible strings.
-    pub(crate) labels: Signal<AriaStrings>,
+    pub(crate) labels: Memo<AriaStrings>,
 
     /// The controller, when the canvas has one.
     pub(crate) controller: Option<ControllerHandle>,

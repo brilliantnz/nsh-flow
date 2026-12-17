@@ -188,7 +188,7 @@ pub(super) struct CoreState {
     /// Whether the canvas accepts input; the controls' lock toggles it.
     pub(super) interactive: Signal<bool>,
     /// Whether gestures actually run: the lock and the prop together.
-    pub(super) input_enabled: Signal<bool>,
+    pub(super) input_enabled: Memo<bool>,
     /// The grids, resize controls and per-kind renderers mounted children register, oldest first.
     pub(super) background: Signal<Vec<BackgroundSpec>>,
     pub(super) resize: Signal<Vec<Rc<ResizeSpec>>>,
@@ -196,7 +196,7 @@ pub(super) struct CoreState {
     pub(super) edge_types: Signal<Vec<EdgeTypeSpec>>,
 
     /// The accessible strings, resolved from the app's config.
-    pub(super) aria: Signal<AriaStrings>,
+    pub(super) aria: Memo<AriaStrings>,
     /// The animated edges' dash offset, advanced by the platform while an
     /// animated edge exists.
     pub(super) dash_phase: AnimatedValue,
@@ -303,7 +303,7 @@ struct ChromeSignals {
     /// Whether the canvas accepts input; the controls' lock toggles it.
     interactive: Signal<bool>,
     /// Whether gestures actually run: the lock and the prop together.
-    input_enabled: Signal<bool>,
+    input_enabled: Memo<bool>,
     /// The grids mounted `NshFlowBackground`s register, oldest first.
     background: Signal<Vec<BackgroundSpec>>,
     /// The resize controls the mounted resizers register, oldest first.
@@ -315,27 +315,19 @@ struct ChromeSignals {
     /// Emits the component's events.
     emit: Rc<dyn Fn(NshFlowViewEvent)>,
     /// The accessible strings, resolved from the app's config.
-    aria: Signal<AriaStrings>,
+    aria: Memo<AriaStrings>,
     /// The animated edges' dash offset, advanced by the platform while an
     /// animated edge exists.
     dash_phase: AnimatedValue,
 }
 
 impl ChromeSignals {
-    /// Creates the chrome signals and registers the aria refresh.
+    /// Creates the chrome signals.
     fn new(cx: Scope<NshFlowViewEvent>, props: &NshFlowViewProps) -> Self {
         // The accessible names and announcements, resolved from the config and
         // refreshed when the app changes it.
-        let aria_config = props.aria_label_config.get();
-        let aria = signal(AriaStrings::resolve(aria_config.as_ref()));
         let aria_label_config = props.aria_label_config;
-        effect(move || {
-            let config = aria_label_config.get();
-            let next = AriaStrings::resolve(config.as_ref());
-            if aria.get_untracked() != next {
-                aria.set(next);
-            }
-        });
+        let aria = computed(move || AriaStrings::resolve(aria_label_config.get().as_ref()));
 
         // Whether the canvas accepts input. The app's prop and the controls'
         // lock both gate it; either one off turns every gesture off.
@@ -343,14 +335,9 @@ impl ChromeSignals {
 
         // The same gate as overlays see it: a lock button reads this so its label
         // matches whether gestures actually run.
-        let input_enabled = signal(super::input::input_gate(
-            interactive.get_untracked(),
-            props.interactive.get_untracked(),
-        ));
         let interactive_prop = props.interactive;
-        effect(move || {
-            input_enabled.set(interactive.get() && interactive_prop.get());
-        });
+        let input_enabled =
+            computed(move || super::input::input_gate(interactive.get(), interactive_prop.get()));
 
         // The grids mounted `NshFlowBackground`s register, oldest first: absent
         // paints nothing, and the newest wins.
