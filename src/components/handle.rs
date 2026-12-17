@@ -198,7 +198,6 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let connectable = props.connectable.get();
     let connectable_start = props.connectable_start.get();
     let connectable_end = props.connectable_end.get();
-    let rule = props.rule.get().map(|rule| rule.to_core());
     let label = format!(
         "handle {node} {} {}",
         kind_tag(kind),
@@ -206,11 +205,10 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     );
 
     let key = handle_key(&node, kind, id.as_deref());
-    // The registered rect is captured here and again at layout, so a runtime
-    // handle-size token change (the ring-size token for a ring handle)
-    // applies on the next registration or layout, the same cadence as every
-    // other registration-time value. The handle's own size binding below
-    // reads the tokens and the variant live.
+    // The registered rect is captured at layout, so a runtime handle-size
+    // token change (the ring-size token for a ring handle) applies on the next
+    // layout, the same cadence as every other registration-time value. The
+    // handle's own size binding below reads the tokens and the variant live.
     let measured = hub.as_ref().and_then(|hub| {
         hub.node_bounds(&node).map(|bounds| {
             (
@@ -236,30 +234,11 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     });
     let handle = measured.as_ref().map(|(_, handle)| handle.clone());
 
-    let connectable_node = hub.as_ref().is_none_or(|hub| hub.node_connectable(&node));
-
-    if let (Some(hub), Some((bounds, handle))) = (&hub, &measured) {
-        if connectable_node {
-            hub.registry().insert(
-                key.clone(),
-                RegisteredEntry {
-                    handle: handle.clone(),
-                    node_bounds: *bounds,
-                    rule,
-                    connectable,
-                    connectable_start,
-                    connectable_end,
-                },
-            );
-        } else {
-            hub.registry().remove(&key);
-        }
-    }
-
     if let Some(hub) = hub.clone() {
         let own_key = key.clone();
         // Unmount retires the entry (tombstone for dead anchoring while
-        // culled); the connectable-off removals above stay plain removes.
+        // culled); the layout path's connectable-off removals stay plain
+        // removes.
         cleanup(move || hub.registry().retire(&own_key));
     }
 

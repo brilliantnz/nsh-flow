@@ -410,11 +410,16 @@ impl CoreState {
 
         let hovered_edge = signal(Option::<String>::None);
 
-        // The render payloads both layers draw, shared by refcount. A controller fills them through
-        // its listeners; without one, the props are mirrored into them so a
-        // committed drag can update the nodes locally.
-        let nodes = signal(Rc::new(Vec::<NodeRender>::new()));
-        let edges = signal(Rc::new(Vec::<EdgeRender>::new()));
+        // The render payloads both layers draw, shared by refcount, created
+        // with the controller's lists (or the app's props) already in them: the
+        // mount-time seed is signal creation, not a write from this body. A
+        // controller fills them through its listeners after that; without one,
+        // the props are mirrored into them so a committed drag can update the
+        // nodes locally.
+        let (initial_nodes, initial_edges, initial_selection) =
+            listeners::seed_payloads(&props, seed.controller.as_ref());
+        let nodes = signal(initial_nodes);
+        let edges = signal(initial_edges);
 
         // The nodes placed in flow coordinates: parent positions resolved, origins
         // applied, expanding parents grown. Painting, routing, hit testing and
@@ -425,8 +430,10 @@ impl CoreState {
         let pending_props_nodes = Rc::new(RefCell::new(None::<Vec<NodeRender>>));
 
         // Selection is separate from the node list so selecting on a drag does
-        // not rebuild the node views while their native pan is running.
-        let selection = signal(Selection::default());
+        // not rebuild the node views while their native pan is running. It
+        // starts from the same seed as the payloads, so a host's initial
+        // selection is the baseline `SelectionChange` compares against.
+        let selection = signal(initial_selection);
 
         let state = Self {
             cx,
