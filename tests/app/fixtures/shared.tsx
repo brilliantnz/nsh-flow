@@ -304,8 +304,11 @@ export function formatToolbar(prefix: string, position: string, align: string): 
   return `${prefix}: ${position} ${align}`;
 }
 
+// The transition list names every property the press states animate: the
+// scale and the opacity. `transition-transform` alone would leave the
+// `active:opacity-90` wash to switch instantly (#5187).
 const BUTTON_CLASS =
-  'rounded-(--radius) border px-3 py-1.5 transition-transform duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.97] active:opacity-90 motion-reduce:transition-none motion-reduce:active:scale-100';
+  'rounded-(--radius) border px-3 py-1.5 transition-[transform,opacity] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring active:scale-[0.97] active:opacity-90 motion-reduce:transition-none motion-reduce:active:scale-100';
 
 // A readout line. `value` runs inside the text binding, so every signal it
 // reads updates the line in place.
@@ -377,7 +380,10 @@ function nodeLabel(node: NodeRender, note: string) {
 // only lays out the label between them.
 export function renderBasicNode(node: NodeRender) {
   return (
-    <View class="relative h-full flex-row items-center justify-between gap-1">
+    <View
+      testID={`node-${node.id}`}
+      class="relative h-full flex-row items-center justify-between gap-1"
+    >
       <NshFlowHandle node={node.id} kind="target" position="left" id="in" />
       {nodeLabel(node, node.id)}
       <NshFlowHandle node={node.id} position="right" id="out" />
@@ -447,7 +453,7 @@ export function renderResizeNode(
   },
 ) {
   return (
-    <View class="relative h-full">
+    <View testID={`node-${node.id}`} class="relative h-full">
       <View class="h-full flex-row items-center justify-between gap-1">
         {node.id === 'a' ? (
           <NshFlowNodeResizer

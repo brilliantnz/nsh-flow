@@ -1,4 +1,4 @@
-import { expect, test } from 'nsh/test';
+import { expect, test, type App, type LayoutTreeNode } from 'nsh/test';
 import { openFixture } from './tests/harness';
 
 const INITIAL = 'a 60,80* · b 300,200* · c 560,100 · d 300,300';
@@ -7,6 +7,23 @@ const EDGES = 'a-b a:out>b:in* · b-c b:out>c:in · b-d b:out>d:in';
 
 function isViewportReadout(text: string): boolean {
   return text.startsWith('x ') && text.includes(' · y ') && text.includes(' · zoom ');
+}
+
+// The first layout-tree node carrying `testID`, searched depth-first. The
+// tree has no accessibility labels or text content, so a fixture tags the
+// views a test reads geometry from.
+function layoutNode(app: App, testID: string): LayoutTreeNode | null {
+  const search = (nodes: LayoutTreeNode[]): LayoutTreeNode | null => {
+    for (const node of nodes) {
+      if (node.testID === testID) return node;
+      const found = search(node.children);
+      if (found) return found;
+    }
+
+    return null;
+  };
+
+  return search(app.layoutTree());
 }
 
 test('the overlays page shows its nodes, overlay, and readouts', async () => {
@@ -278,7 +295,8 @@ test('the edges paint every route kind and both markers', async () => {
 test('dragging a handle does not move its node', async () => {
   const app = await openFixture('./fixtures/edges.tsx');
   await app.waitUntil(() => app.texts().includes(EDGES));
-  const before = app.layout('label:node a');
+  const before = layoutNode(app, 'node-a');
+  expect(before).not.toBeNull();
 
   // A handle is a button-role view: the desktop delivers a real drag to it
   // only clearly past its press slop, so the drag here is long. The end
@@ -286,9 +304,9 @@ test('dragging a handle does not move its node', async () => {
   await app.drag('label:handle a source out', { x: 120, y: 60 });
   await app.waitUntil(() => app.texts().some((text) => text.includes('@')));
 
-  const after = app.layout('label:node a');
-  expect(after?.x).toBe(before?.x);
-  expect(after?.y).toBe(before?.y);
+  const after = layoutNode(app, 'node-a');
+  expect(after?.frame.x).toBe(before?.frame.x);
+  expect(after?.frame.y).toBe(before?.frame.y);
 });
 
 test('the delete key removes the selection unless the guard refuses', async () => {
@@ -369,7 +387,8 @@ test('the lock stops node drags until it is released', async () => {
 test('a corner drag resizes the node', async () => {
   const app = await openFixture('./fixtures/resize.tsx');
   await app.waitUntil(() => app.texts().some((text) => text.startsWith('a 150x56')));
-  const before = app.layout('label:node a');
+  const before = layoutNode(app, 'node-a');
+  expect(before).not.toBeNull();
 
   await app.drag('id:resize-a-handle-bottom-right', { x: 40, y: 20 });
 
@@ -377,9 +396,9 @@ test('a corner drag resizes the node', async () => {
   // The resize reports its committed box and leaves the node where it was.
   await app.waitUntil(() => app.texts().includes('resize: a 190x76'));
 
-  const after = app.layout('label:node a');
-  expect(after?.x).toBe(before?.x);
-  expect(after?.y).toBe(before?.y);
+  const after = layoutNode(app, 'node-a');
+  expect(after?.frame.x).toBe(before?.frame.x);
+  expect(after?.frame.y).toBe(before?.frame.y);
 });
 
 test('the resizer stops at its minimum size', async () => {

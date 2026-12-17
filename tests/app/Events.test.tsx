@@ -2,7 +2,8 @@ import { expect, test } from 'nsh/test';
 import { openFixture } from './tests/harness';
 
 test('the events page logs pan, pane, pointer and node drag events', async () => {
-  const app = await openFixture('./fixtures/events.tsx');
+  // A desktop platform: the wheel step at the end needs a mouse.
+  const app = await openFixture('./fixtures/events.tsx', { platform: 'macos' });
   await app.waitUntil(() => app.texts().some((text) => text.includes('init 1.00')));
 
   // a and b start selected, so dragging a is a multi-node selection drag.
@@ -23,6 +24,13 @@ test('the events page logs pan, pane, pointer and node drag events', async () =>
   await app.waitUntil(() => app.texts().some((text) => text.includes('node drag start c')));
   await app.waitUntil(() => app.texts().some((text) => text.includes('node drag stop c')));
   await app.waitUntil(() => app.texts().some((text) => text.includes('selection change')));
+
+  // The wheel zooms around the pointer (one 16-point notch, about 1.02 on
+  // the two-decimal readout) and reports the pane scroll with DOM's sign: a
+  // negative y is a scroll up.
+  await app.wheel('id:flow', { y: -16 });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('scroll -16')));
+  await app.waitUntil(() => app.texts().some((text) => text.includes('zoom 1.02')));
 }, 60_000);
 
 test('the events page logs a selection box on the empty canvas', async () => {
@@ -66,6 +74,28 @@ test('the events page logs a node context menu on a desktop', async () => {
   await app.waitUntil(() => app.texts().some((text) => text.includes('node context b')));
   // The same press also resolves the selected set's context menu.
   await app.waitUntil(() => app.texts().some((text) => text.includes('selection context 2')));
+
+  // The middle and forward buttons are mouse-up/aux presses: the aux target
+  // hears both with the button it was pressed with.
+  await app.press('id:aux-target', { button: 'middle' });
+  await app.waitUntil(() => app.texts().includes('aux middle'));
+  await app.press('id:aux-target', { button: 'forward' });
+  await app.waitUntil(() => app.texts().includes('aux forward'));
+
+  // Pressing the canvas the same way logs nothing (no click, no press pair,
+  // no selection change). The whole log is compared, so any line a press
+  // logged would fail.
+  const log = () => app.texts().find((text) => text.startsWith('event ')) ?? '';
+  const before = log();
+  await app.press('label:node c', { button: 'middle' });
+  await app.press('label:node c', { button: 'forward' });
+  expect(log()).toBe(before);
+  expect(app.accessibility('label:node c')?.selected).toBe(false);
+
+  // The primary button is unchanged: it still clicks and selects.
+  await app.press('label:node c');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('node click c')));
+  expect(app.accessibility('label:node c')?.selected).toBe(true);
 }, 60_000);
 
 test('the events page logs click-connect and reconnect lifecycles', async () => {
