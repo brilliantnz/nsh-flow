@@ -322,6 +322,8 @@ field NodesDeleteEvent.nodes: Vec<NodeRender>
 field PaneEvent.position: Point
 field PaneScrollEvent.delta: Point
 field PaneScrollEvent.position: Point
+field Point.x: f64
+field Point.y: f64
 field ReconnectEndEvent.connection: Option<Connection>
 field ReconnectEndEvent.edge: EdgeRender
 field ReconnectEvent.connection: Connection
@@ -329,6 +331,10 @@ field ReconnectEvent.old_edge: EdgeRender
 field ReconnectOptions.should_replace_id: bool
 field ReconnectStartEvent.edge: EdgeRender
 field ReconnectStartEvent.side: HandleType
+field Rect.height: f64
+field Rect.width: f64
+field Rect.x: f64
+field Rect.y: f64
 field ResizeParams.height: f64
 field ResizeParams.width: f64
 field ResizeParams.x: f64
@@ -346,6 +352,9 @@ field SelectionEvent.nodes: Vec<NodeRender>
 field Snapshot.edges: Vec<ControllerEdge>
 field Snapshot.nodes: Vec<ControllerNode>
 field Snapshot.viewport: Viewport
+field Viewport.x: f64
+field Viewport.y: f64
+field Viewport.zoom: f64
 fn bezier_control_points
 fn bezier_path
 fn closest_edge

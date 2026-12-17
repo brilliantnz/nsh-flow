@@ -43,99 +43,6 @@ impl JsValue for NodeExtent {
     }
 }
 
-/// TS: an object with `x` and `y` numbers.
-impl JsValue for Point {
-    fn ts_type(types: &mut TsTypes) -> String {
-        types.declare("Point", |_| {
-            "export interface Point {\n  /** Horizontal coordinate in the chosen space. */\n  x: number;\n  /** Vertical coordinate in the chosen space. */\n  y: number;\n}"
-                .to_owned()
-        })
-    }
-
-    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
-        Ok(Self {
-            x: <f64 as JsValue>::from_js(value.field("x")?.get())?,
-            y: <f64 as JsValue>::from_js(value.field("y")?.get())?,
-        })
-    }
-
-    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
-        let raw = host.new_object()?;
-        let x = self.x.to_js(host)?.into_raw();
-        let y = self.y.to_js(host)?.into_raw();
-
-        host.set_field(raw, "x", x)?;
-        host.set_field(raw, "y", y)?;
-
-        Ok(JsOwned::new(host, raw))
-    }
-}
-
-/// TS: an object with `x`, `y`, `width` and `height` numbers.
-impl JsValue for Rect {
-    fn ts_type(types: &mut TsTypes) -> String {
-        types.declare("Rect", |_| {
-            "export interface Rect {\n  /** Horizontal coordinate of the rectangle's left edge. */\n  x: number;\n  /** Vertical coordinate of the rectangle's top edge. */\n  y: number;\n  /** Extent of the rectangle along the x axis. */\n  width: number;\n  /** Extent of the rectangle along the y axis. */\n  height: number;\n}"
-                .to_owned()
-        })
-    }
-
-    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
-        Ok(Self {
-            x: <f64 as JsValue>::from_js(value.field("x")?.get())?,
-            y: <f64 as JsValue>::from_js(value.field("y")?.get())?,
-            width: <f64 as JsValue>::from_js(value.field("width")?.get())?,
-            height: <f64 as JsValue>::from_js(value.field("height")?.get())?,
-        })
-    }
-
-    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
-        let raw = host.new_object()?;
-        let x = self.x.to_js(host)?.into_raw();
-        let y = self.y.to_js(host)?.into_raw();
-        let width = self.width.to_js(host)?.into_raw();
-        let height = self.height.to_js(host)?.into_raw();
-
-        host.set_field(raw, "x", x)?;
-        host.set_field(raw, "y", y)?;
-        host.set_field(raw, "width", width)?;
-        host.set_field(raw, "height", height)?;
-
-        Ok(JsOwned::new(host, raw))
-    }
-}
-
-/// TS: an object with `x`, `y` and `zoom` numbers.
-impl JsValue for Viewport {
-    fn ts_type(types: &mut TsTypes) -> String {
-        types.declare("Viewport", |_| {
-            "export interface Viewport {\n  /** Horizontal translation in screen points. */\n  x: number;\n  /** Vertical translation in screen points. */\n  y: number;\n  /** Scale applied to flow coordinates before translation. */\n  zoom: number;\n}"
-                .to_owned()
-        })
-    }
-
-    fn from_js(value: JsIn<'_>) -> Result<Self, PropError> {
-        Ok(Self {
-            x: <f64 as JsValue>::from_js(value.field("x")?.get())?,
-            y: <f64 as JsValue>::from_js(value.field("y")?.get())?,
-            zoom: <f64 as JsValue>::from_js(value.field("zoom")?.get())?,
-        })
-    }
-
-    fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
-        let raw = host.new_object()?;
-        let x = self.x.to_js(host)?.into_raw();
-        let y = self.y.to_js(host)?.into_raw();
-        let zoom = self.zoom.to_js(host)?.into_raw();
-
-        host.set_field(raw, "x", x)?;
-        host.set_field(raw, "y", y)?;
-        host.set_field(raw, "zoom", zoom)?;
-
-        Ok(JsOwned::new(host, raw))
-    }
-}
-
 /// The TSX side for a core handle side.
 /// TS: one queued node change, with the fields its variant carries.
 impl JsValue for NodeChangeset<JsonValue> {
@@ -646,20 +553,162 @@ fn edge_change_js(change: &EdgeChange<JsonValue>, host: &dyn JsHost) -> Result<J
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nsh_core::element::{from_json, to_json};
+
+    /// Builds a JSON object from its fields, in order.
+    #[expect(
+        clippy::default_trait_access,
+        reason = "serde_json's map type is not nameable from this crate"
+    )]
+    fn json_object(entries: &[(&str, JsonValue)]) -> JsonValue {
+        let mut object = JsonValue::Object(Default::default());
+        let fields = object.as_object_mut().expect("a fresh object");
+
+        for (key, value) in entries {
+            fields.insert((*key).to_owned(), value.clone());
+        }
+
+        object
+    }
 
     #[test]
-    fn viewport_conversions_round_trip() {
+    fn point_rect_and_viewport_round_trip_through_json() {
+        let point = Point { x: -1.5, y: 2.25 };
+        let point_json = json_object(&[
+            ("x", JsonValue::from(-1.5_f64)),
+            ("y", JsonValue::from(2.25_f64)),
+        ]);
+        assert_eq!(
+            to_json(&point).expect("a point converts"),
+            point_json,
+            "a point writes exactly its x and y fields",
+        );
+        assert_eq!(
+            from_json::<Point>(&point_json).expect("a point reads"),
+            point,
+            "a point survives the round trip",
+        );
+
+        let rect = Rect {
+            x: -4.25,
+            y: 8.5,
+            width: 120.25,
+            height: 48.75,
+        };
+        let rect_json = json_object(&[
+            ("x", JsonValue::from(-4.25_f64)),
+            ("y", JsonValue::from(8.5_f64)),
+            ("width", JsonValue::from(120.25_f64)),
+            ("height", JsonValue::from(48.75_f64)),
+        ]);
+        assert_eq!(
+            to_json(&rect).expect("a rect converts"),
+            rect_json,
+            "a rect writes exactly its four fields",
+        );
+        assert_eq!(
+            from_json::<Rect>(&rect_json).expect("a rect reads"),
+            rect,
+            "a rect survives the round trip",
+        );
+
         let viewport = Viewport {
             x: -12.5,
             y: 30.25,
             zoom: 1.75,
         };
-        let core = viewport;
-
+        let viewport_json = json_object(&[
+            ("x", JsonValue::from(-12.5_f64)),
+            ("y", JsonValue::from(30.25_f64)),
+            ("zoom", JsonValue::from(1.75_f64)),
+        ]);
         assert_eq!(
-            core, viewport,
-            "the viewport must survive both conversions unchanged",
+            to_json(&viewport).expect("a viewport converts"),
+            viewport_json,
+            "a viewport writes exactly its three fields",
         );
+        assert_eq!(
+            from_json::<Viewport>(&viewport_json).expect("a viewport reads"),
+            viewport,
+            "a viewport survives the round trip",
+        );
+    }
+
+    /// Pins the canonical derived diagnostics: a missing or null field is
+    /// reported as missing, a wrong type carries the field name, and a
+    /// non-object is rejected before any field is read.
+    #[test]
+    fn derived_value_conversions_report_canonical_field_errors() {
+        let missing_y = json_object(&[("x", JsonValue::from(1.0_f64))]);
+        assert_eq!(
+            from_json::<Point>(&missing_y)
+                .expect_err("a point without y is rejected")
+                .0,
+            "`y` is missing",
+        );
+
+        let null_y = json_object(&[("x", JsonValue::from(1.0_f64)), ("y", JsonValue::Null)]);
+        assert_eq!(
+            from_json::<Point>(&null_y)
+                .expect_err("a null y is rejected")
+                .0,
+            "`y` is missing",
+        );
+
+        let wrong_x = json_object(&[
+            ("x", JsonValue::from("oops")),
+            ("y", JsonValue::from(2.0_f64)),
+        ]);
+        let error = from_json::<Point>(&wrong_x).expect_err("a string x is rejected");
+        assert!(
+            error.0.starts_with("`x`: expected a number"),
+            "a wrong-typed field names the field and type: {error}",
+        );
+
+        let not_an_object = JsonValue::Array(Vec::new());
+        let error = from_json::<Rect>(&not_an_object).expect_err("an array is not a rect object");
+        assert!(
+            error.0.starts_with("expected an object"),
+            "a non-object reports the object expectation: {error}",
+        );
+    }
+
+    /// Byte-identical guard for the generated TypeScript: the derive must
+    /// keep the exact interfaces (no struct-level doc comments added) and
+    /// their field docs, matching the checked-in `.d.ts` output.
+    #[test]
+    fn derived_value_declarations_match_the_checked_in_types() {
+        let mut types = TsTypes::default();
+        assert_eq!(Point::ts_type(&mut types), "Point");
+        assert_eq!(Rect::ts_type(&mut types), "Rect");
+        assert_eq!(Viewport::ts_type(&mut types), "Viewport");
+
+        // `TsTypes` has no public declaration iterator; its Debug form
+        // contains each stored declaration string verbatim.
+        let dump = format!("{types:?}");
+        let declarations = [
+            "export interface Point {\n  /** Horizontal coordinate in the chosen space. */\n  x: number;\n  /** Vertical coordinate in the chosen space. */\n  y: number;\n}",
+            "export interface Rect {\n  /** Horizontal coordinate of the rectangle's left edge. */\n  x: number;\n  /** Vertical coordinate of the rectangle's top edge. */\n  y: number;\n  /** Extent of the rectangle along the x axis. */\n  width: number;\n  /** Extent of the rectangle along the y axis. */\n  height: number;\n}",
+            "export interface Viewport {\n  /** Horizontal translation in screen points. */\n  x: number;\n  /** Vertical translation in screen points. */\n  y: number;\n  /** Scale applied to flow coordinates before translation. */\n  zoom: number;\n}",
+        ];
+
+        for declaration in declarations {
+            assert!(
+                dump.contains(&format!("{declaration:?}")),
+                "the generated declaration changed: {declaration}",
+            );
+        }
+
+        for doc in [
+            "A point in flow or screen coordinates",
+            "An axis-aligned rectangle used for node/graph bounds",
+            "The canvas viewport: translation in screen points plus zoom scale.",
+        ] {
+            assert!(
+                !dump.contains(doc),
+                "a struct doc leaked into the generated types: {doc}",
+            );
+        }
     }
 
     #[test]
