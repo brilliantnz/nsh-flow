@@ -32,14 +32,14 @@ stats = []
 
 [dependencies]
 log = "0.4"
-nsh-base = { version = "0.9" }
-nsh-core = { version = "0.9" }
-rustc-hash = "2.1.4"
+nsh-base = { version = "0.10" }
+nsh-core = { version = "0.10" }
+rustc-hash = "2.1.5"
 
 [dev-dependencies]
-nsh-core = { version = "0.9", features = ["declarations", "shader"] }
-nsh-engine = { version = "0.9", default-features = false }
-nsh-testing = { version = "0.9", default-features = false }
+nsh-core = { version = "0.10", features = ["declarations", "shader"] }
+nsh-engine = { version = "0.10", default-features = false }
+nsh-testing = { version = "0.10", default-features = false }
 approx = "0.7.0"
 criterion = "0.8.2"
 proptest = "1.12.0"
