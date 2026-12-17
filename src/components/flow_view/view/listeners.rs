@@ -54,14 +54,64 @@ pub(super) struct WiringState {
     pub(super) end_auto_pan: Rc<dyn Fn() -> Point>,
 }
 
-/// Drops an armed click connection when the canvas locks.
+/// The reaction to input turning off, shared by its triggers.
+///
+/// The lock press writes `interactive` and runs the whole reaction itself;
+/// the effects that follow the write (the app's `interactive` prop and
+/// programmatic focus or selection writes while locked) run the same parts.
+/// Every step is idempotent, so a reaction the press already took leaves
+/// the effects' follow-up runs with nothing to write.
+pub(super) struct LockReaction {
+    /// Ends an armed click connection and a running right pan.
+    arm: Rc<dyn Fn()>,
+
+    /// Clears the selection and the focus unless a box owns them.
+    clear: Rc<dyn Fn()>,
+}
+
+impl LockReaction {
+    /// Builds the reaction over one canvas's signals.
+    pub(super) fn new(core: &CoreState, gestures: &GestureState, viewport: &ViewportState) -> Self {
+        Self {
+            arm: arm_reaction(core, gestures, viewport),
+            clear: clear_reaction(core, gestures),
+        }
+    }
+
+    /// The armed-connection and right-pan part.
+    fn arm(&self) -> Rc<dyn Fn()> {
+        Rc::clone(&self.arm)
+    }
+
+    /// The selection and focus part.
+    fn clear(&self) -> Rc<dyn Fn()> {
+        Rc::clone(&self.clear)
+    }
+
+    /// The whole reaction, in the effects' creation order, for the press
+    /// that writes `interactive` itself.
+    pub(super) fn runner(&self) -> Rc<dyn Fn()> {
+        let arm = self.arm();
+        let clear = self.clear();
+
+        Rc::new(move || {
+            arm();
+            clear();
+        })
+    }
+}
+
+/// The armed-connection and right-pan part of the lock reaction.
 ///
 /// A lock also drops an armed click connection: the pane press that would
-/// cancel it is gated while the canvas ignores input.
-pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState, viewport: &ViewportState) {
+/// cancel it is gated while the canvas ignores input. Callers check the
+/// lock gate; this closure only performs the reaction.
+fn arm_reaction(
+    core: &CoreState,
+    gestures: &GestureState,
+    viewport: &ViewportState,
+) -> Rc<dyn Fn()> {
     let armed_hub = gestures.hub.clone();
-    let interactive = core.interactive;
-    let interactive_prop = core.interactive_prop;
     // A lock ends a manual right pan, so its `MoveStart` always gets a
     // `MoveEnd` even when no further move or leave arrives.
     let gesture = gestures.gesture;
@@ -69,31 +119,93 @@ pub(super) fn arm_lock(core: &CoreState, gestures: &GestureState, viewport: &Vie
     let viewport_signal = viewport.viewport;
     let emit = Rc::clone(&core.emit);
 
+    Rc::new(move || {
+        armed_hub.cancel_armed();
+
+        let armed = gesture
+            .with_untracked(|current| matches!(current, Gesture::RightPan { pan: Some(_), .. }));
+
+        if !armed {
+            return;
+        }
+
+        let moves = MovePairing::new(Rc::clone(&emit), gesture, Rc::clone(&clock));
+        moves.right_end(viewport_signal.get_untracked());
+
+        // The gate reopens with the pan; a quiet lifecycle collapses
+        // back to idle while suppression, which lives apart, rides out
+        // the lock.
+        update_right_pan(gesture, |current| {
+            if let Gesture::RightPan { pan, blocked, .. } = current {
+                *pan = None;
+                *blocked = false;
+            }
+        });
+        collapse_quiet_right_pan(gesture);
+    })
+}
+
+/// Clears the selection and the focus when the canvas stops accepting
+/// input.
+///
+/// A lock must not leave indicators behind that no press can dismiss: the
+/// pane press that would clear them is gated too. Only a running box keeps
+/// its own end path in charge, because only a box end writes the selection
+/// (the commit or the press-time restore); a locked box still restores its
+/// press-time selection at the drop, an accepted limitation. Node drags,
+/// resizes and connection drags live outside [`Gesture`], so a lock during
+/// one clears the selection under it: their end paths restore nothing, which
+/// is benign.
+fn clear_reaction(core: &CoreState, gestures: &GestureState) -> Rc<dyn Fn()> {
+    let controller = core.controller.clone();
+    let nodes = core.nodes;
+    let edges = core.edges;
+    let selection = core.selection;
+    let focused_node = gestures.focused_node;
+    let focused_edge = gestures.focused_edge;
+    let pointer_focus = gestures.pointer_focus;
+    let gesture = gestures.gesture;
+
+    Rc::new(move || {
+        // Only a box end path writes the selection (commit or press-time
+        // restore), so only a running box keeps its own end path in charge.
+        let box_running = gesture.with_untracked(|current| matches!(current, Gesture::Box { .. }));
+        // Tracked reads: a focus acquired while locked (keyboard, a11y or an
+        // app write) must rerun this and clear too. The pointer-focus record
+        // is a plain stored value, not a signal, so it stays untracked.
+        let focus_set = focused_node.get().is_some()
+            || focused_edge.get().is_some()
+            || pointer_focus.with(|slot| slot.is_some());
+        let current = selection.get();
+        let clear = lock_clear(&current, focus_set, box_running);
+
+        if clear.selection {
+            apply_selection(
+                controller.as_ref(),
+                nodes,
+                edges,
+                selection,
+                &Selection::default(),
+            );
+        }
+
+        if clear.focus {
+            focused_node.set(None);
+            focused_edge.set(None);
+            pointer_focus.replace(None);
+        }
+    })
+}
+
+/// Runs the armed-connection and right-pan reaction when input turns off.
+pub(super) fn arm_lock(core: &CoreState, lock: &LockReaction) {
+    let interactive = core.interactive;
+    let interactive_prop = core.interactive_prop;
+    let arm = lock.arm();
+
     effect(move || {
         if !interactive.get() || !interactive_prop.get() {
-            armed_hub.cancel_armed();
-
-            let armed = gesture.with_untracked(|current| {
-                matches!(current, Gesture::RightPan { pan: Some(_), .. })
-            });
-
-            if !armed {
-                return;
-            }
-
-            let moves = MovePairing::new(Rc::clone(&emit), gesture, Rc::clone(&clock));
-            moves.right_end(viewport_signal.get_untracked());
-
-            // The gate reopens with the pan; a quiet lifecycle collapses
-            // back to idle while suppression, which lives apart, rides out
-            // the lock.
-            update_right_pan(gesture, |current| {
-                if let Gesture::RightPan { pan, blocked, .. } = current {
-                    *pan = None;
-                    *blocked = false;
-                }
-            });
-            collapse_quiet_right_pan(gesture);
+            arm();
         }
     });
 }
@@ -562,27 +674,16 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
     });
 }
 
-/// Clears selection and focus when the canvas stops accepting input.
+/// Runs the selection and focus clear when input turns off.
 ///
-/// A lock must not leave indicators behind that no press can dismiss: the
-/// pane press that would clear them is gated too. Only a running box keeps
-/// its own end path in charge, because only a box end writes the selection
-/// (the commit or the press-time restore); a locked box still restores its
-/// press-time selection at the drop, an accepted limitation. Node drags,
-/// resizes and connection drags live outside [`Gesture`], so a lock during
-/// one clears the selection under it: their end paths restore nothing, which
-/// is benign.
-pub(super) fn clear_on_lock(core: &CoreState, gestures: &GestureState) {
+/// The effect stays subscribed to the focus and selection while locked: a
+/// value acquired then (keyboard, a11y or an app write) must rerun it and
+/// clear too. The lock press runs the same clear itself first, so this run
+/// has nothing left to write.
+pub(super) fn clear_on_lock(core: &CoreState, lock: &LockReaction) {
     let interactive = core.interactive;
     let interactive_prop = core.interactive_prop;
-    let controller = core.controller.clone();
-    let nodes = core.nodes;
-    let edges = core.edges;
-    let selection = core.selection;
-    let focused_node = gestures.focused_node;
-    let focused_edge = gestures.focused_edge;
-    let pointer_focus = gestures.pointer_focus;
-    let gesture = gestures.gesture;
+    let clear = lock.clear();
 
     effect(move || {
         // Read both signals separately so the effect tracks each one even
@@ -593,33 +694,7 @@ pub(super) fn clear_on_lock(core: &CoreState, gestures: &GestureState) {
             return;
         }
 
-        // Only a box end path writes the selection (commit or press-time
-        // restore), so only a running box keeps its own end path in charge.
-        let box_running = gesture.with_untracked(|current| matches!(current, Gesture::Box { .. }));
-        // Tracked reads: a focus acquired while locked (keyboard, a11y or an
-        // app write) must rerun this and clear too. The pointer-focus record
-        // is a plain stored value, not a signal, so it stays untracked.
-        let focus_set = focused_node.get().is_some()
-            || focused_edge.get().is_some()
-            || pointer_focus.with(|slot| slot.is_some());
-        let current = selection.get();
-        let clear = lock_clear(&current, focus_set, box_running);
-
-        if clear.selection {
-            apply_selection(
-                controller.as_ref(),
-                nodes,
-                edges,
-                selection,
-                &Selection::default(),
-            );
-        }
-
-        if clear.focus {
-            focused_node.set(None);
-            focused_edge.set(None);
-            pointer_focus.replace(None);
-        }
+        clear();
     });
 }
 

@@ -250,6 +250,12 @@ pub(crate) struct NshFlowViewScope {
     /// hides itself while the app holds the gate shut.
     pub(crate) input_prop: Prop<bool>,
 
+    /// Ends what a lock ends: an armed click connection, a running right
+    /// pan, the selection and the focus. The controls' lock press writes
+    /// `interactive` and then runs it, so the effects that follow the write
+    /// find nothing left to clear.
+    pub(crate) lock_reaction: Rc<dyn Fn()>,
+
     /// The accessible strings.
     pub(crate) labels: Memo<AriaStrings>,
 

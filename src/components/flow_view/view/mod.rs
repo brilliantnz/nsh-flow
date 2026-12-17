@@ -526,7 +526,7 @@ fn cull_rect(size: (f64, f64), viewport: Viewport) -> Rect {
 /// Provides the canvas's API for its overlay children.
 ///
 /// Their own signals and transforms, so a gesture reaches them without a prop or a callback.
-pub(super) fn provide_scope(state: &State) {
+pub(super) fn provide_scope(state: &State, lock_reaction: Rc<dyn Fn()>) {
     // The canvas's API for its overlay children: their own signals and
     // transforms, so a gesture reaches them without a prop or a callback.
     let scope_set_viewport: Rc<dyn Fn(Viewport)> = {
@@ -611,6 +611,7 @@ pub(super) fn provide_scope(state: &State) {
         controller: state.core.controller.clone(),
         set_viewport: scope_set_viewport,
         fit_view: scope_fit_view,
+        lock_reaction,
         min_zoom: state.core.limits.min_zoom(),
         max_zoom: state.core.limits.max_zoom(),
     });
@@ -862,12 +863,13 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         })
     };
 
-    listeners::arm_lock(&core, &gestures, &viewport);
+    let lock_reaction = listeners::LockReaction::new(&core, &gestures, &viewport);
+    listeners::arm_lock(&core, &lock_reaction);
     provide_context(gestures.hub.clone());
     listeners::mirror(&core, &gestures, &viewport);
     listeners::report_selection(&core, &gestures);
     listeners::track_focus(&core, &gestures);
-    listeners::clear_on_lock(&core, &gestures);
+    listeners::clear_on_lock(&core, &lock_reaction);
     listeners::mirror_viewport_prop(&core, &viewport);
     let wiring = listeners::init(&core, &gestures, &viewport);
     let state = State {
@@ -884,7 +886,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         wiring,
     };
 
-    provide_scope(&state);
+    provide_scope(&state, lock_reaction.runner());
 
     nodes::register_changes(&state);
     edges::register_dash(&state);
