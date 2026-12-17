@@ -725,6 +725,21 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 .top(nsh_core::element::px(px(bounds.y)))
                 .w(nsh_core::element::px(px(bounds.width)))
                 .h(nsh_core::element::px(px(bounds.height)))
+                // Nodes never take the pane's grab/grabbing: Pointer only
+                // while interactive and draggable or selectable, else the
+                // default arrow. The flags are copied above so this closure
+                // never borrows `node`.
+                .cursor(move || {
+                    if node_hidden || !interactive.get() || !interactive_prop.get() {
+                        Cursor::Default
+                    } else if draggable
+                        || gate_open(node_hidden, node_selectable_gate, selectable.get())
+                    {
+                        Cursor::Pointer
+                    } else {
+                        Cursor::Default
+                    }
+                })
                 .key(node.id.clone());
 
             let drag_select_override = node.selectable;

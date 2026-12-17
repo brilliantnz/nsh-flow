@@ -1064,6 +1064,22 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
                             AccessibilityRole::Button,
                         ))
                         .label(label)
+                        // The stop is the edge's press target: Pointer while
+                        // interactive and selectable, else the default arrow.
+                        .cursor(move || {
+                            if interactive.get()
+                                && interactive_prop.get()
+                                && gate_open(
+                                    stop_hidden,
+                                    press_selectable,
+                                    elements_selectable.get(),
+                                )
+                            {
+                                Cursor::Pointer
+                            } else {
+                                Cursor::Default
+                            }
+                        })
                         .focus_visible(|style| {
                             style
                                 .outline(nsh_core::element::px(2.0))

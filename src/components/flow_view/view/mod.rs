@@ -902,11 +902,31 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     let auto_gesture_y = state.viewport.auto_y.add(&state.viewport.gesture_offset_y);
     let zoom = state.viewport.zoom;
     let pinch_sink = state.viewport.pinch_sink;
+    let hovered_edge = state.core.hovered_edge;
+    let gesture_cursor = state.gestures.gesture;
+    let cursor_interactive = state.core.interactive;
+    let cursor_interactive_prop = state.core.interactive_prop;
 
     let mut root = view()
         .flex_1()
         .relative()
         .bg(move || theme().background)
+        // Grab/Grabbing is the pane background only: only a running
+        // primary viewport pan closes the hand, and a hovered edge shows
+        // Pointer while idle and interactive. Box selection, wheel, pinch
+        // and right-pan keep Grab; a lock mid-pan ends through the normal
+        // pan-end path.
+        .cursor(move || match gesture_cursor.get() {
+            gestures::Gesture::Pan { .. } => Cursor::Grabbing,
+            gestures::Gesture::Idle
+                if cursor_interactive.get()
+                    && cursor_interactive_prop.get()
+                    && hovered_edge.get().is_some() =>
+            {
+                Cursor::Pointer
+            }
+            _ => Cursor::Grab,
+        })
         .role(AccessibilityRole::Region)
         .label(move || aria.get().flow)
         .test_id("flow")
@@ -971,40 +991,51 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     // the regular edges, their labels, the sub-flow containers, the edges
     // that reach into a container's children (over the container, under the
     // regular nodes), their labels, the regular nodes and children, and the
-    // floating overlays. Both edge canvases sit at the root and paint the
-    // whole live transform themselves, so the animator's viewport writes
-    // repaint them during a native pan instead of leaving a frozen raster.
-    root.child(
-        canvas(edges::edge_paint_canvas(&state, EdgeLayer::BelowNodes))
-            .absolute()
-            .inset_0()
-            .on_layout(edges::paint_layout(&state))
-            .pointer_events(PointerEvents::None),
-    )
-    .child(overlays::edge_labels(&state, EdgeLayer::BelowNodes))
-    .child(edges::custom_types(&state, EdgeLayer::BelowNodes))
-    .child(container_layer(&state))
-    .child(
-        canvas(edges::edge_paint_canvas(&state, EdgeLayer::AboveNodes))
-            .absolute()
-            .inset_0()
-            .pointer_events(PointerEvents::None),
-    )
-    .child(overlays::edge_labels(&state, EdgeLayer::AboveNodes))
-    .child(edges::custom_types(&state, EdgeLayer::AboveNodes))
-    .child(node_layer(&state))
-    // The in-progress connection paints above every node: a preview that slid
-    // under a container or a node would stop short of the pointer and hide
-    // where the drop lands.
-    .child(
-        canvas(edges::paint_preview(&state))
-            .absolute()
-            .inset_0()
-            .pointer_events(PointerEvents::None),
-    )
-    // The marquee paints at the root, in screen points, so no zoom or
-    // canvas transform can cut it short of the pointer.
-    .child(overlays::marquee_canvas(&state))
-    .child(overlays::attribution(&state))
-    .child(state.core.props.children)
+    // floating overlays. Both edge canvases paint the whole live transform
+    // themselves, so the animator's viewport writes repaint them during a
+    // native pan instead of leaving a frozen raster. Every layer after the
+    // grid lives in one BoxNone content wrapper carrying `Cursor::Default`:
+    // the wrapper takes no hits itself (background presses still reach the
+    // root) while stopping the root's grab/grabbing from inheriting into
+    // cursor-less descendants.
+    let content = view()
+        .absolute()
+        .inset_0()
+        .pointer_events(PointerEvents::BoxNone)
+        .cursor(Cursor::Default)
+        .child(
+            canvas(edges::edge_paint_canvas(&state, EdgeLayer::BelowNodes))
+                .absolute()
+                .inset_0()
+                .on_layout(edges::paint_layout(&state))
+                .pointer_events(PointerEvents::None),
+        )
+        .child(overlays::edge_labels(&state, EdgeLayer::BelowNodes))
+        .child(edges::custom_types(&state, EdgeLayer::BelowNodes))
+        .child(container_layer(&state))
+        .child(
+            canvas(edges::edge_paint_canvas(&state, EdgeLayer::AboveNodes))
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None),
+        )
+        .child(overlays::edge_labels(&state, EdgeLayer::AboveNodes))
+        .child(edges::custom_types(&state, EdgeLayer::AboveNodes))
+        .child(node_layer(&state))
+        // The in-progress connection paints above every node: a preview that slid
+        // under a container or a node would stop short of the pointer and hide
+        // where the drop lands.
+        .child(
+            canvas(edges::paint_preview(&state))
+                .absolute()
+                .inset_0()
+                .pointer_events(PointerEvents::None),
+        )
+        // The marquee paints at the root, in screen points, so no zoom or
+        // canvas transform can cut it short of the pointer.
+        .child(overlays::marquee_canvas(&state))
+        .child(overlays::attribution(&state))
+        .child(state.core.props.children);
+
+    root.child(content)
 }
