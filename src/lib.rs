@@ -1315,7 +1315,7 @@ mod tests {
 
         let drag_start_text = signal(String::new());
         let drag_stop_text = signal(String::new());
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let stops = stored(Vec::<Stop>::new());
         let node_instance = flow.clone();
         let node_stop = flow.with(|controller| {
             let target = position_text;
@@ -2211,7 +2211,7 @@ mod tests {
         let move_text = signal("moves:".to_owned());
         let pan_on = signal(true);
 
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let stops = stored(Vec::<Stop>::new());
         let viewport_stop = flow.with(|controller| {
             let target = viewport_text;
             controller.on_viewport_change_native(move |next| {
@@ -2610,7 +2610,7 @@ mod tests {
         let position_text = signal(String::new());
         position_text.set(positions(&flow.with(Controller::get_nodes)));
 
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let stops = stored(Vec::<Stop>::new());
         let node_instance = flow.clone();
         let node_stop = flow.with(|controller| {
             let selection = selection_text;
@@ -2823,7 +2823,7 @@ mod tests {
         let click_start_text = signal("click-start -".to_owned());
         let click_end_text = signal("click-end -".to_owned());
 
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let stops = stored(Vec::<Stop>::new());
         let node_instance = flow.clone();
         let node_stop = flow.with(|controller| {
             let target = positions_text;
@@ -3468,7 +3468,7 @@ mod tests {
         // run mounted: a culled node never lays out.
         let mounted_text = signal(String::new());
 
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let stops = stored(Vec::<Stop>::new());
         let viewport_stop = flow.with(|controller| {
             let target = viewport_text;
             controller.on_viewport_change_native(move |next| {
@@ -5350,8 +5350,8 @@ mod tests {
         flow: &Instance<Controller>,
         nodes_view: Signal<Vec<ControllerNode>>,
         edges_view: Signal<Vec<ControllerEdge>>,
-    ) -> Stored<Vec<crate::controller::NativeStop>> {
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+    ) -> Stored<Vec<Stop>> {
+        let stops = stored(Vec::<Stop>::new());
 
         let node_stop = flow.with(|controller| {
             controller.on_nodes_change_native(move |nodes| nodes_view.set(nodes.to_vec()))
@@ -7315,7 +7315,7 @@ mod tests {
         let ends = signal(0_u32);
         let updates = signal(0_u32);
         let payload = signal(String::new());
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let stops = stored(Vec::<Stop>::new());
 
         let update_stop = flow.with(|controller| {
             let target = size_text;
@@ -8623,7 +8623,7 @@ mod tests {
 
         let positions = signal(position_readout(&flow.with(Controller::get_nodes)));
         let deleted = signal("deleted -".to_owned());
-        let stops = stored(Vec::<crate::controller::NativeStop>::new());
+        let stops = stored(Vec::<Stop>::new());
 
         let update_stop = flow.with(move |controller| {
             controller.on_nodes_change_native(move |nodes| positions.set(position_readout(nodes)))
