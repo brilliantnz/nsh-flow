@@ -787,8 +787,7 @@ pub(super) fn resize_controls(state: &State, containers: bool) -> impl IntoEleme
         controller: state.core.controller.clone(),
         interactive: state.core.interactive,
         interactive_prop: state.core.interactive_prop,
-        version: signal(0_u64),
-        active: stored(0_u32),
+        active: signal(0_u32),
         owner: Owner::current(),
     })
 }
