@@ -147,31 +147,14 @@ fn new_native<T: ?Sized + 'static>() -> NativeListeners<T> {
     Rc::new(RefCell::new(Vec::new()))
 }
 
-/// Removes its native listener when dropped.
+/// Adds a Rust listener and returns the [`Stop`] that removes it.
 ///
-/// The platform's [`Stop`] only cleans up through its JS conversion; a Rust
-/// owner needs a guard that runs on drop, and a component's `stored` values
-/// drop with the component.
-pub(crate) struct NativeStop {
-    remove: Option<Box<dyn FnOnce()>>,
-}
-
-impl Drop for NativeStop {
-    fn drop(&mut self) {
-        if let Some(remove) = self.remove.take() {
-            remove();
-        }
-    }
-}
-
-/// Adds a Rust listener and returns the guard that removes it.
-///
-/// The guard holds the list weakly, so dropping it after the controller is
+/// The stop holds the list weakly, so dropping it after the controller is
 /// gone does nothing instead of panicking.
 fn add_native<T: ?Sized + 'static>(
     listeners: &NativeListeners<T>,
     listener: Rc<dyn Fn(&T)>,
-) -> NativeStop {
+) -> Stop {
     let id = next_listener_id();
 
     // A listener is only ever added outside a notification, so the failed
@@ -184,17 +167,15 @@ fn add_native<T: ?Sized + 'static>(
 
     let weak = Rc::downgrade(listeners);
 
-    NativeStop {
-        remove: Some(Box::new(move || {
-            let Some(listeners) = weak.upgrade() else {
-                return;
-            };
-            let Ok(mut list) = listeners.try_borrow_mut() else {
-                return;
-            };
-            list.retain(|(listener_id, _)| *listener_id != id);
-        })),
-    }
+    Stop::new(move || {
+        let Some(listeners) = weak.upgrade() else {
+            return;
+        };
+        let Ok(mut list) = listeners.try_borrow_mut() else {
+            return;
+        };
+        list.retain(|(listener_id, _)| *listener_id != id);
+    })
 }
 
 /// Calls every Rust listener in `listeners` with `value`.
@@ -1567,32 +1548,29 @@ impl Controller {
     /// Calls the Rust `listener` with every node after a node change.
     ///
     /// `NshFlowView` uses this form to mirror the controller without a JS
-    /// callback. Returns a function that stops it.
+    /// callback. Returns a [`Stop`] that removes the listener on drop.
     pub(crate) fn on_nodes_change_native(
         &self,
         listener: impl Fn(&[ControllerNode]) + 'static,
-    ) -> NativeStop {
+    ) -> Stop {
         add_native(&self.nodes_native, Rc::new(listener))
     }
 
     /// Calls the Rust `listener` with every edge after an edge change.
     ///
-    /// Returns a function that stops it.
+    /// Returns a [`Stop`] that removes the listener on drop.
     pub(crate) fn on_edges_change_native(
         &self,
         listener: impl Fn(&[ControllerEdge]) + 'static,
-    ) -> NativeStop {
+    ) -> Stop {
         add_native(&self.edges_native, Rc::new(listener))
     }
 
     /// Calls the Rust `listener` with the new viewport after a viewport
     /// change.
     ///
-    /// Returns a function that stops it.
-    pub(crate) fn on_viewport_change_native(
-        &self,
-        listener: impl Fn(&Viewport) + 'static,
-    ) -> NativeStop {
+    /// Returns a [`Stop`] that removes the listener on drop.
+    pub(crate) fn on_viewport_change_native(&self, listener: impl Fn(&Viewport) + 'static) -> Stop {
         add_native(&self.viewport_native, Rc::new(listener))
     }
 }
@@ -2792,6 +2770,59 @@ mod tests {
             !flow.get_edge("e1".to_owned()).expect("e1 exists").selected,
             "the later duplicate entry wins, as sequential calls do",
         );
+    }
+
+    #[test]
+    fn dropping_the_native_stop_unregisters_its_listener() {
+        let mut flow = controller(vec![node("a", 10.0, 20.0)], vec![]);
+        let notices = Rc::new(std::cell::Cell::new(0_usize));
+        let count = Rc::clone(&notices);
+        let stop = flow.on_nodes_change_native(move |_nodes| count.set(count.get() + 1));
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                x: 50.0.into(),
+                ..ControllerNodePatch::default()
+            },
+        );
+        assert_eq!(notices.get(), 1, "the live listener hears the change");
+        assert_eq!(
+            flow.nodes_native.borrow().len(),
+            1,
+            "the listener stays registered while its stop lives",
+        );
+
+        drop(stop);
+
+        assert_eq!(
+            flow.nodes_native.borrow().len(),
+            0,
+            "dropping the stop removes the listener exactly once",
+        );
+
+        flow.update_node(
+            "a".to_owned(),
+            ControllerNodePatch {
+                x: 60.0.into(),
+                ..ControllerNodePatch::default()
+            },
+        );
+        assert_eq!(notices.get(), 1, "the dropped listener hears nothing more");
+
+        // Dropping a stop after its controller is gone is a no-op, and the
+        // weak capture must not keep the listener list alive.
+        let weak_list;
+        let orphan_stop = {
+            let gone = controller(vec![node("a", 10.0, 20.0)], vec![]);
+            weak_list = Rc::downgrade(&gone.nodes_native);
+            gone.on_nodes_change_native(move |_nodes| {})
+        };
+        assert!(
+            weak_list.upgrade().is_none(),
+            "the stop's weak capture must not keep the listener list alive",
+        );
+        drop(orphan_stop);
     }
 
     #[test]
