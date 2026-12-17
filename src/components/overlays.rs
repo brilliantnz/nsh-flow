@@ -396,24 +396,17 @@ pub fn NshFlowNodeToolbar(props: NshFlowNodeToolbarProps) -> impl IntoElement {
     let node = props.node;
     let group = props.nodes;
     let is_visible = props.is_visible;
-    let anchor = signal(None::<Rect>);
-
-    effect(move || {
+    let anchor = computed(move || {
         if !is_visible.get() {
-            anchor.set(None);
-            return;
+            return None;
         }
 
         let list = nodes.get();
         let selection = selection.get();
         let wanted = node.get();
         let group = group.get();
-        anchor.set(toolbar_bounds(
-            &list,
-            &selection.nodes,
-            wanted.as_deref(),
-            group.as_deref(),
-        ));
+
+        toolbar_bounds(&list, &selection.nodes, wanted.as_deref(), group.as_deref())
     });
 
     let labels = scope.labels;
@@ -442,12 +435,9 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
     let selection = scope.selection;
     let edge = props.edge;
     let is_visible = props.is_visible;
-    let anchor = signal(None::<Rect>);
-
-    effect(move || {
+    let anchor = computed(move || {
         if !is_visible.get() {
-            anchor.set(None);
-            return;
+            return None;
         }
 
         let list = nodes.get();
@@ -465,18 +455,15 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
                 .find(|edge| selected.contains_edge(&edge.id)),
         };
 
-        let Some(edge) = found else {
-            anchor.set(None);
-            return;
-        };
+        let edge = found?;
 
         // The shared routed generation's label anchor: the same point
         // the painted edge's label sits on, for every kind and handle
         // registration (and live, through the folded generation). Keyed
         // by edge id, not by index: the edges list and the routed
-        // generation are separate memo reads in this effect, so an
-        // index could pair this edge with a neighbour's route across a
-        // transient skew between the two generations.
+        // generation are separate memo reads here, so an index could
+        // pair this edge with a neighbour's route across a transient
+        // skew between the two generations.
         let routed_edge = routed
             .iter()
             .flatten()
@@ -485,22 +472,19 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
         if let Some(routed_edge) = routed_edge {
             let middle = routed_edge.label_anchor();
 
-            anchor.set(Some(Rect {
+            return Some(Rect {
                 x: middle.x,
                 y: middle.y,
                 width: 0.0,
                 height: 0.0,
-            }));
-            return;
+            });
         }
 
         // Unroutable (no eligible handle anchors an end): keep the
         // former side-midpoint bezier anchor so the toolbar still
         // shows where the painted geometry has no line.
-        let (Some(source), Some(target)) = (list.get(&edge.source), list.get(&edge.target)) else {
-            anchor.set(None);
-            return;
-        };
+        let source = list.get(&edge.source)?;
+        let target = list.get(&edge.target)?;
 
         let (from, to, from_side, to_side) = edge_ends(
             source.rect.side_midpoint(FlowPosition::Right),
@@ -522,12 +506,12 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
             y: (from.y + 3.0 * first.y + 3.0 * second.y + to.y) / 8.0,
         };
 
-        anchor.set(Some(Rect {
+        Some(Rect {
             x: middle.x,
             y: middle.y,
             width: 0.0,
             height: 0.0,
-        }));
+        })
     });
 
     let labels = scope.labels;
@@ -542,7 +526,7 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
     )
 }
 
-/// Places a toolbar's content next to the anchor its signal reports.
+/// Places a toolbar's content next to the anchor its memo reports.
 ///
 /// The bar is built inside a `dynamic`, so a runtime position or align
 /// change rebuilds it on the new side; the offset is read by the bar's
@@ -551,7 +535,7 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
 /// same children into the fresh surface.
 fn toolbar_layer(
     scope: &NshFlowViewScope,
-    anchor: Signal<Option<Rect>>,
+    anchor: Memo<Option<Rect>>,
     position: Prop<ToolbarPosition>,
     align: Prop<ToolbarAlign>,
     offset: Prop<f64>,
