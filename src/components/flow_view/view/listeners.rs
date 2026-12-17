@@ -15,12 +15,12 @@ use nsh_core::prelude::*;
 
 use crate::bridge::{
     ConnectionRule, ControllerEdge, ControllerNode, EdgeRender, ErrorHandler, Extent, FlowError,
-    FlowErrorCode, SelectionEvent,
+    FlowErrorCode, NodeRender, SelectionEvent,
 };
 use crate::components::connect::{
     ActiveConnection, ConnectionContext, ConnectionParts, HandleRegistry,
 };
-use crate::controller::Controller;
+use crate::controller::{Controller, ControllerHandle};
 use crate::core::elements::NodeExtent;
 use crate::core::hit::ConnectionMode;
 use crate::core::viewport::{Point, Viewport, constrain_viewport};
@@ -32,7 +32,7 @@ use super::super::payload::{
 use super::super::placement::{built_in_edge_type_name, built_in_kind_name, report_once};
 use super::super::selection::{Selection, apply_selection, selected_edge_ids, selected_payloads};
 use super::super::viewport_ops::{clamp_viewport, stored_controller_value};
-use super::super::{AutoPanFold, AutoPanStart, NshFlowViewEvent, Wake};
+use super::super::{AutoPanFold, AutoPanStart, NshFlowViewEvent, NshFlowViewProps, Wake};
 use super::{
     CoreState, ViewportState,
     gestures::{Gesture, GestureState, MovePairing, collapse_quiet_right_pan, update_right_pan},
@@ -212,6 +212,57 @@ pub(super) fn build_hub(
     })
 }
 
+/// The payloads and selection the canvas starts with.
+///
+/// With a controller, its node and edge lists seed both payload signals and
+/// the selection (from their `selected` flags); without one, the app's props
+/// seed them, an empty list prop falling back to its defaults. `CoreState`
+/// creates the signals with these values, so the mount-time seeding is signal
+/// creation rather than a write from the component body; [`mirror`] only
+/// subscribes after that.
+#[expect(
+    clippy::rc_buffer,
+    reason = "the signals share one list by refcount, and commits need Rc::make_mut"
+)]
+pub(super) fn seed_payloads(
+    props: &NshFlowViewProps,
+    controller: Option<&ControllerHandle>,
+) -> (Rc<Vec<NodeRender>>, Rc<Vec<EdgeRender>>, Selection) {
+    if let Some(handle) = controller {
+        let initial_nodes: Vec<_> = handle.with(Controller::get_nodes);
+        let initial_edges = handle.with(Controller::get_edges);
+        let rendered_nodes: Vec<_> = initial_nodes.iter().map(render_controller_node).collect();
+        let rendered_edges: Vec<_> = initial_edges.iter().map(render_controller_edge).collect();
+        let selection = Selection {
+            nodes: selected_node_ids(&initial_nodes),
+            edges: selected_edge_ids(&rendered_edges),
+        };
+
+        return (Rc::new(rendered_nodes), Rc::new(rendered_edges), selection);
+    }
+
+    let initial_nodes = props.nodes.get();
+    let initial_edges = props.edges.get();
+    let defaults_nodes = props.default_nodes.get();
+    let first_nodes = if initial_nodes.is_empty() && !defaults_nodes.is_empty() {
+        defaults_nodes
+    } else {
+        initial_nodes
+    };
+    let defaults_edges = props.default_edges.get();
+    let first_edges = if initial_edges.is_empty() && !defaults_edges.is_empty() {
+        defaults_edges
+    } else {
+        initial_edges
+    };
+    let selection = Selection {
+        nodes: selected_render_ids(&first_nodes),
+        edges: selected_edge_ids(&first_edges),
+    };
+
+    (Rc::new(first_nodes), Rc::new(first_edges), selection)
+}
+
 /// Mirrors the controller into the view, or the app props without one.
 ///
 /// A controller method called from JavaScript runs where the components'
@@ -240,18 +291,6 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
     let wake = Wake::default();
 
     if let Some(handle) = &controller {
-        let initial_nodes: Vec<_> = handle.with(Controller::get_nodes);
-        nodes.set(Rc::new(
-            initial_nodes.iter().map(render_controller_node).collect(),
-        ));
-        let initial_edges = handle.with(Controller::get_edges);
-        let initial_rendered: Vec<_> = initial_edges.iter().map(render_controller_edge).collect();
-        selection.set(Selection {
-            nodes: selected_node_ids(&initial_nodes),
-            edges: selected_edge_ids(&initial_rendered),
-        });
-        edges.set(Rc::new(initial_rendered));
-
         // A controller method called from JavaScript runs where the
         // components' graph is not entered. The listeners store the latest
         // value and wake a task, which writes the view's signals inside the
@@ -348,34 +387,16 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
     } else {
         // The app's props stay the source of truth: mirror them into the
         // signals the layers read, and a drag commit writes the same signal.
-        // The first values are taken now, so the selection a host starts with
-        // is the baseline `SelectionChange` compares against. Without a list
-        // prop, the defaults seed the signals once and the canvas owns them.
+        // The first values were seeded when the signals were created (see
+        // `seed_payloads`), so the selection a host starts with is the
+        // baseline `SelectionChange` compares against. Without a list prop,
+        // the defaults seed the signals once and the canvas owns them.
         let props_nodes = core.props.nodes;
         let props_edges = core.props.edges;
         let props_default_nodes = core.props.default_nodes;
         let props_default_edges = core.props.default_edges;
-        let initial_nodes = props_nodes.get();
-        let initial_edges = props_edges.get();
-        let seeded = initial_nodes.is_empty() && !props_default_nodes.get().is_empty();
-        let first_nodes = if seeded {
-            props_default_nodes.get()
-        } else {
-            initial_nodes
-        };
-        let seeded_edges = initial_edges.is_empty() && !props_default_edges.get().is_empty();
-        let first_edges = if seeded_edges {
-            props_default_edges.get()
-        } else {
-            initial_edges
-        };
-
-        selection.set(Selection {
-            nodes: selected_render_ids(&first_nodes),
-            edges: selected_edge_ids(&first_edges),
-        });
-        nodes.set(Rc::new(first_nodes));
-        edges.set(Rc::new(first_edges));
+        let seeded = props_nodes.get().is_empty() && !props_default_nodes.get().is_empty();
+        let seeded_edges = props_edges.get().is_empty() && !props_default_edges.get().is_empty();
 
         // A default-seeded list stays the canvas's own until the app writes a
         // real one; from then on the prop is the source of truth, empty
