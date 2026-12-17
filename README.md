@@ -221,7 +221,8 @@ Rust names are `snake_case`. The same API is `camelCase` from TSX, so
 ## Development
 
 You need the Rust toolchain pinned in `rust-toolchain.toml` (rustup installs it
-automatically), the NSH CLI 0.9 or later, and Node.js 24+ with pnpm for
+automatically), the NSH CLI matching the current row of the
+[Compatibility](#compatibility) matrix below, and Node.js 24+ with pnpm for
 formatting tooling.
 
 The `pnpm nsh`, `tests:app`, and `example:*` scripts wrap the NSH CLI (see
@@ -258,9 +259,29 @@ code rules, and PR expectations.
 
 ## Compatibility
 
-- NSH `>= 0.9`
-- Rust follows `rust-version` in `Cargo.toml`. The pinned toolchain in
-  `rust-toolchain.toml` is the one CI uses.
+| nsh-flow release line | `nsh-core` / `nsh-base` (Rust) | `nsh` CLI / JS runtime (TSX) | Notes                                                                                                                                                             |
+| --------------------- | ------------------------------ | ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0.1.x`               | `>=0.9.0, <0.10.0`             | `0.9.x`                      | Shipped through 0.1.1; closed patch line.                                                                                                                         |
+| `0.2.0`               | `>=0.10.0, <0.11.0`            | `0.10.x`                     | In development on main, pins 0.10; current line. The `Cargo.toml` caret requirement `"0.10"` governs Rust only — the TSX CLI is not governed by Cargo's resolver. |
+
+**Floor and support policy.**
+
+- **One active NSH line.** While NSH is pre-1.0, nsh-flow supports one active
+  NSH line (the current row above); there are no dual-line compatibility
+  shims. Revisit this policy at NSH 1.0.
+- **Raising the floor.** Consuming a new NSH API requires raising the
+  `Cargo.toml` floor, updating the matching matrix row, and a changelog note
+  in the same change. Floors never rise silently inside a patch release.
+- **Minor bumps move together.** An NSH minor bump forces an nsh-flow minor
+  bump.
+- **Below the floor is unsupported.** NSH versions below the floor of the row
+  you use are unsupported.
+- **Rust toolchain.** Rust follows `rust-version` in `Cargo.toml`. The pinned
+  toolchain in `rust-toolchain.toml` is the one CI uses.
+
+A cheap CI check (`node scripts/check-compat.mjs`) verifies this matrix
+against the declared Cargo floor and the CI-pinned in-band NSH CLI version,
+so the table, `Cargo.toml`, and CI cannot drift apart silently.
 
 ## License
 
