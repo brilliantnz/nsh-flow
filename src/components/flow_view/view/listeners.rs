@@ -54,6 +54,12 @@ pub(super) struct WiringState {
     pub(super) end_auto_pan: Rc<dyn Fn() -> Point>,
 }
 
+/// Reads what the lock clear reacts to and decides what it clears.
+type LockDecide = Rc<dyn Fn() -> LockClear>;
+
+/// Performs a decided lock clear.
+type LockApply = Rc<dyn Fn(LockClear)>;
+
 /// The reaction to input turning off, shared by its triggers.
 ///
 /// The lock press writes `interactive` and runs the whole reaction itself;
@@ -65,6 +71,12 @@ pub(super) struct LockReaction {
     /// Ends an armed click connection and a running right pan.
     arm: Rc<dyn Fn()>,
 
+    /// Reads what the clear reacts to (tracked) and decides what it clears.
+    decide: Rc<dyn Fn() -> LockClear>,
+
+    /// Performs a decided clear: the deliberate writes of the reaction.
+    apply: Rc<dyn Fn(LockClear)>,
+
     /// Clears the selection and the focus unless a box owns them.
     clear: Rc<dyn Fn()>,
 }
@@ -72,9 +84,19 @@ pub(super) struct LockReaction {
 impl LockReaction {
     /// Builds the reaction over one canvas's signals.
     pub(super) fn new(core: &CoreState, gestures: &GestureState, viewport: &ViewportState) -> Self {
+        let (decide, apply) = clear_reaction(core, gestures);
+        let clear = {
+            let decide = Rc::clone(&decide);
+            let apply = Rc::clone(&apply);
+
+            Rc::new(move || apply(decide()))
+        };
+
         Self {
             arm: arm_reaction(core, gestures, viewport),
-            clear: clear_reaction(core, gestures),
+            decide,
+            apply,
+            clear,
         }
     }
 
@@ -156,7 +178,7 @@ fn arm_reaction(
 /// resizes and connection drags live outside [`Gesture`], so a lock during
 /// one clears the selection under it: their end paths restore nothing, which
 /// is benign.
-fn clear_reaction(core: &CoreState, gestures: &GestureState) -> Rc<dyn Fn()> {
+fn clear_reaction(core: &CoreState, gestures: &GestureState) -> (LockDecide, LockApply) {
     let controller = core.controller.clone();
     let nodes = core.nodes;
     let edges = core.edges;
@@ -166,19 +188,23 @@ fn clear_reaction(core: &CoreState, gestures: &GestureState) -> Rc<dyn Fn()> {
     let pointer_focus = gestures.pointer_focus;
     let gesture = gestures.gesture;
 
-    Rc::new(move || {
+    // The decision reads tracked: a focus acquired while locked (keyboard,
+    // a11y or an app write) must rerun the caller and clear too. The
+    // pointer-focus record is a plain stored value, not a signal, so it
+    // stays untracked.
+    let decide = move || {
         // Only a box end path writes the selection (commit or press-time
         // restore), so only a running box keeps its own end path in charge.
         let box_running = gesture.with_untracked(|current| matches!(current, Gesture::Box { .. }));
-        // Tracked reads: a focus acquired while locked (keyboard, a11y or an
-        // app write) must rerun this and clear too. The pointer-focus record
-        // is a plain stored value, not a signal, so it stays untracked.
         let focus_set = focused_node.get().is_some()
             || focused_edge.get().is_some()
             || pointer_focus.with(|slot| slot.is_some());
         let current = selection.get();
-        let clear = lock_clear(&current, focus_set, box_running);
 
+        lock_clear(&current, focus_set, box_running)
+    };
+
+    let apply = move |clear: LockClear| {
         if clear.selection {
             apply_selection(
                 controller.as_ref(),
@@ -194,7 +220,9 @@ fn clear_reaction(core: &CoreState, gestures: &GestureState) -> Rc<dyn Fn()> {
             focused_edge.set(None);
             pointer_focus.replace(None);
         }
-    })
+    };
+
+    (Rc::new(decide), Rc::new(apply))
 }
 
 /// Runs the armed-connection and right-pan reaction when input turns off.
@@ -689,7 +717,8 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
 pub(super) fn clear_on_lock(core: &CoreState, lock: &LockReaction) {
     let interactive = core.interactive;
     let interactive_prop = core.interactive_prop;
-    let clear = lock.clear();
+    let decide = Rc::clone(&lock.decide);
+    let apply = Rc::clone(&lock.apply);
 
     effect(move || {
         // Read both signals separately so the effect tracks each one even
@@ -700,12 +729,18 @@ pub(super) fn clear_on_lock(core: &CoreState, lock: &LockReaction) {
             return;
         }
 
-        clear();
+        let plan = decide();
+
+        // The writes are a deliberate reaction, not a computation: run
+        // untracked so the debug effect-write diagnostic does not report
+        // them while the decision above stays tracked (nsh-core treats
+        // untracked writes as deliberate steps, as a resource's load).
+        untracked(|| apply(plan));
     });
 }
 
 /// The parts of selection and focus a lock clears.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct LockClear {
     /// The selection was non-empty.
     selection: bool,

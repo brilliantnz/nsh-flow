@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use nsh_base::theme;
-use nsh_core::element::Color;
+use nsh_core::element::{Color, StyleRefinement};
 use nsh_core::prelude::*;
 
 use crate::bridge::{NodeRender, PanelPosition};
@@ -528,11 +528,11 @@ pub fn NshFlowEdgeToolbar(props: NshFlowEdgeToolbarProps) -> impl IntoElement {
 
 /// Places a toolbar's content next to the anchor its memo reports.
 ///
-/// The bar is built inside a `dynamic`, so a runtime position or align
-/// change rebuilds it on the new side; the offset is read by the bar's
-/// own bindings, so an offset change alone never rebuilds the content.
-/// `Children` is a copyable placement marker, so each rebuild places the
-/// same children into the fresh surface.
+/// The surface and its children are built once: `Children` is a placement
+/// marker, so rebuilding the surface around it would place the same
+/// children twice. The side, the alignment and the offset are style
+/// bindings instead: each re-resolves the bar's box from the current
+/// anchor, reading the position, align and offset props live.
 fn toolbar_layer(
     scope: &NshFlowViewScope,
     anchor: Memo<Option<Rect>>,
@@ -551,6 +551,19 @@ fn toolbar_layer(
     let top = move || anchor.get().map_or(0.0, |anchor| anchor.y);
     let width = move || anchor.get().map_or(1.0, |anchor| anchor.width.max(1.0));
     let height = move || anchor.get().map_or(1.0, |anchor| anchor.height.max(1.0));
+
+    let surface = view()
+        .rounded(move || theme().radius)
+        .border_1()
+        .border_color(move || theme().border)
+        .bg(move || theme().popover)
+        .shadow_sm()
+        .p_1()
+        .flex_row()
+        .gap_1()
+        .role(AccessibilityRole::Toolbar)
+        .label(move || label())
+        .child(children);
 
     // Zero-size, so the layer itself covers nothing; the holder below is the
     // only part with a hit area.
@@ -572,85 +585,61 @@ fn toolbar_layer(
                 .h(move || nsh_core::element::px(px(height())))
                 .pointer_events(PointerEvents::BoxNone)
                 .style_when(move || anchor.get().is_none(), Styled::hidden)
-                .child(dynamic(move || {
-                    let label = Rc::clone(&label);
-
-                    let surface = view()
-                        .rounded(move || theme().radius)
-                        .border_1()
-                        .border_color(move || theme().border)
-                        .bg(move || theme().popover)
-                        .shadow_sm()
-                        .p_1()
-                        .flex_row()
-                        .gap_1()
-                        .role(AccessibilityRole::Toolbar)
-                        .label(move || label())
-                        .child(children);
-
-                    let bar_width =
-                        move || anchor.get().map_or(1.0, |anchor| anchor.width.max(1.0));
-                    let bar_height =
-                        move || anchor.get().map_or(1.0, |anchor| anchor.height.max(1.0));
-
-                    let bar = match position.get() {
-                        ToolbarPosition::Top => view()
-                            .absolute()
-                            .left(nsh_core::element::px(0.0))
-                            .bottom(move || {
-                                nsh_core::element::px(px(
-                                    bar_height() + sanitize_offset(offset.get())
-                                ))
-                            })
-                            .w(move || nsh_core::element::px(px(bar_width())))
-                            .flex_row(),
-                        ToolbarPosition::Bottom => view()
-                            .absolute()
-                            .left(nsh_core::element::px(0.0))
-                            .top(move || {
-                                nsh_core::element::px(px(
-                                    bar_height() + sanitize_offset(offset.get())
-                                ))
-                            })
-                            .w(move || nsh_core::element::px(px(bar_width())))
-                            .flex_row(),
-                        ToolbarPosition::Left => view()
-                            .absolute()
-                            .top(nsh_core::element::px(0.0))
-                            .right(move || {
-                                nsh_core::element::px(px(
-                                    bar_width() + sanitize_offset(offset.get())
-                                ))
-                            })
-                            .h(move || nsh_core::element::px(px(bar_height())))
-                            .flex_col(),
-                        ToolbarPosition::Right => view()
-                            .absolute()
-                            .top(nsh_core::element::px(0.0))
-                            .left(move || {
-                                nsh_core::element::px(px(
-                                    bar_width() + sanitize_offset(offset.get())
-                                ))
-                            })
-                            .h(move || nsh_core::element::px(px(bar_height())))
-                            .flex_col(),
-                    };
-
-                    // The bar spans the anchor for alignment but only the
-                    // surface takes presses; the anchor box is the node
-                    // itself, whose presses must go through.
-                    let bar = bar.pointer_events(PointerEvents::BoxNone);
-
-                    let bar = match align.get() {
-                        Align::Start => bar.justify_start(),
-                        Align::Center => bar.justify_center(),
-                        Align::End => bar.justify_end(),
-                    };
-
-                    bar.child(surface).into_element()
-                })),
+                .child(
+                    view()
+                        .absolute()
+                        .pointer_events(PointerEvents::BoxNone)
+                        .style_with(move |style| {
+                            toolbar_bar_style(style, anchor, position, align, offset)
+                        })
+                        .child(surface),
+                ),
         )
         .into_element()
+}
+
+/// The bar's box for the current side, alignment and anchor: one bound
+/// style part, so a change re-resolves it instead of rebuilding the tree.
+fn toolbar_bar_style(
+    style: StyleRefinement,
+    anchor: Memo<Option<Rect>>,
+    position: Prop<ToolbarPosition>,
+    align: Prop<ToolbarAlign>,
+    offset: Prop<f64>,
+) -> StyleRefinement {
+    let anchor = anchor.get();
+    let bar_width = anchor.map_or(1.0, |anchor| anchor.width.max(1.0));
+    let bar_height = anchor.map_or(1.0, |anchor| anchor.height.max(1.0));
+    let gap = sanitize_offset(offset.get());
+
+    let style = match position.get() {
+        ToolbarPosition::Top => style
+            .left(nsh_core::element::px(0.0))
+            .bottom(nsh_core::element::px(px(bar_height + gap)))
+            .w(nsh_core::element::px(px(bar_width)))
+            .flex_row(),
+        ToolbarPosition::Bottom => style
+            .left(nsh_core::element::px(0.0))
+            .top(nsh_core::element::px(px(bar_height + gap)))
+            .w(nsh_core::element::px(px(bar_width)))
+            .flex_row(),
+        ToolbarPosition::Left => style
+            .top(nsh_core::element::px(0.0))
+            .right(nsh_core::element::px(px(bar_width + gap)))
+            .h(nsh_core::element::px(px(bar_height)))
+            .flex_col(),
+        ToolbarPosition::Right => style
+            .top(nsh_core::element::px(0.0))
+            .left(nsh_core::element::px(px(bar_width + gap)))
+            .h(nsh_core::element::px(px(bar_height)))
+            .flex_col(),
+    };
+
+    match align.get() {
+        Align::Start => style.justify_start(),
+        Align::Center => style.justify_center(),
+        Align::End => style.justify_end(),
+    }
 }
 
 /// The gap a toolbar leaves outside its anchor.
