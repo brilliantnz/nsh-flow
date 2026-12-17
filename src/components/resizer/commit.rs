@@ -130,23 +130,18 @@ fn restore_start(parts: &ResizeLayerParts, state: &ResizeGesture) {
 /// Releases one running gesture; the last one settles the controls.
 ///
 /// The count is given back once: a gesture that died with its view was
-/// already released by that view's cleanup.
+/// already released by that view's cleanup. The layer's version is derived
+/// from this count (see [`resize_layer`](super::resize_layer)): giving it
+/// back settles the controls when it reaches zero.
 fn release(parts: &ResizeLayerParts, running: &Cell<bool>) {
     if !running.replace(false) {
         return;
     }
 
-    let remaining = parts.active.with(|active| {
+    parts.active.update(|active| {
         debug_assert!(*active > 0, "a resize end must own one running gesture");
         *active = active.saturating_sub(1);
-        *active
     });
-
-    if remaining == 0 {
-        parts
-            .version
-            .update(|version| *version = version.wrapping_add(1));
-    }
 }
 
 /// Reports a gesture's end, then releases it.
@@ -307,7 +302,11 @@ fn commit_resize(
 
 /// Registers a spec with the canvas for as long as the effect lives.
 pub(crate) fn register(target: Signal<Vec<Rc<ResizeSpec>>>, spec: Rc<ResizeSpec>) {
-    target.update(|registered| registered.push(Rc::clone(&spec)));
+    // A lifecycle step, not a computation: deliberately untracked so the
+    // debug effect-write diagnostic does not report it (nsh-core treats
+    // untracked writes as deliberate steps, as a resource's load). The
+    // update itself does not subscribe to the list either way.
+    untracked(|| target.update(|registered| registered.push(Rc::clone(&spec))));
 
     // The registration belongs to the effect: a prop change or an unmount
     // takes it back, and a sibling's registration stays untouched.

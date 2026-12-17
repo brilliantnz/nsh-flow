@@ -319,13 +319,9 @@ pub(crate) struct ResizeLayerParts {
     /// The app's own input switch.
     pub(crate) interactive_prop: Prop<bool>,
 
-    /// Bumped when the controls must settle after the node list moved
-    /// without them tracking it.
-    pub(crate) version: Signal<u64>,
-
     /// How many resize gestures run: the node list may move under the
     /// controls while any does, and only the last end settles them.
-    pub(crate) active: Stored<u32>,
+    pub(crate) active: Signal<u32>,
 
     /// The owner the preview loop runs under.
     pub(crate) owner: Owner,
@@ -354,22 +350,33 @@ pub(crate) struct ResizeGesture {
 /// commits, and each pressed control follows the pointer through its own
 /// animated pan values. A live preview rewrites the node list every frame
 /// while the control owns its pan, so the layer must not rebuild around it:
-/// it reads the placed nodes untracked and settles on [`ResizeLayerParts::version`].
+/// it reads the placed nodes untracked and settles on the derived `version`.
 pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
     // The node list may move under the controls without them tracking it:
-    // while no gesture runs, every move settles them through the version.
-    // A gesture also re-registers its resizer on each preview frame, so the
-    // registrations settle the same way instead of rebuilding the layer.
-    let settle_placed = parts.placed;
-    let settle_registrations = parts.registrations;
-    let settle_active = parts.active;
-    let settle_version = parts.version;
-    effect(move || {
-        let _ = settle_placed.get();
-        let _ = settle_registrations.get();
+    // while no gesture runs, every move settles them through `version`.
+    //
+    // `version` is derived, not written: it tracks the placed generation and
+    // the registrations, and advances only while no gesture runs. A gesture
+    // rewrites the placed list every preview frame (and a spec change rewrites
+    // the registrations), so the value stays put while it runs and the layer
+    // is not rebuilt around it; the gesture's end changes `active` and advances
+    // it once, and an idle move advances it at once. The generation lives
+    // beside the memo because a memo's value must change to notify, and only
+    // the gate decides when it does.
+    let version = computed({
+        let placed = parts.placed;
+        let registrations = parts.registrations;
+        let active = parts.active;
+        let settled = Cell::new(0_u64);
+        move || {
+            let _ = placed.get();
+            let _ = registrations.get();
 
-        if settle_active.with(|active| *active == 0) {
-            settle_version.update(|version| *version = version.wrapping_add(1));
+            if active.get() == 0 {
+                settled.set(settled.get().wrapping_add(1));
+            }
+
+            settled.get()
         }
     });
 
@@ -377,7 +384,7 @@ pub(crate) fn resize_layer(parts: ResizeLayerParts) -> AnyElement {
     // every control's computed each frame, and the snapshot's index answers
     // the lookup without scanning the node list per control.
     dynamic(move || {
-        let _ = parts.version.get();
+        let _ = version.get();
         let selected = parts.selection.get();
         let registrations = parts.registrations.get_untracked();
         let node_list = parts.placed.get_untracked();
@@ -533,9 +540,10 @@ fn control_view(
             stop.set(stop.get().wrapping_add(1));
 
             // The end task never runs for a gesture that dies with its view:
-            // give the count back here, exactly once.
+            // give the count back here, exactly once. The count is reactive,
+            // so reaching zero here also settles the layer once more.
             if running_at_cleanup.replace(false) {
-                active_count.with(|active| {
+                active_count.update(|active| {
                     debug_assert!(*active > 0, "a live view must own one running gesture");
                     *active = active.saturating_sub(1);
                 });
@@ -706,7 +714,7 @@ fn resize_start_handler(
         // through the version when the last gesture ends.
         parts
             .active
-            .with(|active| *active = active.saturating_add(1));
+            .update(|active| *active = active.saturating_add(1));
         running.set(true);
 
         if let Some(started) = gesture.with(|state| state.clone()) {

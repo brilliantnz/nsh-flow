@@ -89,7 +89,11 @@ pub fn NshFlowNodeType(props: NshFlowNodeTypeProps) -> impl IntoElement {
             kind: kind.get(),
             renderer,
         };
-        target.update(|registered| register(registered, &spec));
+        // A lifecycle step, not a computation: deliberately untracked so the
+        // debug effect-write diagnostic does not report it (nsh-core treats
+        // untracked writes as deliberate steps, as a resource's load). The
+        // update itself does not subscribe to the list either way.
+        untracked(|| target.update(|registered| register(registered, &spec)));
 
         // The registration belongs to this effect: a prop change or an
         // unmount takes it back, and a sibling's stays untouched.
@@ -129,7 +133,11 @@ pub fn NshFlowEdgeType(props: NshFlowEdgeTypeProps) -> impl IntoElement {
             kind: kind.get(),
             renderer,
         };
-        target.update(|registered| register(registered, &spec));
+        // A lifecycle step, not a computation: deliberately untracked so the
+        // debug effect-write diagnostic does not report it (nsh-core treats
+        // untracked writes as deliberate steps, as a resource's load). The
+        // update itself does not subscribe to the list either way.
+        untracked(|| target.update(|registered| register(registered, &spec)));
 
         cleanup(move || {
             target.update(|registered| unregister(registered, &spec));
