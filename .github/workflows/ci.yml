@@ -228,6 +228,9 @@ jobs:
       - name: Check example parity
         run: node scripts/check-example-parity.mjs
 
+      - name: Check compatibility matrix
+        run: node scripts/check-compat.mjs
+
   tsx:
     name: TSX (Test App)
     needs: [gate, scope]
