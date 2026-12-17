@@ -6098,6 +6098,8 @@ mod tests {
         let edges_view = signal(flow.with(Controller::get_edges));
         let payload_text = signal("payload -".to_owned());
         let selection_changes = signal(0_u32);
+        let node_click_text = signal("node-click -".to_owned());
+        let edge_click_text = signal("edge-click -".to_owned());
 
         let _stops = watch_selection(&flow, nodes_view, edges_view);
 
@@ -6212,6 +6214,8 @@ mod tests {
                 text(move || format!("changes {}", selection_changes.get()))
                     .text_color(move || theme().foreground),
             )
+            .child(text(move || node_click_text.get()).text_color(move || theme().foreground))
+            .child(text(move || edge_click_text.get()).text_color(move || theme().foreground))
             .child(
                 nsh_flow_view()
                     .controller(Some(ControllerHandle::new(flow)))
@@ -6222,6 +6226,18 @@ mod tests {
                     .on_selection_change(move |event: &SelectionEvent| {
                         payload_text.set(selection_payload_text(event));
                         selection_changes.update(|count| *count += 1);
+                    })
+                    .on_node_click(move |event: &NodePointerEvent| {
+                        node_click_text.set(format!(
+                            "node-click {}:{}",
+                            event.node.id, event.node.selected
+                        ));
+                    })
+                    .on_edge_click(move |event: &EdgePointerEvent| {
+                        edge_click_text.set(format!(
+                            "edge-click {}:{}",
+                            event.edge.id, event.edge.selected
+                        ));
                     })
                     // A drag target at the canvas's top-left corner, so a box
                     // can start where a test needs it.
@@ -6671,6 +6687,58 @@ mod tests {
         // Locking an already-clear canvas emits no selection change.
         app.press("pin-lock")?;
         app.wait_for("changes 4")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_locked_controller_write_reentry_reaches_the_view_payload() -> Result<(), String> {
+        let mut app = start_pin(Root::of::<SelectionPinHost>())?;
+        app.wait_for("node-click -")?;
+        app.wait_for("edge-click -")?;
+
+        app.press("label:node a")?;
+        app.wait_for("sel a / -")?;
+        app.wait_for("changes 1")?;
+
+        app.press("pin-lock")?;
+        app.wait_for("sel - / -")?;
+        app.wait_for("changes 2")?;
+
+        // A controller write while locked re-enters the mirror task: its
+        // selection write runs the lock-clear effect synchronously, which
+        // commits the cleared nodes back through the controller, whose
+        // nodes listener writes the mirror task's pending slot again. If
+        // the task still holds that borrow, the listener panics `RefCell
+        // already borrowed`, the cleared list is lost, and the mirror
+        // finishes writing the `b` list, leaving the view's stored payload
+        // flag for `b` set even though the selection is empty. `changes 4`
+        // (the transient `b` selection, then its clear) proves the
+        // re-entry ran (same sync point as the locking test above).
+        app.press("pin-node-b")?;
+        app.wait_for("sel - / -")?;
+        app.wait_for("changes 4")?;
+
+        // Unlock and press `b`: the click payload snapshots the view's
+        // stored node before the press applies its selection, so it reads
+        // `false` only if the re-entrant cleared list was delivered.
+        app.press("pin-lock")?;
+        app.press("label:node b")?;
+        app.wait_for("node-click b:false")?;
+
+        // The edges slot has the same re-entry path; clear the selected
+        // node, then write an edge through the controller while locked. The
+        // edge listener's cleared list must reach the view's stored payload
+        // too, so a later press snapshots `e1` as unselected.
+        app.press("pin-lock")?;
+        app.wait_for("changes 6")?;
+        app.press("pin-edge-e1")?;
+        app.wait_for("sel - / -")?;
+        app.wait_for("changes 8")?;
+
+        app.press("pin-lock")?;
+        app.press_at("flow", point(px(245.0), px(88.0)))?;
+        app.wait_for("edge-click e1:false")?;
 
         Ok(())
     }
