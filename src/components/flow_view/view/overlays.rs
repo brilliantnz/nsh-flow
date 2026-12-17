@@ -13,7 +13,6 @@ use std::time::Duration;
 use rustc_hash::FxHashMap;
 
 use nsh_base::theme;
-use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 use nsh_core::shader::Shader;
 
@@ -131,7 +130,6 @@ enum GridProgram {
 /// select the shader. Unset (the default everywhere), behavior is
 /// unchanged. Read once per process, so the first call wins; a test
 /// that sets the variable after any grid has mounted sees no change.
-/// Ineffective on web, where the canvas path is already forced.
 fn force_canvas_grid() -> bool {
     static FORCED: OnceLock<bool> = OnceLock::new();
 
@@ -152,11 +150,8 @@ fn shader_program(program: Stored<Option<GridProgram>>) -> Option<Shader> {
         None => {}
     }
 
-    // The web runtime's shader submission currently faults in its JS
-    // glue (a canvas-slot attribute op throws, and the pump panics on
-    // re-entry), freezing the app after the first frame; the painted
-    // field is the supported path there until the platform lands a fix.
-    if !shaders_available() || os() == Os::Web {
+    // Platforms and builds without shaders keep the painted field.
+    if !shaders_available() {
         return None;
     }
 
