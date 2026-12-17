@@ -444,7 +444,9 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
             loop {
                 wake_task.wait().await;
 
-                if let Some(next) = nodes_task.borrow_mut().take() {
+                let next = nodes_task.borrow_mut().take();
+
+                if let Some(next) = next {
                     // Each list arrival updates its own half: a node write
                     // never clears an edge selection the edge list has not
                     // confirmed yet, and the reverse. The write is gated on
@@ -468,7 +470,9 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                     }
                 }
 
-                if let Some(next) = edges_task.borrow_mut().take() {
+                let next = edges_task.borrow_mut().take();
+
+                if let Some(next) = next {
                     let rendered: Vec<_> = next.iter().map(render_controller_edge).collect();
                     let edges = selected_edge_ids(&rendered);
                     let current = selection_task.get_untracked();
@@ -481,7 +485,9 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                     edge_targets.set(Rc::new(rendered));
                 }
 
-                if let Some(next) = viewport_task.borrow_mut().take() {
+                let next = viewport_task.borrow_mut().take();
+
+                if let Some(next) = next {
                     // A view-originated write already moved the layers; only
                     // an app-originated controller change animates. The
                     // echo is recognized by value, so an app write coalesced
