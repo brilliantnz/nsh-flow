@@ -356,12 +356,29 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
 
     let mut dot = base.border_1().bg(fill).border_color(ring);
 
+    let cursor_hub = hub.clone();
+    let cursor_connectable = props.connectable;
+
     dot = dot
         .hit_slop(move || {
             EdgeInsets::all(nsh_core::element::px(px(resolve_hit_slop(
                 hit_slop_prop.get(),
                 tokens::number(tokens::HANDLE_HIT_SLOP, DEFAULT_HANDLE_HIT_SLOP),
             ))))
+        })
+        // A connectable handle is a connection target: crosshair while the
+        // canvas accepts input, otherwise the default arrow. This explicit
+        // cursor wins over the node frame's pointer.
+        .cursor(move || {
+            if cursor_connectable.get()
+                && cursor_hub
+                    .as_ref()
+                    .is_some_and(ConnectionContext::input_allowed)
+            {
+                Cursor::Crosshair
+            } else {
+                Cursor::Default
+            }
         })
         .role(AccessibilityRole::Button)
         .label(label.clone())

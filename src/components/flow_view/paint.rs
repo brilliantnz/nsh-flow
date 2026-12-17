@@ -8,7 +8,7 @@ use super::{
     ANIMATED_DASH, ANIMATED_DASH_GAP, AccessibilityRole, Accessible, ActiveConnection,
     AnimatedNode, AnimatedValue, AnyElement, BoxGesture, CONNECTION_CURVATURE_FRACTION,
     CONNECTION_DASH, CONNECTION_GAP, CanvasArg, ConnectionContext, ConnectionLineKind,
-    ConnectionLineStyle, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
+    ConnectionLineStyle, Cursor, EdgeInsets, EdgeMarker, EdgePaint, EdgeRender, FlowPosition, Ink,
     Interactive, IntoElement, MarkerType, Memo, Painter, PanEvent, RegisteredHandle,
     SELECTION_DASH, SELECTION_FILL_OPACITY, SELECTION_GAP, Signal, Styled, color, handle_anchor,
     marker_triangle, theme, tokens, view,
@@ -395,6 +395,7 @@ pub(super) fn reconnect_endpoint_view(
         .top(nsh_core::element::px(px(center.y - radius)))
         .size(nsh_core::element::px(px(diameter)))
         .hit_slop(EdgeInsets::all(nsh_core::element::px(px(radius))))
+        .cursor(Cursor::Move)
         .pan_values(Some(&conn_x), Some(&conn_y))
         // A locked canvas must not have the dot swallow the gesture.
         .pan_enabled(move || pan_hub.input_allowed())
