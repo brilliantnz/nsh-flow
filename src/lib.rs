@@ -6236,6 +6236,48 @@ mod tests {
             )
     }
 
+    /// An uncontrolled host with the stock controls and a props write: the
+    /// controls' lock press must clear the selection, and a props write while
+    /// it is locked must clear too.
+    #[component]
+    fn SelectionControlsUncontrolledHost() -> impl IntoElement {
+        let nodes = signal(vec![
+            NodeRender::new("a", 40.0, 60.0, "A"),
+            NodeRender::new("b", 300.0, 60.0, "B"),
+        ]);
+        let changes = signal(0_u32);
+        let write_b = nodes;
+
+        view()
+            .flex_1()
+            .child(text(move || format!("changes {}", changes.get())))
+            .child(text(move || {
+                let nodes = nodes.get();
+                let flag = |id: &str| nodes.iter().any(|node| node.id == id && node.selected);
+
+                format!("props a:{} b:{}", flag("a"), flag("b"))
+            }))
+            .child(
+                nsh_flow_view()
+                    .nodes(move || nodes.get())
+                    .on_selection_change(move |_event: &SelectionEvent| {
+                        changes.update(|count| *count += 1);
+                    })
+                    .child(nsh_flow_controls()),
+            )
+            .child(
+                button()
+                    .on_press(move || {
+                        write_b.update(|list| {
+                            for node in list {
+                                node.selected = node.id == "b";
+                            }
+                        });
+                    })
+                    .child(text("pin-node-b")),
+            )
+    }
+
     /// An uncontrolled host (no controller): the nodes and edges props are
     /// signals, and one button rewrites both after mount.
     #[component]
@@ -6629,6 +6671,32 @@ mod tests {
         // Locking an already-clear canvas emits no selection change.
         app.press("pin-lock")?;
         app.wait_for("changes 4")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_press_lock_clears_the_selection_and_a_locked_props_write_too() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<SelectionControlsUncontrolledHost>())?;
+        app.wait_for("changes 0")?;
+
+        app.press("label:node a")?;
+        app.wait_for("changes 1")?;
+
+        // The controls' lock press clears through the shared reaction, in the
+        // listener rather than in an effect run.
+        app.press("label:Lock canvas")?;
+        app.wait_for("changes 2")?;
+
+        // A props write while locked still cannot repaint a selection: the
+        // effect stays subscribed to the selection after a press lock and
+        // clears it again. The props keep the app's value; only the view's
+        // own selection is cleared.
+        app.press("pin-node-b")?;
+        app.wait_for("props a:false b:true")?;
+        if app.screen().selected("label:node b")? {
+            return Err("a locked canvas must clear a props-written selection".to_owned());
+        }
 
         Ok(())
     }

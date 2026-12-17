@@ -260,6 +260,7 @@ pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
     let toggle_enabled = scope.interactive;
     let toggle_effective = scope.input_enabled;
     let toggle_app = scope.input_prop;
+    let toggle_lock = scope.lock_reaction;
     let toggle_handler = on_interactive_change;
     let lock_labels = labels;
 
@@ -281,9 +282,28 @@ pub fn NshFlowControls(props: NshFlowControlsProps) -> impl IntoElement {
             )
             .on_press(Some(ControlHandler::native(move || {
                 let next = !toggle_effective.get_untracked();
+                let was_enabled = toggle_enabled.get_untracked();
+                let was_prop = toggle_app.get_untracked();
 
-                toggle_enabled.set(next);
-                fire_toggle(toggle_handler.get().as_ref(), next);
+                // One batch keeps the write, the app's callback and the
+                // reaction in the press's own round. The old effects ran the
+                // reaction at this round's end, after the callback; the
+                // callback still goes first here, and the reaction follows any
+                // write it made to the gates, so the callback sees the state
+                // it saw before. The effects that follow the round then find
+                // nothing left to write.
+                batch(|| {
+                    toggle_enabled.set(next);
+                    fire_toggle(toggle_handler.get().as_ref(), next);
+
+                    let gate_changed = toggle_enabled.get_untracked() != was_enabled
+                        || toggle_app.get_untracked() != was_prop;
+                    if gate_changed
+                        && (!toggle_enabled.get_untracked() || !toggle_app.get_untracked())
+                    {
+                        toggle_lock();
+                    }
+                });
             })))
             .child(
                 canvas(move || {
