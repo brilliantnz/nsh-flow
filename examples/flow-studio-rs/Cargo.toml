@@ -9,8 +9,8 @@ license = "MIT"
 
 [dependencies]
 log = "0.4"
-nsh-base = "0.9"
-nsh-core = "0.9"
+nsh-base = "0.10"
+nsh-core = "0.10"
 nsh-flow = { path = "../.." }
 # The Lucide glyphs, the same crate family the TSX studio draws through
 # `nsh-icon-lucide` (it pulls `nsh-icon` itself; only the icons this app
@@ -31,14 +31,14 @@ path = "src/main.rs"
 required-features = ["native"]
 
 [target.'cfg(target_os = "linux")'.dependencies]
-nsh-platform-linux = { version = "0.9", optional = true }
+nsh-platform-linux = { version = "0.10", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-nsh-platform-macos = { version = "0.9", optional = true }
+nsh-platform-macos = { version = "0.10", optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-nsh-platform-windows = { version = "0.9", optional = true }
+nsh-platform-windows = { version = "0.10", optional = true }
 
 [dev-dependencies]
-nsh-engine = { version = "0.9", default-features = false }
-nsh-testing = { version = "0.9", default-features = false }
+nsh-engine = { version = "0.10", default-features = false }
+nsh-testing = { version = "0.10", default-features = false }
