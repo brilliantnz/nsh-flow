@@ -906,26 +906,46 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     let gesture_cursor = state.gestures.gesture;
     let cursor_interactive = state.core.interactive;
     let cursor_interactive_prop = state.core.interactive_prop;
+    let pointer_modifiers = state.gestures.pointer_modifiers;
+    let selection_on_drag = state.core.selection_on_drag;
+    let selection_key_code = state.core.selection_key_code;
+    let elements_selectable = state.core.elements_selectable;
 
     let mut root = view()
         .flex_1()
         .relative()
         .bg(move || theme().background)
-        // Grab/Grabbing is the pane background only: only a running
-        // primary viewport pan closes the hand, and a hovered edge shows
-        // Pointer while idle and interactive. Box selection, wheel, pinch
-        // and right-pan keep Grab; a lock mid-pan ends through the normal
-        // pan-end path.
-        .cursor(move || match gesture_cursor.get() {
-            gestures::Gesture::Pan { .. } => Cursor::Grabbing,
-            gestures::Gesture::Idle
-                if cursor_interactive.get()
-                    && cursor_interactive_prop.get()
-                    && hovered_edge.get().is_some() =>
-            {
-                Cursor::Pointer
+        // The pane background is grab/grabbing, and Pointer while a
+        // marquee selection is available or active (the selection key
+        // held, selectionOnDrag, or a running box gesture) or an edge is
+        // hovered. Only a running primary viewport pan closes the hand;
+        // wheel, pinch and right-pan keep Grab, and a lock mid-pan ends
+        // through the normal pan-end path.
+        .cursor(move || {
+            let selection_spec = selection_key_code.get();
+
+            match gesture_cursor.get() {
+                gestures::Gesture::Pan { .. } => Cursor::Grabbing,
+                gestures::Gesture::Box { .. } => Cursor::Pointer,
+                gestures::Gesture::Idle => {
+                    let interactive = cursor_interactive.get() && cursor_interactive_prop.get();
+
+                    if (interactive
+                        && elements_selectable.get()
+                        && (selection_on_drag.get()
+                            || super::input::selection_modifier(
+                                pointer_modifiers.get(),
+                                selection_spec.as_ref(),
+                            )))
+                        || (interactive && hovered_edge.get().is_some())
+                    {
+                        Cursor::Pointer
+                    } else {
+                        Cursor::Grab
+                    }
+                }
+                _ => Cursor::Grab,
             }
-            _ => Cursor::Grab,
         })
         .role(AccessibilityRole::Region)
         .label(move || aria.get().flow)

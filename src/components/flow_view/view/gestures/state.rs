@@ -59,6 +59,11 @@ pub(in super::super) struct GestureState {
     /// The modifiers held when the last press went down, and whether that press held a multi modifier.
     pub(in super::super) press_modifiers: Stored<Modifiers>,
     pub(in super::super) press_multi: Stored<bool>,
+    /// The modifiers the pointer currently holds over the pane, kept live
+    /// on enter/move/press and cleared on leave; the pane cursor reads it
+    /// so holding the selection key flips the hand to a pointer while the
+    /// pointer rests.
+    pub(in super::super) pointer_modifiers: Signal<Modifiers>,
     /// The node a pointer press just focused.
     pub(in super::super) pointer_focus: Stored<Option<String>>,
     /// A deletion announced itself; the selection clear must stay quiet.
@@ -240,6 +245,9 @@ impl GestureState {
         // for multi selection and for the box-selection key.
         let press_modifiers = stored(Modifiers::default());
         let press_multi = stored(false);
+        // The pointer's live modifiers over the pane: the cursor's
+        // selection-key read, unlike the press-time snapshot above.
+        let pointer_modifiers = signal(Modifiers::default());
         // The node a pointer press just focused: such a focus does not announce
         // or auto-pan, unlike a keyboard or screen-reader one.
         let pointer_focus = stored(Option::<String>::None);
@@ -534,6 +542,7 @@ impl GestureState {
             page_origin,
             press_modifiers,
             press_multi,
+            pointer_modifiers,
             pointer_focus,
             deletion_announced,
             focused_node,

@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use nsh_core::keymap::Keystroke;
+use nsh_core::keymap::{Keystroke, Modifiers};
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
@@ -96,10 +96,12 @@ pub(super) fn measure_page_origin(state: &State) -> impl Fn(&Bounds<Points>) + '
 pub(super) fn press_down(state: &State) -> impl Fn(&PressEvent) + 'static {
     let press_modifiers = state.gestures.press_modifiers;
     let press_multi = state.gestures.press_multi;
+    let pointer_modifiers = state.gestures.pointer_modifiers;
     let multi_selection_key_code = state.core.multi_selection_key_code;
 
     move |event: &PressEvent| {
         press_modifiers.replace(event.modifiers);
+        pointer_modifiers.set(event.modifiers);
         press_multi.replace(multi_modifier(
             event.modifiers,
             multi_selection_key_code.get_untracked().as_ref(),
@@ -1123,11 +1125,28 @@ pub(super) fn right_button_up(state: &State) -> impl Fn(&MouseEvent) + 'static {
     }
 }
 
+/// Records the pointer's current modifiers for the pane cursor.
+///
+/// macOS re-dispatches mouse-move while the pointer rests on a modifier
+/// change, so holding the selection key flips the cursor without moving;
+/// other platforms pick the change up on the next mouse event or press.
+/// The write is skipped when nothing changed, so a plain move never
+/// reruns the cursor binding.
+fn track_pointer_modifiers(state: &State, modifiers: Modifiers) {
+    let pointer_modifiers = state.gestures.pointer_modifiers;
+
+    if pointer_modifiers.get_untracked() != modifiers {
+        pointer_modifiers.set(modifiers);
+    }
+}
+
 /// The pointer entered the pane.
 pub(super) fn pane_mouse_enter(state: &State) -> impl Fn(&MouseEvent) + 'static {
     let state = state.clone();
 
     move |event: &MouseEvent| {
+        track_pointer_modifiers(&state, event.modifiers);
+
         let flow = mouse_flow(&state, event);
         deferred(
             &state.core.emit,
@@ -1142,6 +1161,9 @@ pub(super) fn pane_mouse_leave(state: &State) -> impl Fn(&MouseEvent) + 'static 
     let state = state.clone();
 
     move |event: &MouseEvent| {
+        // The pointer left: forget its modifiers until it re-enters.
+        track_pointer_modifiers(&state, Modifiers::default());
+
         // No capture: a drag that leaves the canvas ends at its edge instead
         // of waiting for a release the view will not hear.
         let right_panning = state
@@ -1187,6 +1209,8 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
     let state = state.clone();
 
     move |event: &MouseEvent| {
+        track_pointer_modifiers(&state, event.modifiers);
+
         right_button_move(&state, event);
         preview_box_selection(&state, event);
 
