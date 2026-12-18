@@ -4,11 +4,15 @@
 //! through the crate's public root API only, at 1 / 100 / 500 edges. Each bench
 //! folds the SVG-string lengths into a sink so an allocation regression also
 //! moves the measured bytes. Control-point and marker-triangle benches cover
-//! the remaining pure edge helpers.
+//! the remaining pure edge helpers. The `stroke_svg` bench parses the routed
+//! path strings exactly as the edge paint pass does, with fractional endpoints
+//! so a coordinate-formatting change actually moves the string length.
 
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use nsh_core::canvas::CanvasOp;
+use nsh_core::prelude::Painter;
 use nsh_flow::{
     DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, PathKind, PathOptions, Point, SmoothStepOptions,
     bezier_control_points, bezier_path, marker_triangle, routed_path, simple_bezier_control_points,
@@ -56,6 +60,30 @@ fn endpoint_pairs(count: usize) -> Vec<(EdgeEndpoint, EdgeEndpoint)> {
                 side: SIDES[(index + 1) % SIDES.len()],
             },
         ));
+    }
+
+    pairs
+}
+
+/// Fractional endpoint pairs for the `stroke_svg` bench.
+///
+/// The integer scene geometry plus a long decimal fraction on each
+/// coordinate, as routed coordinates get from divisions and curvature
+/// arithmetic. Integer fixtures would leave a 0.1-unit rounding with
+/// nothing to shorten, so the bench could not see its effect.
+fn fractional_endpoint_pairs(count: usize) -> Vec<(EdgeEndpoint, EdgeEndpoint)> {
+    let mut pairs = endpoint_pairs(count);
+
+    for (index, (source, target)) in pairs.iter_mut().enumerate() {
+        let seed = u32::try_from(index).expect("bench scales fit in a u32");
+        // A fraction with a long shortest-round-trip form (n/997 repeats in
+        // decimal), so every coordinate formats with many digits.
+        let fraction = f64::from(seed.wrapping_mul(89).wrapping_add(17) % 997) / 997.0;
+
+        source.point.x += fraction;
+        source.point.y += fraction / 3.0;
+        target.point.x += fraction / 7.0;
+        target.point.y += fraction;
     }
 
     pairs
@@ -217,6 +245,65 @@ fn markers(criterion: &mut Criterion) {
     }
 }
 
+/// The SVG parse `Painter::stroke_svg` runs per edge, on long fractional paths.
+///
+/// `stroke_svg` parses its path string eagerly (`nsh_core::canvas::svg_path`),
+/// so this benches the exact call the edge paint pass makes for every painted
+/// edge: parse the routed path string and record the stroke. The strings are
+/// built once per case from the same `routed_path` the paint pass reads, with
+/// fractional endpoints (see `fractional_endpoint_pairs`) so a 0.1-unit
+/// coordinate rounding actually shortens them. The black-boxed character
+/// count ties the timings to the string length the rounding changes.
+fn stroke_svg(criterion: &mut Criterion) {
+    const KINDS: [PathKind; 5] = [
+        PathKind::Bezier,
+        PathKind::Straight,
+        PathKind::Step,
+        PathKind::SmoothStep,
+        PathKind::SimpleBezier,
+    ];
+
+    for kind in KINDS {
+        for scale in SCALES {
+            let pairs = fractional_endpoint_pairs(scale);
+            let paths: Vec<String> = pairs
+                .iter()
+                .map(|&(source, target)| {
+                    routed_path(kind, source, target, PathOptions::default())
+                        .path
+                        .path
+                })
+                .collect();
+            let chars: usize = paths.iter().map(String::len).sum();
+
+            criterion.bench_with_input(
+                BenchmarkId::new("edges/stroke_svg", format!("{kind:?}/{scale}")),
+                &scale,
+                |bench, _| {
+                    bench.iter(|| {
+                        let mut ops = 0;
+
+                        for path in &paths {
+                            let drawing = Painter::new().stroke_svg(black_box(path)).finish();
+
+                            for op in &drawing.ops {
+                                if let CanvasOp::Stroke(Some(parsed)) = op {
+                                    ops += parsed.len();
+                                }
+                            }
+                        }
+
+                        // Sink both values so the parse work cannot be
+                        // optimized away; `chars` records the string length
+                        // the rounding shortens.
+                        black_box((ops, chars));
+                    });
+                },
+            );
+        }
+    }
+}
+
 criterion_group!(
     edges,
     bezier,
@@ -224,6 +311,7 @@ criterion_group!(
     straight,
     routed,
     control_points,
-    markers
+    markers,
+    stroke_svg
 );
 criterion_main!(edges);

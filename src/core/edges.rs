@@ -32,7 +32,11 @@ pub struct EdgeEndpoint {
 /// An edge path ready to render, with label placement data.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EdgePath {
-    /// SVG path string (`d` attribute shape: M/C/L/Q commands).
+    /// SVG path string (`d` attribute shape: M/C/L/Q commands), with each
+    /// coordinate rounded to a tenth of a flow unit.
+    ///
+    /// The label and offset fields below stay exact: only the string the
+    /// canvas parses is rounded.
     pub path: String,
 
     /// X position of the path's midpoint, for edge labels.
@@ -189,6 +193,30 @@ const CURVE_SAMPLES: usize = 48;
 /// Curvature of the bezier edge. Reference default: 0.25.
 pub const DEFAULT_CURVATURE: f64 = 0.25;
 
+/// Rounds one path-string coordinate to a tenth of a flow unit, with exact
+/// halves rounded away from zero (`f64::round`).
+///
+/// Only the formatted path strings round: the sampled points, control
+/// points, tangents, label/offset coordinates and marker triangles stay
+/// exact, because hit testing and marker placement read them and must see
+/// the geometry the canvas samples. The drift a rounded string introduces
+/// is at most 0.05 flow units, well under a pixel at the supported zooms.
+fn round_coord(value: f64) -> f64 {
+    let scaled = value * 10.0;
+
+    // A magnitude too large to scale stays as it is: rounding it would turn
+    // a finite coordinate into infinity.
+    if !scaled.is_finite() {
+        return value;
+    }
+
+    let rounded = scaled.round() / 10.0;
+
+    // A small negative rounds to -0.0, which formats as "-0"; normalize it
+    // so a path never spells a negative zero.
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
 /// Coordinate axis addressed by a direction or an offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Axis {
@@ -312,6 +340,79 @@ mod tests {
         assert_close(edge.label_y, label.1, &format!("{context}: label y"));
         assert_close(edge.offset_x, offset.0, &format!("{context}: offset x"));
         assert_close(edge.offset_y, offset.1, &format!("{context}: offset y"));
+    }
+
+    #[test]
+    fn round_coord_rounds_to_a_tenth_and_normalizes_zero() {
+        assert_eq!(round_coord(12.34), 12.3, "a tenth rounds down");
+        assert_eq!(round_coord(12.36), 12.4, "a tenth rounds up");
+        assert_eq!(round_coord(3.0), 3.0, "an exact value is unchanged");
+
+        let zero = round_coord(-0.04);
+        assert_eq!(zero, 0.0, "a small negative rounds to zero");
+        assert!(
+            zero.is_sign_positive(),
+            "the rounded zero is +0, so a path never spells -0",
+        );
+
+        assert_eq!(
+            round_coord(f64::MAX),
+            f64::MAX,
+            "a value too large to scale stays finite instead of rounding to infinity",
+        );
+    }
+
+    #[test]
+    fn every_kind_formats_path_coordinates_to_a_tenth() {
+        let source = EdgeEndpoint {
+            point: Point { x: 10.04, y: 20.06 },
+            side: FlowPosition::Right,
+        };
+        let target = EdgeEndpoint {
+            point: Point {
+                x: 130.37,
+                y: 88.11,
+            },
+            side: FlowPosition::Left,
+        };
+
+        for kind in [
+            PathKind::Bezier,
+            PathKind::SimpleBezier,
+            PathKind::Straight,
+            PathKind::Step,
+            PathKind::SmoothStep,
+        ] {
+            let path = routed_path(kind, source, target, PathOptions::default())
+                .path
+                .path;
+
+            for token in path.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')) {
+                if token.is_empty() {
+                    continue;
+                }
+
+                let fraction = token.split_once('.').map_or("", |(_, fraction)| fraction);
+
+                assert!(
+                    fraction.len() <= 1,
+                    "{kind:?}: coordinate {token} keeps more than a tenth in {path}",
+                );
+                assert_ne!(token, "-0", "{kind:?}: a path never spells -0 in {path}");
+            }
+        }
+    }
+
+    #[test]
+    fn path_strings_round_while_label_data_stays_exact() {
+        let edge = straight_path(Point { x: 10.04, y: 20.06 }, Point { x: 30.24, y: 40.0 });
+
+        assert_eq!(
+            edge.path, "M 10,20.1L 30.2,40",
+            "the path string rounds its coordinates to a tenth",
+        );
+        assert_close(edge.label_x, 20.14, "the label x stays exact");
+        assert_close(edge.label_y, 30.03, "the label y stays exact");
     }
 
     #[test]

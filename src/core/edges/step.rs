@@ -8,7 +8,7 @@ use super::smoothstep::{cubic_tangents, polyline_tangents, sample_cubic, smooths
 use super::straight::straight_path;
 use super::{
     Axis, DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, PathKind, PathOptions, RoutedPath,
-    SmoothStepOptions, edge_center, handle_direction, is_between,
+    SmoothStepOptions, edge_center, handle_direction, is_between, round_coord,
 };
 use crate::core::viewport::{Point, Rect};
 
@@ -254,8 +254,11 @@ pub(super) fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
     let Point { x, y } = b;
 
     if (a.x == x && x == c.x) || (a.y == y && y == c.y) {
-        return format!("L{x} {y}");
+        return format!("L{} {}", round_coord(x), round_coord(y));
     }
+
+    // Every rounded bend emits the corner twice; round it once here.
+    let (rx, ry) = (round_coord(x), round_coord(y));
 
     if a.y == y {
         let x_dir = if a.x < c.x { -1.0 } else { 1.0 };
@@ -263,12 +266,12 @@ pub(super) fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
 
         return format!(
             "L {},{}Q {},{} {},{}",
-            x + bend_size * x_dir,
-            y,
-            x,
-            y,
-            x,
-            y + bend_size * y_dir,
+            round_coord(x + bend_size * x_dir),
+            ry,
+            rx,
+            ry,
+            rx,
+            round_coord(y + bend_size * y_dir),
         );
     }
 
@@ -277,12 +280,12 @@ pub(super) fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
 
     format!(
         "L {},{}Q {},{} {},{}",
-        x,
-        y + bend_size * y_dir,
-        x,
-        y,
-        x + bend_size * x_dir,
-        y,
+        rx,
+        round_coord(y + bend_size * y_dir),
+        rx,
+        ry,
+        round_coord(x + bend_size * x_dir),
+        ry,
     )
 }
 
