@@ -71,8 +71,16 @@ pub(in super::super) struct GestureState {
     /// The node or edge the keyboard last focused.
     pub(in super::super) focused_node: Signal<Option<String>>,
     pub(in super::super) focused_edge: Signal<Option<String>>,
+    /// Whether the current node or edge focus should show its ring: focus
+    /// the keyboard, assistive technology or app gave, never a pointer
+    /// press (whose focus only keeps keys and pointer agreeing, like
+    /// CSS `:focus-visible`).
+    pub(in super::super) focus_visible: Signal<bool>,
     /// The mounted nodes' focus refs, by id.
     pub(in super::super) node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>>,
+    /// The mounted edge focus stops' refs, by edge id: a press on an edge
+    /// line focuses its stop, as a press on a node focuses its node.
+    pub(in super::super) edge_refs: Rc<RefCell<BTreeMap<String, ElementRef>>>,
     /// The selection last reported through `SelectionChange`.
     pub(in super::super) last_selection: Stored<Selection>,
 
@@ -260,7 +268,10 @@ impl GestureState {
         // focus and keep the focused node in view.
         let focused_node = signal(None::<String>);
         let focused_edge = signal(None::<String>);
+        let focus_visible = signal(false);
         let node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>> =
+            Rc::new(RefCell::new(BTreeMap::new()));
+        let edge_refs: Rc<RefCell<BTreeMap<String, ElementRef>>> =
             Rc::new(RefCell::new(BTreeMap::new()));
 
         // The selection last reported through `SelectionChange`, so only a
@@ -547,7 +558,9 @@ impl GestureState {
             deletion_announced,
             focused_node,
             focused_edge,
+            focus_visible,
             node_refs,
+            edge_refs,
             last_selection,
             live_pointer,
             auto_pan_fold,

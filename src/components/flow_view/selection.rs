@@ -143,16 +143,30 @@ pub(super) fn sync_selection(
     next: &Selection,
 ) {
     batch(|| {
-        nodes.update(|list| {
-            for node in Rc::make_mut(list) {
-                node.selected = next.contains_node(&node.id);
-            }
+        let nodes_differ = nodes.with_untracked(|list| {
+            list.iter()
+                .any(|node| node.selected != next.contains_node(&node.id))
         });
-        edges.update(|list| {
-            for edge in Rc::make_mut(list) {
-                edge.selected = next.contains_edge(&edge.id);
-            }
+        if nodes_differ {
+            nodes.update(|list| {
+                for node in Rc::make_mut(list) {
+                    node.selected = next.contains_node(&node.id);
+                }
+            });
+        }
+
+        let edges_differ = edges.with_untracked(|list| {
+            list.iter()
+                .any(|edge| edge.selected != next.contains_edge(&edge.id))
         });
+        if edges_differ {
+            edges.update(|list| {
+                for edge in Rc::make_mut(list) {
+                    edge.selected = next.contains_edge(&edge.id);
+                }
+            });
+        }
+
         selection.set(next.clone());
     });
 }

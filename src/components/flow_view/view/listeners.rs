@@ -185,6 +185,7 @@ fn clear_reaction(core: &CoreState, gestures: &GestureState) -> (LockDecide, Loc
     let selection = core.selection;
     let focused_node = gestures.focused_node;
     let focused_edge = gestures.focused_edge;
+    let focus_visible = gestures.focus_visible;
     let pointer_focus = gestures.pointer_focus;
     let gesture = gestures.gesture;
 
@@ -216,6 +217,7 @@ fn clear_reaction(core: &CoreState, gestures: &GestureState) -> (LockDecide, Loc
         }
 
         if clear.focus {
+            focus_visible.set(false);
             focused_node.set(None);
             focused_edge.set(None);
             pointer_focus.replace(None);
@@ -674,6 +676,29 @@ pub(super) fn report_selection(core: &CoreState, gestures: &GestureState) {
     });
 }
 
+/// Logs the focused node and edge under `nsh_flow::focus` whenever either
+/// changes, including a clear on blur or a pane press, so a focus ring on
+/// screen can be matched with the state that drew it.
+///
+/// Debug builds only: the web dev host forwards info to the browser console
+/// and `nsh run -v` prints it, while a release build compiles the calls out.
+/// Only focus changes log, never frames.
+pub(super) fn trace_focus(gestures: &GestureState) {
+    let focused_node = gestures.focused_node;
+    let focused_edge = gestures.focused_edge;
+
+    effect(move || {
+        if cfg!(debug_assertions) {
+            log::info!(
+                target: "nsh_flow::focus",
+                "focused node={:?} edge={:?}",
+                focused_node.get(),
+                focused_edge.get()
+            );
+        }
+    });
+}
+
 /// Clears a focus the graph no longer holds.
 ///
 /// A node or edge that left the graph cannot keep the focus: arrows would
@@ -686,6 +711,7 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
     let edges = core.edges;
     let focused_node = gestures.focused_node;
     let focused_edge = gestures.focused_edge;
+    let focus_visible = gestures.focus_visible;
     effect(move || {
         let node_list = nodes.get();
         let edge_list = edges.get();
@@ -695,6 +721,7 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
             .as_deref()
             .is_some_and(|id| !node_list.iter().any(|node| node.id == id));
         if node_gone {
+            focus_visible.set(false);
             focused_node.set(None);
         }
 
@@ -703,6 +730,7 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
             .as_deref()
             .is_some_and(|id| !edge_list.iter().any(|edge| edge.id == id));
         if edge_gone {
+            focus_visible.set(false);
             focused_edge.set(None);
         }
     });

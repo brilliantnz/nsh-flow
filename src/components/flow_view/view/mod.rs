@@ -44,8 +44,8 @@ use super::placement as domain_placement;
 use super::placement::PlacedNodes;
 use super::viewport_ops as domain_viewport_ops;
 use super::{
-    AriaStrings, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, NshFlowViewEvent, NshFlowViewProps,
-    NshFlowViewScope,
+    AriaStrings, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, FOCUS_RING_WIDTH, NshFlowViewEvent,
+    NshFlowViewProps, NshFlowViewScope,
 };
 
 /// The state every view builder shares.
@@ -108,6 +108,16 @@ pub(super) struct State {
     /// list, rebuilt once per edges change for the event/commit lookup
     /// paths (payload clones, context menus, the edge toolbar).
     edges_by_id: Memo<Rc<rustc_hash::FxHashMap<String, usize>>>,
+
+    /// The edge list with its selection flags cleared: focus stops read
+    /// this, so a selection update leaves their build inputs equal and
+    /// their mounted stops (and element refs, focus) stay in place.
+    edges_focus: Memo<Rc<[EdgeRender]>>,
+
+    /// Edge indices grouped by source node id, in edge order: a node's
+    /// frame renders its outgoing edges' focus stops right after its own
+    /// stop and handles, so Tab walks node, handles, then its edges.
+    edges_by_source: Memo<Rc<rustc_hash::FxHashMap<String, Vec<usize>>>>,
 
     /// The paint z-indexes the edge canvases sort by, keyed on the
     /// committed placed snapshot, the z-index mode, the edges-elevate
@@ -607,6 +617,7 @@ pub(super) fn provide_scope(state: &State, lock_reaction: Rc<dyn Fn()>) {
         interactive: state.core.interactive,
         input_enabled: state.core.input_enabled,
         input_prop: state.core.interactive_prop,
+        disable_keyboard_a11y: state.core.disable_keyboard_a11y,
         labels: state.core.aria,
         controller: state.core.controller.clone(),
         set_viewport: scope_set_viewport,
@@ -615,6 +626,62 @@ pub(super) fn provide_scope(state: &State, lock_reaction: Rc<dyn Fn()>) {
         min_zoom: state.core.limits.min_zoom(),
         max_zoom: state.core.limits.max_zoom(),
     });
+}
+
+/// The canvas root's focus ring, painted above every canvas element as the
+/// last child of the root (with the top stacking value, so app children in
+/// the content layer stay below it). A group focus-visible style keeps it to
+/// the keyboard/assistive focus that shows the ring (a pointer press focuses
+/// the root without it).
+fn root_focus_ring() -> impl IntoElement {
+    view()
+        .absolute()
+        .inset_0()
+        .z_index(i32::MAX)
+        .pointer_events(PointerEvents::None)
+        .accessibility_elements_hidden(true)
+        .test_id("flow-root-ring")
+        .group_focus_visible(|style| {
+            style
+                .outline(nsh_core::element::px(crate::components::geom::px(
+                    FOCUS_RING_WIDTH,
+                )))
+                .outline_color(move || theme().ring)
+                .outline_offset(nsh_core::element::px(-crate::components::geom::px(
+                    FOCUS_RING_WIDTH,
+                )))
+        })
+}
+
+/// The stacking bands of the canvas content, bottom to top. The layer
+/// wrappers take these as `zIndex` so the logical tree order can put the
+/// regular node band ahead of the container band for Tab (the graph's first
+/// node takes focus before a container) while paint and hit testing keep the
+/// band order: containers stay under the edges reaching into their children.
+const Z_BELOW_EDGES: i32 = 1;
+const Z_BELOW_LABELS: i32 = 2;
+const Z_BELOW_TYPES: i32 = 3;
+const Z_CONTAINERS: i32 = 4;
+const Z_ABOVE_EDGES: i32 = 5;
+const Z_ABOVE_LABELS: i32 = 6;
+const Z_ABOVE_TYPES: i32 = 7;
+const Z_NODES: i32 = 8;
+const Z_PREVIEW: i32 = 9;
+const Z_MARQUEE: i32 = 10;
+const Z_ATTRIBUTION: i32 = 11;
+const Z_CHILDREN: i32 = 12;
+
+/// Wraps one canvas layer at its paint band. The wrapper still lets the
+/// pointer through to its children; its explicit `zIndex` keeps the paint
+/// and hit order independent of the tree order Tab follows.
+fn paint_layer(z: i32, child: impl IntoElement) -> AnyElement {
+    view()
+        .absolute()
+        .inset_0()
+        .z_index(z)
+        .pointer_events(PointerEvents::BoxNone)
+        .child(child)
+        .into_element()
 }
 
 /// A flow-space layer: the gesture's live translation around the pan and
@@ -677,6 +744,10 @@ fn node_layer(state: &State) -> impl IntoElement {
         .absolute()
         .inset_0()
         .pointer_events(PointerEvents::BoxNone)
+        // One shared focus ring overlay for the focused node, so idle nodes
+        // own no ring view or reactive bindings. It paints below the node
+        // band so the node frames and their handles stay above the ring.
+        .child(overlays::focused_node_ring(state))
         .child(nodes::node_island(state, nodes::NodeLayer::Others))
         // The resize controls sit above the nodes: a press on a corner
         // handle wins over the node box under it, and each control follows
@@ -804,6 +875,43 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     // `PlacedIndexes` semantics for nodes. Event and commit paths look
     // edges up by id through this instead of scanning the edge list per
     // lookup; paint paths, which already iterate, are untouched.
+    let edges_by_source = {
+        let edges = core.edges;
+
+        computed(move || {
+            let list = edges.get();
+            let mut by_source: rustc_hash::FxHashMap<String, Vec<usize>> =
+                rustc_hash::FxHashMap::default();
+
+            for (index, edge) in list.iter().enumerate() {
+                by_source
+                    .entry(edge.source.clone())
+                    .or_default()
+                    .push(index);
+            }
+
+            Rc::new(by_source)
+        })
+    };
+
+    let edges_focus = {
+        let edges = core.edges;
+
+        computed(move || {
+            let list = edges
+                .get()
+                .iter()
+                .map(|edge| {
+                    let mut focus = edge.clone();
+                    focus.selected = false;
+                    focus
+                })
+                .collect::<Vec<_>>();
+
+            Rc::from(list)
+        })
+    };
+
     let edges_by_id = {
         let edges = core.edges;
 
@@ -869,6 +977,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     listeners::mirror(&core, &gestures, &viewport);
     listeners::report_selection(&core, &gestures);
     listeners::track_focus(&core, &gestures);
+    listeners::trace_focus(&gestures);
     listeners::clear_on_lock(&core, &lock_reaction);
     listeners::mirror_viewport_prop(&core, &viewport);
     let wiring = listeners::init(&core, &gestures, &viewport);
@@ -881,6 +990,8 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         live_placed,
         routed_edges,
         edges_by_id,
+        edges_focus,
+        edges_by_source,
         paint_z,
         paint_z_snapshot,
         wiring,
@@ -953,6 +1064,9 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         // The root takes the keyboard focus when a gesture starts, so the
         // delete key reaches `on_key_down` without an extra focus step.
         .focusable(true)
+        // The root is a group so its focus-visible ring layer below can
+        // follow a keyboard focus without an outline painted over content.
+        .group()
         .element_ref(&root_ref)
         .pan_values(Some(&gesture_x), Some(&gesture_y))
         // A background drag is a viewport pan, a selection box, or nothing,
@@ -1027,39 +1141,60 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         .inset_0()
         .pointer_events(PointerEvents::BoxNone)
         .cursor(Cursor::Default)
-        .child(
+        // Tree order is the Tab order: the regular nodes (the graph's first
+        // band) come before the sub-flow containers. Every layer's paint and
+        // hit band stays fixed by `paint_layer`'s z-index, so moving the
+        // container layer later in the tree changes only the walk order.
+        .child(paint_layer(
+            Z_BELOW_EDGES,
             canvas(edges::edge_paint_canvas(&state, EdgeLayer::BelowNodes))
                 .absolute()
                 .inset_0()
                 .on_layout(edges::paint_layout(&state))
                 .pointer_events(PointerEvents::None),
-        )
-        .child(overlays::edge_labels(&state, EdgeLayer::BelowNodes))
-        .child(edges::custom_types(&state, EdgeLayer::BelowNodes))
-        .child(container_layer(&state))
-        .child(
+        ))
+        .child(paint_layer(
+            Z_BELOW_LABELS,
+            overlays::edge_labels(&state, EdgeLayer::BelowNodes),
+        ))
+        .child(paint_layer(
+            Z_BELOW_TYPES,
+            edges::custom_types(&state, EdgeLayer::BelowNodes),
+        ))
+        .child(paint_layer(Z_NODES, node_layer(&state)))
+        .child(paint_layer(Z_CONTAINERS, container_layer(&state)))
+        .child(paint_layer(
+            Z_ABOVE_EDGES,
             canvas(edges::edge_paint_canvas(&state, EdgeLayer::AboveNodes))
                 .absolute()
                 .inset_0()
                 .pointer_events(PointerEvents::None),
-        )
-        .child(overlays::edge_labels(&state, EdgeLayer::AboveNodes))
-        .child(edges::custom_types(&state, EdgeLayer::AboveNodes))
-        .child(node_layer(&state))
+        ))
+        .child(paint_layer(
+            Z_ABOVE_LABELS,
+            overlays::edge_labels(&state, EdgeLayer::AboveNodes),
+        ))
+        .child(paint_layer(
+            Z_ABOVE_TYPES,
+            edges::custom_types(&state, EdgeLayer::AboveNodes),
+        ))
         // The in-progress connection paints above every node: a preview that slid
         // under a container or a node would stop short of the pointer and hide
         // where the drop lands.
-        .child(
+        .child(paint_layer(
+            Z_PREVIEW,
             canvas(edges::paint_preview(&state))
                 .absolute()
                 .inset_0()
                 .pointer_events(PointerEvents::None),
-        )
+        ))
         // The marquee paints at the root, in screen points, so no zoom or
         // canvas transform can cut it short of the pointer.
-        .child(overlays::marquee_canvas(&state))
-        .child(overlays::attribution(&state))
-        .child(state.core.props.children);
+        .child(paint_layer(Z_MARQUEE, overlays::marquee_canvas(&state)))
+        .child(paint_layer(Z_ATTRIBUTION, overlays::attribution(&state)))
+        .child(paint_layer(Z_CHILDREN, state.core.props.children));
 
-    root.child(content)
+    // The canvas root's focus ring is the topmost layer: the grid, edges,
+    // nodes, overlays and app children all paint below it.
+    root.child(content).child(root_focus_ring())
 }

@@ -481,6 +481,11 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             }
         })
         .test_id("minimap-press")
+        // Not a focus stop or a second accessible surface: the labelled
+        // Group above names the map picture, and the canvas is the
+        // keyboard path to the viewport.
+        .focusable(false)
+        .accessibility_elements_hidden(true)
         .on_pan_start(move |_event: &PanEvent| {
             // Every drag reports its translation from here.
             drag_x.set(0.0);

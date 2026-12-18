@@ -17,11 +17,14 @@ use crate::components::connect::{
     ConnectionContext, DEFAULT_HANDLE_HIT_SLOP, HANDLE_DOT, HANDLE_RING, RegisteredEntry,
     handle_key, handle_rect, kind_tag, pan_activation,
 };
-use crate::components::flow_view::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
+use crate::components::flow_view::{
+    NODE_BORDER_WIDTH, NODE_CHROME_PADDING, NshFlowViewScope, focus_ring_width_at,
+    handle_focus_ring_gap_at,
+};
 use crate::components::geom::px;
 use crate::components::tokens;
 use crate::core::hit::{HandleKind, RegisteredHandle, normalized_handle, same_handle};
-use crate::core::viewport::{FlowPosition, Point, Rect};
+use crate::core::viewport::{FlowPosition, Point, Rect, Viewport};
 
 /// The props of [`NshFlowHandle`].
 ///
@@ -97,6 +100,43 @@ fn variant_extent(variant: HandleVariant, dot_size: f64, ring_size: f64) -> f64 
         HandleVariant::Dot => dot_size,
         HandleVariant::Ring => ring_size,
     }
+}
+
+/// The focus ring around a focused handle dot.
+///
+/// Drawn as a plain bordered view rather than a `.focus_visible` outline:
+/// the dot sits in the transformed flow layer, where the core's focus-ring
+/// clipping check (which compares untransformed layout frames) would push
+/// an outline inside the dot. The ring sits a `HANDLE_FOCUS_RING_GAP`
+/// outside the dot; it mounts while `show_ring` is set, which follows the
+/// library's focus-visible rule (keyboard or assistive focus, never a
+/// pointer press), and hides while keyboard accessibility is off. With the
+/// flow view's viewport it keeps a screen-minimum width and gap when the
+/// canvas zooms out.
+fn handle_focus_ring(
+    show_ring: Signal<bool>,
+    viewport: Option<Signal<Viewport>>,
+    disable_keyboard_a11y: Option<Prop<bool>>,
+) -> AnyElement {
+    dynamic(move || {
+        if !show_ring.get() || disable_keyboard_a11y.is_some_and(|disabled| disabled.get()) {
+            return view().into_element();
+        }
+
+        let zoom = viewport.map_or(1.0, |viewport| viewport.get().zoom);
+        let width = focus_ring_width_at(zoom);
+        let gap = handle_focus_ring_gap_at(zoom);
+
+        view()
+            .absolute()
+            .inset(nsh_core::element::px(px(-(gap + width))))
+            .rounded_full()
+            .border(nsh_core::element::px(px(width)))
+            .border_color(theme().ring)
+            .pointer_events(PointerEvents::None)
+            .test_id("handle-focus-ring")
+            .into_element()
+    })
 }
 
 /// How an in-progress connection relates to one handle, for choosing its
@@ -188,6 +228,9 @@ fn dot_origin(
 #[component]
 pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let hub = use_context::<ConnectionContext>();
+    let scope = use_context::<NshFlowViewScope>();
+    let viewport = scope.as_ref().map(|scope| scope.viewport);
+    let disable_keyboard_a11y = scope.as_ref().map(|scope| scope.disable_keyboard_a11y);
 
     let node = props.node.get();
     let kind = HandleKind::from(props.kind.get());
@@ -356,6 +399,84 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
 
     let mut dot = base.border_1().bg(fill).border_color(ring);
 
+    // The dot is a keyboard focus stop (Tab reaches it and activation
+    // starts a connection). The local signals apply the same
+    // focus-visible rule nodes and edges use: a focus not caused by a
+    // pointer press (keyboard or assistive technology) shows the ring, a
+    // pointer press clears it, and blur unmounts it. A platform may focus
+    // the dot on the press before the press events arrive, so a press on
+    // the already-focused dot clears the ring there too. The reverse timing
+    // (focus only after the press ends) is not used by any current platform;
+    // the pending mark clears when the press ends so it can never suppress a
+    // later genuine keyboard or assistive focus.
+    let show_ring = signal(false);
+    let focused = signal(false);
+    let pointer_pending = stored(false);
+    let focus_show = show_ring;
+    let blur_show = show_ring;
+    let down_show = show_ring;
+    let press_show = show_ring;
+    let focus_focused = focused;
+    let blur_focused = focused;
+    let down_focused = focused;
+    let up_focused = focused;
+    let press_focused = focused;
+    let focus_log_label = label.clone();
+    let blur_log_label = label.clone();
+    dot = dot
+        .on_focus(move |_focused: &()| {
+            if cfg!(debug_assertions) {
+                log::info!(target: "nsh_flow::focus", "handle focus {focus_log_label}");
+            }
+            let from_pointer = pointer_pending.replace(false);
+            focus_focused.set(true);
+            focus_show.set(!from_pointer);
+        })
+        .on_blur(move |_blurred: &()| {
+            if cfg!(debug_assertions) {
+                log::info!(target: "nsh_flow::focus", "handle blur {blur_log_label}");
+            }
+            pointer_pending.replace(false);
+            blur_focused.set(false);
+            blur_show.set(false);
+        })
+        .on_press_down(move |event: &PressEvent| {
+            if event.clicks == 0 {
+                return;
+            }
+            if down_focused.get_untracked() {
+                // Focus arrived before the press event (the platform focused
+                // the dot on this pointer press): this press is the pointer's.
+                pointer_pending.replace(false);
+                down_show.set(false);
+            } else {
+                pointer_pending.replace(true);
+            }
+        })
+        .on_press_up(move |event: &PressEvent| {
+            if event.clicks > 0 && !up_focused.get_untracked() {
+                pointer_pending.replace(false);
+            }
+        })
+        .on_press(move |event: &PressEvent| {
+            if event.clicks > 0 {
+                if !press_focused.get_untracked() {
+                    pointer_pending.replace(false);
+                }
+                press_show.set(false);
+            }
+        })
+        .on_pan_start(move |_event: &PanEvent| {
+            // A drag starts on the handle instead of a click: no focus
+            // follows this press, so it must not leak into a later AT focus.
+            pointer_pending.replace(false);
+        })
+        .child(handle_focus_ring(
+            show_ring,
+            viewport,
+            disable_keyboard_a11y,
+        ));
+
     let cursor_hub = hub.clone();
     let cursor_connectable = props.connectable;
 
@@ -382,7 +503,11 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
         })
         .role(AccessibilityRole::Button)
         .label(label.clone())
-        .test_id(label.as_str());
+        .test_id(label.as_str())
+        // In a flow canvas, `disableKeyboardA11y` removes the handle from
+        // Tab with the canvas's own stops; outside one the handle keeps the
+        // default focus-stop behavior.
+        .focusable(move || disable_keyboard_a11y.is_none_or(|disabled| !disabled.get()));
 
     // The dot sits on the node border at the registered anchor, wherever
     // the app placed the handle in its content: absolute, out of flow, so

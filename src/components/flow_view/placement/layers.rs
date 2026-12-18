@@ -6,15 +6,22 @@
 use super::super::{BTreeSet, CanvasArg, EdgeRender, Ink, NodeRender, ZIndexMode};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
-use super::{PlacedNode, PlacedNodes};
+#[cfg(test)]
+use super::PlacedNode;
+use super::PlacedNodes;
 
-/// Orders nodes for painting: their z-index under `mode`, ties in graph
-/// order.
+/// Orders nodes by the z-index the node views stack themselves with
+/// (`zIndex`), ties in graph order.
+///
+/// The views keep their graph-order siblings and let `zIndex` order paint
+/// and hit testing, so the logical tree (and Tab) stays graph order; tests
+/// use this to assert the resulting paint order.
 ///
 /// A selected node gains 1000 when `elevate` is on and the mode is not
 /// `manual`. Every other mode also stacks a sub-flow's child above its parent,
 /// so a parent is never buried under its own content.
-pub(crate) fn sort_nodes_for_paint(nodes: &mut [PlacedNode<'_>], paint: &PaintZ) {
+#[cfg(test)]
+pub(crate) fn sort_nodes_for_paint(nodes: &mut [super::PlacedNode<'_>], paint: &PaintZ) {
     nodes.sort_by_key(|entry| paint.node_z_at(entry.index));
 }
 
@@ -156,7 +163,7 @@ impl PaintZ {
     }
 
     /// The painted z-index of the payload at `index`.
-    pub(super) fn node_z_at(&self, index: usize) -> i32 {
+    pub(crate) fn node_z_at(&self, index: usize) -> i32 {
         self.z_by_index[index]
     }
 
@@ -213,6 +220,10 @@ pub(crate) struct EdgePaint<'a> {
     /// The bright ink a selected, hovered or focused edge paints with:
     /// `nshf-edge-stroke-selected`, else `primary`.
     pub(crate) selected_stroke: nsh_core::color::Hsla,
+
+    /// The focus ring ink (`ring`), re-stroked wider than the bright
+    /// stroke on the focused edge so focus reads apart from selection.
+    pub(crate) focus_ring: nsh_core::color::Hsla,
 
     /// The marker ink when neither the marker nor the view names one.
     pub(crate) marker_fallback: Ink,
