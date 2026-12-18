@@ -5,7 +5,7 @@ use nsh_core::prelude::*;
 use crate::core::viewport::{Point, Viewport};
 
 use super::connection::Connection;
-use super::enums::HandleType;
+use super::enums::{AuxClickButton, HandleType};
 use super::payload::{EdgeRender, NodeRender};
 
 /// A press or a context menu on the pane, away from nodes and handles.
@@ -79,6 +79,33 @@ pub struct EdgeContextMenuEvent {
 
     /// The flow point under the pointer.
     pub position: Point,
+}
+
+/// A non-primary button click over the canvas: the pane, a node or an edge.
+///
+/// The target follows the context menu's precedence: a click over a node
+/// names it in `node` and leaves `edge` absent, a click over an edge names it
+/// in `edge` and leaves `node` absent, and a click over the pane leaves both
+/// absent. `position` is the flow point under the pointer, in the committed
+/// viewport at the click.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+#[non_exhaustive]
+pub struct AuxClickEvent {
+    /// Which non-primary button clicked.
+    pub button: AuxClickButton,
+
+    /// The platform's button number when `button` is `other`; absent for the
+    /// named buttons.
+    pub native_button: Option<u32>,
+
+    /// The flow point under the pointer.
+    pub position: Point,
+
+    /// The node under the pointer, when the click landed on a node.
+    pub node: Option<NodeRender>,
+
+    /// The edge under the pointer, when the click landed on an edge.
+    pub edge: Option<EdgeRender>,
 }
 
 /// A wheel event over the pane.

@@ -991,6 +991,10 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         .on_mouse_leave(input::pane_mouse_leave(&state))
         .on_mouse_move(input::pane_mouse_move(&state))
         .on_mouse_up(input::right_button_up(&state))
+        // A non-primary click arrives after its mouse up; the context menu
+        // and back navigation keep priority upstream, so this only reports
+        // what they did not take.
+        .on_aux_click(input::aux_click(&state))
         // A pinch step applies one clamped zoom around the pointer; a
         // stepped gesture ends from the committed viewport, while a
         // native-visual gesture without per-step events settles from its

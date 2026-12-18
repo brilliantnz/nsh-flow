@@ -26,6 +26,7 @@ const DEFAULT_MAX_ZOOM
 const DEFAULT_MIN_SIZE
 const DEFAULT_MIN_ZOOM
 const FALLBACK_NODE_SIZE
+enum AuxClickButton
 enum BackgroundVariant
 enum ConnectionMode
 enum ControlOrientation
@@ -74,6 +75,11 @@ field AriaLabelConfig.unlock: Option<String>
 field AriaLabelConfig.viewport_overlay: Option<String>
 field AriaLabelConfig.zoom_in: Option<String>
 field AriaLabelConfig.zoom_out: Option<String>
+field AuxClickEvent.button: AuxClickButton
+field AuxClickEvent.edge: Option<EdgeRender>
+field AuxClickEvent.native_button: Option<u32>
+field AuxClickEvent.node: Option<NodeRender>
+field AuxClickEvent.position: Point
 field ClickConnectEndEvent.connection: Option<Connection>
 field ConnectEndEvent.connection: Option<Connection>
 field ConnectEndEvent.position: Point
@@ -398,6 +404,7 @@ mod components
 mod controller
 mod core
 struct AriaLabelConfig
+struct AuxClickEvent
 struct BeforeDelete
 struct ClickConnectEndEvent
 struct ConnectEndEvent
@@ -493,6 +500,11 @@ trait ElementData
 type ConnectionLineKind
 type DeleteRequest
 type ToolbarAlign
+variant AuxClickButton.Back
+variant AuxClickButton.Forward
+variant AuxClickButton.Middle
+variant AuxClickButton.Other
+variant AuxClickButton.Right
 variant BackgroundVariant.Cross
 variant BackgroundVariant.Dots
 variant BackgroundVariant.Lines
@@ -558,6 +570,7 @@ variant NodeChange.Select
 variant NodeChange.Update
 variant NodeExtent.Parent
 variant NodeExtent.Rect
+variant NshFlowViewEvent.AuxClick
 variant NshFlowViewEvent.ClickConnectEnd
 variant NshFlowViewEvent.ClickConnectStart
 variant NshFlowViewEvent.Connect

@@ -82,20 +82,45 @@ test('the events page logs a node context menu on a desktop', async () => {
   await app.press('id:aux-target', { button: 'forward' });
   await app.waitUntil(() => app.texts().includes('aux forward'));
 
-  // Pressing the canvas the same way logs nothing (no click, no press pair,
-  // no selection change). The whole log is compared, so any line a press
-  // logged would fail.
+  // Pressing the canvas with those buttons reports aux clicks through
+  // onAuxClick: the node under the pointer, with flow coordinates. No
+  // primary click, press pair or selection change follows.
   const log = () => app.texts().find((text) => text.startsWith('event ')) ?? '';
-  const before = log();
   await app.press('label:node c', { button: 'middle' });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('aux middle node:c 635,128')));
   await app.press('label:node c', { button: 'forward' });
-  expect(log()).toBe(before);
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes('aux forward node:c 635,128')),
+  );
+  expect(log()).not.toContain('node click');
+  expect(log()).not.toContain('pane press');
   expect(app.accessibility('label:node c')?.selected).toBe(false);
 
   // The primary button is unchanged: it still clicks and selects.
   await app.press('label:node c');
   await app.waitUntil(() => app.texts().some((text) => text.includes('node click c')));
   expect(app.accessibility('label:node c')?.selected).toBe(true);
+}, 60_000);
+
+test('the events page reports aux clicks on the pane, a node and an edge', async () => {
+  const app = await openFixture('./fixtures/events.tsx', { platform: 'macos' });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('init 1.00')));
+
+  // The empty pane: the identity viewport makes the flow point the press
+  // point.
+  await app.press('id:flow', { position: { x: 810, y: 480 }, button: 'middle' });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('aux middle pane 810,480')));
+
+  // Node c's center: its box (560, 100) plus half its 150x56 size.
+  await app.press('label:node c', { button: 'middle' });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('aux middle node:c 635,128')));
+
+  // The b-c straight route's quarter point, clear of both nodes, as the
+  // edge click test uses it; the forward button must report the same target.
+  await app.press('id:flow', { position: { x: 478, y: 203 }, button: 'forward' });
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes('aux forward edge:b-c 478,203')),
+  );
 }, 60_000);
 
 test('the events page logs click-connect and reconnect lifecycles', async () => {
