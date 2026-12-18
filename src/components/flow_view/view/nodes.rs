@@ -571,12 +571,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         return;
                     }
 
-                    if cfg!(debug_assertions) {
-                        log::info!(
-                            target: "nsh_flow::focus",
-                            "node focus {ref_node_id} (pointer={from_pointer})"
-                        );
-                    }
                     focus_visible.set(!from_pointer);
                     focused_node.set(Some(ref_node_id.clone()));
                     focused_edge.set(None);
@@ -607,9 +601,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                     clear_pointer_focus(pointer_focus, &blur_node_id);
 
                     if focused_node.get_untracked().as_deref() == Some(blur_node_id.as_str()) {
-                        if cfg!(debug_assertions) {
-                            log::info!(target: "nsh_flow::focus", "node blur {blur_node_id}");
-                        }
                         focus_visible.set(false);
                         focused_node.set(None);
                     }

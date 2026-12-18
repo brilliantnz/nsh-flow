@@ -421,21 +421,13 @@ pub fn NshFlowHandle(props: NshFlowHandleProps) -> impl IntoElement {
     let down_focused = focused;
     let up_focused = focused;
     let press_focused = focused;
-    let focus_log_label = label.clone();
-    let blur_log_label = label.clone();
     dot = dot
         .on_focus(move |_focused: &()| {
-            if cfg!(debug_assertions) {
-                log::info!(target: "nsh_flow::focus", "handle focus {focus_log_label}");
-            }
             let from_pointer = pointer_pending.replace(false);
             focus_focused.set(true);
             focus_show.set(!from_pointer);
         })
         .on_blur(move |_blurred: &()| {
-            if cfg!(debug_assertions) {
-                log::info!(target: "nsh_flow::focus", "handle blur {blur_log_label}");
-            }
             pointer_pending.replace(false);
             blur_focused.set(false);
             blur_show.set(false);

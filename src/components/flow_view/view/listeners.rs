@@ -676,29 +676,6 @@ pub(super) fn report_selection(core: &CoreState, gestures: &GestureState) {
     });
 }
 
-/// Logs the focused node and edge under `nsh_flow::focus` whenever either
-/// changes, including a clear on blur or a pane press, so a focus ring on
-/// screen can be matched with the state that drew it.
-///
-/// Debug builds only: the web dev host forwards info to the browser console
-/// and `nsh run -v` prints it, while a release build compiles the calls out.
-/// Only focus changes log, never frames.
-pub(super) fn trace_focus(gestures: &GestureState) {
-    let focused_node = gestures.focused_node;
-    let focused_edge = gestures.focused_edge;
-
-    effect(move || {
-        if cfg!(debug_assertions) {
-            log::info!(
-                target: "nsh_flow::focus",
-                "focused node={:?} edge={:?}",
-                focused_node.get(),
-                focused_edge.get()
-            );
-        }
-    });
-}
-
 /// Clears a focus the graph no longer holds.
 ///
 /// A node or edge that left the graph cannot keep the focus: arrows would

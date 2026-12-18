@@ -977,7 +977,6 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     listeners::mirror(&core, &gestures, &viewport);
     listeners::report_selection(&core, &gestures);
     listeners::track_focus(&core, &gestures);
-    listeners::trace_focus(&gestures);
     listeners::clear_on_lock(&core, &lock_reaction);
     listeners::mirror_viewport_prop(&core, &viewport);
     let wiring = listeners::init(&core, &gestures, &viewport);

@@ -1074,12 +1074,6 @@ fn edge_focus_stop(state: &State, edge: &EdgeRender, routed: &RoutedEdge) -> Any
                 return;
             }
 
-            if cfg!(debug_assertions) {
-                log::info!(
-                    target: "nsh_flow::focus",
-                    "edge focus {focus_id} (pointer={from_pointer})"
-                );
-            }
             focus_visible.set(!from_pointer);
             focused_edge.set(Some(focus_id.clone()));
             focused_node.set(None);
@@ -1106,9 +1100,6 @@ fn edge_focus_stop(state: &State, edge: &EdgeRender, routed: &RoutedEdge) -> Any
             clear_pointer_focus(pointer_focus, &blur_edge_id);
 
             if focused_edge.get_untracked().as_deref() == Some(blur_edge_id.as_str()) {
-                if cfg!(debug_assertions) {
-                    log::info!(target: "nsh_flow::focus", "edge blur {blur_edge_id}");
-                }
                 focus_visible.set(false);
                 focused_edge.set(None);
             }
