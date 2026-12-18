@@ -246,20 +246,54 @@ test('the flags page hides a demo node and toggles its edge animation', async ()
 const INITIAL_POSITIONS = 'a 60,80* · b 300,200* · c 560,100 · d 300,300';
 
 test('the viewport options page cycles the live view props', async () => {
-  const app = await openFixture('./fixtures/viewport-options.tsx');
+  // A wheel needs a desktop platform: a phone has none, so the steps would
+  // be dropped without moving the canvas.
+  const app = await openFixture('./fixtures/viewport-options.tsx', { platform: 'macos' });
   await app.waitUntil(() => app.texts().some((text) => text.includes('panOnScroll off')));
   await app.waitUntil(() => app.texts().includes(INITIAL_POSITIONS));
+
+  const viewport = () => app.texts().find((text) => text.startsWith('x ')) ?? '';
 
   await app.press('id:vp-pan-scroll');
   await app.waitUntil(() => app.texts().some((text) => text.includes('panOnScroll on')));
 
+  // With panOnScroll on the wheel pans instead of zooming: the viewport moves
+  // against the delta (positive y scrolls the content up) and the zoom stays.
+  await app.wheel('id:flow', { x: 40, y: 20 });
+  await app.waitUntil(() => app.texts().includes('x -40 · y -20 · zoom 1.00'));
+
+  // The pan mode filters the wheel to one axis.
   await app.press('id:vp-pan-mode');
   await app.waitUntil(() => app.texts().some((text) => text.includes('mode vertical')));
+  await app.wheel('id:flow', { x: 40, y: 20 });
+  await app.waitUntil(() => app.texts().includes('x -40 · y -40 · zoom 1.00'));
+
   await app.press('id:vp-pan-mode');
   await app.waitUntil(() => app.texts().some((text) => text.includes('mode horizontal')));
+  await app.wheel('id:flow', { x: 40, y: 20 });
+  await app.waitUntil(() => app.texts().includes('x -80 · y -40 · zoom 1.00'));
 
+  // A Control-wheel is a trackpad pinch: it zooms even while panOnScroll
+  // pans. macOS scales the notch by ten, so the rounded readout rises to
+  // about 1.25.
+  await app.keyboard.down('ctrl');
+  await app.wheel('id:flow', { y: -16 });
+  await app.keyboard.up('ctrl');
+  await app.waitUntil(() => viewport().includes('zoom 1.25'));
+
+  // Without panOnScroll, zoomOnScroll still zooms: the pinch zoom times one
+  // plain notch, about 1.28 on the two-decimal readout.
+  await app.press('id:vp-pan-scroll');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('panOnScroll off')));
+  await app.wheel('id:flow', { y: -16 });
+  await app.waitUntil(() => viewport().includes('zoom 1.28'));
+
+  // With both off the wheel moves nothing: the settled viewport stays put.
   await app.press('id:vp-zoom-scroll');
   await app.waitUntil(() => app.texts().some((text) => text.includes('zoomOnScroll off')));
+  const settled = viewport();
+  await app.wheel('id:flow', { y: -16 });
+  expect(viewport()).toBe(settled);
 
   await app.press('id:vp-translate-extent');
   await app.waitUntil(() => app.texts().some((text) => text.includes('translateExtent 600x300')));
