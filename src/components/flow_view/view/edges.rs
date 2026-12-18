@@ -770,7 +770,13 @@ pub(super) fn pinch(state: &State) -> impl Fn(&PinchEvent) + 'static {
                 // viewport, so the pinch must start from the post-fold state.
                 super::gestures::settle_running_gesture(&state, None);
                 let current = state.viewport.viewport.get_untracked();
-                super::gestures::pairing(&state).open_pinch(current, current);
+                // Presence is captured once when the pinch opens; a second
+                // pinch entry keeps the first capture.
+                super::gestures::pairing(&state).open_pinch(
+                    current,
+                    current,
+                    super::gestures::Reports::of(state.core.cx),
+                );
             }
             PinchPhase::Move => {
                 if !state.core.zoom_on_pinch.get_untracked()
@@ -875,7 +881,11 @@ pub(super) fn pinch_start(state: &State) -> impl Fn(&GestureEvent) + 'static {
         // so the pinch must start from the post-fold state.
         super::gestures::settle_running_gesture(&state, None);
         let current = state.viewport.viewport.get_untracked();
-        super::gestures::pairing(&state).open_pinch(current, current);
+        super::gestures::pairing(&state).open_pinch(
+            current,
+            current,
+            super::gestures::Reports::of(state.core.cx),
+        );
     }
 }
 
@@ -908,7 +918,7 @@ pub(super) fn pinch_end(state: &State) -> impl Fn(&GestureEvent) + 'static {
             return;
         }
 
-        let super::gestures::Gesture::Pinch { start, stepped } =
+        let super::gestures::Gesture::Pinch { start, stepped, .. } =
             state.gestures.gesture.get_untracked()
         else {
             // The pinch began while the canvas was locked, or a `PinchEvent`

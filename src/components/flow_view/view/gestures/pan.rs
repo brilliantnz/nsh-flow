@@ -10,7 +10,7 @@ use super::super::super::emit::deferred_scope;
 use super::super::super::selection::{Selection, apply_selection};
 use super::super::super::{NshFlowViewEvent, input_allowed};
 use super::super::State;
-use super::lifecycle::{Gesture, pairing};
+use super::lifecycle::{Gesture, Reports, pairing};
 use super::selection::{clear_box, commit_settled_box};
 
 /// A manual secondary-button pan.
@@ -36,6 +36,10 @@ pub(in super::super) struct RightPan {
 
     /// `MoveStart` was emitted.
     pub(in super::super) started: bool,
+
+    /// The listener presence captured when the pan was armed; its per-move
+    /// `Move` reports are gated on it.
+    pub(in super::super) reports: Reports,
 }
 
 /// Parks the pan scratch and the mirrored layer offset at rest.

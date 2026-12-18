@@ -16,6 +16,7 @@ use super::super::super::placement::{PlacedNodes, live_deltas, place_nodes};
 use super::super::super::selection::{Selection, selected_payloads};
 use super::super::super::{DragItem, NshFlowViewEvent, input_allowed};
 use super::super::State;
+use super::lifecycle::Reports;
 use super::live::LiveDrag;
 use super::read_together;
 
@@ -267,7 +268,11 @@ pub(in super::super) fn node_drag_end(
     clippy::too_many_lines,
     reason = "one frame loop ties the live reads to the painted offset and the report"
 )]
-pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>) {
+pub(in super::super) fn follow_drag(
+    state: &State,
+    carried: Rc<BTreeSet<String>>,
+    reports: Reports,
+) {
     let drag_x = state.gestures.drag_x;
     let drag_y = state.gestures.drag_y;
     let auto_x = state.viewport.auto_x;
@@ -441,6 +446,7 @@ pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>
                 if zoom_now.is_finite() && zoom_now > 0.0 {
                     emit_live_drag(
                         &emit,
+                        reports,
                         &items,
                         pressed.as_deref(),
                         &commits,
@@ -460,9 +466,18 @@ pub(in super::super) fn follow_drag(state: &State, carried: Rc<BTreeSet<String>>
 /// the follow frame computed for the folded generation, threaded in by
 /// the caller — so a host that follows it tracks the gesture instead of
 /// waiting for the release. Nothing is reported when the drag set is
-/// empty or the pressed node left the list.
+/// empty or the pressed node left the list, and nothing is built at all
+/// when `reports` captured a host with no listener: presence is
+/// whole-event-type (one handler for any view event counts) and captured
+/// once when the drag opened, so the gate costs one check per frame, not a
+/// query.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one report ties the frame's commits to its gate, drag set and payload sources"
+)]
 fn emit_live_drag(
     emit: &Rc<dyn Fn(NshFlowViewEvent)>,
+    reports: Reports,
     items: &[DragItem],
     pressed: Option<&str>,
     commits: &[NodeBoxCommit],
@@ -470,6 +485,10 @@ fn emit_live_drag(
     selected: Signal<Selection>,
     node_origin: Point,
 ) {
+    if !reports.any() {
+        return;
+    }
+
     let Some(pressed) = pressed else {
         return;
     };
@@ -519,6 +538,9 @@ fn emit_live_drag(
         })
         .collect();
 
+    #[cfg(feature = "stats")]
+    crate::stats::record_node_drag_event();
+
     emit(NshFlowViewEvent::NodeDrag(NodeDragEvent {
         node,
         nodes: payload.clone(),
@@ -529,6 +551,9 @@ fn emit_live_drag(
     // changed frame), with the same boxes. The stop pair at gesture end
     // carries only `SelectionDragStop` now.
     if items.len() > 1 {
+        #[cfg(feature = "stats")]
+        crate::stats::record_selection_drag_event();
+
         emit(NshFlowViewEvent::SelectionDrag(
             crate::bridge::SelectionDragEvent { nodes: payload },
         ));
@@ -537,7 +562,69 @@ fn emit_live_drag(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
+    use nsh_core::element::reactive::Runtime;
+
     use super::*;
+
+    #[test]
+    fn a_quiet_drag_builds_no_payload() {
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+
+        let nodes = Rc::new(vec![NodeRender::new("a", 10.0, 20.0, "Node A")]);
+        let placed = place_nodes(Rc::clone(&nodes), Point::default());
+        let selected = signal(Selection::default());
+        let commits = vec![NodeBoxCommit {
+            id: "a".to_owned(),
+            x: 10.0,
+            y: 20.0,
+            width: None,
+            height: None,
+        }];
+        let items = vec![DragItem {
+            id: "a".to_owned(),
+            x: 10.0,
+            y: 20.0,
+        }];
+        let emitted = Rc::new(RefCell::new(Vec::new()));
+        let emit: Rc<dyn Fn(NshFlowViewEvent)> = {
+            let emitted = Rc::clone(&emitted);
+            Rc::new(move |event| emitted.borrow_mut().push(event))
+        };
+
+        emit_live_drag(
+            &emit,
+            Reports::for_test(false),
+            &items,
+            Some("a"),
+            &commits,
+            &placed,
+            selected,
+            Point::default(),
+        );
+        assert!(
+            emitted.borrow().is_empty(),
+            "a quiet drag builds and queues no event",
+        );
+
+        emit_live_drag(
+            &emit,
+            Reports::for_test(true),
+            &items,
+            Some("a"),
+            &commits,
+            &placed,
+            selected,
+            Point::default(),
+        );
+        assert!(
+            matches!(emitted.borrow().as_slice(), [NshFlowViewEvent::NodeDrag(_)]),
+            "a listening drag reports its node: {:?}",
+            emitted.borrow(),
+        );
+    }
 
     #[test]
     fn an_axis_the_extent_pins_stops_only_that_axis() {

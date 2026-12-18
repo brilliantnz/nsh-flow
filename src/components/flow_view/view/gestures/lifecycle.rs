@@ -36,6 +36,9 @@ pub(in super::super) enum Gesture {
         /// The clock value when the pan opened; a superseded pan keeps its
         /// old value, so its end stays a no-op.
         generation: u64,
+
+        /// The listener presence captured when the pan opened.
+        reports: Reports,
     },
 
     /// A selection box with its press-time selection, live mode, preview
@@ -66,6 +69,10 @@ pub(in super::super) enum Gesture {
     Wheel {
         /// The clock value of the latest wheel event in the burst.
         generation: u64,
+
+        /// The listener presence captured when the burst opened; extending
+        /// the burst keeps it.
+        reports: Reports,
     },
 
     /// The secondary-button lifecycle: the running pan if any, the hit-test
@@ -74,7 +81,7 @@ pub(in super::super) enum Gesture {
     /// [`super::state::GestureState::menu_suppressed`] instead of in this
     /// variant.
     RightPan {
-        /// The running pan, if a move over empty pane claimed one.
+        /// The running pan, if one move over empty pane claimed it.
         pan: Option<RightPan>,
 
         /// A move over a node, handle or edge claimed the press: further
@@ -96,7 +103,60 @@ pub(in super::super) enum Gesture {
         /// unstepped one (a native-visual platform with no per-step events)
         /// settles from `start` and the gesture's cumulative factor.
         stepped: bool,
+
+        /// The listener presence captured when the pinch opened.
+        reports: Reports,
     },
+}
+
+/// Whether the host registered any handler for the component's events.
+///
+/// [`Scope::has_listeners`] answers for the whole event type, not one
+/// variant: one handler for any [`NshFlowViewEvent`] variant (a Rust
+/// `.on_*` builder or a TSX `on…` prop) counts, so a host hearing only
+/// `MoveEnd` or `NodeDragStop` still opens the gate. The answer is captured
+/// once when a gesture opens and rides the gesture itself: no frame pays
+/// the query again, and a superseding gesture can never lend its own
+/// capture to a running one. It is never reactive; presence only changes
+/// when handlers are mounted or dropped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in super::super) struct Reports(bool);
+
+impl Reports {
+    /// Captures the presence of this component's event handlers.
+    pub(in super::super) fn of(cx: Scope<NshFlowViewEvent>) -> Self {
+        Self(cx.has_listeners())
+    }
+
+    /// Whether a listener exists: the gate for building per-frame payloads.
+    pub(in super::super) fn any(self) -> bool {
+        self.0
+    }
+
+    /// A capture for tests that drive a report path without a component
+    /// scope.
+    #[cfg(test)]
+    pub(in super::super) fn for_test(listening: bool) -> Self {
+        Self(listening)
+    }
+}
+
+impl Gesture {
+    /// Whether this is the pan of `generation`.
+    pub(super) fn is_pan(&self, generation: u64) -> bool {
+        matches!(self, Gesture::Pan { generation: running, .. } if *running == generation)
+    }
+
+    /// The report capture of a reporting gesture, if this one reports.
+    fn reports(&self) -> Option<Reports> {
+        match self {
+            Gesture::Pan { reports, .. }
+            | Gesture::Wheel { reports, .. }
+            | Gesture::Pinch { reports, .. } => Some(*reports),
+            Gesture::RightPan { pan: Some(pan), .. } => Some(pan.reports),
+            _ => None,
+        }
+    }
 }
 
 impl PartialEq for Gesture {
@@ -110,8 +170,26 @@ impl PartialEq for Gesture {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Gesture::Idle, Gesture::Idle) => true,
-            (Gesture::Pan { generation: a }, Gesture::Pan { generation: b })
-            | (Gesture::Wheel { generation: a }, Gesture::Wheel { generation: b }) => a == b,
+            (
+                Gesture::Pan {
+                    generation: a,
+                    reports: a_reports,
+                },
+                Gesture::Pan {
+                    generation: b,
+                    reports: b_reports,
+                },
+            )
+            | (
+                Gesture::Wheel {
+                    generation: a,
+                    reports: a_reports,
+                },
+                Gesture::Wheel {
+                    generation: b,
+                    reports: b_reports,
+                },
+            ) => a == b && a_reports == b_reports,
             (
                 Gesture::Box {
                     start: a_start,
@@ -150,12 +228,14 @@ impl PartialEq for Gesture {
                 Gesture::Pinch {
                     start: a,
                     stepped: a_stepped,
+                    reports: a_reports,
                 },
                 Gesture::Pinch {
                     start: b,
                     stepped: b_stepped,
+                    reports: b_reports,
                 },
-            ) => a == b && a_stepped == b_stepped,
+            ) => a == b && a_stepped == b_stepped && a_reports == b_reports,
             _ => false,
         }
     }
@@ -209,28 +289,61 @@ impl MovePairing {
     }
 
     /// Emits one `Move` for the viewport the gesture reached.
+    ///
+    /// The gate reads the running gesture's captured presence: with no
+    /// handler registered for the component's events the payload is never
+    /// built. A call with no reporting gesture running (no capture) still
+    /// emits, as before.
     pub(in super::super) fn report(&self, viewport: Viewport) {
+        let reports = self.gesture.with_untracked(Gesture::reports);
+
+        self.report_if(reports, viewport);
+    }
+
+    /// Emits one `Move` unless `reports` captured a host with no listener.
+    fn report_if(&self, reports: Option<Reports>, viewport: Viewport) {
+        if reports.is_some_and(|reports| !reports.any()) {
+            return;
+        }
+
+        #[cfg(feature = "stats")]
+        crate::stats::record_move_event();
+
         (self.emit)(NshFlowViewEvent::Move(MoveEvent { viewport }));
     }
 
     /// Opens a pan, superseding whatever ran; returns its generation for the
     /// follow loop.
-    pub(in super::super) fn open_pan(&self, viewport: Viewport) -> u64 {
+    ///
+    /// `reports` is the presence captured now, once for the whole pan: the
+    /// follow loop and the final report read it off the gesture.
+    pub(in super::super) fn open_pan(&self, viewport: Viewport, reports: Reports) -> u64 {
         let generation = self.fresh();
-        self.gesture.set(Gesture::Pan { generation });
+        self.gesture.set(Gesture::Pan {
+            generation,
+            reports,
+        });
         (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
         generation
     }
 
     /// Closes a pan with its final `Move` and `MoveEnd`; a superseded or
     /// absent pan stays a no-op.
+    ///
+    /// The final `Move` reads the capture off the running pan before the
+    /// variant clears, so it never borrows a just-opened gesture's.
     pub(in super::super) fn finish_pan(&self, viewport: Viewport) -> bool {
-        if !matches!(self.gesture.get_untracked(), Gesture::Pan { .. }) {
+        let reports = self.gesture.with_untracked(|current| match current {
+            Gesture::Pan { reports, .. } => Some(*reports),
+            _ => None,
+        });
+
+        let Some(reports) = reports else {
             return false;
-        }
+        };
 
         self.gesture.set(Gesture::Idle);
-        self.report(viewport);
+        self.report_if(Some(reports), viewport);
         (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
         true
     }
@@ -252,7 +365,14 @@ impl MovePairing {
     /// A pinch that is already open stays untouched: the two pinch entries
     /// (`PinchEvent` phases and `GestureEvent` start) can both fire for one
     /// gesture on macOS and Linux, and the second must not restart the pair.
-    pub(in super::super) fn open_pinch(&self, start: Viewport, viewport: Viewport) {
+    /// `reports` is the presence captured now, once for the pinch; the
+    /// second entry keeps the first capture.
+    pub(in super::super) fn open_pinch(
+        &self,
+        start: Viewport,
+        viewport: Viewport,
+        reports: Reports,
+    ) {
         if matches!(self.gesture.get_untracked(), Gesture::Pinch { .. }) {
             return;
         }
@@ -260,6 +380,7 @@ impl MovePairing {
         self.gesture.set(Gesture::Pinch {
             start,
             stepped: false,
+            reports,
         });
         (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
     }
@@ -271,9 +392,10 @@ impl MovePairing {
     /// gesture stays untouched.
     pub(in super::super) fn mark_pinch_stepped(&self) {
         let stepped = self.gesture.with_untracked(|current| match current {
-            Gesture::Pinch { start, .. } => Some(Gesture::Pinch {
+            Gesture::Pinch { start, reports, .. } => Some(Gesture::Pinch {
                 start: *start,
                 stepped: true,
+                reports: *reports,
             }),
             _ => None,
         });
@@ -285,13 +407,21 @@ impl MovePairing {
 
     /// Closes a pinch with its final `Move` and `MoveEnd`; any other gesture
     /// stays a no-op.
+    ///
+    /// Like [`MovePairing::finish_pan`], the final `Move` reads the capture
+    /// off the running pinch before the variant clears.
     pub(in super::super) fn finish_pinch(&self, viewport: Viewport) -> bool {
-        if !matches!(self.gesture.get_untracked(), Gesture::Pinch { .. }) {
+        let reports = self.gesture.with_untracked(|current| match current {
+            Gesture::Pinch { reports, .. } => Some(*reports),
+            _ => None,
+        });
+
+        let Some(reports) = reports else {
             return false;
-        }
+        };
 
         self.gesture.set(Gesture::Idle);
-        self.report(viewport);
+        self.report_if(Some(reports), viewport);
         (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
         true
     }
@@ -310,24 +440,47 @@ impl MovePairing {
 
     /// Reports one wheel event, opening the burst with a `MoveStart` when no
     /// burst runs; returns the burst's generation for the idle timer.
-    pub(in super::super) fn wheel_move(&self, viewport: Viewport) -> u64 {
-        let already = matches!(self.gesture.get_untracked(), Gesture::Wheel { .. });
+    ///
+    /// `reports` runs only when this opens a burst, so an extended burst
+    /// neither re-queries presence nor replaces the capture it opened with:
+    /// one burst across its debounce is one gesture.
+    pub(in super::super) fn wheel_move(
+        &self,
+        viewport: Viewport,
+        reports: impl FnOnce() -> Reports,
+    ) -> u64 {
+        let running = self.gesture.with_untracked(|current| match current {
+            Gesture::Wheel { reports, .. } => Some(*reports),
+            _ => None,
+        });
 
         let generation = self.fresh();
-        self.gesture.set(Gesture::Wheel { generation });
+        let reports = running.unwrap_or_else(reports);
+        self.gesture.set(Gesture::Wheel {
+            generation,
+            reports,
+        });
 
-        if !already {
+        if running.is_none() {
             (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
         }
 
-        self.report(viewport);
+        self.report_if(Some(reports), viewport);
         generation
     }
 
     /// Closes the wheel burst whose generation matches, after its idle
     /// debounce; a stale timer stays a no-op.
     pub(in super::super) fn wheel_end(&self, generation: u64, viewport: Viewport) -> bool {
-        if self.gesture.get_untracked() != (Gesture::Wheel { generation }) {
+        let running = self.gesture.with_untracked(|current| match current {
+            Gesture::Wheel {
+                generation: current,
+                ..
+            } => Some(*current),
+            _ => None,
+        });
+
+        if running != Some(generation) {
             return false;
         }
 
@@ -589,7 +742,7 @@ pub(in super::super) fn settle_running_gesture(state: &State, anchor: Option<Poi
                 super::super::viewport::pinch_cancel_viewport(current, |v| (state.wiring.apply)(v));
             moves.cancel_pinch(settled);
         }
-        Gesture::Wheel { generation } => {
+        Gesture::Wheel { generation, .. } => {
             moves.wheel_end(generation, state.viewport.viewport.get_untracked());
         }
         Gesture::RightPan { .. } => {
@@ -666,8 +819,8 @@ mod tests {
         let first = viewport_at(0.0, 0.0, 1.0);
         let second = viewport_at(-10.0, -6.0, 1.02);
 
-        let stale = moves.wheel_move(first);
-        let generation = moves.wheel_move(second);
+        let stale = moves.wheel_move(first, || Reports(true));
+        let generation = moves.wheel_move(second, || Reports(true));
 
         assert_eq!(
             *log.borrow(),
@@ -709,9 +862,9 @@ mod tests {
 
         // Settle-before-open, as `settle_running_gesture` does for a pan: a
         // lock-style cancel first, then the new gesture opens.
-        let _pan = moves.open_pan(pan_at);
+        let _pan = moves.open_pan(pan_at, Reports(true));
         moves.cancel_pan(settled_at);
-        moves.open_pinch(pinch_from, pinch_from);
+        moves.open_pinch(pinch_from, pinch_from, Reports(true));
         moves.finish_pinch(pinched_to);
 
         assert_eq!(
@@ -783,6 +936,7 @@ mod tests {
                 tracking: false,
                 moved: false,
                 started: false,
+                reports: Reports(true),
             }),
             blocked: false,
             menu_generation: 1,
@@ -814,10 +968,10 @@ mod tests {
 
         // Settle-before-open, as `settle_running_gesture` does for a wheel:
         // the burst ends at its generation before the pan starts.
-        moves.wheel_move(first);
-        let generation = moves.wheel_move(second);
+        moves.wheel_move(first, || Reports(true));
+        let generation = moves.wheel_move(second, || Reports(true));
         moves.wheel_end(generation, settled_at);
-        moves.open_pan(settled_at);
+        moves.open_pan(settled_at, Reports(true));
         moves.finish_pan(panned_to);
 
         assert_eq!(
@@ -855,6 +1009,7 @@ mod tests {
                 tracking: true,
                 moved: true,
                 started: true,
+                reports: Reports(true),
             }),
             blocked: false,
             menu_generation: 1,
@@ -863,7 +1018,7 @@ mod tests {
         // Settle-before-open, as `settle_running_gesture` does for a started
         // right drag: its end precedes the pinch's start.
         moves.right_end(settled_at);
-        moves.open_pinch(settled_at, settled_at);
+        moves.open_pinch(settled_at, settled_at, Reports(true));
         moves.finish_pinch(pinched_to);
 
         assert_eq!(
@@ -890,8 +1045,8 @@ mod tests {
         let first = viewport_at(10.0, 20.0, 1.0);
         let second = viewport_at(99.0, 99.0, 2.0);
 
-        moves.open_pinch(first, first);
-        moves.open_pinch(second, second);
+        moves.open_pinch(first, first, Reports(true));
+        moves.open_pinch(second, second, Reports(true));
 
         assert_eq!(
             *log.borrow(),
@@ -903,6 +1058,7 @@ mod tests {
             Gesture::Pinch {
                 start: first,
                 stepped: false,
+                reports: Reports(true),
             },
             "a second open keeps the first start and stays unstepped",
         );
@@ -915,7 +1071,7 @@ mod tests {
         let start = viewport_at(10.0, 20.0, 1.0);
         let end = viewport_at(10.0, 20.0, 1.5);
 
-        moves.open_pinch(start, start);
+        moves.open_pinch(start, start, Reports(true));
         assert!(moves.finish_pinch(end), "the first finish closes the pair");
         assert!(
             !moves.finish_pinch(end),
@@ -947,7 +1103,7 @@ mod tests {
 
         // A `PinchEvent::End` closes the stepped gesture from the committed
         // viewport; the later `GestureEvent` end finds no running pinch.
-        moves.open_pinch(start, start);
+        moves.open_pinch(start, start, Reports(true));
         moves.mark_pinch_stepped();
         assert!(
             moves.finish_pinch(stepped_to),
@@ -984,7 +1140,7 @@ mod tests {
         // no test builds one), so the pairing level is the highest the
         // harness reaches; the stepped/unstepped branch itself is covered
         // here and the settle math in `pinch_settled_viewport`.
-        moves.open_pinch(start, start);
+        moves.open_pinch(start, start, Reports(true));
         assert!(
             moves.finish_pinch(start),
             "the unstepped phase end closes the pair at the start viewport",
@@ -1012,12 +1168,13 @@ mod tests {
         let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
         let start = viewport_at(-10.0, 8.0, 1.0);
 
-        moves.open_pinch(start, start);
+        moves.open_pinch(start, start, Reports(true));
         assert_eq!(
             gesture.get_untracked(),
             Gesture::Pinch {
                 start,
                 stepped: false,
+                reports: Reports(true),
             },
             "a fresh pinch starts unstepped",
         );
@@ -1028,6 +1185,7 @@ mod tests {
             Gesture::Pinch {
                 start,
                 stepped: true,
+                reports: Reports(true),
             },
             "a successful step marks the pinch stepped",
         );
@@ -1151,5 +1309,150 @@ mod tests {
             },
             "a fresh set always notifies, even with equal contents",
         );
+    }
+
+    #[test]
+    fn a_quiet_gesture_reports_no_move_but_keeps_its_pair() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let at = viewport_at(4.0, 8.0, 1.0);
+        let later = viewport_at(20.0, 30.0, 1.2);
+
+        // Presence is whole-event-type and captured at the start: a quiet
+        // gesture still announces its start, skips every Move, and ends.
+        moves.open_pan(at, Reports(false));
+        moves.report(later);
+
+        assert!(
+            moves.finish_pan(later),
+            "the quiet pan still closes its announced pair",
+        );
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', at), ('E', later)],
+            "a quiet gesture keeps MoveStart/MoveEnd and skips the Move payloads",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "the finished pan leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn a_listening_gesture_reports_every_move() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let at = viewport_at(4.0, 8.0, 1.0);
+        let mid = viewport_at(12.0, 18.0, 1.1);
+        let later = viewport_at(20.0, 30.0, 1.2);
+
+        moves.open_pan(at, Reports(true));
+        moves.report(mid);
+        assert!(moves.finish_pan(later));
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', at), ('M', mid), ('M', later), ('E', later)],
+            "a listening gesture reports per frame and at its end",
+        );
+        assert_eq!(
+            gesture.get_untracked(),
+            Gesture::Idle,
+            "the finished pan leaves no gesture running",
+        );
+    }
+
+    #[test]
+    fn an_extended_wheel_burst_keeps_the_capture_it_opened_with() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, _gesture, _runtime, _entered) = recording_pairing(&log);
+        let first = viewport_at(0.0, 0.0, 1.0);
+        let second = viewport_at(-10.0, -6.0, 1.02);
+
+        // The burst opens quiet; a later wheel event with a listening host
+        // extends it, and the extension keeps the opening capture.
+        moves.wheel_move(first, || Reports(false));
+        let generation = moves.wheel_move(second, || Reports(true));
+        moves.wheel_end(generation, second);
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', first), ('E', second)],
+            "one burst keeps one capture across its debounce",
+        );
+    }
+
+    #[test]
+    fn a_second_pinch_open_keeps_the_first_capture() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let first = viewport_at(10.0, 20.0, 1.0);
+        let second = viewport_at(99.0, 99.0, 2.0);
+        let end = viewport_at(10.0, 20.0, 1.5);
+
+        moves.open_pinch(first, first, Reports(false));
+        moves.open_pinch(second, second, Reports(true));
+
+        assert_eq!(
+            gesture.with_untracked(|current| match current {
+                Gesture::Pinch { reports, .. } => Some(*reports),
+                _ => None,
+            }),
+            Some(Reports(false)),
+            "the second entry keeps the first capture",
+        );
+
+        assert!(moves.finish_pinch(end));
+        assert_eq!(
+            *log.borrow(),
+            vec![('S', first), ('E', end)],
+            "the kept capture still gates the final move",
+        );
+    }
+
+    #[test]
+    fn a_quiet_right_pan_reports_no_move() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, gesture, _runtime, _entered) = recording_pairing(&log);
+        let start = viewport_at(5.0, 5.0, 1.0);
+        let mid = viewport_at(20.0, 20.0, 1.0);
+        let end = viewport_at(30.0, 40.0, 1.0);
+        gesture.set(Gesture::RightPan {
+            pan: Some(RightPan {
+                start: Point { x: 0.0, y: 0.0 },
+                viewport: start,
+                flow: Point { x: 0.0, y: 0.0 },
+                tracking: true,
+                moved: true,
+                started: true,
+                reports: Reports(false),
+            }),
+            blocked: false,
+            menu_generation: 1,
+        });
+
+        moves.report(mid);
+        assert!(moves.right_end(end));
+
+        assert_eq!(
+            *log.borrow(),
+            vec![('E', end)],
+            "a quiet right pan reports no per-move payload",
+        );
+    }
+
+    #[test]
+    fn a_report_without_a_running_gesture_still_emits() {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let (moves, _gesture, _runtime, _entered) = recording_pairing(&log);
+        let at = viewport_at(1.0, 2.0, 1.0);
+
+        // The documented fallback: no capture to read, so the report keeps
+        // its old unconditional behavior instead of silently dropping.
+        moves.report(at);
+
+        assert_eq!(*log.borrow(), vec![('M', at)]);
     }
 }

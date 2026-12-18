@@ -41,6 +41,15 @@
 //!   `distance_to_edge`: edges that passed the selectable, visibility
 //!   and bounds gates and so had their distance measured. Public
 //!   `distance_to_edge` / `closest_edge` calls never count here.
+//! - `move_events` counts `Move` reports the gesture pairing emitted. It
+//!   stays still when the host registered no handler for the component's
+//!   events: the pairing captured that absence once at gesture start and
+//!   skips the payload. `MoveStart`/`MoveEnd` are not counted; they emit
+//!   either way.
+//! - `node_drag_events` counts per-frame `NodeDrag` reports, and
+//!   `selection_drag_events` the `SelectionDrag` reports that ride the same
+//!   follow frame. Both stay still with no host handler, for the same
+//!   captured presence; the one-off start/stop events are not counted.
 //! - `minimap_draw_calls` counts fill and stroke operations issued by
 //!   the minimap paint, one per batched path: the background fill, one
 //!   stroke for every drawn edge line together (when any line draws),
@@ -78,6 +87,15 @@ static EDGE_HIT_BOUNDS_REJECTIONS: AtomicU64 = AtomicU64::new(0);
 /// Component-path calls that measured a distance to an edge.
 static EDGE_HIT_DISTANCE_CHECKS: AtomicU64 = AtomicU64::new(0);
 
+/// `Move` reports the gesture pairing emitted.
+static MOVE_EVENTS: AtomicU64 = AtomicU64::new(0);
+
+/// Per-frame `NodeDrag` reports the drag follow emitted.
+static NODE_DRAG_EVENTS: AtomicU64 = AtomicU64::new(0);
+
+/// Per-frame `SelectionDrag` reports the drag follow emitted.
+static SELECTION_DRAG_EVENTS: AtomicU64 = AtomicU64::new(0);
+
 /// A point-in-time copy of the render counters.
 ///
 /// Each field is read from its own atomic, so values painted
@@ -103,6 +121,15 @@ pub struct Snapshot {
 
     /// Component-path calls that measured a distance to an edge.
     pub edge_hit_distance_checks: u64,
+
+    /// `Move` reports the gesture pairing emitted.
+    pub move_events: u64,
+
+    /// Per-frame `NodeDrag` reports the drag follow emitted.
+    pub node_drag_events: u64,
+
+    /// Per-frame `SelectionDrag` reports the drag follow emitted.
+    pub selection_drag_events: u64,
 }
 
 /// Reads every counter once, in field order.
@@ -115,6 +142,9 @@ pub fn snapshot() -> Snapshot {
         minimap_draw_calls: MINIMAP_DRAW_CALLS.load(Ordering::Relaxed),
         edge_hit_bounds_rejections: EDGE_HIT_BOUNDS_REJECTIONS.load(Ordering::Relaxed),
         edge_hit_distance_checks: EDGE_HIT_DISTANCE_CHECKS.load(Ordering::Relaxed),
+        move_events: MOVE_EVENTS.load(Ordering::Relaxed),
+        node_drag_events: NODE_DRAG_EVENTS.load(Ordering::Relaxed),
+        selection_drag_events: SELECTION_DRAG_EVENTS.load(Ordering::Relaxed),
     }
 }
 
@@ -130,6 +160,9 @@ pub fn reset() {
     MINIMAP_DRAW_CALLS.store(0, Ordering::Relaxed);
     EDGE_HIT_BOUNDS_REJECTIONS.store(0, Ordering::Relaxed);
     EDGE_HIT_DISTANCE_CHECKS.store(0, Ordering::Relaxed);
+    MOVE_EVENTS.store(0, Ordering::Relaxed);
+    NODE_DRAG_EVENTS.store(0, Ordering::Relaxed);
+    SELECTION_DRAG_EVENTS.store(0, Ordering::Relaxed);
 }
 
 /// Counts one painted edge and its routed path characters.
@@ -167,6 +200,24 @@ pub(crate) fn record_edge_hit_bounds_rejection() {
 #[inline]
 pub(crate) fn record_edge_hit_distance_check() {
     EDGE_HIT_DISTANCE_CHECKS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts one `Move` report the gesture pairing emitted.
+#[inline]
+pub(crate) fn record_move_event() {
+    MOVE_EVENTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts one per-frame `NodeDrag` report.
+#[inline]
+pub(crate) fn record_node_drag_event() {
+    NODE_DRAG_EVENTS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts one per-frame `SelectionDrag` report.
+#[inline]
+pub(crate) fn record_selection_drag_event() {
+    SELECTION_DRAG_EVENTS.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Serializes the in-crate tests that read or reset the counters.
