@@ -1670,6 +1670,7 @@ dependencies = [
  "nsh-testing",
  "proptest",
  "rustc-hash 2.1.5",
+ "serde_json",
 ]
 
 [[package]]

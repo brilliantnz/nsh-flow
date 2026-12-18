@@ -1,0 +1,111 @@
+[
+  {
+    "ariaLabel": "Group node",
+    "ariaRole": "group",
+    "connectable": false,
+    "data": {
+      "role": "container"
+    },
+    "deletable": false,
+    "draggable": false,
+    "dragging": false,
+    "expandParent": false,
+    "extent": {
+      "height": 600,
+      "width": 800,
+      "x": -100,
+      "y": -100
+    },
+    "focusable": true,
+    "height": 240,
+    "hidden": false,
+    "id": "group",
+    "initialHeight": 200,
+    "initialWidth": 300,
+    "kind": "group",
+    "label": "Group",
+    "origin": {
+      "x": 0,
+      "y": 0
+    },
+    "parentId": null,
+    "resizing": false,
+    "selectable": true,
+    "selected": false,
+    "sourcePosition": "left",
+    "targetPosition": "top",
+    "width": 320,
+    "x": -40,
+    "y": 12.5,
+    "zIndex": 0
+  },
+  {
+    "ariaLabel": "Child node",
+    "ariaRole": "region",
+    "connectable": true,
+    "data": {
+      "caption": "Child data",
+      "count": 2,
+      "nested": {
+        "flag": true
+      }
+    },
+    "deletable": true,
+    "draggable": true,
+    "dragging": true,
+    "expandParent": true,
+    "extent": "parent",
+    "focusable": false,
+    "height": 72.5,
+    "hidden": true,
+    "id": "child",
+    "initialHeight": 60,
+    "initialWidth": 160,
+    "kind": "input",
+    "label": "Child",
+    "origin": {
+      "x": 0.5,
+      "y": 0.5
+    },
+    "parentId": "group",
+    "resizing": true,
+    "selectable": false,
+    "selected": true,
+    "sourcePosition": "right",
+    "targetPosition": "bottom",
+    "width": 180,
+    "x": 24,
+    "y": -8.5,
+    "zIndex": 7
+  },
+  {
+    "ariaLabel": null,
+    "ariaRole": null,
+    "connectable": null,
+    "data": null,
+    "deletable": null,
+    "draggable": null,
+    "dragging": false,
+    "expandParent": false,
+    "extent": null,
+    "focusable": null,
+    "height": null,
+    "hidden": false,
+    "id": "bare",
+    "initialHeight": null,
+    "initialWidth": null,
+    "kind": null,
+    "label": "",
+    "origin": null,
+    "parentId": null,
+    "resizing": false,
+    "selectable": null,
+    "selected": false,
+    "sourcePosition": null,
+    "targetPosition": null,
+    "width": null,
+    "x": 0,
+    "y": 0,
+    "zIndex": null
+  }
+]
