@@ -45,7 +45,7 @@ use super::super::{
 };
 use super::State;
 use super::gestures::{
-    Gesture, RightPan, collapse_quiet_right_pan, settle_running_gesture, update_right_pan,
+    Gesture, Reports, RightPan, collapse_quiet_right_pan, settle_running_gesture, update_right_pan,
 };
 
 /// The grid behind the graph.
@@ -1029,6 +1029,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 tracking: false,
                 moved: false,
                 started: false,
+                reports: Reports::of(state.core.cx),
             }),
             blocked: false,
             menu_generation: generation,

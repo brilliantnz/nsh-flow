@@ -188,9 +188,14 @@ pub(super) fn node_drag_start(
             "DragState and follow_drag must share one carried set",
         );
 
+        // Presence is captured once for the whole drag: whole-event-type,
+        // so a host hearing only a stop event still gets the per-frame
+        // reports, and no frame pays the query again.
+        let reports = super::gestures::Reports::of(start_cx);
+
         // The edges and labels around the dragged set follow the same
         // commits the node frames move by, before the gesture commits.
-        super::gestures::follow_drag(&follow, carried);
+        super::gestures::follow_drag(&follow, carried, reports);
 
         // The band is measured from the canvas edge, so the press point
         // loses the canvas's page origin.

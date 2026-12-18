@@ -62,8 +62,7 @@ pub(in super::super) fn follow_pan(state: &State, generation: u64) {
             loop {
                 next_frame().await;
 
-                let running =
-                    gesture.with_untracked(|current| *current == Gesture::Pan { generation });
+                let running = gesture.with_untracked(|current| current.is_pan(generation));
 
                 if !running {
                     // Only the owning generation may clear the live viewport:
@@ -71,7 +70,7 @@ pub(in super::super) fn follow_pan(state: &State, generation: u64) {
                     // not wipe the value that pan just wrote. Ending into
                     // idle or another gesture clears the stale value.
                     let current = gesture.with_untracked(|current| match current {
-                        Gesture::Pan { generation } => Some(*generation),
+                        Gesture::Pan { generation, .. } => Some(*generation),
                         _ => None,
                     });
 
@@ -113,7 +112,7 @@ pub(in super::super) fn follow_pan(state: &State, generation: u64) {
                 // after its MoveEnd, mirroring follow_drag's re-check above.
                 // Its own end already cleared a stale viewport, and a newer
                 // gesture owns the value now, so the loop just stops.
-                if gesture.with_untracked(|current| *current != Gesture::Pan { generation }) {
+                if !gesture.with_untracked(|current| current.is_pan(generation)) {
                     break;
                 }
 

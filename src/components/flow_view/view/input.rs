@@ -38,7 +38,7 @@ use super::super::{
 };
 use super::State;
 use super::gestures::{
-    Gesture, RightPan, arm_suppression, collapse_quiet_right_pan, follow_pan, pairing,
+    Gesture, Reports, RightPan, arm_suppression, collapse_quiet_right_pan, follow_pan, pairing,
     rest_pan_values, settle_pan_at_leave, settle_running_gesture, update_right_pan,
 };
 
@@ -512,8 +512,13 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
 
         // Report the drag per frame, not only when it ends. The follow loop
         // mirrors the platform's offset into the layers while this pan owns
-        // the drag.
-        let generation = pairing(&state).open_pan(state.viewport.viewport.get_untracked());
+        // the drag. Presence is captured once here, at the gesture's start:
+        // it is whole-event-type, so any handler for the component's events
+        // keeps today's report stream, and no handler skips only the payloads.
+        let generation = pairing(&state).open_pan(
+            state.viewport.viewport.get_untracked(),
+            Reports::of(state.core.cx),
+        );
         follow_pan(&state, generation);
     }
 }
@@ -644,8 +649,10 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
 
         // One timer per wheel; only the newest generation reports the
         // end, so a stale timer ends quietly and its task ends with it.
+        // Presence is captured once per burst: extending keeps the capture
+        // the burst opened with.
         let moves = pairing(&state);
-        let generation = moves.wheel_move(final_viewport);
+        let generation = moves.wheel_move(final_viewport, || Reports::of(state.core.cx));
         let target = state.viewport.viewport;
 
         set_timeout(WHEEL_END_DEBOUNCE, move || {
@@ -974,6 +981,9 @@ fn right_button_move(state: &State, event: &MouseEvent) {
                     tracking: false,
                     moved: false,
                     started: false,
+                    // Captured once when the pan is armed: the per-move
+                    // reports below read it off the pan.
+                    reports: Reports::of(state.core.cx),
                 });
             }
         });

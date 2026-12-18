@@ -34,7 +34,7 @@ async fn read_together<const N: usize>(reads: [Answer<f32>; N]) -> [f32; N] {
 
 pub(super) use drag::{follow_drag, node_drag_end};
 pub(super) use lifecycle::{
-    Gesture, MovePairing, arm_suppression, collapse_quiet_right_pan, pairing,
+    Gesture, MovePairing, Reports, arm_suppression, collapse_quiet_right_pan, pairing,
     settle_running_gesture, update_right_pan,
 };
 pub(super) use live::follow_pan;

@@ -101,6 +101,10 @@ harness = false
 name = "render_stats"
 harness = false
 
+[[bench]]
+name = "presence_gate"
+harness = false
+
 [lints.rust]
 future_incompatible = { level = "warn", priority = -1 }
 nonstandard_style = { level = "deny", priority = -1 }
