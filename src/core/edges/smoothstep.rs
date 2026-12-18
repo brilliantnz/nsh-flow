@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use super::step::{bend, points_for_route};
-use super::{CURVE_SAMPLES, EdgeEndpoint, EdgePath, SmoothStepOptions, cubic_point};
+use super::{CURVE_SAMPLES, EdgeEndpoint, EdgePath, SmoothStepOptions, cubic_point, round_coord};
 use crate::core::viewport::Point;
 
 /// The smoothstep path plus the polyline it bends around.
@@ -23,7 +23,11 @@ pub(super) fn smoothstep_parts(
         options.step_position,
     );
 
-    let mut path = format!("M{} {}", path_points[0].x, path_points[0].y);
+    let mut path = format!(
+        "M{} {}",
+        round_coord(path_points[0].x),
+        round_coord(path_points[0].y),
+    );
 
     for window in path_points.windows(3) {
         path.push_str(&bend(
@@ -35,7 +39,7 @@ pub(super) fn smoothstep_parts(
     }
 
     let last = path_points[path_points.len() - 1];
-    let _ = write!(path, "L{} {}", last.x, last.y);
+    let _ = write!(path, "L{} {}", round_coord(last.x), round_coord(last.y));
 
     (
         EdgePath {

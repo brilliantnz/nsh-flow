@@ -1,6 +1,6 @@
 //! Straight edge paths: a single line segment between two points.
 
-use super::{EdgePath, edge_center};
+use super::{EdgePath, edge_center, round_coord};
 use crate::core::viewport::Point;
 
 /// Straight line between two points (reference `getStraightPath`).
@@ -8,7 +8,13 @@ use crate::core::viewport::Point;
 pub fn straight_path(source: Point, target: Point) -> EdgePath {
     let (label_x, label_y, offset_x, offset_y) = edge_center(source, target);
 
-    let path = format!("M {},{}L {},{}", source.x, source.y, target.x, target.y);
+    let path = format!(
+        "M {},{}L {},{}",
+        round_coord(source.x),
+        round_coord(source.y),
+        round_coord(target.x),
+        round_coord(target.y),
+    );
 
     EdgePath {
         path,

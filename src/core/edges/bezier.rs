@@ -3,7 +3,7 @@
 //! Control points leave each handle along its side; the curved bezier scales
 //! the offset with curvature, while the simple bezier uses axis midpoints.
 
-use super::{EdgeEndpoint, EdgePath, FlowPosition};
+use super::{EdgeEndpoint, EdgePath, FlowPosition, round_coord};
 use crate::core::viewport::Point;
 
 /// Control point offset along a handle's axis, including the negative-distance branch.
@@ -124,14 +124,14 @@ pub fn bezier_path(source: EdgeEndpoint, target: EdgeEndpoint, curvature: f64) -
 
     let path = format!(
         "M{},{} C{},{} {},{} {},{}",
-        source.point.x,
-        source.point.y,
-        source_control.x,
-        source_control.y,
-        target_control.x,
-        target_control.y,
-        target.point.x,
-        target.point.y,
+        round_coord(source.point.x),
+        round_coord(source.point.y),
+        round_coord(source_control.x),
+        round_coord(source_control.y),
+        round_coord(target_control.x),
+        round_coord(target_control.y),
+        round_coord(target.point.x),
+        round_coord(target.point.y),
     );
 
     EdgePath {
@@ -175,14 +175,14 @@ pub fn simple_bezier_path(source: EdgeEndpoint, target: EdgeEndpoint) -> EdgePat
 
     let path = format!(
         "M{},{} C{},{} {},{} {},{}",
-        source.point.x,
-        source.point.y,
-        source_control.x,
-        source_control.y,
-        target_control.x,
-        target_control.y,
-        target.point.x,
-        target.point.y,
+        round_coord(source.point.x),
+        round_coord(source.point.y),
+        round_coord(source_control.x),
+        round_coord(source_control.y),
+        round_coord(target_control.x),
+        round_coord(target_control.y),
+        round_coord(target.point.x),
+        round_coord(target.point.y),
     );
 
     EdgePath {
