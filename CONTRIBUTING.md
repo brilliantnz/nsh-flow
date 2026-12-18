@@ -20,7 +20,7 @@ pull request that can be reviewed and merged.
 
 ## Prerequisites
 
-- **Rust 1.100.0**, pinned in `rust-toolchain.toml` along with the `clippy` and
+- **Rust 1.100.1**, pinned in `rust-toolchain.toml` along with the `clippy` and
   `rustfmt` components. Running `rustup show` from the repository root installs
   and selects the pinned toolchain.
 - **A C toolchain.** The engine links a C dependency. Ubuntu CI installs
