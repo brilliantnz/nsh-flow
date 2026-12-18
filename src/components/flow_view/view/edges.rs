@@ -284,16 +284,15 @@ fn dash_keyframes() -> [Keyframe; 2] {
 /// the value holds each step until the next cap boundary, then jumps, so
 /// at the cap instants it reads exactly what the linear travel reads
 /// there, and only the between-boundary samples differ (held instead of
-/// interpolated). The stepping is in the easing, never in a
-/// `frame_rate` ask: a rate ask lowers the whole window's frame clock,
-/// stalling every other animation and interaction at the cap, while the
-/// stepped value changes only `cap` times a second and leaves the graph
-/// at the display rate. Caps above ~241 fps (more than
-/// [`MAX_DASH_STEPS`] steps per iteration) step faster than common
-/// display rates draw frames, so they play linearly instead. On
-/// displays past 240 Hz such a cap is not held exactly: the linear
-/// travel changes up to the display rate, which trades cap exactness
-/// for never lowering the window's frame rate.
+/// interpolated). The platform is also asked for the stepped rate, so a
+/// window whose only motion is this march sleeps its display link to the
+/// cap instead of waking it every refresh for held frames. The platform
+/// folds that request with what else wants frames: any uncapped
+/// animation, JS frame request, frame callback or queued batch raises
+/// the window to the rate it needs.
+/// Caps above ~241 fps (more than [`MAX_DASH_STEPS`] steps per iteration)
+/// step faster than common display rates draw frames, so they play
+/// linearly at the display rate instead.
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
@@ -301,12 +300,28 @@ fn dash_keyframes() -> [Keyframe; 2] {
 )]
 fn dash_timing(cap: Option<f32>) -> KeyframeTiming {
     let travel_ms = (ANIMATED_DASH_PERIOD / ANIMATED_DASH_SPEED * 1000.0) as f32;
+    let steps = cap.and_then(dash_steps);
 
-    let easing = cap.and_then(dash_steps).map_or(Easing::Linear, |steps| {
+    let easing = steps.map_or(Easing::Linear, |steps| {
         Easing::Steps(steps, StepPosition::JumpEnd)
     });
+    let timing = KeyframeTiming::new(travel_ms).easing(easing).infinite();
 
-    KeyframeTiming::new(travel_ms).easing(easing).infinite()
+    match steps {
+        Some(steps) => timing.frame_rate(dash_step_rate(steps)),
+        None => timing,
+    }
+}
+
+/// The display-link rate that renders `steps` distinct holds of one dash
+/// iteration per second: the iteration lasts `period / speed` seconds.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "steps is clamped to 1..=MAX_DASH_STEPS, so steps times the exact rational iteration rate is exact in f32"
+)]
+fn dash_step_rate(steps: u32) -> f32 {
+    (f64::from(steps) * ANIMATED_DASH_SPEED / ANIMATED_DASH_PERIOD) as f32
 }
 
 /// The most steps one dash iteration may hold: 120 steps per 500 ms
@@ -1395,9 +1410,10 @@ mod tests {
             "the animation repeats until stopped",
         );
         assert_eq!(
-            timing.frame_rate, None,
-            "the capped timing asks the platform for no rate: the steps are \
-             in the easing, so the whole window keeps the display rate"
+            timing.frame_rate,
+            Some(30.0),
+            "the capped timing asks the platform for the 30 Hz step rate, so \
+             held frames do not wake the display link",
         );
         assert_eq!(timing.direction, PlaybackDirection::Normal);
     }
@@ -1415,7 +1431,23 @@ mod tests {
             Easing::Steps(5, StepPosition::JumpEnd),
             "a cap steps the offset even when the graph ticks faster",
         );
-        assert_eq!(dash_timing(Some(10.0)).frame_rate, None);
+        assert_eq!(dash_timing(Some(10.0)).frame_rate, Some(10.0));
+        assert_eq!(
+            dash_timing(Some(25.0)).frame_rate,
+            Some(26.0),
+            "the platform is asked for the actual step rate (13 steps per 500 ms)",
+        );
+        assert_eq!(
+            dash_timing(Some(0.4)).frame_rate,
+            Some(2.0),
+            "one step per iteration asks for its 2 Hz rate so the display link \
+             sleeps between the boundary jumps instead of running uncapped",
+        );
+        assert_eq!(
+            dash_timing(Some(241.0)).frame_rate,
+            None,
+            "past the step ceiling the linear travel stays at the display rate",
+        );
     }
 
     #[test]
