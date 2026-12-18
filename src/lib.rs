@@ -28,20 +28,20 @@ pub mod core;
 pub mod stats;
 
 pub use bridge::{
-    AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
-    Connection, ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle, ConnectionMode,
-    ConnectionRule, ControlHandler, ControllerConfig, ControllerEdge, ControllerEdgePatch,
-    ControllerNode, ControllerNodePatch, DefaultEdgeOptions, DeleteDecision, DeleteEvent,
-    DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent, EdgeIdFormat, EdgeKind, EdgeMarker,
-    EdgePathOptions, EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent,
-    FALLBACK_NODE_SIZE, FitViewOptions, FlowError, FlowErrorCode, HandleSide, HandleType,
-    HandleVariant, InitEvent, KeySpec, MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent,
-    NodeDragEvent, NodePointerEvent, NodeRender, NodeResizeEvent, NodesDeleteEvent,
-    PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition, ReconnectEndEvent, ReconnectEvent,
-    ReconnectOptions, ReconnectStartEvent, ResizeControlVariant, ResizeDirection, ResizeHandler,
-    ResizeParams, ResizeParamsWithDirection, ResizePosition, SelectionContextMenuEvent,
-    SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize, Snapshot, ToggleHandler,
-    ZIndexMode, node_bounds,
+    AriaLabelConfig, AuxClickButton, AuxClickEvent, BeforeDelete, ClickConnectEndEvent,
+    ConnectEndEvent, ConnectStartEvent, Connection, ConnectionLineKind, ConnectionLineRender,
+    ConnectionLineStyle, ConnectionMode, ConnectionRule, ControlHandler, ControllerConfig,
+    ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch, DefaultEdgeOptions,
+    DeleteDecision, DeleteEvent, DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent,
+    EdgeIdFormat, EdgeKind, EdgeMarker, EdgePathOptions, EdgePointerEvent, EdgeRender,
+    EdgesDeleteEvent, ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError,
+    FlowErrorCode, HandleSide, HandleType, HandleVariant, InitEvent, KeySpec, MarkerType,
+    MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender,
+    NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
+    ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
+    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
+    SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
+    Snapshot, ToggleHandler, ZIndexMode, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -137,16 +137,16 @@ mod tests {
     use nsh_testing::{DragOptions, Headless};
 
     use crate::bridge::{
-        AriaLabelConfig, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent, ConnectStartEvent,
-        Connection, ConnectionLineRender, ConnectionMode, ConnectionRule, ControlHandler,
-        ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch,
-        DeleteEvent, DeleteSet, EdgeContextMenuEvent, EdgeIdFormat, EdgePointerEvent, EdgeRender,
-        EdgesDeleteEvent, ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError,
-        FlowErrorCode, HandleType, InitEvent, KeySpec, MoveEvent, NodeContextMenuEvent,
-        NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent, PanOnScrollMode, PaneEvent,
-        PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect, ResizeHandler,
-        SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
-        ToggleHandler, Viewport, ZIndexMode,
+        AriaLabelConfig, AuxClickEvent, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent,
+        ConnectStartEvent, Connection, ConnectionLineRender, ConnectionMode, ConnectionRule,
+        ControlHandler, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
+        ControllerNodePatch, DeleteEvent, DeleteSet, EdgeContextMenuEvent, EdgeIdFormat,
+        EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent, FALLBACK_NODE_SIZE,
+        FitViewOptions, FlowError, FlowErrorCode, HandleType, InitEvent, KeySpec, MoveEvent,
+        NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent,
+        PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect,
+        ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
+        SelectionMode, ShouldResize, ToggleHandler, Viewport, ZIndexMode,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::core::elements::NodeExtent;
@@ -1461,6 +1461,16 @@ mod tests {
                     })
                     .on_selection_context_menu(move |event: &SelectionContextMenuEvent| {
                         push(format!("selcontext {}", event.nodes.len()));
+                    })
+                    .on_aux_click(move |event: &AuxClickEvent| {
+                        let target = event
+                            .node
+                            .as_ref()
+                            .map(|node| node.id.clone())
+                            .or_else(|| event.edge.as_ref().map(|edge| edge.id.clone()))
+                            .unwrap_or_else(|| "pane".to_owned());
+
+                        push(format!("aux {target}"));
                     })
                     .on_click_connect_start(move |event: &ConnectStartEvent| {
                         push(format!("clickconnectstart {}", event.node));

@@ -22,6 +22,47 @@ pub enum HandleType {
     Target,
 }
 
+/// Which non-primary mouse button clicked, as the platform's aux click
+/// reports it.
+///
+/// `Other` covers a platform button beyond the named ones; the click payload
+/// carries that button's number in `native_button`.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum AuxClickButton {
+    /// The secondary button.
+    Right,
+
+    /// The middle button (the wheel).
+    Middle,
+
+    /// The back button.
+    Back,
+
+    /// The forward button.
+    Forward,
+
+    /// A platform button beyond the named ones.
+    Other,
+}
+
+impl AuxClickButton {
+    /// The bridge button for a platform button, and the platform's button
+    /// number when it has no name.
+    ///
+    /// The named buttons report no number; `Other` keeps the platform's.
+    #[must_use]
+    pub(crate) fn from_native(button: nsh_core::AuxClickButton) -> (Self, Option<u32>) {
+        match button {
+            nsh_core::AuxClickButton::Right => (Self::Right, None),
+            nsh_core::AuxClickButton::Middle => (Self::Middle, None),
+            nsh_core::AuxClickButton::Back => (Self::Back, None),
+            nsh_core::AuxClickButton::Forward => (Self::Forward, None),
+            nsh_core::AuxClickButton::Other(native) => (Self::Other, Some(native)),
+        }
+    }
+}
+
 /// How a handle dot is drawn.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]
@@ -454,6 +495,20 @@ mod tests {
         assert_eq!(
             PanelPosition::BottomRight.aligns(),
             (Align::End, Align::End)
+        );
+    }
+
+    #[test]
+    fn an_aux_button_keeps_its_name_or_native_number() {
+        assert_eq!(
+            AuxClickButton::from_native(nsh_core::AuxClickButton::Middle),
+            (AuxClickButton::Middle, None),
+            "a named button reports no platform number",
+        );
+        assert_eq!(
+            AuxClickButton::from_native(nsh_core::AuxClickButton::Other(7)),
+            (AuxClickButton::Other, Some(7)),
+            "an unnamed button keeps the platform's number",
         );
     }
 

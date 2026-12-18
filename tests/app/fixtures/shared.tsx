@@ -616,6 +616,16 @@ function logHandlers(
     onEdgeContextMenu: (event) => {
       record(`edge context ${event.edge.id}`);
     },
+    onAuxClick: (event) => {
+      const target = event.node
+        ? `node:${event.node.id}`
+        : event.edge
+          ? `edge:${event.edge.id}`
+          : 'pane';
+      record(
+        `aux ${event.button} ${target} ${Math.round(event.position.x)},${Math.round(event.position.y)}`,
+      );
+    },
     onPaneScroll: (event) => {
       record(`scroll ${Math.round(event.delta.y)}`);
     },

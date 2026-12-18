@@ -14,7 +14,9 @@ use nsh_core::keymap::{Keystroke, Modifiers};
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
-use crate::bridge::{EdgePointerEvent, Extent, PaneEvent, PaneScrollEvent};
+use crate::bridge::{
+    AuxClickButton, AuxClickEvent, EdgePointerEvent, Extent, PaneEvent, PaneScrollEvent,
+};
 use crate::components::geom::px;
 use crate::core::select::{nodes_in_box, rect_from_points};
 use crate::core::viewport::{Point, Viewport, usable_zoom};
@@ -1122,6 +1124,88 @@ pub(super) fn right_button_up(state: &State) -> impl Fn(&MouseEvent) + 'static {
         super::overlays::emit_pane_context_menu(&state, flow);
 
         arm_suppression(&state);
+    }
+}
+
+/// Reports the non-primary click: the pane, a node or an edge it landed on.
+///
+/// The platform sends it after the button's mouse up, and only when no
+/// action (a context menu, back navigation) took the press, so this handler
+/// never duplicates those. A locked canvas reports nothing, like every
+/// pointer handler. The target follows the context menu's precedence: the
+/// topmost node, then the nearest painted edge, then the pane. The reported
+/// position is the flow point under the pointer, read from the committed
+/// viewport.
+pub(super) fn aux_click(state: &State) -> impl Fn(&nsh_core::AuxClickEvent) + 'static {
+    let state = state.clone();
+
+    move |event: &nsh_core::AuxClickEvent| {
+        if !input_allowed(state.core.interactive, state.core.interactive_prop) {
+            return;
+        }
+
+        let screen = Point {
+            x: f64::from(event.position.x.0),
+            y: f64::from(event.position.y.0),
+        };
+
+        // Settle first: a folded auto-pan or damped wheel changes the
+        // committed viewport, so the hit test and reported point below must
+        // read post-fold state, like the context menu does.
+        settle_running_gesture(&state, Some(screen));
+        let flow = state
+            .viewport
+            .viewport
+            .get_untracked()
+            .screen_to_flow(screen);
+        let (button, native_button) = AuxClickButton::from_native(event.button);
+
+        let nodes = state.core.nodes.get_untracked();
+        let placed = state.live_placed.get_untracked();
+        let node = match node_at_flow_point(&placed, flow) {
+            Some(hit) => match nodes.iter().find(|node| node.id == hit.payload.id) {
+                Some(node) => Some(node.clone()),
+                // A placed node without a payload cannot be reported; the
+                // same inconsistent state drops the context menu.
+                None => return,
+            },
+            None => None,
+        };
+
+        let edge = if node.is_some() {
+            None
+        } else {
+            let edges = state.core.edges.get_untracked();
+            let width = edge_width(&state);
+            let hit = state.core.edges.with(|edges| {
+                let routed = state.routed_edges.get_untracked();
+                let visibility = state.edge_visibility.get_untracked();
+
+                edge_at_flow_point(
+                    edges,
+                    &routed,
+                    &visibility,
+                    flow,
+                    width,
+                    EdgeHitGate::Press {
+                        global_selectable: state.core.elements_selectable.get_untracked(),
+                    },
+                )
+            });
+
+            hit.and_then(|id| edge_payload(&state, &edges, &id))
+        };
+
+        deferred(
+            &state.core.emit,
+            NshFlowViewEvent::AuxClick(AuxClickEvent {
+                button,
+                native_button,
+                position: flow,
+                node,
+                edge,
+            }),
+        );
     }
 }
 

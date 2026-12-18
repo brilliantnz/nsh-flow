@@ -280,8 +280,15 @@ pub(crate) struct NshFlowViewScope {
 }
 
 /// The events of [`NshFlowView`].
+// The payloads mirror the TSX event shapes field by field, render payloads
+// included; an event is built, emitted and dropped once, never stored, so
+// boxing a variant would only complicate the JS-facing shape.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Event)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "payloads mirror the TSX shapes; events are emitted once, never stored"
+)]
 pub enum NshFlowViewEvent {
     /// The viewport changed because of a pan, a wheel, a pinch, or the
     /// initial fit.
@@ -373,6 +380,11 @@ pub enum NshFlowViewEvent {
     /// A context menu was asked for over an edge.
     #[args(event)]
     EdgeContextMenu(crate::bridge::EdgeContextMenuEvent),
+
+    /// A non-primary mouse button was pressed and released over the canvas:
+    /// the pane, a node or an edge.
+    #[args(event)]
+    AuxClick(crate::bridge::AuxClickEvent),
 
     /// A selection box started.
     #[args(event)]
