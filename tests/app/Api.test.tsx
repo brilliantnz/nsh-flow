@@ -20,6 +20,48 @@ test('the panels page cycles both toolbars and the controls zoom', async () => {
   await app.waitUntil(() => app.texts().some((text) => text.includes('zoom 1.20')));
 });
 
+test('the node toolbar moves to the pressed side and alignment', async () => {
+  const app = await openFixture('./fixtures/panels.tsx');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('node toolbar: top center')));
+
+  const node = app.layout('label:node a');
+  const top = app.layout('text:node: top center');
+  expect(node).not.toBeNull();
+  expect(top).not.toBeNull();
+
+  // On top the toolbar sits above the node, inside its horizontal span.
+  expect(top?.y).toBeLessThan(node?.y ?? 0);
+  expect(top?.x).toBeGreaterThanOrEqual(node?.x ?? 0);
+  expect((top?.x ?? 0) + (top?.width ?? 0)).toBeLessThanOrEqual(
+    (node?.x ?? 0) + (node?.width ?? 0),
+  );
+
+  await app.press('id:panel-node-position');
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes('node toolbar: right center')),
+  );
+
+  const right = app.layout('text:node: right center');
+  expect(right).not.toBeNull();
+
+  // On the right the toolbar starts past the node's right edge, centered on
+  // its height.
+  expect(right?.x).toBeGreaterThanOrEqual((node?.x ?? 0) + (node?.width ?? 0));
+  const nodeCenter = (node?.y ?? 0) + (node?.height ?? 0) / 2;
+  const rightCenter = (right?.y ?? 0) + (right?.height ?? 0) / 2;
+  expect(Math.abs(rightCenter - nodeCenter)).toBeLessThanOrEqual(1);
+
+  await app.press('id:panel-node-align');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('node toolbar: right end')));
+
+  const end = app.layout('text:node: right end');
+  expect(end).not.toBeNull();
+
+  // Aligned to the end, the toolbar drops to the node's bottom half.
+  expect(end?.y).toBeGreaterThan(right?.y ?? 0);
+  expect(end?.y).toBeGreaterThan(nodeCenter);
+});
+
 test('the minimap reports its press and extra options', async () => {
   const app = await openFixture('./fixtures/overlays.tsx');
   await app.waitUntil(() => app.texts().includes('minimap press none'));
