@@ -19,15 +19,15 @@ use nsh_core::prelude::*;
 use crate::bridge::{DefaultEdgeOptions, EdgeRender, InitEvent, ZIndexMode};
 use crate::components::geom::px;
 use crate::components::tokens;
-use crate::core::viewport::{Point, fit_padding, fit_zoom_range, get_viewport_for_bounds};
+use crate::core::viewport::{Point, Rect, fit_padding, fit_zoom_range, get_viewport_for_bounds};
 
 use super::super::emit::deferred;
-use super::super::focus::pointer_focused;
+use super::super::focus::{clear_pointer_focus, follow_focus, pointer_focused};
 use super::super::input::multi_modifier;
 use super::super::paint::{TransformOrder, live_transform, paint_connection, paint_edge_set};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, gate_open};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, EdgeVisibilitySet, fit_bounds, resolved_edge_options,
+    EdgeLayer, EdgePaint, EdgeVisibilitySet, RoutedEdge, fit_bounds, resolved_edge_options,
 };
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{PINCH_STEP_EPSILON, pinch_settled_viewport, pinch_step_zoom};
@@ -414,6 +414,7 @@ pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() ->
     let paint_z = state.paint_z;
     let paint_selection = state.core.selection;
     let focused_edge = state.gestures.focused_edge;
+    let focus_visible = state.gestures.focus_visible;
     let hovered_edge = state.core.hovered_edge;
     let auto_x = state.viewport.auto_x;
     let auto_y = state.viewport.auto_y;
@@ -484,6 +485,11 @@ pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() ->
             },
         );
 
+        // A pointer press focuses the edge so keys and pointer agree, but
+        // the focus ring is for keyboard/assistive focus (`:focus-visible`).
+        let focused_id = focused_edge.get();
+        let focus_shown = focus_visible.get();
+
         paint_edge_set(
             painter,
             &edge_list,
@@ -491,10 +497,11 @@ pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() ->
                 stroke,
                 width,
                 selected_stroke,
+                focus_ring: color(theme().ring),
                 marker_fallback: color(tokens::color(tokens::MARKER, || theme().muted_foreground))
                     .into(),
                 default_marker_color: marker_color.as_deref(),
-                focused: focused_edge.get().as_deref(),
+                focused: focused_id.as_deref().filter(|_| focus_shown),
                 hovered: hovered_edge.get().as_deref(),
                 dash_offset: if reduce_motion() {
                     CanvasArg::from(px(0.0))
@@ -967,235 +974,336 @@ pub(super) fn pinch_end(state: &State) -> impl Fn(&GestureEvent) + 'static {
     }
 }
 
-/// The edge focus stops: invisible views at each painted midpoint.
+/// One edge's focus stop: an invisible view at its painted midpoint.
 ///
 /// Edges are painted on the canvas, so their focus stops are invisible
 /// views at each painted midpoint: Tab reaches them, Space toggles the
-/// edge, and the canvas paints a ring around the focused one.
-#[expect(clippy::too_many_lines, reason = "one focus stop per painted edge")]
-pub(super) fn focus_stops(state: &State) -> AnyElement {
-    let edges = state.core.edges;
-    // The shared routed generation, like every other routing consumer:
-    // a stop sits at its edge's live midpoint while a drag carries it.
-    // Reading it also subscribes these stops to handle registration,
-    // which they previously missed.
-    let routed_edges = state.routed_edges;
+/// edge, and the canvas paints a ring around the focused one. A pointer
+/// press focuses the stop silently (`:focus-visible` draws no ring); a
+/// keyboard or assistive focus announces it and, with
+/// `autoPanOnNodeFocus`, brings its midpoint into view like a node.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one edge focus stop with its focus, blur and press handlers"
+)]
+fn edge_focus_stop(state: &State, edge: &EdgeRender, routed: &RoutedEdge) -> AnyElement {
     let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
     let edges_focusable = state.core.edges_focusable;
     let aria = state.core.aria;
     let focused_edge = state.gestures.focused_edge;
     let focused_node = state.gestures.focused_node;
+    let focus_visible = state.gestures.focus_visible;
+    let edge_refs = Rc::clone(&state.gestures.edge_refs);
     let pointer_focus = state.gestures.pointer_focus;
     let interactive = state.core.interactive;
     let interactive_prop = state.core.interactive_prop;
     let elements_selectable = state.core.elements_selectable;
     let multi_selection_key_code = state.core.multi_selection_key_code;
-    let edge_controller = state.core.controller.clone();
+    let press_controller = state.core.controller.clone();
     let nodes = state.core.nodes;
+    let edges = state.core.edges;
     let selection = state.core.selection;
+    let auto_pan_on_node_focus = state.core.auto_pan_on_node_focus;
+    let viewport = state.viewport.viewport;
+    let size = state.core.size;
+    let limits = state.core.limits;
+    let focus_apply = Rc::clone(&state.wiring.apply_animated);
+
+    let middle = routed.label_anchor();
+    let focus_bounds = Rect {
+        x: middle.x,
+        y: middle.y,
+        width: 0.0,
+        height: 0.0,
+    };
+    let edge_id = edge.id.clone();
+    let focus_id = edge.id.clone();
+    let blur_edge_id = edge.id.clone();
+    let press_id = edge.id.clone();
+    let pointer_id = edge.id.clone();
+    let label = accessible_label(edge.aria_label.as_deref(), aria.get().edge_label(&edge_id));
+    let focus_label = label.clone();
+    let edge_role = edge.aria_role.clone();
+    let stop_ref = element_ref();
+    let press_selection = selection;
+    // Copy the gate flags, as in the node island: the focusable closure
+    // outlives this call and cannot borrow `edge`.
+    let stop_hidden = edge.hidden;
+    let stop_focusable = edge.focusable;
+    // The routed edge already resolved this edge's options once; the press
+    // gate reads that same resolution.
+    let press_selectable = routed.resolved.selectable;
+    let press_hidden_edge = edge.hidden;
+    edge_refs.borrow_mut().insert(edge_id.clone(), stop_ref);
+
+    view()
+        .absolute()
+        .left(nsh_core::element::px(px(middle.x)))
+        .top(nsh_core::element::px(px(middle.y)))
+        .size(nsh_core::element::px(2.0))
+        .key(edge_id)
+        .element_ref(&stop_ref)
+        .focusable(move || {
+            !disable_keyboard_a11y.get_untracked()
+                && gate_open(stop_hidden, stop_focusable, edges_focusable.get_untracked())
+        })
+        .role(accessible_role(
+            edge_role.as_deref(),
+            AccessibilityRole::Button,
+        ))
+        .label(label)
+        // The stop is the edge's press target: Pointer while interactive and
+        // selectable, else the default arrow.
+        .cursor(move || {
+            if interactive.get()
+                && interactive_prop.get()
+                && gate_open(stop_hidden, press_selectable, elements_selectable.get())
+            {
+                Cursor::Pointer
+            } else {
+                Cursor::Default
+            }
+        })
+        // The stop is a 2-point invisible view, so it draws no outline of its
+        // own: an outline would show as a small square at the edge midpoint
+        // (over its label), while the canvas ring on the edge is the focus
+        // cue.
+        .on_focus(move |_focused: &()| {
+            let from_pointer = pointer_focused(pointer_focus, &focus_id);
+            if disable_keyboard_a11y.get_untracked() {
+                return;
+            }
+
+            focus_visible.set(!from_pointer);
+            focused_edge.set(Some(focus_id.clone()));
+            focused_node.set(None);
+
+            if from_pointer {
+                return;
+            }
+
+            let spoken = focus_label.clone();
+            announce_for_accessibility(spoken);
+
+            if !auto_pan_on_node_focus.get_untracked() {
+                return;
+            }
+
+            follow_focus(focus_bounds, viewport, size, limits, &focus_apply);
+        })
+        // Clearing on blur keeps the canvas ring from outliving the focus
+        // when Tab or a press moves it out of the canvas.
+        .on_blur(move |_blurred: &()| {
+            // Drop a pointer-focus record a press on an already focused stop
+            // left behind, without taking the record a press on the incoming
+            // stop recorded for its focus.
+            clear_pointer_focus(pointer_focus, &blur_edge_id);
+
+            if focused_edge.get_untracked().as_deref() == Some(blur_edge_id.as_str()) {
+                focus_visible.set(false);
+                focused_edge.set(None);
+            }
+        })
+        .on_press(move |event: &PressEvent| {
+            if !input_allowed(interactive, interactive_prop) {
+                return;
+            }
+
+            pointer_focus.replace(Some(pointer_id.clone()));
+            stop_ref.focus();
+            if event.clicks > 0 {
+                // A pointer press focuses without a ring, like CSS
+                // `:focus-visible`.
+                focus_visible.set(false);
+            }
+
+            if !gate_open(
+                press_hidden_edge,
+                press_selectable,
+                elements_selectable.get_untracked(),
+            ) {
+                return;
+            }
+
+            if event.clicks == 0 {
+                if disable_keyboard_a11y.get_untracked() {
+                    return;
+                }
+                // Activation toggles the edge like a multi press, and clears
+                // the node half like every other edge press.
+                let current = press_selection.get_untracked();
+                let next = Selection {
+                    nodes: BTreeSet::new(),
+                    edges: toggle_id(current.edges, press_id.clone()),
+                };
+
+                apply_selection(
+                    press_controller.as_ref(),
+                    nodes,
+                    edges,
+                    press_selection,
+                    &next,
+                );
+                return;
+            }
+
+            let multi = multi_modifier(
+                event.modifiers,
+                multi_selection_key_code.get_untracked().as_ref(),
+            );
+            let current = press_selection.get_untracked();
+            let next = if multi {
+                toggle_id(current.edges, press_id.clone())
+            } else {
+                BTreeSet::from([press_id.clone()])
+            };
+
+            apply_selection(
+                press_controller.as_ref(),
+                nodes,
+                edges,
+                press_selection,
+                &Selection {
+                    nodes: BTreeSet::new(),
+                    edges: next,
+                },
+            );
+        })
+        .into_element()
+}
+
+/// The outgoing edge focus stops for the node `source_id`.
+///
+/// A node's island places this right after the node frame, so Tab walks
+/// node, its handles, then its outgoing edges. It reads the source-grouped
+/// edge memo, the routing and the edge visibility itself, so the node
+/// island subscribes to none of them.
+pub(super) fn node_edge_stops(state: &State, source_id: String) -> AnyElement {
+    let edges = state.edges_focus;
+    let routed_edges = state.routed_edges;
     let visibility = state.edge_visibility;
+    let edges_by_source = state.edges_by_source;
+    let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
+    let edges_focusable = state.core.edges_focusable;
+    let edge_refs = Rc::clone(&state.gestures.edge_refs);
+    let state = state.clone();
+
+    dynamic(move || {
+        let by_source = edges_by_source.get();
+        let indices: &[usize] = by_source.get(&source_id).map_or(&[], Vec::as_slice);
+        let mut stops: Vec<AnyElement> = Vec::new();
+
+        if !disable_keyboard_a11y.get() && !indices.is_empty() {
+            let edge_list = edges.get();
+            let routed = routed_edges.get();
+            let derived = visibility.get();
+
+            {
+                let mut refs = edge_refs.borrow_mut();
+                for &index in indices {
+                    if let Some(edge) = edge_list.get(index) {
+                        refs.remove(&edge.id);
+                    }
+                }
+            }
+
+            for &index in indices {
+                let Some(edge) = edge_list.get(index) else {
+                    continue;
+                };
+                if edge.source != source_id || !edge_focusable(edge, edges_focusable.get()) {
+                    continue;
+                }
+                let Some(entry) = derived.edges.get(index) else {
+                    continue;
+                };
+                if !entry.rect_visible {
+                    continue;
+                }
+                let Some(route) = routed.get(index).and_then(Option::as_ref) else {
+                    continue;
+                };
+                if route.id != edge.id {
+                    continue;
+                }
+                stops.push(edge_focus_stop(&state, edge, route));
+            }
+        }
+
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::BoxNone)
+            .children(stops)
+            .into_element()
+    })
+}
+
+/// Fallback focus stops for edges whose source node is not mounted
+/// (culled): an edge can still cross the viewport while its source node is
+/// culled, so it keeps a stop at the painted midpoint outside the node
+/// islands. Mounted sources carry their edges' stops in their own island.
+pub(super) fn focus_stops(state: &State) -> AnyElement {
+    let edges = state.edges_focus;
+    let routed_edges = state.routed_edges;
+    let visibility = state.edge_visibility;
+    let node_visibility = state.node_visibility;
+    let edges_by_id = state.edges_by_id;
+    let disable_keyboard_a11y = state.core.disable_keyboard_a11y;
+    let edges_focusable = state.core.edges_focusable;
+    let edge_refs = Rc::clone(&state.gestures.edge_refs);
+    let drag_visible = Rc::clone(&state.gestures.drag_visible);
+    let state = state.clone();
 
     dynamic(move || {
         let edge_list = edges.get();
-        let routed_edges = routed_edges.get();
-        // The shared derivation, read unconditionally where the visible
-        // rectangle used to be read: the memo's key (placed, edges,
-        // rectangle) is a subset of this dynamic's own tracked reads, and
-        // it holds no drag state. The stops' positions below do follow a
-        // running drag, through the routed generation read above; the
-        // stored rectangle verdict only decides which edges keep a stop.
-        let derived = visibility.get();
 
-        // Keyed by edge id (see the labels): index alignment across
-        // separate memo reads could pair a stop with a neighbour's route.
-        let mut routed_by_id: FxHashMap<&str, &super::super::placement::RoutedEdge> =
-            FxHashMap::default();
-
-        for routed in routed_edges.iter().flatten() {
-            routed_by_id.entry(routed.id.as_str()).or_insert(routed);
+        // Deleted edges leave no stale refs behind.
+        {
+            let ids = edges_by_id.get();
+            edge_refs.borrow_mut().retain(|id, _| ids.contains_key(id));
         }
 
         let mut stops: Vec<AnyElement> = Vec::new();
 
         if !disable_keyboard_a11y.get() {
-            for (edge, entry) in edge_list.iter().zip(derived.edges.iter()) {
-                // The routed-presence check stays first, ahead of the
-                // focusable read: a graph with no resolvable edge never
-                // subscribed this dynamic to the focusable prop, and
-                // still must not. A routed entry implies both endpoints
-                // resolved, exactly as the former pair check required.
-                let Some(routed) = routed_by_id.get(edge.id.as_str()).copied() else {
-                    continue;
-                };
+            let routed = routed_edges.get();
+            let derived = visibility.get();
+            let node_vis = node_visibility.get();
+            let carried = drag_visible.borrow();
 
+            for (index, edge) in edge_list.iter().enumerate() {
+                let source_present = node_vis.mounted_ids.contains(edge.source.as_str())
+                    || carried.contains(edge.source.as_str());
+                if source_present {
+                    continue;
+                }
                 if !edge_focusable(edge, edges_focusable.get()) {
                     continue;
                 }
-
-                // Copy the gate flags, as in the node island: the
-                // focusable closure outlives this iteration and cannot
-                // borrow `edge`.
-                let stop_hidden = edge.hidden;
-                let stop_focusable = edge.focusable;
-
-                // A culled edge has no painted line to focus, so it keeps no
-                // stop either; a hidden edge or endpoint keeps none either.
-                // No dragged-set bypass: a drag owns focus mid-gesture, so
-                // nothing can focus a stop while one runs. The stored
-                // rectangle verdict is exactly that no-drag cull.
+                let Some(entry) = derived.edges.get(index) else {
+                    continue;
+                };
                 if !entry.rect_visible {
                     continue;
                 }
-
-                // The stops sit on the shared routed generation, the
-                // same boxes the painted edge uses, so a stop never
-                // lags the line it belongs to.
-                let middle = routed.label_anchor();
-
-                let edge_id = edge.id.clone();
-                let focus_id = edge.id.clone();
-                let press_id = edge.id.clone();
-                let pointer_id = edge.id.clone();
-                let label =
-                    accessible_label(edge.aria_label.as_deref(), aria.get().edge_label(&edge_id));
-                let focus_label = label.clone();
-                let edge_role = edge.aria_role.clone();
-                let stop_ref = element_ref();
-                let press_controller = edge_controller.clone();
-                let press_selection = selection;
-                // The routed edge already resolved this edge's options
-                // once; the press gate reads that same resolution.
-                let press_selectable = routed.resolved.selectable;
-                let press_hidden_edge = edge.hidden;
-
-                stops.push(
-                    view()
-                        .absolute()
-                        .left(nsh_core::element::px(px(middle.x)))
-                        .top(nsh_core::element::px(px(middle.y)))
-                        .size(nsh_core::element::px(2.0))
-                        .key(edge_id)
-                        .element_ref(&stop_ref)
-                        .focusable(move || {
-                            !disable_keyboard_a11y.get_untracked()
-                                && gate_open(
-                                    stop_hidden,
-                                    stop_focusable,
-                                    edges_focusable.get_untracked(),
-                                )
-                        })
-                        .role(accessible_role(
-                            edge_role.as_deref(),
-                            AccessibilityRole::Button,
-                        ))
-                        .label(label)
-                        // The stop is the edge's press target: Pointer while
-                        // interactive and selectable, else the default arrow.
-                        .cursor(move || {
-                            if interactive.get()
-                                && interactive_prop.get()
-                                && gate_open(
-                                    stop_hidden,
-                                    press_selectable,
-                                    elements_selectable.get(),
-                                )
-                            {
-                                Cursor::Pointer
-                            } else {
-                                Cursor::Default
-                            }
-                        })
-                        .focus_visible(|style| {
-                            style
-                                .outline(nsh_core::element::px(2.0))
-                                .outline_color(move || theme().ring)
-                                .outline_offset(nsh_core::element::px(1.0))
-                        })
-                        .on_focus(move |_focused: &()| {
-                            let from_pointer = pointer_focused(pointer_focus, &focus_id);
-                            if disable_keyboard_a11y.get_untracked() {
-                                return;
-                            }
-
-                            focused_edge.set(Some(focus_id.clone()));
-                            focused_node.set(None);
-
-                            if from_pointer {
-                                return;
-                            }
-
-                            let spoken = focus_label.clone();
-                            announce_for_accessibility(spoken);
-                        })
-                        .on_press(move |event: &PressEvent| {
-                            if !input_allowed(interactive, interactive_prop) {
-                                return;
-                            }
-
-                            pointer_focus.replace(Some(pointer_id.clone()));
-                            stop_ref.focus();
-
-                            if !gate_open(
-                                press_hidden_edge,
-                                press_selectable,
-                                elements_selectable.get_untracked(),
-                            ) {
-                                return;
-                            }
-
-                            if event.clicks == 0 {
-                                if disable_keyboard_a11y.get_untracked() {
-                                    return;
-                                }
-                                // Activation toggles the edge like a multi
-                                // press, and clears the node half like every
-                                // other edge press.
-                                let current = press_selection.get_untracked();
-                                let next = Selection {
-                                    nodes: BTreeSet::new(),
-                                    edges: toggle_id(current.edges, press_id.clone()),
-                                };
-
-                                apply_selection(
-                                    press_controller.as_ref(),
-                                    nodes,
-                                    edges,
-                                    press_selection,
-                                    &next,
-                                );
-                                return;
-                            }
-
-                            let multi = multi_modifier(
-                                event.modifiers,
-                                multi_selection_key_code.get_untracked().as_ref(),
-                            );
-                            let current = press_selection.get_untracked();
-                            let next = if multi {
-                                toggle_id(current.edges, press_id.clone())
-                            } else {
-                                BTreeSet::from([press_id.clone()])
-                            };
-
-                            apply_selection(
-                                press_controller.as_ref(),
-                                nodes,
-                                edges,
-                                press_selection,
-                                &Selection {
-                                    nodes: BTreeSet::new(),
-                                    edges: next,
-                                },
-                            );
-                        })
-                        .into_element(),
-                );
+                let Some(route) = routed.get(index).and_then(Option::as_ref) else {
+                    continue;
+                };
+                if route.id != edge.id {
+                    continue;
+                }
+                edge_refs.borrow_mut().remove(&edge.id);
+                stops.push(edge_focus_stop(&state, edge, route));
             }
         }
 
-        // The layer itself has no size, so it covers nothing: only the stops
-        // take presses.
-        view().children(stops).into_element()
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::BoxNone)
+            .children(stops)
+            .into_element()
     })
 }
 

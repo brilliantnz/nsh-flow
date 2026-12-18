@@ -20,6 +20,11 @@ use crate::components::geom::px;
 use crate::core::edges::PathKind;
 use crate::core::viewport::Point;
 
+/// How much wider the focused edge's ring re-stroke is than the edge: the
+/// bright selected/hovered stroke keeps the base width, so the extra width
+/// is what reads as focus rather than selection.
+const EDGE_FOCUS_RING_WIDTH: f32 = 2.0;
+
 /// Whether an edge paints with the bright ink: it is selected, hovered,
 /// or keyboard-focused. All three states share the selected ink, so the
 /// edge brightens as the pointer reaches it and as focus lands on it.
@@ -181,12 +186,13 @@ pub(super) fn paint_edge_set(
 
         painter = painter.stroke_svg(&routed.path.path);
 
+        // The focus ring re-strokes the same path in the ring ink, wider
+        // than the bright stroke a selected or hovered edge takes: focus is
+        // its own state, not a brighter selection.
         if paint.focused == Some(edge.id.as_str()) {
-            let ring = color(theme().ring);
-
             painter = painter
-                .stroke_color(ring)
-                .line_width(paint.width + 0.5)
+                .stroke_color(paint.focus_ring)
+                .line_width(paint.width + EDGE_FOCUS_RING_WIDTH)
                 .line_dash(&[])
                 .stroke_svg(&routed.path.path)
                 .stroke_color(stroke)
@@ -717,8 +723,12 @@ mod tests {
     }
 
     #[test]
-    fn a_hovered_edge_paints_with_the_selected_ink() {
-        use nsh_core::canvas::CanvasOp;
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one harness pins the bright-ink truth table and the focus ring on top of it"
+    )]
+    fn a_hovered_edge_paints_with_the_selected_ink_and_focus_adds_a_wider_ring() {
+        use nsh_core::canvas::{CanvasOp, Num, Paint};
 
         use nsh_core::element::Hsla;
 
@@ -729,6 +739,7 @@ mod tests {
         // Explicit inks, so the test never reads the ambient theme.
         let dim = Hsla::from(Ink::parse("red").expect("a named color parses"));
         let bright = Hsla::from(Ink::parse("blue").expect("a named color parses"));
+        let ring = Hsla::from(Ink::parse("green").expect("a named color parses"));
 
         let nodes = vec![
             NodeRender::new("a", 0.0, 0.0, "A"),
@@ -744,9 +755,9 @@ mod tests {
             ..EdgeRender::default()
         };
 
-        // The first stroke style a paint pass emits is the edge's stroke:
-        // the dimmed default, or the selected ink when bright.
-        let stroke_of = |edge: &EdgeRender, hovered: Option<&str>| {
+        // Every stroke a paint pass emits, in order, as (ink, width): the
+        // edge's own stroke, then the focused ring re-stroke when present.
+        let strokes_of = |edge: &EdgeRender, hovered: Option<&str>, focused: Option<&str>| {
             use super::super::placement::{derive_edge_visibility, route_edge};
 
             let routed = vec![route_edge(
@@ -778,9 +789,10 @@ mod tests {
                     stroke: dim,
                     width: 1.0,
                     selected_stroke: bright,
+                    focus_ring: ring,
                     marker_fallback: Ink::TRANSPARENT,
                     default_marker_color: None,
-                    focused: None,
+                    focused,
                     hovered,
                     dash_offset: CanvasArg::from(px(0.0)),
                     mode: crate::bridge::ZIndexMode::default(),
@@ -794,17 +806,32 @@ mod tests {
             )
             .finish();
 
-            drawing.ops.iter().find_map(|op| match op {
-                CanvasOp::StrokeStyle(ink) => Some(ink.clone()),
-                _ => None,
-            })
+            let mut ink: Option<Paint> = None;
+            let mut width = 1.0_f32;
+            let mut strokes: Vec<(Paint, f32)> = Vec::new();
+            for op in &drawing.ops {
+                match op {
+                    CanvasOp::StrokeStyle(next) => ink = Some(next.clone()),
+                    CanvasOp::LineWidth(Num::Const(next)) => width = *next,
+                    CanvasOp::Stroke(_) => strokes.push((
+                        ink.clone().expect("a stroke follows its stroke style"),
+                        width,
+                    )),
+                    _ => {}
+                }
+            }
+
+            strokes
         };
 
-        let plain = stroke_of(&plain_edge, None);
-        let hovered = stroke_of(&plain_edge, Some("e1"));
+        let plain = strokes_of(&plain_edge, None, None);
+        let hovered = strokes_of(&plain_edge, Some("e1"), None);
 
         plain_edge.selected = true;
-        let selected = stroke_of(&plain_edge, None);
+        let selected = strokes_of(&plain_edge, None, None);
+
+        plain_edge.selected = false;
+        let focused = strokes_of(&plain_edge, None, Some("e1"));
 
         assert_eq!(
             hovered, selected,
@@ -813,6 +840,33 @@ mod tests {
         assert_ne!(
             plain, selected,
             "a plain edge keeps the dim default ink, distinct from the bright one",
+        );
+
+        assert_eq!(
+            focused.len(),
+            2,
+            "a focused edge re-strokes its path with the focus ring",
+        );
+        assert_eq!(
+            focused[0], selected[0],
+            "focus keeps the bright base stroke of a selected edge",
+        );
+        assert_eq!(
+            focused[1].1,
+            selected[0].1 + EDGE_FOCUS_RING_WIDTH,
+            "the ring is wider than the bright stroke",
+        );
+        assert_ne!(
+            focused[1].0, focused[0].0,
+            "the ring uses its own ink, not the bright stroke's",
+        );
+        assert_ne!(
+            focused, selected,
+            "a focused edge is not just a brighter selected one",
+        );
+        assert_ne!(
+            focused, hovered,
+            "a focused edge is not just a brighter hovered one",
         );
     }
 
@@ -868,6 +922,7 @@ mod tests {
             stroke: Hsla::from(Ink::TRANSPARENT),
             width: 1.0,
             selected_stroke: Hsla::from(Ink::TRANSPARENT),
+            focus_ring: Hsla::from(Ink::TRANSPARENT),
             marker_fallback: Ink::TRANSPARENT,
             default_marker_color: None,
             focused: None,
@@ -1043,6 +1098,7 @@ mod tests {
                         stroke: ink,
                         width: 1.0,
                         selected_stroke: ink,
+                        focus_ring: ink,
                         marker_fallback: Ink::TRANSPARENT,
                         default_marker_color: None,
                         focused: None,
@@ -1192,6 +1248,7 @@ mod tests {
                     stroke: ink,
                     width: 1.0,
                     selected_stroke: ink,
+                    focus_ring: ink,
                     marker_fallback: Ink::TRANSPARENT,
                     default_marker_color: None,
                     focused: None,

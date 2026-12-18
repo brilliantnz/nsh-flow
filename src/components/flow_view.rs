@@ -122,6 +122,45 @@ pub(crate) const NODE_BORDER_WIDTH: f64 = 1.0;
 /// agree on the padding fallback or the dots leave the border.
 pub(crate) const NODE_CHROME_PADDING: f64 = 10.0;
 
+/// The focus ring's width in flow points: the node and handle rings draw
+/// it as their own outline (nodes outside the selection halo), and the
+/// canvas widens a focused edge's stroke by its own amount.
+pub(crate) const FOCUS_RING_WIDTH: f64 = 3.0;
+
+/// The gap between a focused handle dot and its focus ring, in flow
+/// points. Nodes have no gap: their ring abuts the selection halo (or the
+/// border), so focus just thickens that band.
+pub(crate) const HANDLE_FOCUS_RING_GAP: f64 = 2.0;
+
+/// The thinnest a node or handle focus ring draws on screen, in points, so
+/// a zoomed-out canvas still shows it.
+pub(crate) const FOCUS_RING_MIN_SCREEN_WIDTH: f64 = 2.0;
+
+/// The narrowest on-screen gap between a focused handle dot and its ring,
+/// in points.
+pub(crate) const HANDLE_FOCUS_RING_MIN_SCREEN_GAP: f64 = 1.0;
+
+/// The focus ring width at `zoom`, floored so it stays at least
+/// [`FOCUS_RING_MIN_SCREEN_WIDTH`] points across the zoomed node layer.
+pub(crate) fn focus_ring_width_at(zoom: f64) -> f64 {
+    if zoom.is_finite() && zoom > 0.0 {
+        FOCUS_RING_WIDTH.max(FOCUS_RING_MIN_SCREEN_WIDTH / zoom)
+    } else {
+        FOCUS_RING_WIDTH
+    }
+}
+
+/// The gap around a focused handle dot at `zoom`, floored so it stays at
+/// least [`HANDLE_FOCUS_RING_MIN_SCREEN_GAP`] points across the zoomed node
+/// layer.
+pub(crate) fn handle_focus_ring_gap_at(zoom: f64) -> f64 {
+    if zoom.is_finite() && zoom > 0.0 {
+        HANDLE_FOCUS_RING_GAP.max(HANDLE_FOCUS_RING_MIN_SCREEN_GAP / zoom)
+    } else {
+        HANDLE_FOCUS_RING_GAP
+    }
+}
+
 /// The dash pattern of the selection marquee's border, in points.
 /// The marquee's dotted border: one point of ink, two of gap.
 const SELECTION_DASH: Points = Points(1.0);
@@ -249,6 +288,10 @@ pub(crate) struct NshFlowViewScope {
     /// The app's own input switch. A lock control cannot change it, so it
     /// hides itself while the app holds the gate shut.
     pub(crate) input_prop: Prop<bool>,
+
+    /// Whether the app turned keyboard accessibility off: a handle reads
+    /// it so its own dot stops being a Tab stop with the canvas's stops.
+    pub(crate) disable_keyboard_a11y: Prop<bool>,
 
     /// Ends what a lock ends: an armed click connection, a running right
     /// pan, the selection and the focus. The controls' lock press writes

@@ -680,6 +680,7 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
         state.gestures.root_ref.focus();
         state.gestures.focused_node.set(None);
         state.gestures.focused_edge.set(None);
+        state.gestures.focus_visible.set(false);
         // The pane takes the focus from the node under the pointer, so a
         // record the node's press left behind must not outlive it.
         state.gestures.pointer_focus.replace(None);
@@ -752,6 +753,15 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
                 }
 
                 deferred_seq(&state.core.emit, events);
+            }
+
+            // A press on the line focuses the edge's focus stop, as a press
+            // on a node focuses the node: Tab then continues from this edge.
+            // The pointer focus record keeps it silent (selection reports)
+            // and without a focus ring (`focus_visible`).
+            if let Some(stop_ref) = state.gestures.edge_refs.borrow().get(&edge_id).copied() {
+                state.gestures.pointer_focus.replace(Some(edge_id.clone()));
+                stop_ref.focus();
             }
 
             let multi = multi_modifier(

@@ -16,17 +16,15 @@ use nsh_core::prelude::*;
 use crate::bridge::{NodePointerEvent, NodeRender};
 use crate::components::connect::pan_activation;
 use crate::components::geom::px;
-use crate::core::viewport::{Point, Viewport};
+use crate::core::viewport::Point;
 use crate::{EdgeChangeset, NodeChangeset};
 
 use super::super::changes::{edge_changes_between, node_changes_between};
 use super::super::emit::{deferred, deferred_seq};
-use super::super::focus::pointer_focused;
+use super::super::focus::{clear_pointer_focus, follow_focus, pointer_focused};
 use super::super::input::multi_modifier;
 use super::super::payload::{accessible_label, accessible_role, gate_open, node_draggable};
-use super::super::placement::{
-    BuiltInKind, ancestor_closure, fold_live_boxes, sort_nodes_for_paint,
-};
+use super::super::placement::{BuiltInKind, ancestor_closure, fold_live_boxes};
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::{NODE_BORDER_WIDTH, NODE_CHROME_PADDING};
 use super::super::{NshFlowViewEvent, input_allowed};
@@ -188,6 +186,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     let pointer_focus = state.gestures.pointer_focus;
     let focused_node = state.gestures.focused_node;
     let focused_edge = state.gestures.focused_edge;
+    let focus_visible = state.gestures.focus_visible;
     let nodes_connectable = state.core.props.nodes_connectable;
     let interactive = state.core.interactive;
     let interactive_prop = state.core.interactive_prop;
@@ -207,7 +206,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         // themselves live in the overlay layer. Only the upper island owns
         // them, so they are not built twice.
         if layer == NodeLayer::Others {
-            items.extend(super::overlays::reconnect_dots(&owned));
+            items.push(super::overlays::reconnect_dots(&owned));
         }
 
         let current_ids: BTreeSet<String> = current.iter().map(|node| node.id.clone()).collect();
@@ -261,7 +260,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         // An ancestor may be in the set only to keep the depth order; a
         // hidden one still draws nothing, as the reference's hidden node
         // renders nothing.
-        let mut visible_nodes: Vec<super::super::placement::PlacedNode<'_>> = if carry.is_none() {
+        let visible_nodes: Vec<super::super::placement::PlacedNode<'_>> = if carry.is_none() {
             // No drag: the accumulation is the rectangle set itself (the
             // call above also cleared the drag cell, as it always has), so
             // the derivation's frontier-closed band is this island's list
@@ -313,15 +312,22 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             carried_nodes
         };
 
+        // Paint order is the native stacking value, never the sibling
+        // order: the bands stay in graph order so Tab follows the
+        // logical tree regardless of selection elevation or z-index.
         let paint_z = paint_z_snapshot.get();
-        sort_nodes_for_paint(&mut visible_nodes, &paint_z);
 
         for entry in visible_nodes {
             let node = entry.payload;
             let bounds = entry.rect;
+            let node_z = paint_z.node_z_at(entry.index);
             let node_id = node.id.clone();
+            let edge_source_id = node.id.clone();
+            let canonical_source =
+                current_placed.last_index_of(node.id.as_str()) == Some(entry.index);
             let handle_node = node.id.clone();
             let ref_node_id = node.id.clone();
+            let blur_node_id = node.id.clone();
             let press_ref_id = node.id.clone();
             let node_ref = element_ref();
             let key_refs = Rc::clone(&keyboard_node_refs);
@@ -552,18 +558,20 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         )
                 })
                 .element_ref(&node_ref)
-                .focus_visible(|style| {
-                    style
-                        .outline(nsh_core::element::px(2.0))
-                        .outline_color(move || theme().ring)
-                        .outline_offset(nsh_core::element::px(1.0))
-                })
+                // Focus draws its ring as the node's own overlay
+                // (`node_focus_ring`) rather than an outline here: the
+                // platform's focus outline is clamped inside nodes near the
+                // flow origin or beyond the view's raw size. The ring shows
+                // for keyboard/assistive focus only (`focus_visible`), as
+                // CSS `:focus-visible` does; a pointer press still focuses
+                // the node so keys and pointer agree.
                 .on_focus(move |_focused: &()| {
                     let from_pointer = pointer_focused(pointer_focus, &ref_node_id);
                     if disable_keyboard_a11y.get_untracked() {
                         return;
                     }
 
+                    focus_visible.set(!from_pointer);
                     focused_node.set(Some(ref_node_id.clone()));
                     focused_edge.set(None);
 
@@ -582,26 +590,20 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         return;
                     }
 
-                    let current = viewport.get_untracked();
-                    let (width, height) = size.get_untracked();
-                    let visible = super::super::visible_flow_rect(current, (width, height));
-                    let inside = bounds.x >= visible.x
-                        && bounds.y >= visible.y
-                        && bounds.x + bounds.width <= visible.x + visible.width
-                        && bounds.y + bounds.height <= visible.y + visible.height;
+                    follow_focus(bounds, viewport, size, limits, &focus_apply);
+                })
+                // Clearing on blur keeps the ring from outliving the focus
+                // when Tab or a press moves it out of the canvas.
+                .on_blur(move |_blurred: &()| {
+                    // Drop a pointer-focus record a press on an already
+                    // focused node left behind, without taking the record a
+                    // press on the incoming node recorded for its focus.
+                    clear_pointer_focus(pointer_focus, &blur_node_id);
 
-                    if inside {
-                        return;
+                    if focused_node.get_untracked().as_deref() == Some(blur_node_id.as_str()) {
+                        focus_visible.set(false);
+                        focused_node.set(None);
                     }
-
-                    let target = Viewport::centered_on(
-                        bounds.center(),
-                        current.zoom,
-                        width,
-                        height,
-                        &limits,
-                    );
-                    focus_apply(target);
                 })
                 .bind_translate_x(&offset_x)
                 .bind_translate_y(&offset_y)
@@ -642,6 +644,12 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
                     pointer_focus.replace(Some(press_ref_id.clone()));
                     node_ref.focus();
+                    if event.clicks > 0 {
+                        // A pointer press focuses without a ring, like CSS
+                        // `:focus-visible`: even pressing an already
+                        // keyboard-focused node drops the ring.
+                        focus_visible.set(false);
+                    }
 
                     if !gate_open(
                         node_hidden,
@@ -740,6 +748,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         Cursor::Default
                     }
                 })
+                // zIndex stacks the native/DOM siblings for paint and
+                // hit testing while the logical tree (and so Tab) keeps
+                // graph order; selecting a node no longer moves its stop.
+                .z_index(node_z)
                 .key(node.id.clone());
 
             let drag_select_override = node.selectable;
@@ -785,7 +797,8 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 ));
 
             // A selected node carries a halo outside its border, the
-            // reference's 4-point spread.
+            // reference's 4-point spread, and a focused node carries its
+            // ring outside that halo.
             let mut node_box = box_view
                 .child(super::overlays::node_halo(
                     &owned,
@@ -804,6 +817,14 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             }
 
             items.push(frame.child(node_box).into_element());
+
+            // The node's outgoing edge focus stops follow its own stop and
+            // handles in the tree, so Tab walks node, handles, then its
+            // edges. Only the canonical entry of a duplicated id carries
+            // them.
+            if canonical_source {
+                items.push(super::edges::node_edge_stops(&owned, edge_source_id));
+            }
         }
 
         // The island covers the canvas so its nodes can be placed in flow
@@ -885,6 +906,69 @@ mod tests {
         assert!(
             cell.borrow().is_empty(),
             "the accumulation cell is empty at rest",
+        );
+    }
+
+    #[test]
+    fn the_focus_ring_abuts_the_selection_halo_or_border() {
+        use super::super::super::{
+            FOCUS_RING_MIN_SCREEN_WIDTH, FOCUS_RING_WIDTH, NODE_BORDER_WIDTH, focus_ring_width_at,
+        };
+        use super::super::overlays::{node_focus_ring_radius, node_focus_ring_reach};
+
+        // With a selection halo drawn, the ring starts at the halo's outer
+        // edge: no gap, so focus just thickens the halo band.
+        let halo = crate::components::tokens::DEFAULT_HALO_WIDTH;
+        assert_eq!(
+            node_focus_ring_reach(Some(halo), 1.0),
+            halo - NODE_BORDER_WIDTH + FOCUS_RING_WIDTH,
+            "the shared ring abuts the halo's outer edge past the border box",
+        );
+        assert_eq!(
+            node_focus_ring_reach(Some(8.0), 1.0),
+            FOCUS_RING_WIDTH + 8.0 - NODE_BORDER_WIDTH,
+            "a wider themed halo still abuts the ring",
+        );
+
+        // Without a halo (unselected, or a group) the ring abuts the node
+        // border box, so a focused unselected node still has no gap.
+        assert_eq!(
+            node_focus_ring_reach(None, 1.0),
+            FOCUS_RING_WIDTH,
+            "the ring abuts the node border when no halo is drawn",
+        );
+
+        assert_eq!(
+            node_focus_ring_radius(6.0, Some(2.0), 1.0),
+            6.0 + 2.0 + FOCUS_RING_WIDTH,
+            "the ring radius extends past the halo's",
+        );
+        assert_eq!(
+            node_focus_ring_radius(6.0, None, 1.0),
+            6.0 + FOCUS_RING_WIDTH,
+            "without a halo the ring radius grows only by the ring width",
+        );
+
+        // Zoomed out, the ring keeps its minimum on-screen width in flow
+        // points instead of shrinking with the canvas.
+        let zoom = 0.25;
+        assert_eq!(
+            focus_ring_width_at(zoom) * zoom,
+            FOCUS_RING_MIN_SCREEN_WIDTH
+        );
+        assert!(
+            focus_ring_width_at(zoom) > FOCUS_RING_WIDTH,
+            "the ring widens past its design width at low zoom",
+        );
+        assert_eq!(
+            node_focus_ring_reach(Some(halo), zoom),
+            halo - NODE_BORDER_WIDTH + focus_ring_width_at(zoom),
+            "the reach uses the zoom-floored width",
+        );
+        assert_eq!(
+            focus_ring_width_at(4.0),
+            FOCUS_RING_WIDTH,
+            "above zoom 1 the ring keeps its flow-point width",
         );
     }
 }

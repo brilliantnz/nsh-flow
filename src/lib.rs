@@ -151,8 +151,8 @@ mod tests {
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::core::elements::NodeExtent;
     use crate::{
-        nsh_flow_control_button, nsh_flow_controls, nsh_flow_edge_type, nsh_flow_node_resizer,
-        nsh_flow_node_type, nsh_flow_view,
+        nsh_flow_control_button, nsh_flow_controls, nsh_flow_edge_type, nsh_flow_mini_map,
+        nsh_flow_node_resizer, nsh_flow_node_type, nsh_flow_view,
     };
 
     fn sample_nodes() -> Vec<NodeRender> {
@@ -5104,13 +5104,19 @@ mod tests {
     }
 
     #[test]
-    fn tab_order_is_the_root_then_the_nodes_then_the_edges_wrapping_at_both_ends()
-    -> Result<(), String> {
+    fn tab_order_walks_each_node_then_its_outgoing_edges() -> Result<(), String> {
         let mut app = start_selection(Root::of::<SelectionHost>())?;
 
         // The observed order, one Tab at a time. The canvas root announces
         // nothing (it has no focus label to speak), so its stop shows as an
-        // empty step between the last edge and the first node again.
+        // empty step between the last node and the first node again.
+        //
+        // That is the logical tree order: the root, then each band in
+        // graph order, each node followed by its outgoing edge stops (after
+        // its handles, when it has them). Paint stacks through `zIndex`, so
+        // a selection's elevation is not a tree move; the headless
+        // simulator mirrors painted children for Tab, so this walk keeps
+        // the selection empty. Culled items have no stop (see BACKLOG B27).
         let mut observed: Vec<Vec<String>> = Vec::new();
         for _ in 0..8 {
             observed.push(tab_stop_announcements(&mut app, "tab")?);
@@ -5119,10 +5125,10 @@ mod tests {
         let expected: Vec<Vec<String>> = vec![
             Vec::new(),
             vec!["node a".to_owned()],
-            vec!["node b".to_owned()],
-            vec!["node c".to_owned()],
             vec!["edge e1".to_owned()],
+            vec!["node b".to_owned()],
             vec!["edge e2".to_owned()],
+            vec!["node c".to_owned()],
             Vec::new(),
             vec!["node a".to_owned()],
         ];
@@ -5131,8 +5137,12 @@ mod tests {
             return Err(format!("the tab order was {observed:?}"));
         }
 
-        // Shift+Tab walks the same stops back: node a, the root, then the
-        // last edge again.
+        // Tab moves focus only: the selection stays empty, so no elevation
+        // reorders the stops during the walk.
+        app.wait_for("sel - / -")?;
+
+        // Shift+Tab walks the same stops back: the root, node c, then edge
+        // e2 again.
         let mut backwards: Vec<Vec<String>> = Vec::new();
         for _ in 0..3 {
             backwards.push(tab_stop_announcements(&mut app, "shift+tab")?);
@@ -5140,8 +5150,8 @@ mod tests {
 
         let expected_backwards: Vec<Vec<String>> = vec![
             Vec::new(),
+            vec!["node c".to_owned()],
             vec!["edge e2".to_owned()],
-            vec!["edge e1".to_owned()],
         ];
 
         if backwards != expected_backwards {
@@ -5153,7 +5163,10 @@ mod tests {
 
     /// The selection host with paint elevation off, so selecting a node
     /// cannot rebuild the tree in a new paint order and masquerade as a tab
-    /// reorder: only the pointer focus shim could move the stops here.
+    /// reorder: only the pointer focus shim could move the stops here. The
+    /// views stack paint with `zIndex` (not a tree move) so platforms that
+    /// track logical tree order keep Tab in graph order; the headless
+    /// simulator mirrors painted children for Tab.
     #[component]
     fn PointerFocusTabHost() -> impl IntoElement {
         let flow = selection_controller();
@@ -5195,11 +5208,11 @@ mod tests {
         }
 
         let expected: Vec<Vec<String>> = vec![
-            vec!["node c".to_owned()],
-            vec!["edge e1".to_owned()],
             vec!["edge e2".to_owned()],
+            vec!["node c".to_owned()],
             Vec::new(),
             vec!["node a".to_owned()],
+            vec!["edge e1".to_owned()],
             vec!["node b".to_owned()],
         ];
 
@@ -5208,6 +5221,615 @@ mod tests {
                 "the tab order after a pointer press was {observed:?}"
             ));
         }
+
+        Ok(())
+    }
+
+    /// The canvas used by the handle Tab-order tests: two nodes whose
+    /// custom content draws a target and a source handle, joined by an edge
+    /// from `a`'s `out` to `b`'s `in`.
+    fn handle_order_view(disable_keyboard_a11y: impl Fn() -> bool + 'static) -> impl IntoElement {
+        use crate::bridge::HandleSide;
+        use crate::components::handle::nsh_flow_handle;
+
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: vec![
+                selection_node("a", 40.0, 60.0, false),
+                selection_node("b", 300.0, 60.0, false),
+            ],
+            initial_edges: vec![ControllerEdge {
+                id: "e1".into(),
+                source: "a".into(),
+                target: "b".into(),
+                source_handle: Some("out".into()),
+                target_handle: Some("in".into()),
+                selected: false,
+                data: JsonValue::Null,
+                ..ControllerEdge::default()
+            }],
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_format: EdgeIdFormat::Injective,
+        }));
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .disable_keyboard_a11y(disable_keyboard_a11y)
+                .render_node(|node: &NodeRender| {
+                    view()
+                        .child(
+                            nsh_flow_handle()
+                                .node(node.id.clone())
+                                .kind(HandleType::Target)
+                                .position(HandleSide::Left)
+                                .id(Some("in".to_owned())),
+                        )
+                        .child(text(node.label.clone()))
+                        .child(
+                            nsh_flow_handle()
+                                .node(node.id.clone())
+                                .kind(HandleType::Source)
+                                .position(HandleSide::Right)
+                                .id(Some("out".to_owned())),
+                        )
+                }),
+        )
+    }
+
+    #[component]
+    fn TabHandleHost() -> impl IntoElement {
+        handle_order_view(|| false)
+    }
+
+    #[component]
+    fn DisabledTabHandleHost() -> impl IntoElement {
+        handle_order_view(|| true)
+    }
+
+    #[component]
+    fn HandleA11yToggleHost() -> impl IntoElement {
+        let disabled = signal(false);
+
+        // A global shortcut flips the prop without moving focus off the
+        // handle the way pressing another view would.
+        on_key("F2", move |_keys: &str| {
+            disabled.update(|on| *on = !*on);
+        });
+
+        view()
+            .flex_1()
+            .child(handle_order_view(move || disabled.get()))
+    }
+
+    #[test]
+    fn tab_order_walks_a_node_its_handles_then_its_outgoing_edges() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<TabHandleHost>())?;
+        app.wait_for("label:handle a source out")?;
+        app.wait_for("label:edge e1")?;
+
+        // The logical tree: the root, node a, its custom handles (target
+        // then source, in content order), its outgoing edge stop, node b,
+        // its handles, then the root again.
+        let mut observed: Vec<Vec<String>> = Vec::new();
+        for _ in 0..9 {
+            observed.push(tab_stop_announcements(&mut app, "tab")?);
+        }
+
+        let expected: Vec<Vec<String>> = vec![
+            Vec::new(),
+            vec!["node a".to_owned()],
+            Vec::new(),
+            Vec::new(),
+            vec!["edge e1".to_owned()],
+            vec!["node b".to_owned()],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+        ];
+
+        if observed != expected {
+            return Err(format!(
+                "the handle tab order was {observed:?}, expected {expected:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_focused_handle_rings_only_on_keyboard_focus() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<TabHandleHost>())?;
+        app.wait_for("label:handle a source out")?;
+
+        // Tab reaches the root, node a, then handle a target in.
+        tab_stop_announcements(&mut app, "tab")?;
+        tab_stop_announcements(&mut app, "tab")?;
+        let spoken = tab_stop_announcements(&mut app, "tab")?;
+        if !spoken.is_empty() {
+            return Err(format!("a handle focus announced {spoken:?}"));
+        }
+
+        app.wait_for("id:handle-focus-ring")?;
+        let ring = app
+            .screen()
+            .view_style("id:handle-focus-ring")?
+            .ok_or_else(|| "the focused handle has no ring view".to_owned())?;
+        if ring
+            .border_widths
+            .iter()
+            .any(|width| (width.0 - 3.0).abs() > 0.01)
+        {
+            return Err(format!(
+                "the keyboard-focused handle ring widths were {:?}",
+                ring.border_widths
+            ));
+        }
+
+        // A pointer press clears the focus back to the pane and unmounts
+        // the ring.
+        app.press_at("flow", point(px(700.0), px(500.0)))?;
+        app.wait_for_gone("id:handle-focus-ring", Duration::from_secs(2))?;
+
+        // Pressing a handle with the pointer mounts no ring, and leaves no
+        // pointer intent behind: a later keyboard focus on the handle still
+        // shows the ring.
+        app.press("label:handle a source out")?;
+        if app.screen().view_style("id:handle-focus-ring")?.is_some() {
+            return Err("a pointer press mounted a handle focus ring".to_owned());
+        }
+        tab_stop_announcements(&mut app, "tab")?; // root
+        tab_stop_announcements(&mut app, "tab")?; // node a
+        tab_stop_announcements(&mut app, "tab")?; // handle a target in
+        app.wait_for("id:handle-focus-ring")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn disable_keyboard_a11y_removes_the_handle_tab_stops_too() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<DisabledTabHandleHost>())?;
+        app.wait_for("label:handle a source out")?;
+
+        for _ in 0..5 {
+            let spoken = tab_stop_announcements(&mut app, "tab")?;
+            if !spoken.is_empty() {
+                return Err(format!("a stop survived disable_keyboard_a11y: {spoken:?}"));
+            }
+            if app.screen().view_style("id:handle-focus-ring")?.is_some() {
+                return Err("a handle stayed a focus stop with keyboard a11y off".to_owned());
+            }
+            if app.screen().view_style("id:node-focus-ring")?.is_some() {
+                return Err("a node stayed a focus stop with keyboard a11y off".to_owned());
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn disabling_keyboard_a11y_hides_a_focused_handle_ring() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<HandleA11yToggleHost>())?;
+        app.wait_for("label:handle a source out")?;
+
+        // The root, node a, then handle a target in.
+        tab_stop_announcements(&mut app, "tab")?;
+        tab_stop_announcements(&mut app, "tab")?;
+        tab_stop_announcements(&mut app, "tab")?;
+        app.wait_for("id:handle-focus-ring")?;
+
+        // The shortcut flips the prop without moving focus: the ring hides
+        // while the handle still holds the keyboard focus, and appears again
+        // when the prop returns (so the handle really kept the focus).
+        app.press_key("F2")?;
+        app.wait_for_gone("id:handle-focus-ring", Duration::from_secs(2))?;
+        app.press_key("F2")?;
+        app.wait_for("id:handle-focus-ring")?;
+
+        Ok(())
+    }
+
+    /// The canvas used by the container and culled-edge Tab-order tests:
+    /// a parent container `g`, its child `c1`, and a plain node `p`.
+    #[component]
+    fn TabContainerHost() -> impl IntoElement {
+        let mut group = subflow_node("g", 100.0, 60.0, None);
+        group.width = Some(300.0);
+        group.height = Some(200.0);
+        let child = subflow_node("c1", 20.0, 20.0, Some("g"));
+        let plain = subflow_node("p", 450.0, 60.0, None);
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![group, child, plain])
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[test]
+    fn tab_order_covers_a_container_and_its_child() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<TabContainerHost>())?;
+        app.wait_for("label:node g")?;
+        app.wait_for("label:node c1")?;
+        app.wait_for("label:node p")?;
+
+        let mut observed: Vec<Vec<String>> = Vec::new();
+        for _ in 0..5 {
+            observed.push(tab_stop_announcements(&mut app, "tab")?);
+        }
+
+        // The headless simulator mirrors painted children for Tab: the
+        // container band paints below the node band, so g comes first, and
+        // within the node band the child's parent-derived z-index lifts c1
+        // above the plain node p. Logical-tree platforms walk the regular
+        // band first instead (c1, p, then g); the headless harness cannot
+        // observe that layer order.
+        let expected: Vec<Vec<String>> = vec![
+            Vec::new(),
+            vec!["node g".to_owned()],
+            vec!["node p".to_owned()],
+            vec!["node c1".to_owned()],
+            Vec::new(),
+        ];
+
+        if observed != expected {
+            return Err(format!(
+                "the container tab order was {observed:?}, expected {expected:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// A culled source node (`far`, left of the viewport) joined to a
+    /// visible target (`near`): the edge crosses the viewport with its
+    /// midpoint on screen and keeps a fallback focus stop after the
+    /// regular-node band. A mounted readout proves `far` never mounted.
+    #[component]
+    fn TabCulledFallbackHost() -> impl IntoElement {
+        let mut far = NodeRender::new("far", -300.0, 100.0, "Far");
+        far.width = Some(150.0);
+        far.height = Some(56.0);
+        let mut near = NodeRender::new("near", 300.0, 100.0, "Near");
+        near.width = Some(150.0);
+        near.height = Some(56.0);
+        let mounted = signal("mounted -".to_owned());
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![far, near])
+                .edges(vec![EdgeRender {
+                    id: "e1".into(),
+                    source: "far".into(),
+                    target: "near".into(),
+                    ..EdgeRender::default()
+                }])
+                .only_render_visible_elements(true)
+                .render_node(move |node: &NodeRender| {
+                    let id = node.id.clone();
+                    view()
+                        .on_layout(move |_bounds: &Bounds<Points>| {
+                            mounted.update(|text| {
+                                if !text.split(',').any(|part| part == id) {
+                                    if !text.is_empty() {
+                                        text.push(',');
+                                    }
+                                    text.push_str(&id);
+                                }
+                            });
+                        })
+                        .child(text(node.label.clone()))
+                })
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(0.0))
+                        .top(px(0.0))
+                        .pointer_events(PointerEvents::None)
+                        .child(text(move || mounted.get()).test_id("culled-mounted")),
+                ),
+        )
+    }
+
+    #[test]
+    fn a_culled_sources_edge_keeps_a_fallback_focus_stop_after_the_nodes() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<TabCulledFallbackHost>())?;
+        app.wait_for("label:node near")?;
+
+        let mounted = app
+            .screen()
+            .texts()
+            .into_iter()
+            .find(|text| text.starts_with("mounted "))
+            .ok_or_else(|| "the mounted readout must be on screen".to_owned())?
+            .to_owned();
+        if mounted.contains("far") {
+            return Err(format!("the far source node mounted: {mounted}"));
+        }
+        if !mounted.contains("near") {
+            return Err(format!("the near target node did not mount: {mounted}"));
+        }
+        app.wait_for("label:edge e1")?;
+
+        let mut observed: Vec<Vec<String>> = Vec::new();
+        for _ in 0..4 {
+            observed.push(tab_stop_announcements(&mut app, "tab")?);
+        }
+
+        let expected: Vec<Vec<String>> = vec![
+            Vec::new(),
+            vec!["node near".to_owned()],
+            vec!["edge e1".to_owned()],
+            Vec::new(),
+        ];
+
+        if observed != expected {
+            return Err(format!(
+                "the culled fallback tab order was {observed:?}, expected {expected:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn the_root_focus_ring_mounts_last_and_hidden_from_assistive_tech() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+        app.wait_for("id:flow-root-ring")?;
+
+        let screen = app.screen();
+        let ring_id = screen.id("id:flow-root-ring")?;
+        let anchor_id = screen.id("id:anchor")?;
+        let nodes = screen.layout_nodes();
+        let ring_at = nodes
+            .iter()
+            .position(|node| node.id == ring_id)
+            .ok_or_else(|| "the root ring has no layout node".to_owned())?;
+        let anchor_at = nodes
+            .iter()
+            .position(|node| node.id == anchor_id)
+            .ok_or_else(|| "the app child has no layout node".to_owned())?;
+
+        if anchor_at >= ring_at {
+            return Err("the root ring mounts before the app children".to_owned());
+        }
+        if ring_at + 1 != nodes.len() {
+            return Err(format!(
+                "the root ring is not the last view in tree order ({} of {})",
+                ring_at + 1,
+                nodes.len()
+            ));
+        }
+        if screen.accessibility(Some("id:flow-root-ring"))?.is_some() {
+            return Err("the root ring leaked into the accessibility tree".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[component]
+    fn NegativeZNodeHost() -> impl IntoElement {
+        let mut node = NodeRender::new("a", 40.0, 60.0, "A");
+        node.width = Some(150.0);
+        node.height = Some(56.0);
+        node.z_index = Some(-5);
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![node])
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[test]
+    fn a_negative_z_node_mounts_the_shared_focus_ring() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<NegativeZNodeHost>())?;
+        app.wait_for("label:node a")?;
+
+        // Tab reaches the root, then node a.
+        tab_stop_announcements(&mut app, "tab")?;
+        let spoken = tab_stop_announcements(&mut app, "tab")?;
+        if spoken != ["node a"] {
+            return Err(format!("Tab reached {spoken:?} instead of node a"));
+        }
+        app.wait_for("id:node-focus-ring")?;
+        let ring = app
+            .screen()
+            .view_style("id:node-focus-ring")?
+            .ok_or_else(|| "the focused negative-z node has no ring".to_owned())?;
+        if ring
+            .border_widths
+            .iter()
+            .any(|width| (width.0 - 3.0).abs() > 0.01)
+        {
+            return Err(format!(
+                "the negative-z node ring widths were {:?}",
+                ring.border_widths
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// The canvas with a minimap child, to prove the minimap's press area is
+    /// neither a Tab stop nor a second accessible surface.
+    #[component]
+    fn MiniMapTabHost() -> impl IntoElement {
+        let flow = selection_controller();
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(nsh_flow_mini_map().width(140.0).height(90.0)),
+        )
+    }
+
+    #[test]
+    fn the_minimap_press_area_is_no_tab_stop_or_accessible_surface() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<MiniMapTabHost>())?;
+        app.wait_for("label:node a")?;
+        app.wait_for("id:minimap-press")?;
+
+        if app
+            .screen()
+            .accessibility(Some("id:minimap-press"))?
+            .is_some()
+        {
+            return Err("the minimap press area stayed in the accessibility tree".to_owned());
+        }
+
+        let mut observed: Vec<Vec<String>> = Vec::new();
+        for _ in 0..8 {
+            observed.push(tab_stop_announcements(&mut app, "tab")?);
+        }
+
+        let expected: Vec<Vec<String>> = vec![
+            Vec::new(),
+            vec!["node a".to_owned()],
+            vec!["edge e1".to_owned()],
+            vec!["node b".to_owned()],
+            vec!["edge e2".to_owned()],
+            vec!["node c".to_owned()],
+            Vec::new(),
+            vec!["node a".to_owned()],
+        ];
+
+        if observed != expected {
+            return Err(format!("the minimap changed the tab order: {observed:?}"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn selected_edge_reconnect_dots_stay_out_of_the_tab_order() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        // e1 runs from a's right midpoint (190,88) to b's left (300,88):
+        // pressing the line selects it and focuses its stop silently.
+        app.press_at("flow", point(px(245.0), px(88.0)))?;
+        app.wait_for("sel - / e1")?;
+        app.wait_until(
+            "the reconnect dots to mount",
+            Duration::from_secs(2),
+            |screen| reconnect_dot_present(screen, "e1", "target"),
+        )?;
+
+        // From e1 forward: node b, e2, node c, root, node a, e1. The
+        // reconnect dots in the regular-node island are skipped; they are
+        // not Tab stops.
+        let mut observed: Vec<Vec<String>> = Vec::new();
+        for _ in 0..6 {
+            observed.push(tab_stop_announcements(&mut app, "tab")?);
+        }
+
+        let expected: Vec<Vec<String>> = vec![
+            vec!["node b".to_owned()],
+            vec!["edge e2".to_owned()],
+            vec!["node c".to_owned()],
+            Vec::new(),
+            vec!["node a".to_owned()],
+            vec!["edge e1".to_owned()],
+        ];
+
+        if observed != expected {
+            return Err(format!(
+                "the reconnect dots changed the tab order: {observed:?}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_pointer_press_paints_no_edge_focus_ring_and_keyboard_focus_does() -> Result<(), String> {
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        use nsh_core::MountItem;
+        use nsh_core::canvas::{CanvasOp, Drawing, Num};
+
+        let captured: Arc<Mutex<HashMap<nsh_core::NodeId, Arc<Drawing>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let collect = Arc::clone(&captured);
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+        app.observe(move |_step, batch| {
+            let mut drawings = collect.lock().expect("drawing observer lock");
+            for item in &batch.items {
+                if let MountItem::Canvas { id, drawing } = item {
+                    drawings.insert(*id, Arc::clone(drawing));
+                }
+            }
+        });
+
+        let has_stroke = |drawing: &Drawing| {
+            drawing
+                .ops
+                .iter()
+                .any(|op| matches!(op, CanvasOp::Stroke(_)))
+        };
+        let edge_line_width = |drawings: &HashMap<nsh_core::NodeId, Arc<Drawing>>| -> Option<f32> {
+            drawings
+                .values()
+                .filter(|drawing| has_stroke(drawing))
+                .map(|drawing| {
+                    drawing
+                        .ops
+                        .iter()
+                        .filter_map(|op| match op {
+                            CanvasOp::LineWidth(Num::Const(width)) => Some(*width),
+                            _ => None,
+                        })
+                        .fold(0.0_f32, f32::max)
+                })
+                .reduce(f32::max)
+        };
+
+        // A pointer press selects e1 and focuses its stop silently: no
+        // focus ring stroke (the bright selected stroke stays 1 point).
+        captured.lock().expect("drawing observer lock").clear();
+        app.press_at("flow", point(px(245.0), px(88.0)))?;
+        app.wait_for("sel - / e1")?;
+        app.wait_until(
+            "the edge canvas to repaint after the press",
+            Duration::from_secs(2),
+            |_| edge_line_width(&captured.lock().expect("drawing observer lock")).is_some(),
+        )?;
+        let pointer_width = edge_line_width(&captured.lock().expect("drawing observer lock"))
+            .ok_or_else(|| "no edge canvas after the press".to_owned())?;
+        if pointer_width >= 2.5 {
+            return Err(format!(
+                "a pointer press painted a {pointer_width}-point edge focus ring"
+            ));
+        }
+
+        // Move focus to the pane (the root), then Tab to the edge with the
+        // keyboard: its ring re-strokes the path 2 points wider than the
+        // 1-point edge.
+        app.press_at("flow", point(px(700.0), px(500.0)))?;
+        app.wait_for("sel - / -")?;
+        captured.lock().expect("drawing observer lock").clear();
+
+        let first = tab_stop_announcements(&mut app, "tab")?;
+        if first != ["node a"] {
+            return Err(format!("keyboard Tab reached {first:?} instead of node a"));
+        }
+        let spoken = tab_stop_announcements(&mut app, "tab")?;
+        if spoken != ["edge e1"] {
+            return Err(format!("keyboard Tab reached {spoken:?} instead of e1"));
+        }
+        app.wait_until(
+            "the focused edge focus ring to paint",
+            Duration::from_secs(2),
+            |_| {
+                edge_line_width(&captured.lock().expect("drawing observer lock"))
+                    .is_some_and(|width| width >= 2.5)
+            },
+        )?;
 
         Ok(())
     }
@@ -5569,6 +6191,25 @@ mod tests {
     }
 
     #[test]
+    fn pressing_an_edge_line_focuses_its_stop_so_tab_continues_from_it() -> Result<(), String> {
+        let mut app = start_selection(Root::of::<SelectionHost>())?;
+
+        // e1 runs from a's right midpoint (190,88) to b's left (300,88).
+        app.press_at("flow", point(px(245.0), px(88.0)))?;
+        app.wait_for("sel - / e1")?;
+
+        // A press on the line focuses e1's focus stop: Tab goes on to the
+        // next stop in tree order (node b), not back to the first node of
+        // the canvas.
+        let next = tab_stop_announcements(&mut app, "tab")?;
+        if next != vec!["node b".to_owned()] {
+            return Err(format!("after pressing edge e1, Tab reached {next:?}"));
+        }
+
+        Ok(())
+    }
+
+    #[test]
     fn an_edge_press_beyond_the_default_width_misses_it() -> Result<(), String> {
         let mut app = start_selection(Root::of::<SelectionHost>())?;
 
@@ -5893,6 +6534,20 @@ mod tests {
         let spoken = announcements(&app);
         if spoken != ["1 node and no edges selected"] {
             return Err(format!("a pointer press announced {spoken:?}"));
+        }
+
+        // Pressing another node moves the keyboard focus silently too: the
+        // previous node's blur must not take the pointer-focus record meant
+        // for the incoming node and turn that focus into a keyboard focus.
+        app.clear_commands();
+        app.press("label:node b")?;
+        app.wait_for("sel b / -")?;
+
+        let spoken = announcements(&app);
+        if spoken != ["1 node and no edges selected"] {
+            return Err(format!(
+                "a pointer press moving focus to another node announced {spoken:?}"
+            ));
         }
 
         Ok(())

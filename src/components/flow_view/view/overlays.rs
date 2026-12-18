@@ -40,8 +40,8 @@ use super::super::paint::{paint_marquee, reconnect_endpoint_view};
 use super::super::payload::{edge_label, edge_reconnectable, usable_width};
 use super::super::placement::{BuiltInKind, EdgeLayer};
 use super::super::{
-    BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, DEFAULT_RECONNECT_RADIUS, NshFlowViewEvent,
-    effective_viewport, input_allowed, visible_flow_rect,
+    BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, DEFAULT_RECONNECT_RADIUS, NODE_BORDER_WIDTH,
+    NshFlowViewEvent, effective_viewport, focus_ring_width_at, input_allowed, visible_flow_rect,
 };
 use super::State;
 use super::gestures::{
@@ -357,7 +357,21 @@ const NO_FILL: Hsla = Hsla {
 /// still converging; the read is untracked like the rest of this island, so
 /// a value write at drag start cannot rebuild the views the native pan
 /// claimed. Paint keeps reading the derived flag by design.
-pub(super) fn reconnect_dots(state: &State) -> Vec<AnyElement> {
+pub(super) fn reconnect_dots(state: &State) -> AnyElement {
+    let state = state.clone();
+
+    dynamic(move || {
+        view()
+            .absolute()
+            .inset_0()
+            .pointer_events(PointerEvents::BoxNone)
+            .children(reconnect_dot_items(&state))
+            .into_element()
+    })
+}
+
+/// The selected edges' reconnect endpoint views.
+fn reconnect_dot_items(state: &State) -> Vec<AnyElement> {
     let mut dots = Vec::new();
 
     // Read live at build: the dots rebuild with selection/edits, so a
@@ -690,6 +704,101 @@ pub(super) fn node_halo(state: &State, halo_group: bool, halo_selected: String) 
             Styled::hidden,
         )
         .into_element()
+}
+
+/// How far past a node's border box its shared overlay ring reaches at
+/// `zoom`, in flow points: the band it abuts (the selection halo's outer
+/// extent, or the border when no halo is drawn) plus the ring width,
+/// floored to its on-screen minimum.
+///
+/// The halo is a child of the node box, so its `inset(-width)` starts at
+/// the padding box one border width inside the node's outer box: its outer
+/// edge sits `width - NODE_BORDER_WIDTH` outside that box. With no halo the
+/// ring abuts the border box itself.
+pub(super) fn node_focus_ring_reach(halo_width: Option<f64>, zoom: f64) -> f64 {
+    (halo_width.unwrap_or(NODE_BORDER_WIDTH) - NODE_BORDER_WIDTH) + focus_ring_width_at(zoom)
+}
+
+/// The corner radius of a focused node's ring at `zoom`: the node corner,
+/// the halo band it abuts when one is drawn, and the ring width.
+pub(super) fn node_focus_ring_radius(
+    corner_radius: f64,
+    halo_width: Option<f64>,
+    zoom: f64,
+) -> f64 {
+    corner_radius + halo_width.unwrap_or(0.0) + focus_ring_width_at(zoom)
+}
+
+/// The focused node's ring, drawn once for the whole layer instead of as a
+/// child of every node.
+///
+/// The ring sits immediately outside the selection halo (or the node border
+/// when no halo is drawn), so focus thickens that band with no gap between
+/// them. One overlay reads the focused id, the selection and the viewport
+/// zoom only while a node shows a keyboard ring; the node views themselves
+/// subscribe to none of those, so moving focus updates one element instead
+/// of every node's ring bindings. It is a plain bordered view rather than a
+/// `.focus_visible` outline: the core's focus-ring clipping check compares
+/// layout frames and cannot see the viewport layer's transform.
+///
+/// The ring's `zIndex` is the lowest a node can carry, and its earlier
+/// sibling order breaks the tie, so even a node with a negative `zIndex`
+/// paints over the ring instead of under it.
+pub(super) fn focused_node_ring(state: &State) -> AnyElement {
+    let focused_node = state.gestures.focused_node;
+    let focus_visible = state.gestures.focus_visible;
+    let selection = state.core.selection;
+    let viewport = state.viewport.viewport;
+    let placed = state.core.placed;
+    let drag_state = state.gestures.drag_state;
+
+    dynamic(move || {
+        let Some(focused_id) = focused_node.get() else {
+            return view().into_element();
+        };
+
+        if !focus_visible.get() || drag_state.get().is_some() {
+            return view().into_element();
+        }
+
+        let placed_now = placed.get();
+        let Some(entry) = placed_now
+            .iter()
+            .find(|entry| entry.payload.id == focused_id)
+        else {
+            return view().into_element();
+        };
+
+        let bounds = entry.rect;
+        let group = BuiltInKind::of(entry.payload.kind.as_deref()) == BuiltInKind::Group;
+        let halo_width = if group || !selection.get().nodes.contains(&focused_id) {
+            None
+        } else {
+            Some(tokens::number(
+                tokens::HALO_WIDTH,
+                tokens::DEFAULT_HALO_WIDTH,
+            ))
+        };
+        let zoom = viewport.get().zoom;
+        let width = focus_ring_width_at(zoom);
+        let reach = node_focus_ring_reach(halo_width, zoom);
+        let corner = tokens::number(tokens::CHROME_RADIUS, f64::from(theme().radius.0));
+        let radius = node_focus_ring_radius(corner, halo_width, zoom);
+
+        view()
+            .absolute()
+            .left(nsh_core::element::px(px(bounds.x - reach)))
+            .top(nsh_core::element::px(px(bounds.y - reach)))
+            .w(nsh_core::element::px(px(bounds.width + reach * 2.0)))
+            .h(nsh_core::element::px(px(bounds.height + reach * 2.0)))
+            .rounded(nsh_core::element::px(px(radius)))
+            .border(nsh_core::element::px(px(width)))
+            .border_color(theme().ring)
+            .z_index(i32::MIN)
+            .pointer_events(PointerEvents::None)
+            .test_id("node-focus-ring")
+            .into_element()
+    })
 }
 
 /// The fallback box's decorative dots: real handles.

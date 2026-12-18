@@ -185,6 +185,7 @@ fn clear_reaction(core: &CoreState, gestures: &GestureState) -> (LockDecide, Loc
     let selection = core.selection;
     let focused_node = gestures.focused_node;
     let focused_edge = gestures.focused_edge;
+    let focus_visible = gestures.focus_visible;
     let pointer_focus = gestures.pointer_focus;
     let gesture = gestures.gesture;
 
@@ -216,6 +217,7 @@ fn clear_reaction(core: &CoreState, gestures: &GestureState) -> (LockDecide, Loc
         }
 
         if clear.focus {
+            focus_visible.set(false);
             focused_node.set(None);
             focused_edge.set(None);
             pointer_focus.replace(None);
@@ -686,6 +688,7 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
     let edges = core.edges;
     let focused_node = gestures.focused_node;
     let focused_edge = gestures.focused_edge;
+    let focus_visible = gestures.focus_visible;
     effect(move || {
         let node_list = nodes.get();
         let edge_list = edges.get();
@@ -695,6 +698,7 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
             .as_deref()
             .is_some_and(|id| !node_list.iter().any(|node| node.id == id));
         if node_gone {
+            focus_visible.set(false);
             focused_node.set(None);
         }
 
@@ -703,6 +707,7 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
             .as_deref()
             .is_some_and(|id| !edge_list.iter().any(|edge| edge.id == id));
         if edge_gone {
+            focus_visible.set(false);
             focused_edge.set(None);
         }
     });
