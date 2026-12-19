@@ -620,6 +620,17 @@ pub(crate) struct EdgeVisibilitySet {
         reason = "one shared classification list clones by refcount across memo reads, never the list"
     )]
     pub(crate) edges: Rc<Vec<EdgeVisibility>>,
+
+    /// Indices of the potential above-nodes edges, in edge order: those
+    /// flagged `in_subflow`, exactly the above-band edges whenever the
+    /// mode is not `Manual` ([`EdgeVisibility::in_layer`]). Mode-
+    /// independent, so the sticky hover's challenger scan can walk only
+    /// these indices instead of the whole payload.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "one shared index list clones by refcount across memo reads, never the list"
+    )]
+    pub(crate) above_node_indices: Rc<Vec<usize>>,
 }
 
 /// How one edge classifies against the visible rectangle and the layers.
@@ -731,7 +742,7 @@ pub(crate) fn derive_edge_visibility(
     // verdict, the drag-bypass candidacy over it, and the sub-flow flag the
     // layer split reads. Endpoint resolution goes through the placed
     // snapshot's index, so nothing builds per edge here either.
-    let classified = edges
+    let classified: Vec<EdgeVisibility> = edges
         .iter()
         .map(|edge| {
             let pair = placed.pair(edge);
@@ -753,9 +764,19 @@ pub(crate) fn derive_edge_visibility(
         })
         .collect();
 
+    // The potential-above indices read straight off the classifications:
+    // the sticky hover scans only these for a higher-band challenger.
+    let above_node_indices = classified
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.in_subflow)
+        .map(|(index, _)| index)
+        .collect();
+
     EdgeVisibilitySet {
         visible_rect: visible,
         edges: Rc::new(classified),
+        above_node_indices: Rc::new(above_node_indices),
     }
 }
 
@@ -1714,6 +1735,11 @@ mod tests {
         assert!(
             !derived.edges[1].in_layer(EdgeLayer::AboveNodes, ZIndexMode::Manual),
             "manual mode has no above-nodes layer"
+        );
+        assert_eq!(
+            *derived.above_node_indices,
+            vec![1, 3],
+            "the potential-above list is exactly the in-subflow edges (e2 and the hidden e4), mode-independent",
         );
 
         // e3 far->far2: culled by the rectangle, shown only under a drag

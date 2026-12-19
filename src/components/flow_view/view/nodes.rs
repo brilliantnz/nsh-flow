@@ -317,6 +317,11 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         // logical tree regardless of selection elevation or z-index.
         let paint_z = paint_z_snapshot.get();
 
+        // The press handler resolves the same hit tables as the pane: one
+        // state clone per island build, refcounted into each node's press
+        // closure instead of cloned per node.
+        let press_hit_state = Rc::new(owned.clone());
+
         for entry in visible_nodes {
             let node = entry.payload;
             let bounds = entry.rect;
@@ -443,6 +448,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             let border_selected = node_id.clone();
             let hover_selected = node_id.clone();
             let press = node_id.clone();
+            let press_hit_state = Rc::clone(&press_hit_state);
+            // Only a container can have an edge painting above it: the
+            // above-edges band sits under the regular node band.
+            let press_container = current_placed.is_container(node.id.as_str());
             let press_entry_selection = press_selection;
             let press_entry_controller = press_controller.clone();
             let halo_selected = node_id.clone();
@@ -614,6 +623,39 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         return;
                     }
 
+                    // The press point in flow coordinates, shared by the
+                    // armed-connection check and the stacking deferral.
+                    let press_flow = node_armed_viewport.get_untracked().screen_to_flow(Point {
+                        x: f64::from(event.position.x.0),
+                        y: f64::from(event.position.y.0),
+                    });
+                    let armed = node_armed_hub
+                        .state()
+                        .get_untracked()
+                        .is_some_and(|active| active.click);
+
+                    // The press reports points in the pressed view, so the
+                    // stacking deferral adds the node's placed origin. (The
+                    // armed path above keeps its existing canvas conversion.)
+                    let stacked_flow = Point {
+                        x: bounds.x + f64::from(event.position.x.0),
+                        y: bounds.y + f64::from(event.position.y.0),
+                    };
+
+                    // An edge painting above this node owns the press: the
+                    // pane's joint resolution reports it, so this view must
+                    // not also select (or report a node click).
+                    if !armed
+                        && press_container
+                        && super::input::press_owns_edge(
+                            &press_hit_state,
+                            stacked_flow,
+                            selectable.get_untracked(),
+                        )
+                    {
+                        return;
+                    }
+
                     let mut events = vec![NshFlowViewEvent::NodeClick(NodePointerEvent {
                         node: (*event_node).clone(),
                     })];
@@ -628,16 +670,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
                     // An armed click connection resolves on the next press,
                     // even when it lands on a node.
-                    let press_flow = node_armed_viewport.get_untracked().screen_to_flow(Point {
-                        x: f64::from(event.position.x.0),
-                        y: f64::from(event.position.y.0),
-                    });
-
-                    if node_armed_hub
-                        .state()
-                        .get_untracked()
-                        .is_some_and(|active| active.click)
-                    {
+                    if armed {
                         node_armed_hub.press_outside(press_flow);
                         return;
                     }

@@ -40,6 +40,7 @@ use crate::core::viewport::{
 };
 
 use self::domain_placement::EdgeLayer;
+use super::hit::HitTables;
 use super::placement as domain_placement;
 use super::placement::PlacedNodes;
 use super::viewport_ops as domain_viewport_ops;
@@ -135,6 +136,26 @@ pub(super) struct State {
 
     /// The viewport write fold the gestures commit through.
     wiring: listeners::WiringState,
+}
+
+impl State {
+    /// The hit tables one pointer event resolves against.
+    ///
+    /// Every read is untracked: hit testing runs at event time and must not
+    /// subscribe the handler to a selection or payload write. The values
+    /// are the memos' cached generations (refcount clones), so one call
+    /// shares exactly what paint reads.
+    pub(super) fn hit_tables(&self) -> HitTables {
+        HitTables::new(
+            self.live_placed.get_untracked(),
+            self.core.edges.get_untracked(),
+            self.routed_edges.get_untracked(),
+            self.edge_visibility.get_untracked(),
+            self.paint_z_snapshot.get_untracked(),
+            self.paint_z.get_untracked(),
+            self.core.z_index_mode.get_untracked(),
+        )
+    }
 }
 
 /// The canvas's core signals: the render payloads, the selection and the
@@ -658,14 +679,17 @@ fn root_focus_ring() -> impl IntoElement {
 /// regular node band ahead of the container band for Tab (the graph's first
 /// node takes focus before a container) while paint and hit testing keep the
 /// band order: containers stay under the edges reaching into their children.
-const Z_BELOW_EDGES: i32 = 1;
+///
+/// Hit testing reads the same constants (`hit::PaintOrder`), so the pointer
+/// order cannot drift from the wrapper order here.
+pub(super) const Z_BELOW_EDGES: i32 = 1;
 const Z_BELOW_LABELS: i32 = 2;
 const Z_BELOW_TYPES: i32 = 3;
-const Z_CONTAINERS: i32 = 4;
-const Z_ABOVE_EDGES: i32 = 5;
+pub(super) const Z_CONTAINERS: i32 = 4;
+pub(super) const Z_ABOVE_EDGES: i32 = 5;
 const Z_ABOVE_LABELS: i32 = 6;
 const Z_ABOVE_TYPES: i32 = 7;
-const Z_NODES: i32 = 8;
+pub(super) const Z_NODES: i32 = 8;
 const Z_PREVIEW: i32 = 9;
 const Z_MARQUEE: i32 = 10;
 const Z_ATTRIBUTION: i32 = 11;

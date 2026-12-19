@@ -446,6 +446,77 @@ fn resolve_target<'a>(
     placed.get(id)
 }
 
+/// Whether `flow` lies on a resize control the container island draws,
+/// hit slop included: such a press belongs to the control's pan, so the
+/// pane must not also claim an edge under it.
+///
+/// Mirrors the layer's draw conditions at rest: a registration resolves to
+/// its named node or the single selected one, draws only for a container
+/// (the container island) with a usable box, and each control's box is the
+/// token-sized rect on the node's (live) box grown by [`CONTROL_HIT_SLOP`].
+pub(crate) fn on_container_resize_control(
+    registrations: &[Rc<ResizeSpec>],
+    placed: &PlacedNodes,
+    selection: &Selection,
+    flow: Point,
+) -> bool {
+    let handle_size = tokens::number(tokens::RESIZE_HANDLE_SIZE, DEFAULT_HANDLE_SIZE);
+
+    controls_at(registrations, placed, selection, flow, handle_size)
+}
+
+/// [`on_container_resize_control`] with the handle size resolved: the pure
+/// geometry, testable without a theme runtime.
+fn controls_at(
+    registrations: &[Rc<ResizeSpec>],
+    placed: &PlacedNodes,
+    selection: &Selection,
+    flow: Point,
+    handle_size: f64,
+) -> bool {
+    if registrations.is_empty() {
+        return false;
+    }
+
+    for spec in registrations {
+        let Some(entry) = resolve_target(spec, placed, selection) else {
+            continue;
+        };
+        let id = entry.payload.id.as_str();
+
+        if !placed.is_container(id) {
+            continue;
+        }
+
+        // The drawn rect follows the live box when it is usable, exactly as
+        // `control_geometry` reads it.
+        let bounds = placed
+            .last_box_of(id)
+            .filter(|bounds| usable_box(*bounds))
+            .unwrap_or(entry.rect);
+
+        if !usable_box(bounds) {
+            continue;
+        }
+
+        for control in &spec.controls {
+            let rect = control_rect(bounds, *control, handle_size);
+            let hit = Rect {
+                x: rect.x - CONTROL_HIT_SLOP,
+                y: rect.y - CONTROL_HIT_SLOP,
+                width: rect.width + 2.0 * CONTROL_HIT_SLOP,
+                height: rect.height + 2.0 * CONTROL_HIT_SLOP,
+            };
+
+            if hit.contains_point(flow) {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
 /// The ink a resize control paints with: the `color` prop when set, else the
 /// resize-background token when set, else the surface's role fallback (the
 /// `primary` edge of a handle, the `border` stroke of a line).
@@ -1307,6 +1378,280 @@ mod tests {
         assert_eq!(
             resize_cursor(ResizePosition::TopLeft, Some(ResizeDirection::Vertical)),
             Cursor::RowResize,
+        );
+    }
+
+    /// A registration of the top-left and bottom-right handles, by node name.
+    fn corner_handles(node: Option<&str>) -> Rc<ResizeSpec> {
+        Rc::new(ResizeSpec {
+            node: node.map(str::to_owned),
+            controls: [ResizePosition::TopLeft, ResizePosition::BottomRight]
+                .into_iter()
+                .map(|position| ResizeControlSpec {
+                    position,
+                    variant: ResizeControlVariant::Handle,
+                    direction: None,
+                })
+                .collect(),
+            limits: ResizeLimits::resolve(None, None, None, None),
+            keep_aspect: false,
+            auto_scale: true,
+            color: None,
+            on_start: None,
+            on_resize: None,
+            on_end: None,
+            should_resize: None,
+        })
+    }
+
+    /// A registration of the right side line only, by node name.
+    fn side_line(node: Option<&str>) -> Rc<ResizeSpec> {
+        Rc::new(ResizeSpec {
+            node: node.map(str::to_owned),
+            controls: vec![ResizeControlSpec {
+                position: ResizePosition::Right,
+                variant: ResizeControlVariant::Line,
+                direction: None,
+            }],
+            limits: ResizeLimits::resolve(None, None, None, None),
+            keep_aspect: false,
+            auto_scale: true,
+            color: None,
+            on_start: None,
+            on_resize: None,
+            on_end: None,
+            should_resize: None,
+        })
+    }
+
+    /// The guard fixture: `g` is a container (`k` names it parent): 100 x 50
+    /// at (10, 20), its bottom-right corner at (110, 70); `k` sits at the
+    /// same origin with the fallback box.
+    fn guard_placed() -> PlacedNodes {
+        PlacedNodes::new(
+            Rc::new(vec![
+                NodeRender {
+                    width: Some(100.0),
+                    height: Some(50.0),
+                    ..NodeRender::new("g", 10.0, 20.0, "G")
+                },
+                NodeRender {
+                    parent_id: Some("g".to_owned()),
+                    ..NodeRender::new("k", 0.0, 0.0, "K")
+                },
+            ]),
+            vec![
+                Rect {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 100.0,
+                    height: 50.0,
+                },
+                Rect {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 150.0,
+                    height: 56.0,
+                },
+            ],
+        )
+    }
+
+    /// The guard fixture with a duplicated `g`: `last` is the last copy's box.
+    fn duplicate_guard_placed(last: Rect) -> PlacedNodes {
+        PlacedNodes::new(
+            Rc::new(vec![
+                NodeRender {
+                    width: Some(100.0),
+                    height: Some(50.0),
+                    ..NodeRender::new("g", 10.0, 20.0, "G")
+                },
+                NodeRender {
+                    parent_id: Some("g".to_owned()),
+                    ..NodeRender::new("k", 0.0, 0.0, "K")
+                },
+                NodeRender {
+                    width: Some(100.0),
+                    height: Some(50.0),
+                    ..NodeRender::new("g", 10.0, 20.0, "G")
+                },
+            ]),
+            vec![
+                Rect {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 100.0,
+                    height: 50.0,
+                },
+                Rect {
+                    x: 10.0,
+                    y: 20.0,
+                    width: 150.0,
+                    height: 56.0,
+                },
+                last,
+            ],
+        )
+    }
+
+    /// Whether the guard hits a control at (`x`, `y`) for `registrations`.
+    fn guard_hit(
+        placed: &PlacedNodes,
+        registrations: &[Rc<ResizeSpec>],
+        selection: &Selection,
+        x: f64,
+        y: f64,
+    ) -> bool {
+        controls_at(
+            registrations,
+            placed,
+            selection,
+            Point { x, y },
+            DEFAULT_HANDLE_SIZE,
+        )
+    }
+
+    #[test]
+    fn a_container_resize_control_owns_its_hit_slop() {
+        let placed = guard_placed();
+        let registrations = vec![corner_handles(Some("g"))];
+        let at = |registrations: &[Rc<ResizeSpec>], selection: &Selection, x: f64, y: f64| {
+            guard_hit(&placed, registrations, selection, x, y)
+        };
+
+        assert!(
+            at(&registrations, &Selection::default(), 110.0, 70.0),
+            "the corner handle itself is a control hit",
+        );
+        assert!(
+            at(&registrations, &Selection::default(), 118.0, 78.0),
+            "the hit slop reaches past the handle",
+        );
+        assert!(
+            !at(&registrations, &Selection::default(), 120.0, 80.0),
+            "past the slop no control is hit",
+        );
+        assert!(
+            !at(&registrations, &Selection::default(), 60.0, 45.0),
+            "the middle of the box is not a control",
+        );
+
+        // A registration with no node follows the single selected node.
+        let unnamed = vec![corner_handles(None)];
+        let selected = Selection {
+            nodes: ["g".to_owned()].into(),
+            ..Selection::default()
+        };
+        assert!(
+            at(&unnamed, &selected, 110.0, 70.0),
+            "the single selected container's handle is a control hit",
+        );
+        assert!(
+            !at(&unnamed, &Selection::default(), 110.0, 70.0),
+            "with no selection an unnamed registration draws nothing",
+        );
+
+        // A child's controls draw in the regular node island: the guard is
+        // container-scoped.
+        let child = vec![corner_handles(Some("k"))];
+        let bounds = placed.box_of("k").expect("the child is placed");
+        assert!(
+            !at(
+                &child,
+                &Selection::default(),
+                bounds.x + bounds.width,
+                bounds.y + bounds.height,
+            ),
+            "a regular node's handle is not this guard's",
+        );
+    }
+
+    #[test]
+    fn a_container_resize_line_owns_its_side_slop() {
+        let placed = guard_placed();
+        let at = |registrations: &[Rc<ResizeSpec>], selection: &Selection, x: f64, y: f64| {
+            guard_hit(&placed, registrations, selection, x, y)
+        };
+
+        // A side line spans the whole side: its hit area (slop included)
+        // runs the box's full height, flush with the right edge at x 110.
+        let lines = vec![side_line(Some("g"))];
+        assert!(
+            at(&lines, &Selection::default(), 110.0, 22.0),
+            "near the top the right line is a control hit",
+        );
+        assert!(
+            at(&lines, &Selection::default(), 110.0, 45.0),
+            "the middle of the right line is a control hit",
+        );
+        assert!(
+            at(&lines, &Selection::default(), 115.0, 45.0),
+            "the hit slop reaches past the line",
+        );
+        assert!(
+            at(&lines, &Selection::default(), 110.0, 74.0),
+            "the hit slop reaches past the line's bottom end",
+        );
+        assert!(
+            !at(&lines, &Selection::default(), 117.0, 45.0),
+            "past the slop no line is hit",
+        );
+        assert!(
+            !at(&lines, &Selection::default(), 110.0, 76.0),
+            "past the line's end slop nothing is hit",
+        );
+        assert!(
+            !at(&lines, &Selection::default(), 10.0, 45.0),
+            "the left side has no line in this registration",
+        );
+    }
+
+    #[test]
+    fn a_container_resize_guard_uses_the_last_usable_box() {
+        // Duplicate ids: the guard reads the last copy's live box. When
+        // that box is unusable it falls back to the resolved (first)
+        // entry's box; when usable, the last copy's box is the drawn one.
+        let registrations = vec![corner_handles(Some("g"))];
+        let hits = |placed: &PlacedNodes, x: f64, y: f64| {
+            guard_hit(placed, &registrations, &Selection::default(), x, y)
+        };
+
+        let unusable_last = duplicate_guard_placed(Rect {
+            x: 10.0,
+            y: 20.0,
+            width: -1.0,
+            height: 50.0,
+        });
+        assert!(
+            hits(&unusable_last, 110.0, 70.0),
+            "an unusable last box falls back to the first entry's corner handle",
+        );
+        assert!(
+            hits(&unusable_last, 118.0, 78.0),
+            "the hit slop reaches past the fallback handle",
+        );
+        assert!(
+            !hits(&unusable_last, 60.0, 45.0),
+            "the middle of the fallback box is not a control",
+        );
+
+        let usable_last = duplicate_guard_placed(Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 200.0,
+            height: 100.0,
+        });
+        assert!(
+            hits(&usable_last, 200.0, 100.0),
+            "a usable last box's corner handle is a control hit",
+        );
+        assert!(
+            hits(&usable_last, 208.0, 108.0),
+            "the hit slop reaches past the last box's handle",
+        );
+        assert!(
+            !hits(&usable_last, 110.0, 70.0),
+            "the first copy's corner is not drawn when the last copy moved",
         );
     }
 }
