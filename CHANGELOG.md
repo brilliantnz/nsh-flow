@@ -3,6 +3,49 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.0](https://github.com/brilliantnz/nsh-flow/compare/v0.1.1...v0.2.0) - 2026-12-19
+
+### Added
+
+- *(flow-view)* add aux-click callback on pane, nodes and edges ([#105](https://github.com/brilliantnz/nsh-flow/pull/105))
+- *(flow-view)* show grab and grabbing cursors while panning ([#101](https://github.com/brilliantnz/nsh-flow/pull/101))
+
+### Fixed
+
+- *(viewport)* reject non-finite bounds origin when fitting ([#120](https://github.com/brilliantnz/nsh-flow/pull/120))
+- *(controller)* frame hidden-parent children at their painted position ([#119](https://github.com/brilliantnz/nsh-flow/pull/119))
+- *(flow-view)* clear selected flags on retained elements after delete ([#118](https://github.com/brilliantnz/nsh-flow/pull/118))
+- *(flow-view)* propagate explicit node width and height changes ([#117](https://github.com/brilliantnz/nsh-flow/pull/117))
+- *(controller)* reject non-finite set_center coordinates ([#116](https://github.com/brilliantnz/nsh-flow/pull/116))
+- *(flow-view)* hit-test by canvas band stacking across layers ([#114](https://github.com/brilliantnz/nsh-flow/pull/114))
+- *(flow-view)* measure hit geometry in rounded painted coordinates ([#113](https://github.com/brilliantnz/nsh-flow/pull/113))
+- *(flow-view)* follow paint order in node and edge hit testing ([#111](https://github.com/brilliantnz/nsh-flow/pull/111))
+- *(flow-view)* draw keyboard focus rings and order focus stops by layer ([#110](https://github.com/brilliantnz/nsh-flow/pull/110))
+- *(flow-view)* triage remaining 0.10 debug diagnostics ([#102](https://github.com/brilliantnz/nsh-flow/pull/102))
+- *(flow-view)* drop the Os::Web grid gate ([#97](https://github.com/brilliantnz/nsh-flow/pull/97))
+- *(flow-view)* take pending mirror values out before writing ([#96](https://github.com/brilliantnz/nsh-flow/pull/96))
+- *(flow-view)* run the lock reaction from the controls' press ([#95](https://github.com/brilliantnz/nsh-flow/pull/95))
+- *(flow-view)* derive resize-layer settle and stop registry effect writes ([#94](https://github.com/brilliantnz/nsh-flow/pull/94))
+- *(flow-view)* stop component-body signal writes on mount ([#91](https://github.com/brilliantnz/nsh-flow/pull/91))
+
+### Other
+
+- *(release)* prepare compatibility docs and release automation ([#126](https://github.com/brilliantnz/nsh-flow/pull/126))
+- *(build)* use opt-level 3 in the dev profile
+- *(bench)* add selection-toggle baseline for focus stops ([#124](https://github.com/brilliantnz/nsh-flow/pull/124))
+- *(flow-view)* move single-node drag payload instead of cloning ([#123](https://github.com/brilliantnz/nsh-flow/pull/123))
+- *(flow-view)* look up focused node ring in the placed index ([#122](https://github.com/brilliantnz/nsh-flow/pull/122))
+- *(edges)* round edge path coordinates to a tenth of a unit ([#109](https://github.com/brilliantnz/nsh-flow/pull/109))
+- *(flow-view)* request the animated dash step rate from the platform ([#108](https://github.com/brilliantnz/nsh-flow/pull/108))
+- *(deps)* bump NSH to 0.10.1 and Rust to 1.100.1 ([#107](https://github.com/brilliantnz/nsh-flow/pull/107))
+- *(flow-view)* gate per-frame events on listener presence ([#106](https://github.com/brilliantnz/nsh-flow/pull/106))
+- *(bridge)* add golden Rust-TSX payload parity tests ([#104](https://github.com/brilliantnz/nsh-flow/pull/104))
+- add the NSH compatibility matrix ([#100](https://github.com/brilliantnz/nsh-flow/pull/100))
+- *(bridge)* derive JsObject for the remaining value types ([#99](https://github.com/brilliantnz/nsh-flow/pull/99))
+- *(controller)* remove the NativeStop wrapper ([#98](https://github.com/brilliantnz/nsh-flow/pull/98))
+- *(flow-view)* derive gate, aria labels and toolbar anchors ([#92](https://github.com/brilliantnz/nsh-flow/pull/92))
+- *(deps)* bump NSH dependencies to 0.10 ([#90](https://github.com/brilliantnz/nsh-flow/pull/90))
+
 ## [0.1.1](https://github.com/brilliantnz/nsh-flow/releases/tag/v0.1.1) - 2026-12-16
 
 ### Added
