@@ -1,7 +1,9 @@
 //! Hit testing for the flow canvas.
 //!
 //! The topmost visible node containing a flow point, and the nearest painted
-//! edge within its interaction width, both resolved in paint order.
+//! edge within its interaction width, chosen by the shared paint z. The
+//! comparisons order candidates within one paint band or layer; the canvas
+//! bands' own stacking still decides across bands.
 
 use super::payload::{edge_hit_width, gate_open};
 use super::placement::{EdgeVisibilitySet, PaintZ, PlacedNode, PlacedNodes, RoutedEdge};
@@ -10,10 +12,12 @@ use crate::core::viewport::{Point, Rect};
 
 /// The topmost visible node, if any, at `flow`: its payload with its box.
 ///
-/// Topmost is paint order: among the visible entries containing the point,
-/// the highest [`PaintZ::node_z_at`] wins, and an equal z keeps the later
-/// graph entry, exactly as the node views stack (stable sibling order, the
-/// later sibling on top).
+/// Topmost follows the shared node paint z: among the visible entries
+/// containing the point, the highest [`PaintZ::node_z_at`] wins, and an equal
+/// z keeps the later graph entry, exactly as the node views stack within a
+/// paint band (stable sibling order, the later sibling on top). Cross-band
+/// precedence (a container-band entry versus a regular-node band entry) is
+/// left to the bands' own stacking and is not part of this comparison.
 ///
 /// `paint` is the node paint snapshot (`paint_z_snapshot`): the z table the
 /// node islands stack with, keyed on the committed placed generation, the
@@ -34,8 +38,9 @@ pub(super) fn node_at_flow_point<'placed>(
 
         let z = paint.node_z_at(entry.index);
 
-        // `>=` keeps the later entry on an equal z: paint stable-sorts by z
-        // over graph order, so the later sibling draws on top.
+        // `>=` keeps the later entry on an equal z: within a paint band the
+        // node views stack by z over graph order, so the later sibling draws
+        // on top.
         if topmost.is_none_or(|(_, best)| z >= best) {
             topmost = Some((entry, z));
         }
@@ -78,9 +83,10 @@ fn expanded_bounds(bounds: Rect, allowed: f64) -> Rect {
 /// (a drag owns the pointer, so no hit can arrive while one runs).
 ///
 /// Nearest distance stays primary. An exact distance tie goes to the edge
-/// painted on top: the higher [`PaintZ::edge_z`] wins, and an equal z keeps
-/// the later payload entry, which is the order `paint_edge_set`'s stable
-/// sort paints (ties in payload order, the later edge on top).
+/// with the higher [`PaintZ::edge_z`], and an equal z keeps the later payload
+/// entry, which is the order `paint_edge_set`'s stable sort uses (ties in
+/// payload order, the later edge on top). The comparison is within one edge
+/// layer; the below/above layer stacking stays the canvas layers' own.
 ///
 /// `paint` is the edge canvases' z table (`paint_z`), the one
 /// `paint_edge_set` stable-sorts by: it keys on the committed placed
@@ -178,11 +184,11 @@ pub(super) fn edge_at_flow_point(
 
         let z = paint.edge_z(edge);
 
-        // Nearest stays primary; an exact tie goes to the edge painted on
-        // top: the higher z first, then the later payload entry (the stable
-        // sort keeps equal-z edges in payload order). A NaN distance ties
-        // with nothing and, if stored, blocks every later candidate; both
-        // match the old nearest-only rule.
+        // Nearest stays primary; an exact tie goes to the higher z within
+        // the edge layer: the higher z first, then the later payload entry
+        // (the stable sort keeps equal-z edges in payload order). A NaN
+        // distance ties with nothing and, if stored, blocks every later
+        // candidate; both match the old nearest-only rule.
         let replaces = match nearest {
             None => true,
             Some((_, best_distance, best_z)) => {
