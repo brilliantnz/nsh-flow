@@ -31,12 +31,17 @@
 //!
 //! Settle: an `on_selection_change` handler bumps a counter and stores the
 //! event's selected-edge count, both rendered as `changes {n} edges {m}`.
-//! Every timed toggle waits for the exact expected text, which proves the
-//! controller write ran through the mirror task into the view's committed
-//! selection before timing stops. `Headless::wait_for` applies batches, the
-//! same pump a real app runs, so it drives the mirror task; and
-//! `send_host_event` waits for the app to go quiet, so the readout is
-//! normally current by the time the wait runs.
+//! The counter only increases within one app (1 and 2 in setup, 3..12 in a
+//! timed iteration), so every expected string is unique and an earlier frame
+//! can never satisfy the wait. Every timed toggle waits for its exact
+//! expected text, which proves the controller write ran through the mirror
+//! task into the view's committed selection before timing stops.
+//! `send_host_event` settles the app (bounded) and `wait_for_within` applies
+//! the batches that settle produced.
+//!
+//! Timed region: setup (mount) is untimed; the timed routine covers the ten
+//! toggles plus dropping the app when it returns, matching the mount bench
+//! convention.
 
 use std::hint::black_box;
 use std::time::Duration;
@@ -238,7 +243,7 @@ fn toggle_all_edges(flow: &Instance<Controller>) {
 /// the expected counter value and `selected` the expected selected edges.
 fn toggle_and_settle(app: &mut Headless, changes: u32, selected: usize) {
     app.send_host_event("toggle", JsonValue::Null)
-        .expect("the toggle host event reaches its listener");
+        .expect("the toggle host event is dispatched");
 
     app.wait_for_within(
         &format!("changes {changes} edges {selected}"),
