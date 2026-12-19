@@ -35,8 +35,8 @@ pub struct EdgePath {
     /// SVG path string (`d` attribute shape: M/C/L/Q commands), with each
     /// coordinate rounded to a tenth of a flow unit.
     ///
-    /// The label and offset fields below stay exact: only the string the
-    /// canvas parses is rounded.
+    /// The label and offset fields below stay exact; the hit measures do
+    /// not read them and round with the string instead (see `round_coord`).
     pub path: String,
 
     /// X position of the path's midpoint, for edge labels.
@@ -188,7 +188,7 @@ pub struct RoutedPath {
 }
 
 /// How many straight segments approximate a curved edge.
-const CURVE_SAMPLES: usize = 48;
+pub(crate) const CURVE_SAMPLES: usize = 48;
 
 /// Curvature of the bezier edge. Reference default: 0.25.
 pub const DEFAULT_CURVATURE: f64 = 0.25;
@@ -196,12 +196,15 @@ pub const DEFAULT_CURVATURE: f64 = 0.25;
 /// Rounds one path-string coordinate to a tenth of a flow unit, with exact
 /// halves rounded away from zero (`f64::round`).
 ///
-/// Only the formatted path strings round: the sampled points, control
-/// points, tangents, label/offset coordinates and marker triangles stay
-/// exact, because hit testing and marker placement read them and must see
-/// the geometry the canvas samples. The drift a rounded string introduces
-/// is at most 0.05 flow units, well under a pixel at the supported zooms.
-fn round_coord(value: f64) -> f64 {
+/// The formatted path strings round, and the hit geometry rounds with them:
+/// the distance measures in `core::select` sample the painted (rounded)
+/// endpoints and control points, and the routed edge bounds are rounded to
+/// the same coordinates, so bounds rejection and distance always measure
+/// the line the canvas draws. Tangents, label/offset coordinates and marker
+/// triangles stay exact, because label and marker placement read them. The
+/// drift rounding introduces is at most 0.05 flow units per coordinate,
+/// well under a pixel at the supported zooms.
+pub(crate) fn round_coord(value: f64) -> f64 {
     let scaled = value * 10.0;
 
     // A magnitude too large to scale stays as it is: rounding it would turn

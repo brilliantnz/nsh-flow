@@ -8,7 +8,10 @@
 //! reports, and a press resolves to the nearest painted edge with
 //! [`closest_edge`](crate::core::select::closest_edge).
 
-use super::edges::{EdgeEndpoint, PathKind, PathOptions, bezier_control_points, routed_path};
+use super::edges::{
+    CURVE_SAMPLES, DEFAULT_CURVATURE, EdgeEndpoint, PathKind, PathOptions, bezier_control_points,
+    round_coord, routed_path, simple_bezier_control_points,
+};
 use super::elements::Node;
 use super::graph::{IntersectionMode, get_intersecting_nodes};
 use super::subflows::{Placement, PlacementNode, absolute_boxes};
@@ -67,17 +70,70 @@ fn distance_to_segment(point: Point, a: Point, b: Point) -> f64 {
     point.distance(nearest)
 }
 
-/// The distance from `point` to the painted bezier, as a sampled polyline.
+/// `point` with each coordinate rounded to a tenth of a flow unit, the
+/// coordinates the painted path string carries (see `round_coord`).
+fn rounded_point(point: Point) -> Point {
+    Point {
+        x: round_coord(point.x),
+        y: round_coord(point.y),
+    }
+}
+
+/// The distance from `point` to a cubic sampled from its rounded endpoints
+/// and control points, as a sampled polyline.
 ///
-/// The cubic is evaluated at `t = i / samples` for every step and the result
-/// is the smallest distance to the segments between them; `samples` is raised
-/// to at least one, so a zero or one-step request still measures the chord.
-#[must_use]
+/// Rounding the four cubic inputs first makes the samples lie on the curve
+/// the canvas paints from the rounded path string, instead of the exact
+/// curve: at a zero interaction width a point on the painted start or
+/// curve must measure zero. The cubic is evaluated at `t = i / samples`
+/// for every step and the result is the smallest distance to the segments
+/// between them; `samples` is raised to at least one, so a zero or one-step
+/// request still measures the chord.
 #[expect(
     clippy::as_conversions,
     clippy::cast_precision_loss,
     reason = "a sample index to t is inherent to sampling; a count this large is far beyond any hit test"
 )]
+fn distance_to_rounded_cubic(
+    point: Point,
+    source: Point,
+    source_control: Point,
+    target_control: Point,
+    target: Point,
+    samples: usize,
+) -> f64 {
+    let samples = samples.max(1);
+    let step = samples as f64;
+
+    let source = rounded_point(source);
+    let source_control = rounded_point(source_control);
+    let target_control = rounded_point(target_control);
+    let target = rounded_point(target);
+
+    let mut previous = source;
+    let mut nearest = f64::INFINITY;
+
+    for index in 1..=samples {
+        let t = index as f64 / step;
+        let next =
+            crate::core::edges::cubic_point(source, source_control, target_control, target, t);
+
+        nearest = nearest.min(distance_to_segment(point, previous, next));
+        previous = next;
+    }
+
+    nearest
+}
+
+/// The distance from `point` to the painted bezier, as a sampled polyline.
+///
+/// The cubic is evaluated at `t = i / samples` for every step and the result
+/// is the smallest distance to the segments between them; `samples` is raised
+/// to at least one, so a zero or one-step request still measures the chord.
+/// Its endpoints and controls are rounded to the painted path-string
+/// coordinates, so a point on the painted curve measures the distance the
+/// canvas shows.
+#[must_use]
 pub fn distance_to_bezier(
     point: Point,
     source: EdgeEndpoint,
@@ -85,28 +141,16 @@ pub fn distance_to_bezier(
     curvature: f64,
     samples: usize,
 ) -> f64 {
-    let samples = samples.max(1);
     let (source_control, target_control) = bezier_control_points(source, target, curvature);
-    let step = samples as f64;
 
-    let mut previous = source.point;
-    let mut nearest = f64::INFINITY;
-
-    for index in 1..=samples {
-        let t = index as f64 / step;
-        let next = crate::core::edges::cubic_point(
-            source.point,
-            source_control,
-            target_control,
-            target.point,
-            t,
-        );
-
-        nearest = nearest.min(distance_to_segment(point, previous, next));
-        previous = next;
-    }
-
-    nearest
+    distance_to_rounded_cubic(
+        point,
+        source.point,
+        source_control,
+        target_control,
+        target.point,
+        samples,
+    )
 }
 
 /// One painted edge offered to [`closest_edge`].
@@ -130,25 +174,65 @@ pub struct EdgeHit<'a> {
 
 /// The distance from `point` to the painted edge `edge`, in flow points.
 ///
-/// The orthogonal kinds measure the exact route's polyline; the curved kinds
-/// measure the same 48-step approximation the canvas samples.
+/// Hit geometry follows the painted string, not the exact route: the
+/// straight and orthogonal kinds measure the route polyline with every
+/// point rounded to a tenth (the painted endpoints and corners), and the
+/// curved kinds sample the cubic from its rounded endpoints and control
+/// points at the same 48 steps the canvas sampling uses. A point exactly
+/// on the painted start therefore measures zero even at a zero interaction
+/// width. Label, midpoint and marker placement never read this measure and
+/// stay on the exact geometry.
 #[must_use]
 pub fn distance_to_edge(point: Point, edge: EdgeHit<'_>) -> f64 {
-    let routed = routed_path(edge.kind, edge.source, edge.target, edge.options);
-    polyline_distance(point, &routed.points)
+    match edge.kind {
+        PathKind::Bezier => {
+            let curvature = edge.options.curvature.unwrap_or(DEFAULT_CURVATURE);
+            let (source_control, target_control) =
+                bezier_control_points(edge.source, edge.target, curvature);
+
+            distance_to_rounded_cubic(
+                point,
+                edge.source.point,
+                source_control,
+                target_control,
+                edge.target.point,
+                CURVE_SAMPLES,
+            )
+        }
+        PathKind::SimpleBezier => {
+            let (source_control, target_control) =
+                simple_bezier_control_points(edge.source, edge.target);
+
+            distance_to_rounded_cubic(
+                point,
+                edge.source.point,
+                source_control,
+                target_control,
+                edge.target.point,
+                CURVE_SAMPLES,
+            )
+        }
+        PathKind::Straight | PathKind::Step | PathKind::SmoothStep => {
+            let routed = routed_path(edge.kind, edge.source, edge.target, edge.options);
+            rounded_polyline_distance(point, &routed.points)
+        }
+    }
 }
 
-/// The smallest distance from `point` to a polyline, in flow points.
-fn polyline_distance(point: Point, points: &[Point]) -> f64 {
+/// The smallest distance from `point` to a polyline whose points are first
+/// rounded to a tenth, the painted coordinates, in flow points.
+fn rounded_polyline_distance(point: Point, points: &[Point]) -> f64 {
     if points.len() < 2 {
         return points
             .first()
-            .map_or(f64::INFINITY, |only| point.distance(*only));
+            .map_or(f64::INFINITY, |only| point.distance(rounded_point(*only)));
     }
 
     points
         .windows(2)
-        .map(|window| distance_to_segment(point, window[0], window[1]))
+        .map(|window| {
+            distance_to_segment(point, rounded_point(window[0]), rounded_point(window[1]))
+        })
         .fold(f64::INFINITY, f64::min)
 }
 
@@ -450,6 +534,45 @@ mod tests {
         assert!(
             (distance_to_edge(point(10.0, 50.0), simple) - 10.0).abs() < 1e-6,
             "the simple bezier is a vertical line here",
+        );
+    }
+
+    #[test]
+    fn distance_measures_the_rounded_painted_geometry() {
+        // The painted straight start is (10, 20.1): the exact start
+        // (10.04, 20.06) rounds to it, so the painted point measures zero
+        // even though it sits off the exact segment.
+        let straight = hit(
+            "straight",
+            endpoint(10.04, 20.06, FlowPosition::Right),
+            endpoint(30.24, 40.0, FlowPosition::Left),
+            PathKind::Straight,
+        );
+        let painted_start = distance_to_edge(point(10.0, 20.1), straight);
+        assert!(
+            painted_start < 1e-9,
+            "the painted straight start must measure zero; got {painted_start}",
+        );
+
+        // The painted bezier's rounded controls are (20.1, 20.1) and
+        // (20.1, 40) between the rounded ends (10, 20.1) and (30.2, 40);
+        // its midpoint (t = 0.5, a sampled vertex) is (20.1, 30.05) and
+        // must measure zero through both distance measures.
+        let source = endpoint(10.04, 20.06, FlowPosition::Right);
+        let target = endpoint(30.24, 40.0, FlowPosition::Left);
+        let midpoint = point(20.1, 30.05);
+
+        let bezier_distance = distance_to_bezier(midpoint, source, target, DEFAULT_CURVATURE, 48);
+        assert!(
+            bezier_distance < 1e-9,
+            "the painted bezier midpoint must measure zero; got {bezier_distance}",
+        );
+
+        let bezier = hit("bezier", source, target, PathKind::Bezier);
+        let edge_distance = distance_to_edge(midpoint, bezier);
+        assert!(
+            edge_distance < 1e-9,
+            "the painted bezier midpoint must measure zero via the edge; got {edge_distance}",
         );
     }
 
