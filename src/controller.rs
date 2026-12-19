@@ -1320,11 +1320,11 @@ impl Controller {
     /// Places the flow point (`x`, `y`) at the view center.
     ///
     /// The zoom stays `zoom` when given and the current zoom otherwise; it is
-    /// clamped to the configured range, and a non-finite zoom is rejected.
-    /// Before a view size is reported the write is queued and applied when
-    /// the size arrives.
+    /// clamped to the configured range, and a non-finite `x`, `y`, or zoom is
+    /// rejected. Before a view size is reported the write is queued and
+    /// applied when the size arrives.
     pub fn set_center(&mut self, x: f64, y: f64, zoom: Option<f64>) {
-        if zoom.is_some_and(|zoom| !zoom.is_finite()) {
+        if !x.is_finite() || !y.is_finite() || zoom.is_some_and(|zoom| !zoom.is_finite()) {
             return;
         }
 
@@ -2097,6 +2097,31 @@ mod tests {
             Viewport::default(),
             "a NaN set_center zoom must be a no-op",
         );
+
+        for (x, y, label) in [
+            (f64::NAN, 50.0, "a NaN set_center x"),
+            (f64::INFINITY, 50.0, "an infinite set_center x"),
+            (f64::NEG_INFINITY, 50.0, "a negative-infinite set_center x"),
+            (100.0, f64::NAN, "a NaN set_center y"),
+            (100.0, f64::INFINITY, "an infinite set_center y"),
+            (100.0, f64::NEG_INFINITY, "a negative-infinite set_center y"),
+        ] {
+            flow.set_center(x, y, Some(1.0));
+            assert_eq!(
+                flow.get_viewport(),
+                Viewport::default(),
+                "{label} must be a no-op",
+            );
+
+            let mut queued = controller(vec![], vec![]);
+            queued.set_center(x, y, Some(1.0));
+            queued.set_view_size(1200.0, 700.0);
+            assert_eq!(
+                queued.get_viewport(),
+                Viewport::default(),
+                "{label} queued before the size must not poison the viewport",
+            );
+        }
     }
 
     fn demo_extent() -> Rect {
