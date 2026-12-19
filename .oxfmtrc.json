@@ -18,5 +18,5 @@
       }
     }
   ],
-  "ignorePatterns": ["target/**", "Cargo.lock", ".agents/**", ".claude/**"]
+  "ignorePatterns": ["target/**", "Cargo.lock", "CHANGELOG.md", ".agents/**", ".claude/**"]
 }
