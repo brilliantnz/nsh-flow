@@ -38,8 +38,9 @@ pub fn fit_zoom_range(
 /// rejects a NaN padding. `width`, `height`, and both bounds dimensions must
 /// be finite and positive: NaN compares false against every ordering and slips
 /// past a plain `<= 0.0` check, and an infinite view would produce a viewport
-/// with an infinite translation. When any condition fails there is no
-/// meaningful fitted viewport and the function returns `None`.
+/// with an infinite translation. The bounds origin (`x`, `y`) must also be
+/// finite (either coordinate may be negative). When any condition fails there
+/// is no meaningful fitted viewport and the function returns `None`.
 pub fn get_viewport_for_bounds(
     bounds: Rect,
     width: f64,
@@ -52,6 +53,10 @@ pub fn get_viewport_for_bounds(
     }
 
     if !is_positive_finite(bounds.width) || !is_positive_finite(bounds.height) {
+        return None;
+    }
+
+    if !bounds.x.is_finite() || !bounds.y.is_finite() {
         return None;
     }
 
@@ -296,5 +301,60 @@ mod tests {
             get_viewport_for_bounds(bounds, 800.0, 600.0, &limits, f64::NAN).is_none(),
             "NaN padding must be rejected",
         );
+    }
+
+    #[test]
+    fn get_viewport_for_bounds_rejects_non_finite_origin() {
+        let limits =
+            ZoomRange::try_new(0.5, 2.0).expect("valid zoom range for the rejection tests");
+        let bounds = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+        };
+
+        let negative = Rect {
+            x: -250.0,
+            y: -75.0,
+            ..bounds
+        };
+        assert!(
+            get_viewport_for_bounds(negative, 800.0, 600.0, &limits, DEFAULT_FIT_PADDING).is_some(),
+            "a finite negative origin is a valid rect and must still fit",
+        );
+
+        for origin in [
+            Rect {
+                x: f64::NAN,
+                ..bounds
+            },
+            Rect {
+                x: f64::INFINITY,
+                ..bounds
+            },
+            Rect {
+                x: f64::NEG_INFINITY,
+                ..bounds
+            },
+            Rect {
+                y: f64::NAN,
+                ..bounds
+            },
+            Rect {
+                y: f64::INFINITY,
+                ..bounds
+            },
+            Rect {
+                y: f64::NEG_INFINITY,
+                ..bounds
+            },
+        ] {
+            assert!(
+                get_viewport_for_bounds(origin, 800.0, 600.0, &limits, DEFAULT_FIT_PADDING)
+                    .is_none(),
+                "non-finite origin {origin:?} must be rejected",
+            );
+        }
     }
 }
