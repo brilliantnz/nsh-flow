@@ -541,22 +541,27 @@ fn emit_live_drag(
     #[cfg(feature = "stats")]
     crate::stats::record_node_drag_event();
 
-    emit(NshFlowViewEvent::NodeDrag(NodeDragEvent {
-        node,
-        nodes: payload.clone(),
-    }));
-
     // A multi-node drag is also a selection drag: it reports per frame
     // from this same deduped path (the caller only reaches here on a
     // changed frame), with the same boxes. The stop pair at gesture end
     // carries only `SelectionDragStop` now.
     if items.len() > 1 {
+        emit(NshFlowViewEvent::NodeDrag(NodeDragEvent {
+            node,
+            nodes: payload.clone(),
+        }));
+
         #[cfg(feature = "stats")]
         crate::stats::record_selection_drag_event();
 
         emit(NshFlowViewEvent::SelectionDrag(
             crate::bridge::SelectionDragEvent { nodes: payload },
         ));
+    } else {
+        emit(NshFlowViewEvent::NodeDrag(NodeDragEvent {
+            node,
+            nodes: payload,
+        }));
     }
 }
 
