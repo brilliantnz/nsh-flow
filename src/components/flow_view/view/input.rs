@@ -24,7 +24,7 @@ use crate::core::viewport::{Point, Viewport, usable_zoom};
 use super::super::delete::{DeleteGuard, delete_set, request_delete};
 use super::super::drag::MoveTarget;
 use super::super::emit::{deferred, deferred_scope, deferred_seq};
-use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
+use super::super::hit::{CanvasTarget, EdgeHitGate, edge_at_flow_point};
 use super::super::input::{multi_modifier, selection_modifier, spec_matches};
 use super::super::payload::usable_width;
 use super::super::selection::{
@@ -709,39 +709,52 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
             return;
         }
 
-        // Only the pane's double press zooms: a double press on a node
-        // or handle belongs to that element.
-        if armed || state.gestures.hub.point_on_node(flow) {
+        // An armed click connection consumes the press before the pane
+        // sees it (the handle check above already skipped its own claim).
+        if armed {
+            return;
+        }
+
+        // The joint resolution picks the topmost target by paint stacking.
+        // A node keeps the press: its own view handles it. An edge wins only
+        // where it paints above every node, which is exactly the case the
+        // node view defers on (`press_owns_edge`), so one press acts once.
+        // Per-item selectability wins over the view switch, so the
+        // resolver runs even when the global gate is off.
+        let hits = state.hit_tables();
+        let target = hits.target(
+            flow,
+            edge_width(&state),
+            EdgeHitGate::Press {
+                global_selectable: state.core.elements_selectable.get_untracked(),
+            },
+        );
+
+        if matches!(target, Some(CanvasTarget::Node(_))) {
+            return;
+        }
+
+        // A container's resize control paints in the container band and
+        // owns its press: where the joint resolution would claim an edge,
+        // the control still claims its pan, so the pane must not also
+        // select the edge (`on_container_resize_control` mirrors the drawn
+        // controls' boxes and hit slop).
+        if matches!(target, Some(CanvasTarget::Edge { .. }))
+            && crate::components::resizer::on_container_resize_control(
+                &state.core.resize.get_untracked(),
+                &state.live_placed.get_untracked(),
+                &state.core.selection.get_untracked(),
+                flow,
+            )
+        {
             return;
         }
 
         // An edge under the pointer takes the press: it selects (or
         // toggles with a multi modifier) even on a double press, which
         // only zooms over empty pane.
-        // Per-item selectability wins over the view switch, so the
-        // resolver runs even when the global gate is off.
-        let width = edge_width(&state);
-        // Borrow the payloads: a deep clone of every node and edge belongs to
-        // no pointer move, let alone each of four hit-test call sites.
-        let hit_edge = state.core.edges.with(|edges| {
-            let routed = state.routed_edges.get_untracked();
-            let visibility = state.edge_visibility.get_untracked();
-            let paint = state.paint_z.get_untracked();
-
-            edge_at_flow_point(
-                edges,
-                &routed,
-                &visibility,
-                &paint,
-                flow,
-                width,
-                EdgeHitGate::Press {
-                    global_selectable: state.core.elements_selectable.get_untracked(),
-                },
-            )
-        });
-
-        if let Some(edge_id) = hit_edge {
+        if let Some(CanvasTarget::Edge { id, .. }) = target {
+            let edge_id = id.to_owned();
             if let Some(payload) = edge_payload(&state, &state.core.edges.get_untracked(), &edge_id)
             {
                 let mut events = vec![NshFlowViewEvent::EdgeClick(EdgePointerEvent {
@@ -842,45 +855,33 @@ fn mouse_flow(state: &State, event: &MouseEvent) -> Point {
         })
 }
 
-/// The id of the edge under `flow`, if any: a node over it wins, and a
-/// hover skips the selectable gates a press applies.
+/// The index of the edge under `flow` for a hover, if any: a node the edge
+/// does not paint above wins, and a hover skips the selectable gates a press
+/// applies.
 ///
-/// The node check reads the node paint snapshot and the edge search the
-/// edge canvas table, so each hit follows the stacking its paint path uses.
-fn edge_hit(
-    state: &State,
-    placed: &crate::components::flow_view::placement::PlacedNodes,
-    edges: &[crate::bridge::EdgeRender],
-    flow: Point,
-    width: f64,
-) -> Option<String> {
-    let node_paint = state.paint_z_snapshot.get_untracked();
+/// `previous` is the edge hovered before this move: it keeps the hover while
+/// it still hits and stacks above the node under the pointer. The node
+/// lookup runs once for both that re-test and the full scan.
+fn hover_edge_hit(state: &State, flow: Point, width: f64, previous: Option<&str>) -> Option<usize> {
+    let previous = previous.and_then(|id| state.edges_by_id.get_untracked().get(id).copied());
 
-    if node_at_flow_point(placed, flow, &node_paint).is_some() {
-        return None;
-    }
-
-    let routed = state.routed_edges.get_untracked();
-    let visibility = state.edge_visibility.get_untracked();
-    let paint = state.paint_z.get_untracked();
-
-    edge_at_flow_point(
-        edges,
-        &routed,
-        &visibility,
-        &paint,
-        flow,
-        width,
-        EdgeHitGate::Hover,
-    )
+    state.hit_tables().hover_edge(flow, width, previous)
 }
 
 /// The interaction width for edge hit-testing.
-fn edge_width(state: &State) -> f64 {
+pub(super) fn edge_width(state: &State) -> f64 {
     usable_width(
         state.core.edge_interaction_width.get_untracked(),
         DEFAULT_EDGE_INTERACTION_WIDTH,
     )
+}
+
+/// Whether an edge paints above every node at `flow` for a press: the node
+/// view then defers to the pane's joint resolution.
+pub(super) fn press_owns_edge(state: &State, flow: Point, global_selectable: bool) -> bool {
+    state
+        .hit_tables()
+        .edge_owns_press(flow, edge_width(state), global_selectable)
 }
 
 /// The edge with `id` in the payload list.
@@ -978,6 +979,7 @@ fn right_button_move(state: &State, event: &MouseEvent) {
                 &routed,
                 &visibility,
                 &z,
+                state.core.z_index_mode.get_untracked(),
                 flow,
                 edge_width(state),
                 EdgeHitGate::Press {
@@ -1199,44 +1201,33 @@ pub(super) fn aux_click(state: &State) -> impl Fn(&nsh_core::AuxClickEvent) + 's
         let (button, native_button) = AuxClickButton::from_native(event.button);
 
         let nodes = state.core.nodes.get_untracked();
-        let placed = state.live_placed.get_untracked();
-        // Node targets follow the node islands' stacking; the edge target
-        // below follows the edge canvases' table.
-        let node_paint = state.paint_z_snapshot.get_untracked();
-        let node = match node_at_flow_point(&placed, flow, &node_paint) {
-            Some(hit) => match nodes.iter().find(|node| node.id == hit.payload.id) {
-                Some(node) => Some(node.clone()),
-                // A placed node without a payload cannot be reported; the
-                // same inconsistent state drops the context menu.
-                None => return,
+        let hits = state.hit_tables();
+        // One joint resolution: the topmost node or edge by paint stacking,
+        // so the reported target is the one the pointer sees.
+        let target = hits.target(
+            flow,
+            edge_width(&state),
+            EdgeHitGate::Press {
+                global_selectable: state.core.elements_selectable.get_untracked(),
             },
-            None => None,
-        };
+        );
 
-        let edge = if node.is_some() {
-            None
-        } else {
-            let edges = state.core.edges.get_untracked();
-            let width = edge_width(&state);
-            let hit = state.core.edges.with(|edges| {
-                let routed = state.routed_edges.get_untracked();
-                let visibility = state.edge_visibility.get_untracked();
-                let paint = state.paint_z.get_untracked();
+        let (node, edge) = match target {
+            Some(CanvasTarget::Node(hit)) => {
+                let Some(node) = nodes.iter().find(|node| node.id == hit.payload.id) else {
+                    // A placed node without a payload cannot be reported; the
+                    // same inconsistent state drops the context menu.
+                    return;
+                };
 
-                edge_at_flow_point(
-                    edges,
-                    &routed,
-                    &visibility,
-                    &paint,
-                    flow,
-                    width,
-                    EdgeHitGate::Press {
-                        global_selectable: state.core.elements_selectable.get_untracked(),
-                    },
-                )
-            });
+                (Some(node.clone()), None)
+            }
+            Some(CanvasTarget::Edge { id, .. }) => {
+                let edges = state.core.edges.get_untracked();
 
-            hit.and_then(|id| edge_payload(&state, &edges, &id))
+                (None, edge_payload(&state, &edges, id))
+            }
+            None => (None, None),
         };
 
         deferred(
@@ -1342,7 +1333,6 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
         preview_box_selection(&state, event);
 
         let flow = mouse_flow(&state, event);
-        let nodes = state.live_placed.get_untracked();
         let edges = state.core.edges.get_untracked();
         let width = edge_width(&state);
         let previous = state.core.hovered_edge.get_untracked();
@@ -1350,15 +1340,10 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
         // The common case is the pointer staying on the same edge: re-test
         // that one route before scanning every edge. Sticky by design: the
         // hovered edge keeps the hover while the pointer stays within its
-        // width, so overlapping strokes do not flicker.
-        let mut next = previous.as_deref().and_then(|id| {
-            let index = *state.edges_by_id.get_untracked().get(id)?;
-            edge_hit(&state, &nodes, edges.get(index..=index)?, flow, width)
-        });
-
-        if next.is_none() {
-            next = edge_hit(&state, &nodes, &edges, flow, width);
-        }
+        // width, so overlapping strokes do not flicker. The node under the
+        // pointer is resolved once for both attempts.
+        let next = hover_edge_hit(&state, flow, width, previous.as_deref())
+            .map(|index| edges[index].id.clone());
 
         let mut events = Vec::new();
 

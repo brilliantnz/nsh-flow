@@ -35,7 +35,7 @@ use crate::core::viewport::{Point, Viewport};
 
 use super::super::NODE_CHROME_PADDING;
 use super::super::emit::{deferred, deferred_seq};
-use super::super::hit::{EdgeHitGate, edge_at_flow_point, node_at_flow_point};
+use super::super::hit::{CanvasTarget, EdgeHitGate};
 use super::super::paint::{paint_marquee, reconnect_endpoint_view};
 use super::super::payload::{edge_label, edge_reconnectable, usable_width};
 use super::super::placement::{BuiltInKind, EdgeLayer};
@@ -1005,7 +1005,6 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             .get_untracked()
             .screen_to_flow(screen);
         let current_nodes = state.core.nodes.get_untracked();
-        let placed_nodes = state.live_placed.get_untracked();
         let selected = state.core.selection.get_untracked();
 
         let selection_payload = || SelectionContextMenuEvent {
@@ -1017,11 +1016,22 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             position: flow,
         };
 
-        // Node targets follow the node islands' stacking (the snapshot z
-        // table); the edge target below follows the edge canvases' table.
-        let node_paint = state.paint_z_snapshot.get_untracked();
+        // One joint resolution: the topmost node or edge by paint stacking,
+        // so the menu names the target the pointer sees.
+        let width = usable_width(
+            state.core.edge_interaction_width.get_untracked(),
+            DEFAULT_EDGE_INTERACTION_WIDTH,
+        );
+        let hits = state.hit_tables();
+        let target = hits.target(
+            flow,
+            width,
+            EdgeHitGate::Press {
+                global_selectable: state.core.elements_selectable.get_untracked(),
+            },
+        );
 
-        if let Some(hit) = node_at_flow_point(&placed_nodes, flow, &node_paint) {
+        if let Some(CanvasTarget::Node(hit)) = target {
             let Some(node) = current_nodes
                 .iter()
                 .find(|node| node.id == hit.payload.id)
@@ -1050,52 +1060,34 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             return;
         }
 
-        let width = usable_width(
-            state.core.edge_interaction_width.get_untracked(),
-            DEFAULT_EDGE_INTERACTION_WIDTH,
-        );
-        let hit_edge = state.core.edges.with(|edges| {
-            let routed = state.routed_edges.get_untracked();
-            let visibility = state.edge_visibility.get_untracked();
-            let paint = state.paint_z.get_untracked();
+        if let Some(CanvasTarget::Edge { id, .. }) = target {
+            let edge = {
+                let edges = state.core.edges.get_untracked();
 
-            edge_at_flow_point(
-                edges,
-                &routed,
-                &visibility,
-                &paint,
-                flow,
-                width,
-                EdgeHitGate::Press {
-                    global_selectable: state.core.elements_selectable.get_untracked(),
-                },
-            )
-        });
+                state
+                    .edges_by_id
+                    .get_untracked()
+                    .get(id)
+                    .and_then(|&index| edges.get(index).cloned())
+            };
 
-        if let Some(edge) = hit_edge.and_then(|id| {
-            let edges = state.core.edges.get_untracked();
-
-            state
-                .edges_by_id
-                .get_untracked()
-                .get(&id)
-                .and_then(|&index| edges.get(index).cloned())
-        }) {
-            claim_secondary_press(
-                &state,
-                Point {
-                    x: f64::from(event.position.x.0),
-                    y: f64::from(event.position.y.0),
-                },
-            );
-            deferred(
-                &state.core.emit,
-                NshFlowViewEvent::EdgeContextMenu(EdgeContextMenuEvent {
-                    edge,
-                    position: flow,
-                }),
-            );
-            return;
+            if let Some(edge) = edge {
+                claim_secondary_press(
+                    &state,
+                    Point {
+                        x: f64::from(event.position.x.0),
+                        y: f64::from(event.position.y.0),
+                    },
+                );
+                deferred(
+                    &state.core.emit,
+                    NshFlowViewEvent::EdgeContextMenu(EdgeContextMenuEvent {
+                        edge,
+                        position: flow,
+                    }),
+                );
+                return;
+            }
         }
 
         // A keyboard or assistive menu opens now; a secondary press waits to

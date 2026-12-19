@@ -1,52 +1,115 @@
 //! Hit testing for the flow canvas.
 //!
-//! The topmost visible node containing a flow point, and the nearest painted
-//! edge within its interaction width, chosen by the shared paint z. The
-//! comparisons order candidates within one paint band or layer; the canvas
-//! bands' own stacking still decides across bands.
+//! The topmost visible node containing a flow point, the nearest painted
+//! edge within its interaction width, and the joint target of the two.
+//! Every candidate carries the stacking key of the canvas band it paints
+//! in, so hit testing follows the same band order as paint across layers,
+//! not only within one.
+
+use std::rc::Rc;
 
 use super::payload::{edge_hit_width, gate_open};
-use super::placement::{EdgeVisibilitySet, PaintZ, PlacedNode, PlacedNodes, RoutedEdge};
-use super::{EdgeHit, EdgeRender, distance_to_edge};
+use super::placement::{EdgeLayer, EdgeVisibilitySet, PaintZ, PlacedNode, PlacedNodes, RoutedEdge};
+use super::view::{Z_ABOVE_EDGES, Z_BELOW_EDGES, Z_CONTAINERS, Z_NODES};
+use super::{EdgeHit, EdgeRender, ZIndexMode, distance_to_edge};
 use crate::core::viewport::{Point, Rect};
 
-/// The topmost visible node, if any, at `flow`: its payload with its box.
+/// The stacking key of one canvas item: a higher key paints on top.
 ///
-/// Topmost follows the shared node paint z: among the visible entries
-/// containing the point, the highest [`PaintZ::node_z_at`] wins, and an equal
-/// z keeps the later graph entry, exactly as the node views stack within a
-/// paint band (stable sibling order, the later sibling on top). Cross-band
-/// precedence (a container-band entry versus a regular-node band entry) is
-/// left to the bands' own stacking and is not part of this comparison.
+/// `layer` is the band the item's canvas wrapper carries (the `Z_*`
+/// constants in `view`), `item` its own z-index inside that band
+/// ([`PaintZ`]), and `order` its position in the item's payload list,
+/// where the later entry paints on top at a full tie.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PaintOrder {
+    layer: i32,
+    item: i32,
+    order: usize,
+}
+
+impl PaintOrder {
+    /// The key of the placed node at `index`.
+    ///
+    /// A container paints in the container island's band and every other
+    /// node (regular nodes and container children) in the node island's,
+    /// exactly as `nodes::node_island` splits them.
+    fn node(placed: &PlacedNodes, index: usize, paint: &PaintZ) -> Self {
+        let layer = if placed.is_container(placed.payloads()[index].id.as_str()) {
+            Z_CONTAINERS
+        } else {
+            Z_NODES
+        };
+
+        Self {
+            layer,
+            item: paint.node_z_at(index),
+            order: index,
+        }
+    }
+
+    /// The key of the edge at `index`.
+    ///
+    /// An edge reaching into a sub-flow paints in the above-nodes canvas
+    /// outside `manual` mode ([`EdgeVisibility::in_layer`]); every other
+    /// edge paints in the regular one.
+    fn edge(
+        visibility: &EdgeVisibilitySet,
+        mode: ZIndexMode,
+        index: usize,
+        edge: &EdgeRender,
+        paint: &PaintZ,
+    ) -> Self {
+        Self {
+            layer: Self::edge_layer(visibility, mode, index),
+            item: paint.edge_z(edge),
+            order: index,
+        }
+    }
+
+    /// The band of the edge at `index`, without resolving the edge itself.
+    ///
+    /// The cheap pre-gate the sticky hover scans higher bands with: an edge
+    /// at or below the sticky layer never reaches [`edge_candidate`].
+    fn edge_layer(visibility: &EdgeVisibilitySet, mode: ZIndexMode, index: usize) -> i32 {
+        let above = visibility
+            .edges
+            .get(index)
+            .is_some_and(|entry| entry.in_layer(EdgeLayer::AboveNodes, mode));
+
+        if above { Z_ABOVE_EDGES } else { Z_BELOW_EDGES }
+    }
+}
+
+/// The topmost visible node under `flow`, with its stacking key.
 ///
-/// `paint` is the node paint snapshot (`paint_z_snapshot`): the z table the
-/// node islands stack with, keyed on the committed placed generation, the
-/// nodes-elevate prop and an untracked selection snapshot, so a hit test
-/// never subscribes to a selection write. Edge hits pass the edge canvases'
-/// table (`paint_z`) instead.
-pub(super) fn node_at_flow_point<'placed>(
+/// Among the visible entries containing the point, the highest key wins:
+/// the band first (a container-band entry stacks under every regular-node
+/// band entry), then the shared node paint z ([`PaintZ::node_z_at`]), then
+/// the later graph entry, exactly as the node views stack (explicit band
+/// wrappers, stable sibling order inside each).
+fn node_candidate<'placed>(
     placed: &'placed PlacedNodes,
     flow: Point,
     paint: &PaintZ,
-) -> Option<PlacedNode<'placed>> {
-    let mut topmost: Option<(PlacedNode<'_>, i32)> = None;
+) -> Option<(PlacedNode<'placed>, PaintOrder)> {
+    let mut topmost: Option<(PlacedNode<'_>, PaintOrder)> = None;
 
     for entry in placed.iter() {
         if entry.payload.hidden || !entry.rect.contains_point(flow) {
             continue;
         }
 
-        let z = paint.node_z_at(entry.index);
+        let order = PaintOrder::node(placed, entry.index, paint);
 
-        // `>=` keeps the later entry on an equal z: within a paint band the
-        // node views stack by z over graph order, so the later sibling draws
-        // on top.
-        if topmost.is_none_or(|(_, best)| z >= best) {
-            topmost = Some((entry, z));
+        // `>=` keeps the later entry on an equal key: within a paint band
+        // the node views stack by z over graph order, so the later sibling
+        // draws on top.
+        if topmost.is_none_or(|(_, best)| order >= best) {
+            topmost = Some((entry, order));
         }
     }
 
-    topmost.map(|(entry, _)| entry)
+    topmost
 }
 
 /// Which gates an edge hit applies.
@@ -74,7 +137,163 @@ fn expanded_bounds(bounds: Rect, allowed: f64) -> Rect {
     }
 }
 
-/// The id of the painted edge nearest `flow`, within `width`.
+/// One edge hit: its payload index and id, its distance from the pointer,
+/// and its stacking key.
+struct EdgeCandidate<'a> {
+    index: usize,
+    id: &'a str,
+    distance: f64,
+    order: PaintOrder,
+}
+
+/// The hit for one edge, through the same gates as paint: selectable,
+/// visible, and within its interaction width.
+///
+/// The distance is measured on the painted route and the route-time bounds,
+/// grown by the interaction width, reject a point before that measure: the
+/// route lies inside the bounds, so such a point is farther than the width
+/// from every point of the route, and the measure re-routes and re-samples
+/// the edge. The finite guards keep degenerate widths and bounds on the
+/// distance path, whose comparisons decide those cases exactly as before.
+/// A huge finite width can also overflow the expanded rectangle to
+/// non-finite extents; those fall through to the measure too.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one edge resolved from the tables a pointer event already holds"
+)]
+fn edge_candidate<'a>(
+    index: usize,
+    edge: &'a EdgeRender,
+    routed: &[Option<RoutedEdge>],
+    visibility: &EdgeVisibilitySet,
+    paint: &PaintZ,
+    mode: ZIndexMode,
+    flow: Point,
+    width: f64,
+    gate: EdgeHitGate,
+) -> Option<EdgeCandidate<'a>> {
+    let routed_edge = routed.get(index).and_then(Option::as_ref)?;
+    let resolved = &routed_edge.resolved;
+    let selectable = match gate {
+        EdgeHitGate::Press { global_selectable } => {
+            gate_open(edge.hidden, resolved.selectable, global_selectable)
+        }
+        EdgeHitGate::Hover => !edge.hidden,
+    };
+
+    if !selectable {
+        return None;
+    }
+
+    // An unpainted edge cannot be hovered or pressed: the stored
+    // classification carries the hidden and culling verdicts, exactly as
+    // in paint, with no dragged-set bypass.
+    let entry = visibility.edges.get(index)?;
+
+    if !entry.shown(edge, None) {
+        return None;
+    }
+
+    let allowed = edge_hit_width(edge, width);
+    let expanded = expanded_bounds(routed_edge.bounds, allowed);
+
+    if allowed.is_finite()
+        && allowed >= 0.0
+        && routed_edge.bounds.is_finite()
+        && expanded.is_finite()
+        && !expanded.contains_point(flow)
+    {
+        #[cfg(feature = "stats")]
+        crate::stats::record_edge_hit_bounds_rejection();
+
+        return None;
+    }
+
+    #[cfg(feature = "stats")]
+    crate::stats::record_edge_hit_distance_check();
+
+    let distance = distance_to_edge(
+        flow,
+        EdgeHit {
+            id: edge.id.as_str(),
+            source: routed_edge.source,
+            target: routed_edge.target,
+            kind: resolved.kind,
+            options: resolved.path_options,
+        },
+    );
+
+    if distance > allowed {
+        return None;
+    }
+
+    Some(EdgeCandidate {
+        index,
+        id: edge.id.as_str(),
+        distance,
+        order: PaintOrder::edge(visibility, mode, index, edge, paint),
+    })
+}
+
+/// Whether `candidate` outranks `best`.
+///
+/// The higher paint band wins first, then the nearer distance inside one
+/// band, then the higher [`PaintZ::edge_z`], then the later payload entry
+/// (the order `paint_edge_set`'s stable sort uses: ties in payload order,
+/// the later edge on top). A NaN distance ties with nothing and, if stored,
+/// blocks every later candidate; both match the old nearest-only rule.
+#[expect(
+    clippy::float_cmp,
+    reason = "an exact distance tie is what paint order breaks; a margin would reorder near-equal hits"
+)]
+fn edge_replaces(candidate: &EdgeCandidate<'_>, best: &EdgeCandidate<'_>) -> bool {
+    if candidate.order.layer != best.order.layer {
+        return candidate.order.layer > best.order.layer;
+    }
+
+    if candidate.distance != best.distance {
+        return candidate.distance < best.distance;
+    }
+
+    candidate.order >= best.order
+}
+
+/// The best edge hit over the whole payload list.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the tables a pointer event already holds, threaded to each edge"
+)]
+fn edge_best<'a>(
+    edges: &'a [EdgeRender],
+    routed: &[Option<RoutedEdge>],
+    visibility: &EdgeVisibilitySet,
+    paint: &PaintZ,
+    mode: ZIndexMode,
+    flow: Point,
+    width: f64,
+    gate: EdgeHitGate,
+) -> Option<EdgeCandidate<'a>> {
+    let mut nearest: Option<EdgeCandidate<'_>> = None;
+
+    for (index, edge) in edges.iter().enumerate() {
+        let Some(candidate) = edge_candidate(
+            index, edge, routed, visibility, paint, mode, flow, width, gate,
+        ) else {
+            continue;
+        };
+
+        if nearest
+            .as_ref()
+            .is_none_or(|best| edge_replaces(&candidate, best))
+        {
+            nearest = Some(candidate);
+        }
+    }
+
+    nearest
+}
+
+/// The id of the winning edge at `flow`, if any.
 ///
 /// Hit testing reads the shared routed generation and visibility
 /// classifications (callers read both memos untracked): a hit lands on
@@ -82,126 +301,275 @@ fn expanded_bounds(bounds: Rect, allowed: f64) -> Rect {
 /// edge the classification culls never hits, with no dragged-set bypass
 /// (a drag owns the pointer, so no hit can arrive while one runs).
 ///
-/// Nearest distance stays primary. An exact distance tie goes to the edge
-/// with the higher [`PaintZ::edge_z`], and an equal z keeps the later payload
-/// entry, which is the order `paint_edge_set`'s stable sort uses (ties in
-/// payload order, the later edge on top). The comparison is within one edge
-/// layer; the below/above layer stacking stays the canvas layers' own.
-///
 /// `paint` is the edge canvases' z table (`paint_z`), the one
 /// `paint_edge_set` stable-sorts by: it keys on the committed placed
-/// generation, the edges-elevate prop and a tracked selection. Node hits
-/// pass the node islands' snapshot (`paint_z_snapshot`) instead.
-///
-/// An edge whose route-time bounds, grown by its interaction width, do
-/// not contain `flow` is skipped before its distance is measured: the
-/// measured route lies inside the bounds, so such a point is farther
-/// than the width from every point of the route. The distance measure
-/// itself re-routes and re-samples the edge, so this gate saves that
-/// whole route-and-sample for every rejected edge.
+/// generation, the edges-elevate prop and a tracked selection. `mode`
+/// splits the payload across the two edge canvases ([`EdgeVisibility::in_layer`]),
+/// exactly as paint does.
 #[expect(
-    clippy::float_cmp,
-    reason = "an exact distance tie is what paint order breaks; a margin would reorder near-equal hits"
+    clippy::too_many_arguments,
+    reason = "the tables a pointer event already holds, threaded to each edge"
 )]
 pub(super) fn edge_at_flow_point(
     edges: &[EdgeRender],
     routed: &[Option<RoutedEdge>],
     visibility: &EdgeVisibilitySet,
     paint: &PaintZ,
+    mode: ZIndexMode,
     flow: Point,
     width: f64,
     gate: EdgeHitGate,
 ) -> Option<String> {
-    let mut nearest: Option<(&str, f64, i32)> = None;
+    edge_best(edges, routed, visibility, paint, mode, flow, width, gate)
+        .map(|hit| hit.id.to_owned())
+}
 
-    for (index, edge) in edges.iter().enumerate() {
-        let Some(routed_edge) = routed.get(index).and_then(Option::as_ref) else {
-            continue;
-        };
-        let resolved = &routed_edge.resolved;
-        let selectable = match gate {
-            EdgeHitGate::Press { global_selectable } => {
-                gate_open(edge.hidden, resolved.selectable, global_selectable)
+/// The winning canvas target at one pointer position.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum CanvasTarget<'a> {
+    /// The topmost node, at its graph index.
+    Node(PlacedNode<'a>),
+    /// The topmost edge, at its payload index.
+    Edge { index: usize, id: &'a str },
+}
+
+/// Whether no edge can outrank `node`: it paints above the highest edge
+/// band (the regular node band does; the container band does not).
+fn node_wins_outright(node: Option<&(PlacedNode<'_>, PaintOrder)>) -> bool {
+    node.is_some_and(|(_, order)| order.layer > Z_ABOVE_EDGES)
+}
+
+/// The higher stacking key wins; a node keeps an exact cross-kind tie
+/// (impossible while the node and edge bands are disjoint).
+fn winning_target<'a>(
+    node: Option<(PlacedNode<'a>, PaintOrder)>,
+    edge: Option<EdgeCandidate<'a>>,
+) -> Option<CanvasTarget<'a>> {
+    match (node, edge) {
+        (None, None) => None,
+        (Some((node, _)), None) => Some(CanvasTarget::Node(node)),
+        (None, Some(edge)) => Some(CanvasTarget::Edge {
+            index: edge.index,
+            id: edge.id,
+        }),
+        (Some((node, node_order)), Some(edge)) => {
+            if edge.order > node_order {
+                Some(CanvasTarget::Edge {
+                    index: edge.index,
+                    id: edge.id,
+                })
+            } else {
+                Some(CanvasTarget::Node(node))
             }
-            EdgeHitGate::Hover => !edge.hidden,
-        };
-
-        if !selectable {
-            continue;
         }
+    }
+}
 
-        // An unpainted edge cannot be hovered or pressed: the stored
-        // classification carries the hidden and culling verdicts,
-        // exactly as in paint, with no dragged-set bypass.
-        let Some(entry) = visibility.edges.get(index) else {
-            continue;
-        };
+/// The tables one pointer event resolves against, read once from the view's
+/// memos: the live placed nodes, the edge payloads, and the routed,
+/// visibility and paint generations paint reads.
+pub(super) struct HitTables {
+    placed: PlacedNodes,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the memo's generation clones by refcount per event, never the list"
+    )]
+    edges: Rc<Vec<EdgeRender>>,
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the memo's generation clones by refcount per event, never the list"
+    )]
+    routed: Rc<Vec<Option<RoutedEdge>>>,
+    visibility: EdgeVisibilitySet,
+    node_paint: Rc<PaintZ>,
+    edge_paint: Rc<PaintZ>,
+    mode: ZIndexMode,
+}
 
-        if !entry.shown(edge, None) {
-            continue;
-        }
-
-        let allowed = edge_hit_width(edge, width);
-
-        // Reject by the expanded route bounds before measuring: a point
-        // outside them is farther than `allowed` from every route point.
-        // The finite guards keep degenerate widths and bounds on the
-        // distance path below, whose comparisons decide those cases
-        // exactly as before. A huge finite `allowed` can also overflow
-        // the expanded rectangle to non-finite extents (its containment
-        // test then degenerates); those fall through to the measure too.
-        let expanded = expanded_bounds(routed_edge.bounds, allowed);
-
-        if allowed.is_finite()
-            && allowed >= 0.0
-            && routed_edge.bounds.is_finite()
-            && expanded.is_finite()
-            && !expanded.contains_point(flow)
-        {
-            #[cfg(feature = "stats")]
-            crate::stats::record_edge_hit_bounds_rejection();
-
-            continue;
-        }
-
-        #[cfg(feature = "stats")]
-        crate::stats::record_edge_hit_distance_check();
-
-        let distance = distance_to_edge(
-            flow,
-            EdgeHit {
-                id: edge.id.as_str(),
-                source: routed_edge.source,
-                target: routed_edge.target,
-                kind: resolved.kind,
-                options: resolved.path_options,
-            },
-        );
-
-        if distance > allowed {
-            continue;
-        }
-
-        let z = paint.edge_z(edge);
-
-        // Nearest stays primary; an exact tie goes to the higher z within
-        // the edge layer: the higher z first, then the later payload entry
-        // (the stable sort keeps equal-z edges in payload order). A NaN
-        // distance ties with nothing and, if stored, blocks every later
-        // candidate; both match the old nearest-only rule.
-        let replaces = match nearest {
-            None => true,
-            Some((_, best_distance, best_z)) => {
-                distance < best_distance || (distance == best_distance && z >= best_z)
-            }
-        };
-
-        if replaces {
-            nearest = Some((edge.id.as_str(), distance, z));
+impl HitTables {
+    /// Bundles one event's memo reads. Every value is a refcount clone or a
+    /// copy of the memo's cached generation; no list is rebuilt.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "the memo's generation clones by refcount per event, never the list"
+    )]
+    pub(super) fn new(
+        placed: PlacedNodes,
+        edges: Rc<Vec<EdgeRender>>,
+        routed: Rc<Vec<Option<RoutedEdge>>>,
+        visibility: EdgeVisibilitySet,
+        node_paint: Rc<PaintZ>,
+        edge_paint: Rc<PaintZ>,
+        mode: ZIndexMode,
+    ) -> Self {
+        Self {
+            placed,
+            edges,
+            routed,
+            visibility,
+            node_paint,
+            edge_paint,
+            mode,
         }
     }
 
-    nearest.map(|(id, _, _)| id.to_owned())
+    /// The winning target at `flow`: the best node and the best edge
+    /// compared by the shared stacking key, so a node does not always win.
+    ///
+    /// `width` is the global edge interaction width and `gate` the
+    /// per-event selectable rules. The node search reads the node paint
+    /// snapshot and the edge search the edge canvas table, so each hit
+    /// follows the stacking its paint path uses.
+    pub(super) fn target(
+        &self,
+        flow: Point,
+        width: f64,
+        gate: EdgeHitGate,
+    ) -> Option<CanvasTarget<'_>> {
+        let node = node_candidate(&self.placed, flow, &self.node_paint);
+
+        // No edge paints above the regular node band: a node there wins
+        // outright, without scanning a single edge (the common node hover).
+        if node_wins_outright(node.as_ref()) {
+            return node.map(|(entry, _)| CanvasTarget::Node(entry));
+        }
+
+        let edge = edge_best(
+            &self.edges,
+            &self.routed,
+            &self.visibility,
+            &self.edge_paint,
+            self.mode,
+            flow,
+            width,
+            gate,
+        );
+
+        winning_target(node, edge)
+    }
+
+    /// The edge index under `flow` for a hover, or `None` when a node wins.
+    ///
+    /// The node lookup runs once for both the sticky re-test and the full
+    /// scan. The previously hovered edge keeps the hover while it still
+    /// hits and stacks above the node under the pointer, so overlapping
+    /// strokes do not flicker — unless an edge from a strictly higher paint
+    /// band also hits, which displaces it by paint order; otherwise the
+    /// best edge is taken. The challenger check walks only the precomputed
+    /// above-nodes indices (O(A) in the above-band count, not the whole
+    /// payload) and is skipped outright in `Manual` mode or when the
+    /// sticky edge already paints in the top edge band, where no higher
+    /// band exists.
+    pub(super) fn hover_edge(
+        &self,
+        flow: Point,
+        width: f64,
+        previous: Option<usize>,
+    ) -> Option<usize> {
+        let node = node_candidate(&self.placed, flow, &self.node_paint);
+
+        // No edge paints above the regular node band: skip both edge
+        // attempts, as the node-first hover always did.
+        if node_wins_outright(node.as_ref()) {
+            return None;
+        }
+
+        if let Some(index) = previous {
+            let sticky = self.edges.get(index).and_then(|edge| {
+                edge_candidate(
+                    index,
+                    edge,
+                    &self.routed,
+                    &self.visibility,
+                    &self.edge_paint,
+                    self.mode,
+                    flow,
+                    width,
+                    EdgeHitGate::Hover,
+                )
+            });
+
+            if let Some(candidate) = sticky {
+                let sticky_layer = candidate.order.layer;
+
+                if matches!(
+                    winning_target(node, Some(candidate)),
+                    Some(CanvasTarget::Edge { .. })
+                ) {
+                    // Within its own band the sticky edge keeps the hover
+                    // without a rescan; only a hitting edge from a strictly
+                    // higher band displaces it, as paint order (and
+                    // `target`) would resolve. No higher band exists in
+                    // `Manual` mode (every edge is below-band there, so the
+                    // mode-independent potential-above list must never be
+                    // scanned) or when the sticky edge already paints in
+                    // the top band. Otherwise only the precomputed
+                    // above-nodes indices are challenger candidates —
+                    // exactly the above-band edges in a non-`Manual` mode —
+                    // so same-band edges cost nothing here.
+                    if self.mode == ZIndexMode::Manual || sticky_layer >= Z_ABOVE_EDGES {
+                        return Some(index);
+                    }
+
+                    let mut higher: Option<EdgeCandidate<'_>> = None;
+
+                    for &other_index in self.visibility.above_node_indices.iter() {
+                        let Some(edge) = self.edges.get(other_index) else {
+                            continue;
+                        };
+
+                        let Some(challenger) = edge_candidate(
+                            other_index,
+                            edge,
+                            &self.routed,
+                            &self.visibility,
+                            &self.edge_paint,
+                            self.mode,
+                            flow,
+                            width,
+                            EdgeHitGate::Hover,
+                        ) else {
+                            continue;
+                        };
+
+                        if higher
+                            .as_ref()
+                            .is_none_or(|best| edge_replaces(&challenger, best))
+                        {
+                            higher = Some(challenger);
+                        }
+                    }
+
+                    return Some(higher.map_or(index, |challenger| challenger.index));
+                }
+            }
+        }
+
+        let edge = edge_best(
+            &self.edges,
+            &self.routed,
+            &self.visibility,
+            &self.edge_paint,
+            self.mode,
+            flow,
+            width,
+            EdgeHitGate::Hover,
+        );
+
+        match winning_target(node, edge) {
+            Some(CanvasTarget::Edge { index, .. }) => Some(index),
+            _ => None,
+        }
+    }
+
+    /// Whether an edge wins the press at `flow`: the node view deferring to
+    /// the pane's resolution asks this.
+    pub(super) fn edge_owns_press(&self, flow: Point, width: f64, global_selectable: bool) -> bool {
+        matches!(
+            self.target(flow, width, EdgeHitGate::Press { global_selectable }),
+            Some(CanvasTarget::Edge { .. })
+        )
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +653,7 @@ mod tests {
                 &routed,
                 &visibility,
                 &z,
+                ZIndexMode::Manual,
                 point,
                 10.0,
                 EdgeHitGate::Hover,
@@ -355,7 +724,7 @@ mod tests {
             let selected: BTreeSet<String> = selected.iter().map(|id| (*id).to_owned()).collect();
             let z = PaintZ::new(&placed, mode, true, &selected, &BTreeSet::new());
 
-            node_at_flow_point(&placed, point, &z).map(|entry| entry.payload.id.clone())
+            node_candidate(&placed, point, &z).map(|(entry, _)| entry.payload.id.clone())
         };
 
         assert_eq!(
@@ -449,6 +818,7 @@ mod tests {
                 &routed,
                 &visibility,
                 &z,
+                ZIndexMode::Manual,
                 point,
                 10.0,
                 EdgeHitGate::Hover,
@@ -579,20 +949,25 @@ mod tests {
     /// The unfiltered reference: the same selectable, visibility, width and
     /// paint-order gates as [`edge_at_flow_point`], but every surviving edge
     /// is measured with `distance_to_edge` and none is bounds-rejected.
+    /// The ordering itself is the component's own ([`edge_replaces`] over
+    /// [`PaintOrder`]), so only the bounds gate is being cross-checked
+    /// here; the ordering directions are pinned by the dedicated
+    /// cross-layer tests in this module.
     #[expect(
-        clippy::float_cmp,
-        reason = "an exact distance tie is what paint order breaks; a margin would reorder near-equal hits"
+        clippy::too_many_arguments,
+        reason = "a test reference mirrors the component's tables argument for argument"
     )]
     fn brute_force_hit(
         edges: &[EdgeRender],
         routed: &[Option<RoutedEdge>],
         visibility: &EdgeVisibilitySet,
         paint: &PaintZ,
+        mode: ZIndexMode,
         flow: Point,
         width: f64,
         gate: EdgeHitGate,
     ) -> Option<String> {
-        let mut nearest: Option<(&str, f64, i32)> = None;
+        let mut nearest: Option<EdgeCandidate<'_>> = None;
 
         for (index, edge) in edges.iter().enumerate() {
             let Some(routed_edge) = routed.get(index).and_then(Option::as_ref) else {
@@ -633,23 +1008,22 @@ mod tests {
                 continue;
             }
 
-            let z = paint.edge_z(edge);
-
-            // The same order as the component path: nearest first, then the
-            // higher z, then the later payload entry on an exact tie.
-            let replaces = match nearest {
-                None => true,
-                Some((_, best_distance, best_z)) => {
-                    distance < best_distance || (distance == best_distance && z >= best_z)
-                }
+            let candidate = EdgeCandidate {
+                index,
+                id: edge.id.as_str(),
+                distance,
+                order: PaintOrder::edge(visibility, mode, index, edge, paint),
             };
 
-            if replaces {
-                nearest = Some((edge.id.as_str(), distance, z));
+            if nearest
+                .as_ref()
+                .is_none_or(|best| edge_replaces(&candidate, best))
+            {
+                nearest = Some(candidate);
             }
         }
 
-        nearest.map(|(id, _, _)| id.to_owned())
+        nearest.map(|hit| hit.id.to_owned())
     }
 
     #[test]
@@ -705,12 +1079,21 @@ mod tests {
                         &routed,
                         &visibility,
                         &paint,
+                        ZIndexMode::Basic,
                         *point,
                         width,
                         gate,
                     );
-                    let want =
-                        brute_force_hit(&edges, &routed, &visibility, &paint, *point, width, gate);
+                    let want = brute_force_hit(
+                        &edges,
+                        &routed,
+                        &visibility,
+                        &paint,
+                        ZIndexMode::Basic,
+                        *point,
+                        width,
+                        gate,
+                    );
 
                     assert_eq!(
                         got, want,
@@ -731,6 +1114,7 @@ mod tests {
                 &routed,
                 &visibility,
                 &paint,
+                ZIndexMode::Basic,
                 shared,
                 10.0,
                 EdgeHitGate::Hover,
@@ -888,6 +1272,7 @@ mod tests {
                 &routed,
                 &visibility,
                 &paint,
+                ZIndexMode::Manual,
                 point,
                 0.0,
                 EdgeHitGate::Hover,
@@ -922,8 +1307,26 @@ mod tests {
             },
             EdgeHitGate::Hover,
         ] {
-            let got = edge_at_flow_point(&edges, &routed, &visibility, &z, point, 10.0, gate);
-            let want = brute_force_hit(&edges, &routed, &visibility, &z, point, 10.0, gate);
+            let got = edge_at_flow_point(
+                &edges,
+                &routed,
+                &visibility,
+                &z,
+                ZIndexMode::Basic,
+                point,
+                10.0,
+                gate,
+            );
+            let want = brute_force_hit(
+                &edges,
+                &routed,
+                &visibility,
+                &z,
+                ZIndexMode::Basic,
+                point,
+                10.0,
+                gate,
+            );
 
             assert_eq!(
                 got.as_deref(),
@@ -952,6 +1355,7 @@ mod tests {
             &routed,
             &visibility,
             &paint,
+            ZIndexMode::Basic,
             Point {
                 x: 10_000.0,
                 y: 10_000.0,
@@ -972,6 +1376,7 @@ mod tests {
             &routed,
             &visibility,
             &paint,
+            ZIndexMode::Basic,
             Point { x: 175.0, y: 28.0 },
             10.0,
             EdgeHitGate::Hover,
@@ -986,6 +1391,402 @@ mod tests {
         assert!(
             after_near.edge_hit_distance_checks > after_far.edge_hit_distance_checks,
             "a near point reaches the distance measure: far {after_far:?} near {after_near:?}",
+        );
+    }
+
+    /// A node with an explicit box, z and optional parent.
+    fn boxed_node(
+        id: &str,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        z: i32,
+        parent: Option<&str>,
+    ) -> NodeRender {
+        let mut node = NodeRender {
+            width: Some(width),
+            height: Some(height),
+            ..NodeRender::new(id, x, y, id)
+        };
+        node.z_index = Some(z);
+        node.parent_id = parent.map(str::to_owned);
+
+        node
+    }
+
+    /// Routes every edge over `placed`, as the view's routed memo does.
+    fn route_all(placed: &PlacedNodes, edges: &[EdgeRender]) -> Vec<Option<RoutedEdge>> {
+        let registry = crate::components::connect::HandleRegistry::default();
+
+        edges
+            .iter()
+            .map(|edge| {
+                crate::components::flow_view::placement::route_edge(
+                    edge,
+                    placed,
+                    &registry,
+                    None,
+                    crate::core::hit::ConnectionMode::Strict,
+                )
+            })
+            .collect()
+    }
+
+    /// The hit tables over one node/edge set, both paint tables in `mode`.
+    fn hit_tables(placed: &PlacedNodes, edges: &[EdgeRender], mode: ZIndexMode) -> HitTables {
+        let routed = route_all(placed, edges);
+        let visibility =
+            crate::components::flow_view::placement::derive_edge_visibility(placed, edges, None);
+        let paint = || {
+            Rc::new(PaintZ::new(
+                placed,
+                mode,
+                true,
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+            ))
+        };
+
+        HitTables::new(
+            placed.clone(),
+            Rc::new(edges.to_vec()),
+            Rc::new(routed),
+            visibility,
+            paint(),
+            paint(),
+            mode,
+        )
+    }
+
+    /// The winning target's name: a node id or an edge id.
+    fn target_name(tables: &HitTables, flow: Point, gate: EdgeHitGate) -> Option<String> {
+        tables.target(flow, 10.0, gate).map(|target| match target {
+            CanvasTarget::Node(node) => node.payload.id.clone(),
+            CanvasTarget::Edge { id, .. } => id.to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_regular_node_outstacks_a_container_whatever_its_z() {
+        // `g` is a container (`c` names it parent): 300 x 200 at the origin.
+        // `c` covers its top-left corner and `r` its top-right strip; both
+        // carry z 0 against the container's z 1000.
+        let placed = place_nodes(
+            Rc::new(vec![
+                boxed_node("g", 0.0, 0.0, 300.0, 200.0, 1000, None),
+                boxed_node("c", 0.0, 0.0, 150.0, 56.0, 0, Some("g")),
+                boxed_node("r", 150.0, 0.0, 150.0, 56.0, 0, None),
+            ]),
+            Point::default(),
+        );
+        // Manual mode compares the raw z: only the band can lift a node.
+        let tables = hit_tables(&placed, &[], ZIndexMode::Manual);
+        let hover = |x: f64, y: f64| target_name(&tables, Point { x, y }, EdgeHitGate::Hover);
+
+        assert_eq!(
+            hover(75.0, 28.0).as_deref(),
+            Some("c"),
+            "a child in the regular node band beats its container's z 1000",
+        );
+        assert_eq!(
+            hover(225.0, 28.0).as_deref(),
+            Some("r"),
+            "a regular node beats an overlapping container's z 1000",
+        );
+    }
+
+    /// The cross-layer graph: container `g` (400 x 300, z 1000), its child
+    /// `k`, regular node `r` inside `g`, and two straight edges crossing
+    /// `g`: `above` (`k` -> `b`, an above-nodes edge) and `below`
+    /// (`a` -> `d`, a below-nodes edge), with `a`, `b` and `d` outside.
+    fn cross_layer_fixture() -> (PlacedNodes, Vec<EdgeRender>) {
+        let placed = place_nodes(
+            Rc::new(vec![
+                boxed_node("g", 0.0, 0.0, 400.0, 300.0, 1000, None),
+                boxed_node("k", 10.0, 10.0, 50.0, 20.0, 0, Some("g")),
+                boxed_node("r", 300.0, 60.0, 100.0, 60.0, 0, None),
+                boxed_node("a", -100.0, 150.0, 50.0, 20.0, 0, None),
+                boxed_node("b", 600.0, 150.0, 50.0, 20.0, 0, None),
+                boxed_node("d", 700.0, 150.0, 50.0, 20.0, 0, None),
+            ]),
+            Point::default(),
+        );
+        let edge = |id: &str, source: &str, target: &str| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            kind: Some(crate::bridge::EdgeKind::Straight),
+            ..EdgeRender::default()
+        };
+
+        (
+            placed,
+            vec![edge("above", "k", "b"), edge("below", "a", "d")],
+        )
+    }
+
+    #[test]
+    fn an_edge_hit_follows_the_canvas_band_order() {
+        let (placed, edges) = cross_layer_fixture();
+        let tables = hit_tables(&placed, &edges, ZIndexMode::Basic);
+
+        // `above` runs (60, 20) -> (600, 160); `below` runs (-50, 160) ->
+        // (700, 160). Every point lies inside the container `g`.
+        let on_above_over_container = Point { x: 195.0, y: 55.0 };
+        let on_above_over_regular = Point { x: 330.0, y: 90.0 };
+        let on_below_over_container = Point { x: 150.0, y: 160.0 };
+
+        for gate in [
+            EdgeHitGate::Hover,
+            EdgeHitGate::Press {
+                global_selectable: true,
+            },
+        ] {
+            assert_eq!(
+                target_name(&tables, on_above_over_container, gate).as_deref(),
+                Some("above"),
+                "an above-nodes edge beats the container under it through {gate:?}",
+            );
+            assert_eq!(
+                target_name(&tables, on_below_over_container, gate).as_deref(),
+                Some("g"),
+                "a below-nodes edge loses to the container over it through {gate:?}",
+            );
+            assert_eq!(
+                target_name(&tables, on_above_over_regular, gate).as_deref(),
+                Some("r"),
+                "a regular node beats the above-nodes edge crossing it through {gate:?}",
+            );
+        }
+
+        assert_eq!(
+            tables.hover_edge(on_above_over_container, 10.0, None),
+            Some(0),
+            "the hover picks the above-nodes edge",
+        );
+        assert_eq!(
+            tables.hover_edge(on_below_over_container, 10.0, None),
+            None,
+            "the hover leaves a below-nodes edge to the container",
+        );
+    }
+
+    #[test]
+    fn cross_layer_edge_hits_match_the_unfiltered_measure() {
+        let (placed, edges) = cross_layer_fixture();
+        let routed = route_all(&placed, &edges);
+        let visibility =
+            crate::components::flow_view::placement::derive_edge_visibility(&placed, &edges, None);
+        let paint = PaintZ::new(
+            &placed,
+            ZIndexMode::Basic,
+            true,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
+
+        let mut points = Vec::new();
+        let mut lcg = Lcg(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..300 {
+            points.push(Point {
+                x: -150.0 + 1000.0 * lcg.unit(),
+                y: -100.0 + 600.0 * lcg.unit(),
+            });
+        }
+        // On both routes, and where they cross at (600, 160): there both
+        // distances tie at zero, so only the band order separates them.
+        points.push(Point { x: 195.0, y: 55.0 });
+        points.push(Point { x: 150.0, y: 160.0 });
+        points.push(Point { x: 600.0, y: 160.0 });
+
+        for point in points {
+            for width in [0.0, 10.0] {
+                for gate in [
+                    EdgeHitGate::Hover,
+                    EdgeHitGate::Press {
+                        global_selectable: true,
+                    },
+                ] {
+                    let got = edge_at_flow_point(
+                        &edges,
+                        &routed,
+                        &visibility,
+                        &paint,
+                        ZIndexMode::Basic,
+                        point,
+                        width,
+                        gate,
+                    );
+                    let want = brute_force_hit(
+                        &edges,
+                        &routed,
+                        &visibility,
+                        &paint,
+                        ZIndexMode::Basic,
+                        point,
+                        width,
+                        gate,
+                    );
+
+                    assert_eq!(
+                        got, want,
+                        "point {point:?} at width {width} through {gate:?} must match the unfiltered measure",
+                    );
+                }
+            }
+        }
+
+        // The crossing point ties both edges at distance zero: the
+        // above-nodes band must win over the later below-nodes payload
+        // entry, proving the band is compared, not only carried.
+        assert_eq!(
+            edge_at_flow_point(
+                &edges,
+                &routed,
+                &visibility,
+                &paint,
+                ZIndexMode::Basic,
+                Point { x: 600.0, y: 160.0 },
+                10.0,
+                EdgeHitGate::Hover,
+            )
+            .as_deref(),
+            Some("above"),
+            "the above-nodes band wins the equal-distance tie",
+        );
+    }
+
+    #[test]
+    fn the_sticky_hover_retests_the_hovered_edge_not_the_first() {
+        let placed = place_nodes(
+            Rc::new(vec![
+                boxed_node("a", 0.0, 0.0, 150.0, 56.0, 0, None),
+                boxed_node("b", 200.0, 0.0, 150.0, 56.0, 0, None),
+                boxed_node("c", 0.0, 400.0, 150.0, 56.0, 0, None),
+                boxed_node("d", 200.0, 400.0, 150.0, 56.0, 0, None),
+            ]),
+            Point::default(),
+        );
+        let edge = |id: &str, source: &str, target: &str| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            ..EdgeRender::default()
+        };
+        let edges = vec![edge("first", "a", "b"), edge("second", "c", "d")];
+        let tables = hit_tables(&placed, &edges, ZIndexMode::Manual);
+        // On the first edge's route, far from the second's.
+        let on_first = Point { x: 175.0, y: 28.0 };
+
+        assert_eq!(
+            tables.hover_edge(on_first, 10.0, Some(1)),
+            Some(0),
+            "the hovered edge's own route is re-tested and misses, so the scan picks the first",
+        );
+        assert_eq!(
+            tables.hover_edge(on_first, 10.0, Some(0)),
+            Some(0),
+            "the hovered edge keeps the hover while its route still hits",
+        );
+    }
+
+    #[test]
+    fn the_sticky_hover_short_circuits_the_full_scan() {
+        let placed = place_nodes(
+            Rc::new(vec![
+                boxed_node("a", 0.0, 0.0, 150.0, 56.0, 0, None),
+                boxed_node("b", 200.0, 0.0, 150.0, 56.0, 0, None),
+            ]),
+            Point::default(),
+        );
+        let edge = |id: &str| EdgeRender {
+            id: id.to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+        let edges = vec![edge("e0"), edge("e1"), edge("e2")];
+        let tables = hit_tables(&placed, &edges, ZIndexMode::Manual);
+        let point = Point { x: 175.0, y: 28.0 };
+
+        // Three identical routes: a full scan keeps the last entry (equal
+        // distance, equal z), so keeping the middle one proves the hovered
+        // edge short-circuited the scan. The exact distance-check count is
+        // not asserted: the counters are process-global and sibling tests
+        // add to them concurrently (`stats::test_guard`'s own note), so
+        // only the resolved edge can pin the short-circuit.
+        assert_eq!(tables.hover_edge(point, 10.0, Some(1)), Some(1));
+        assert_eq!(tables.hover_edge(point, 10.0, None), Some(2));
+    }
+
+    #[test]
+    fn the_sticky_hover_yields_to_a_higher_band_edge() {
+        // A dedicated crossing fixture: `above` runs (60, 20) -> (600, 160)
+        // and `below` runs (-50, 120) -> (700, 120); they cross at
+        // (445.71.., 120), a point no node covers (the container spans
+        // x 0..200 and every endpoint sits far off), so the rows below
+        // test edge-vs-edge band order, not a node over either edge.
+        let placed = place_nodes(
+            Rc::new(vec![
+                boxed_node("g", 0.0, 0.0, 200.0, 200.0, 1000, None),
+                boxed_node("k", 10.0, 10.0, 50.0, 20.0, 0, Some("g")),
+                boxed_node("a", -100.0, 110.0, 50.0, 20.0, 0, None),
+                boxed_node("b", 600.0, 150.0, 50.0, 20.0, 0, None),
+                boxed_node("d", 700.0, 110.0, 50.0, 20.0, 0, None),
+            ]),
+            Point::default(),
+        );
+        let edge = |id: &str, source: &str, target: &str| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            kind: Some(crate::bridge::EdgeKind::Straight),
+            ..EdgeRender::default()
+        };
+        let edges = vec![edge("above", "k", "b"), edge("below", "a", "d")];
+        let tables = hit_tables(&placed, &edges, ZIndexMode::Basic);
+
+        assert_eq!(
+            *tables.visibility.above_node_indices,
+            vec![0],
+            "only the above-nodes edge is a sticky challenger candidate",
+        );
+        let crossing = Point {
+            x: 60.0 + 540.0 * 5.0 / 7.0,
+            y: 120.0,
+        };
+        // On `below` alone: beyond the interaction width of `above`.
+        let on_below_only = Point { x: 500.0, y: 120.0 };
+
+        assert_eq!(
+            tables.hover_edge(on_below_only, 10.0, Some(1)),
+            Some(1),
+            "on the below edge alone the sticky hover stays below",
+        );
+        assert_eq!(
+            tables.hover_edge(crossing, 10.0, Some(1)),
+            Some(0),
+            "at the crossing a hitting above-band edge displaces the sticky below edge",
+        );
+        assert_eq!(
+            tables.hover_edge(crossing, 10.0, Some(0)),
+            Some(0),
+            "at the crossing the sticky above edge keeps the hover",
+        );
+        assert_eq!(
+            target_name(&tables, crossing, EdgeHitGate::Hover).as_deref(),
+            Some("above"),
+            "the joint target resolves the crossing to the above edge, as the sticky hover now does",
+        );
+
+        // In `Manual` mode every edge is below-band, so no challenger can
+        // displace the sticky edge even where the routes cross.
+        let manual = hit_tables(&placed, &edges, ZIndexMode::Manual);
+        assert_eq!(
+            manual.hover_edge(crossing, 10.0, Some(1)),
+            Some(1),
+            "manual mode has no above band, so the sticky below edge keeps the hover",
         );
     }
 }

@@ -502,6 +502,337 @@ mod tests {
         Ok(())
     }
 
+    /// The cross-layer hit graph: container `g` with child `k`, regular node
+    /// `r` over `g`, an above-nodes edge `above` (`k` -> `b`) and a
+    /// below-nodes edge `below` (`a` -> `d`) crossing `g`.
+    ///
+    /// The 1 x 1 probes sit at exact flow points so a selector-centered
+    /// hover or right click lands where the test wants: on `above` over the
+    /// container, on `below` over the container, and on `above` over `r`.
+    /// The `probe-in-g-*` probes render inside the container's own node view
+    /// at the same two edge-crossing points, so a selector press on them is
+    /// delivered through the node view itself. `initial_viewport` seeds the
+    /// canvas: unset (identity) for `CrossLayerHitHost`, zoomed and panned
+    /// for `ZoomedCrossLayerHitHost`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one fixture host builds the whole cross-layer graph and its readouts"
+    )]
+    fn cross_layer_graph_host(initial_viewport: Option<Viewport>) -> impl IntoElement {
+        let log = signal(Vec::<String>::new());
+        let push = move |entry: String| {
+            log.update(|entries| entries.push(entry));
+        };
+
+        let node = |id: &str, x: f64, y: f64, w: f64, h: f64, z: i32, parent: Option<&str>| {
+            let mut node = NodeRender::new(id, x, y, id.to_uppercase());
+            node.width = Some(w);
+            node.height = Some(h);
+            node.z_index = Some(z);
+            node.parent_id = parent.map(str::to_owned);
+
+            node
+        };
+        let edge = |id: &str, source: &str, target: &str| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            kind: Some(crate::bridge::EdgeKind::Straight),
+            ..EdgeRender::default()
+        };
+
+        let nodes = vec![
+            node("g", 0.0, 0.0, 400.0, 300.0, 1000, None),
+            node("k", 10.0, 10.0, 50.0, 20.0, 0, Some("g")),
+            node("r", 300.0, 60.0, 100.0, 60.0, 0, None),
+            node("a", -100.0, 150.0, 50.0, 20.0, 0, None),
+            node("b", 600.0, 150.0, 50.0, 20.0, 0, None),
+            node("d", 700.0, 150.0, 50.0, 20.0, 0, None),
+        ];
+        let edges = vec![edge("above", "k", "b"), edge("below", "a", "d")];
+        let probe = |id: &str, x: f32, y: f32| {
+            view()
+                .absolute()
+                .left(px(x))
+                .top(px(y))
+                .w(px(1.0))
+                .h(px(1.0))
+                .test_id(id)
+        };
+
+        view()
+            .size_full()
+            .bg(move || theme().background)
+            .child(
+                nsh_flow_view()
+                    .nodes(nodes)
+                    .edges(edges)
+                    .default_viewport(initial_viewport)
+                    .render_node(|node: &NodeRender| {
+                        let probe = |id: &str, x: f32, y: f32| {
+                            view()
+                                .absolute()
+                                .left(px(x))
+                                .top(px(y))
+                                .w(px(1.0))
+                                .h(px(1.0))
+                                .test_id(id)
+                        };
+                        let content = view().child(text(node.label.clone()));
+
+                        // Only the container carries the in-node probes, at
+                        // the same flow points as the outer probes (`g` sits
+                        // at the flow origin, so local == global here).
+                        if node.id == "g" {
+                            content
+                                .child(probe("probe-in-g-above", 195.0, 55.0))
+                                .child(probe("probe-in-g-below", 150.0, 160.0))
+                                .into_element()
+                        } else {
+                            content.into_element()
+                        }
+                    })
+                    .on_edge_mouse_enter(move |event: &EdgePointerEvent| {
+                        push(format!("edge enter {}", event.edge.id));
+                    })
+                    .on_edge_mouse_leave(move |event: &EdgePointerEvent| {
+                        push(format!("edge leave {}", event.edge.id));
+                    })
+                    .on_node_click(move |event: &NodePointerEvent| {
+                        push(format!("nodeclick {}", event.node.id));
+                    })
+                    .on_edge_click(move |event: &EdgePointerEvent| {
+                        push(format!("edgeclick {}", event.edge.id));
+                    })
+                    .on_node_context_menu(move |event: &NodeContextMenuEvent| {
+                        push(format!("nodecontext {}", event.node.id));
+                    })
+                    .on_edge_context_menu(move |event: &EdgeContextMenuEvent| {
+                        push(format!("edgecontext {}", event.edge.id));
+                    })
+                    .on_pane_context_menu(move |_event: &PaneEvent| {
+                        push("panecontext".to_owned());
+                    })
+                    .on_aux_click(move |event: &AuxClickEvent| {
+                        let target = event
+                            .node
+                            .as_ref()
+                            .map(|node| node.id.clone())
+                            .or_else(|| event.edge.as_ref().map(|edge| edge.id.clone()))
+                            .unwrap_or_else(|| "pane".to_owned());
+
+                        push(format!("aux {target}"));
+                    })
+                    .on_pane_press(move |_event: &PaneEvent| {
+                        push("panepress".to_owned());
+                    })
+                    .child(probe("probe-above", 195.0, 55.0))
+                    .child(probe("probe-below", 150.0, 160.0))
+                    .child(probe("probe-regular", 330.0, 90.0)),
+            )
+            .child(
+                view()
+                    .absolute()
+                    .top(px(500.0))
+                    .left(px(0.0))
+                    .child(text(move || log.get().join(" | ")).test_id("hit-readout")),
+            )
+    }
+
+    /// The cross-layer graph at the identity viewport.
+    #[component]
+    fn CrossLayerHitHost() -> impl IntoElement {
+        cross_layer_graph_host(None)
+    }
+
+    /// The cross-layer graph at zoom 2 over a (100, 50) pan, for the
+    /// zoomed node-press deferral test.
+    #[component]
+    fn ZoomedCrossLayerHitHost() -> impl IntoElement {
+        cross_layer_graph_host(Some(Viewport {
+            x: 100.0,
+            y: 50.0,
+            zoom: 2.0,
+        }))
+    }
+
+    #[test]
+    fn cross_layer_targets_agree_across_pointer_paths() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<CrossLayerHitHost>())?;
+        app.wait_for("G")?;
+
+        let readout = |app: &Headless| app.screen().texts().join(" | ");
+
+        // Hover: the above-nodes edge beats the container; the below-nodes
+        // edge does not, and the regular node band wins over every edge.
+        app.hover("probe-above")?;
+        wait_log(&mut app, "edge enter above")?;
+        app.hover("probe-regular")?;
+        app.hover("probe-below")?;
+        wait_log(&mut app, "edge leave above")?;
+        let seen = readout(&app);
+        if seen.matches("edge enter").count() != 1 {
+            return Err(format!("a node hover entered an edge below it: {seen}"));
+        }
+
+        // Context menu: the same targets.
+        app.right_click("probe-above")?;
+        wait_log(&mut app, "edgecontext above")?;
+        app.right_click("probe-below")?;
+        wait_log(&mut app, "nodecontext g")?;
+        app.right_click("probe-regular")?;
+        wait_log(&mut app, "nodecontext r")?;
+        let seen = readout(&app);
+        if seen.contains("panecontext") {
+            return Err(format!(
+                "a context menu over a target reported the pane: {seen}"
+            ));
+        }
+
+        // Aux click: the same targets.
+        app.press_button(
+            "flow",
+            Some(point(px(195.0), px(55.0))),
+            MouseButton::Middle,
+        )?;
+        wait_log(&mut app, "aux above")?;
+        app.press_button(
+            "flow",
+            Some(point(px(150.0), px(160.0))),
+            MouseButton::Middle,
+        )?;
+        wait_log(&mut app, "aux g")?;
+        app.press_button(
+            "flow",
+            Some(point(px(330.0), px(90.0))),
+            MouseButton::Middle,
+        )?;
+        wait_log(&mut app, "aux r")?;
+
+        // Primary press: the pane resolves the above-nodes edge and owns it
+        // alone (no node click under the edge). At the below-edge probe the
+        // pane side resolves the container and stays silent; headless
+        // `press_at("flow", ..)` reaches only the root canvas handler, so it
+        // never delivers to the node view there — node-view delivery of a
+        // container click is proven by the selector press below, and
+        // press-gate agreement at that exact point is covered by the unit
+        // tests (`an_edge_hit_follows_the_canvas_band_order` Press gate /
+        // HitTables).
+        app.press_at("flow", point(px(195.0), px(55.0)))?;
+        wait_log(&mut app, "edgeclick above")?;
+        let seen = readout(&app);
+        if seen.matches("edgeclick").count() != 1
+            || !seen.contains("edgeclick above")
+            || seen.matches("nodeclick").count() != 0
+        {
+            return Err(format!(
+                "the above-nodes press was not owned by the edge alone: {seen}"
+            ));
+        }
+
+        app.press_at("flow", point(px(150.0), px(160.0)))?;
+        let seen = readout(&app);
+        if seen.matches("edgeclick").count() != 1 || seen.contains("panepress") {
+            return Err(format!(
+                "the below-nodes press did not stay silent on the pane side: {seen}"
+            ));
+        }
+
+        app.press_at("flow", point(px(800.0), px(500.0)))?;
+        wait_log(&mut app, "panepress")?;
+
+        // The selector press lands on the container node itself (not on the
+        // below-edge probe point) and reaches its node-view handler.
+        app.press("label:node g")?;
+        wait_log(&mut app, "nodeclick g")?;
+        let seen = readout(&app);
+        if seen.matches("edgeclick").count() != 1 {
+            return Err(format!("the below-nodes press acted on an edge: {seen}"));
+        }
+        if seen.matches("nodeclick").count() != 1 || !seen.contains("nodeclick g") {
+            return Err(format!(
+                "the container press was not owned by the container alone: {seen}"
+            ));
+        }
+
+        // Maximal node-side probes: presses delivered through the container's
+        // own node view at the edge-crossing points. The above-nodes edge
+        // owns the press there too (the node view defers: no new node
+        // click), and under the below-nodes edge the container's click
+        // lands (exactly one new node click).
+        let nodeclicks_before = readout(&app).matches("nodeclick").count();
+        app.press("probe-in-g-above")?;
+        app.wait(Duration::from_millis(100))?;
+        let seen = readout(&app);
+        if seen.matches("nodeclick").count() != nodeclicks_before {
+            return Err(format!(
+                "the in-container above press reported a node click: {seen}"
+            ));
+        }
+
+        let nodeclicks_before = readout(&app).matches("nodeclick").count();
+        app.press("probe-in-g-below")?;
+        app.wait_until(
+            "the in-container below press",
+            Duration::from_secs(2),
+            |screen| screen.texts().join(" | ").matches("nodeclick").count() > nodeclicks_before,
+        )?;
+        let seen = readout(&app);
+        if seen.matches("nodeclick").count() != nodeclicks_before + 1 {
+            return Err(format!(
+                "the in-container below press was not owned by the container: {seen}"
+            ));
+        }
+
+        Ok(())
+    }
+
+    /// At zoom 2 over a (100, 50) pan, the container's press deferral still
+    /// resolves the flow point: the in-container above probe defers to the
+    /// above-nodes edge (no node click), and the below probe lands on the
+    /// container (exactly one new node click).
+    #[test]
+    fn cross_layer_node_presses_defer_at_zoom() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ZoomedCrossLayerHitHost>())?;
+        app.wait_for("G")?;
+
+        let readout = |app: &Headless| app.screen().texts().join(" | ");
+
+        // The zoom actually applied: a pane press at screen (490, 160) is
+        // flow (195, 55) only under zoom 2 over a (100, 50) pan, where the
+        // above-nodes edge owns it over the container.
+        app.press_at("flow", point(px(490.0), px(160.0)))?;
+        wait_log(&mut app, "edgeclick above")?;
+
+        let nodeclicks_before = readout(&app).matches("nodeclick").count();
+        app.press("probe-in-g-above")?;
+        app.wait(Duration::from_millis(100))?;
+        let seen = readout(&app);
+        if seen.matches("nodeclick").count() != nodeclicks_before {
+            return Err(format!(
+                "the zoomed in-container above press reported a node click: {seen}"
+            ));
+        }
+
+        let nodeclicks_before = readout(&app).matches("nodeclick").count();
+        app.press("probe-in-g-below")?;
+        app.wait_until(
+            "the zoomed in-container below press",
+            Duration::from_secs(2),
+            |screen| screen.texts().join(" | ").matches("nodeclick").count() > nodeclicks_before,
+        )?;
+        let seen = readout(&app);
+        if seen.matches("nodeclick").count() != nodeclicks_before + 1
+            || !seen.contains("nodeclick g")
+        {
+            return Err(format!(
+                "the zoomed in-container below press was not owned by the container: {seen}"
+            ));
+        }
+
+        Ok(())
+    }
+
     /// A host whose canvas uses a 20-point threshold for pane and node drags.
     #[component]
     fn ThresholdHost() -> impl IntoElement {
