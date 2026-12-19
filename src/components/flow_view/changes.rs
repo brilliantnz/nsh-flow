@@ -68,6 +68,8 @@ pub(super) fn node_changes_between(
             || cleared(&previous.origin, &node.origin)
             || cleared(&previous.initial_width, &node.initial_width)
             || cleared(&previous.initial_height, &node.initial_height)
+            || cleared(&previous.width, &node.width)
+            || cleared(&previous.height, &node.height)
             || cleared(&previous.connectable, &node.connectable)
             || cleared(&previous.selectable, &node.selectable)
             || cleared(&previous.deletable, &node.deletable)
@@ -170,6 +172,12 @@ pub(super) fn node_changes_between(
         }
         if previous.initial_height != node.initial_height {
             patch.initial_height = node.initial_height.into();
+        }
+        if previous.width != node.width {
+            patch.width = node.width.into();
+        }
+        if previous.height != node.height {
+            patch.height = node.height.into();
         }
 
         if !patch.is_empty() {
@@ -532,6 +540,75 @@ mod tests {
         assert_eq!(applied[0].origin, Some(Point { x: 0.5, y: 0.5 }));
         assert_eq!(applied[0].initial_width, Some(80.0));
         assert_eq!(applied[0].initial_height, Some(40.0));
+    }
+
+    #[test]
+    fn explicit_width_and_height_changes_apply_to_the_core_node() {
+        let mut old = NodeRender::new("a", 0.0, 0.0, "A");
+        old.width = Some(100.0);
+        old.height = Some(40.0);
+
+        let mut new = old.clone();
+        new.width = Some(200.0);
+        new.height = Some(80.0);
+
+        let changes = node_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let applied = changes.apply_to(&[Node::from(ControllerNode::from(old))]);
+
+        assert_eq!(
+            applied[0].width,
+            Some(200.0),
+            "the new explicit width applies"
+        );
+        assert_eq!(
+            applied[0].height,
+            Some(80.0),
+            "the new explicit height applies"
+        );
+    }
+
+    #[test]
+    fn clearing_explicit_width_and_height_carries_the_whole_node() {
+        use crate::core::changes::NodeChange;
+
+        let mut old = NodeRender::new("a", 0.0, 0.0, "A");
+        old.width = Some(200.0);
+        old.height = Some(80.0);
+
+        let new = NodeRender::new("a", 0.0, 0.0, "A");
+
+        let changes = node_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let all = changes.to_changes();
+
+        assert_eq!(all.len(), 1, "a clearing commit is one whole-item change");
+        assert!(
+            matches!(all[0], NodeChange::Replace { .. }),
+            "clearing an explicit size needs the whole node",
+        );
+
+        let applied = changes.apply_to(&[Node::from(ControllerNode::from(old))]);
+
+        assert_eq!(applied[0].width, None, "the explicit width is cleared");
+        assert_eq!(applied[0].height, None, "the explicit height is cleared");
+    }
+
+    #[test]
+    fn explicit_width_equal_to_initial_width_still_applies() {
+        let mut old = NodeRender::new("a", 0.0, 0.0, "A");
+        old.initial_width = Some(200.0);
+
+        let mut new = old.clone();
+        new.width = Some(200.0);
+
+        let changes = node_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let applied = changes.apply_to(&[Node::from(ControllerNode::from(old))]);
+
+        assert_eq!(
+            applied[0].width,
+            Some(200.0),
+            "the explicit width applies even when the painted box is unchanged",
+        );
+        assert_eq!(applied[0].initial_width, Some(200.0));
     }
 
     #[test]
