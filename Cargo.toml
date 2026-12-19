@@ -94,6 +94,10 @@ name = "mount_islands"
 harness = false
 
 [[bench]]
+name = "focus_stops"
+harness = false
+
+[[bench]]
 name = "controller"
 harness = false
 
