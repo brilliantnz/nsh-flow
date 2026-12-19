@@ -1,26 +1,52 @@
 //! Hit testing for the flow canvas.
 //!
 //! The topmost visible node containing a flow point, and the nearest painted
-//! edge within its interaction width.
+//! edge within its interaction width, chosen by the shared paint z. The
+//! comparisons order candidates within one paint band or layer; the canvas
+//! bands' own stacking still decides across bands.
 
 use super::payload::{edge_hit_width, gate_open};
-use super::placement::{EdgeVisibilitySet, PlacedNodes, RoutedEdge};
+use super::placement::{EdgeVisibilitySet, PaintZ, PlacedNode, PlacedNodes, RoutedEdge};
 use super::{EdgeHit, EdgeRender, distance_to_edge};
 use crate::core::viewport::{Point, Rect};
 
 /// The topmost visible node, if any, at `flow`: its payload with its box.
-pub(super) fn node_at_flow_point(
-    placed: &PlacedNodes,
+///
+/// Topmost follows the shared node paint z: among the visible entries
+/// containing the point, the highest [`PaintZ::node_z_at`] wins, and an equal
+/// z keeps the later graph entry, exactly as the node views stack within a
+/// paint band (stable sibling order, the later sibling on top). Cross-band
+/// precedence (a container-band entry versus a regular-node band entry) is
+/// left to the bands' own stacking and is not part of this comparison.
+///
+/// `paint` is the node paint snapshot (`paint_z_snapshot`): the z table the
+/// node islands stack with, keyed on the committed placed generation, the
+/// nodes-elevate prop and an untracked selection snapshot, so a hit test
+/// never subscribes to a selection write. Edge hits pass the edge canvases'
+/// table (`paint_z`) instead.
+pub(super) fn node_at_flow_point<'placed>(
+    placed: &'placed PlacedNodes,
     flow: Point,
-) -> Option<super::placement::PlacedNode<'_>> {
-    placed.iter().rev().find(|entry| {
-        if entry.payload.hidden {
-            return false;
+    paint: &PaintZ,
+) -> Option<PlacedNode<'placed>> {
+    let mut topmost: Option<(PlacedNode<'_>, i32)> = None;
+
+    for entry in placed.iter() {
+        if entry.payload.hidden || !entry.rect.contains_point(flow) {
+            continue;
         }
 
-        let rect = entry.rect;
-        rect.contains_point(flow)
-    })
+        let z = paint.node_z_at(entry.index);
+
+        // `>=` keeps the later entry on an equal z: within a paint band the
+        // node views stack by z over graph order, so the later sibling draws
+        // on top.
+        if topmost.is_none_or(|(_, best)| z >= best) {
+            topmost = Some((entry, z));
+        }
+    }
+
+    topmost.map(|(entry, _)| entry)
 }
 
 /// Which gates an edge hit applies.
@@ -48,7 +74,7 @@ fn expanded_bounds(bounds: Rect, allowed: f64) -> Rect {
     }
 }
 
-/// The id of the painted edge nearest `point`, within `width`.
+/// The id of the painted edge nearest `flow`, within `width`.
 ///
 /// Hit testing reads the shared routed generation and visibility
 /// classifications (callers read both memos untracked): a hit lands on
@@ -56,21 +82,37 @@ fn expanded_bounds(bounds: Rect, allowed: f64) -> Rect {
 /// edge the classification culls never hits, with no dragged-set bypass
 /// (a drag owns the pointer, so no hit can arrive while one runs).
 ///
+/// Nearest distance stays primary. An exact distance tie goes to the edge
+/// with the higher [`PaintZ::edge_z`], and an equal z keeps the later payload
+/// entry, which is the order `paint_edge_set`'s stable sort uses (ties in
+/// payload order, the later edge on top). The comparison is within one edge
+/// layer; the below/above layer stacking stays the canvas layers' own.
+///
+/// `paint` is the edge canvases' z table (`paint_z`), the one
+/// `paint_edge_set` stable-sorts by: it keys on the committed placed
+/// generation, the edges-elevate prop and a tracked selection. Node hits
+/// pass the node islands' snapshot (`paint_z_snapshot`) instead.
+///
 /// An edge whose route-time bounds, grown by its interaction width, do
-/// not contain `point` is skipped before its distance is measured: the
+/// not contain `flow` is skipped before its distance is measured: the
 /// measured route lies inside the bounds, so such a point is farther
 /// than the width from every point of the route. The distance measure
 /// itself re-routes and re-samples the edge, so this gate saves that
 /// whole route-and-sample for every rejected edge.
+#[expect(
+    clippy::float_cmp,
+    reason = "an exact distance tie is what paint order breaks; a margin would reorder near-equal hits"
+)]
 pub(super) fn edge_at_flow_point(
     edges: &[EdgeRender],
     routed: &[Option<RoutedEdge>],
     visibility: &EdgeVisibilitySet,
-    point: Point,
+    paint: &PaintZ,
+    flow: Point,
     width: f64,
     gate: EdgeHitGate,
 ) -> Option<String> {
-    let mut nearest: Option<(&str, f64)> = None;
+    let mut nearest: Option<(&str, f64, i32)> = None;
 
     for (index, edge) in edges.iter().enumerate() {
         let Some(routed_edge) = routed.get(index).and_then(Option::as_ref) else {
@@ -114,7 +156,7 @@ pub(super) fn edge_at_flow_point(
             && allowed >= 0.0
             && routed_edge.bounds.is_finite()
             && expanded.is_finite()
-            && !expanded.contains_point(point)
+            && !expanded.contains_point(flow)
         {
             #[cfg(feature = "stats")]
             crate::stats::record_edge_hit_bounds_rejection();
@@ -126,7 +168,7 @@ pub(super) fn edge_at_flow_point(
         crate::stats::record_edge_hit_distance_check();
 
         let distance = distance_to_edge(
-            point,
+            flow,
             EdgeHit {
                 id: edge.id.as_str(),
                 source: routed_edge.source,
@@ -140,21 +182,48 @@ pub(super) fn edge_at_flow_point(
             continue;
         }
 
-        if nearest.is_none_or(|(_, best)| distance < best) {
-            nearest = Some((edge.id.as_str(), distance));
+        let z = paint.edge_z(edge);
+
+        // Nearest stays primary; an exact tie goes to the higher z within
+        // the edge layer: the higher z first, then the later payload entry
+        // (the stable sort keeps equal-z edges in payload order). A NaN
+        // distance ties with nothing and, if stored, blocks every later
+        // candidate; both match the old nearest-only rule.
+        let replaces = match nearest {
+            None => true,
+            Some((_, best_distance, best_z)) => {
+                distance < best_distance || (distance == best_distance && z >= best_z)
+            }
+        };
+
+        if replaces {
+            nearest = Some((edge.id.as_str(), distance, z));
         }
     }
 
-    nearest.map(|(id, _)| id.to_owned())
+    nearest.map(|(id, _, _)| id.to_owned())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
     use std::rc::Rc;
 
     use super::*;
-    use crate::bridge::NodeRender;
+    use crate::bridge::{NodeRender, ZIndexMode};
     use crate::components::flow_view::placement::place_nodes;
+
+    /// The paint z table the tie tests stack by: manual mode keeps each
+    /// item's own `zIndex`, with no selection lift.
+    fn manual_paint(placed: &PlacedNodes) -> PaintZ {
+        PaintZ::new(
+            placed,
+            ZIndexMode::Manual,
+            true,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        )
+    }
 
     #[test]
     fn an_edge_hit_follows_the_painted_visibility_rule() {
@@ -179,8 +248,12 @@ mod tests {
             ..EdgeRender::default()
         };
         // e1 runs a -> b; e2 runs a -> c, sharing the horizontal route
-        // from a's right handle along y = 28.
-        let edges = vec![edge("e1", "a", "b"), edge("e2", "a", "c")];
+        // from a's right handle along y = 28. e1 carries the higher z, so
+        // the shared segment's equal-distance tie resolves to it, as paint
+        // stacks it (the stable order would put e2, later, on top at equal z).
+        let mut e1 = edge("e1", "a", "b");
+        e1.z_index = Some(1);
+        let edges = vec![e1, edge("e2", "a", "c")];
         // Covers a and b, not c.
         let ab_visible = Rect {
             x: 0.0,
@@ -205,11 +278,13 @@ mod tests {
                 })
                 .collect();
             let visibility = derive_edge_visibility(&placed, &edges, visible);
+            let z = manual_paint(&placed);
 
             edge_at_flow_point(
                 &edges,
                 &routed,
                 &visibility,
+                &z,
                 point,
                 10.0,
                 EdgeHitGate::Hover,
@@ -259,6 +334,144 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_node_hit_follows_the_paint_order() {
+        let node = |id: &str, z: Option<i32>, hidden: bool| {
+            let mut node = NodeRender {
+                width: Some(150.0),
+                height: Some(56.0),
+                ..NodeRender::new(id, 0.0, 0.0, id)
+            };
+            node.z_index = z;
+            node.hidden = hidden;
+
+            node
+        };
+        // Every box is the same 150 x 56 at the origin, so the point lies in
+        // all of them; only the paint order decides.
+        let point = Point { x: 75.0, y: 28.0 };
+        let hit = |nodes: Vec<NodeRender>, mode: ZIndexMode, selected: &[&str]| {
+            let placed = place_nodes(Rc::new(nodes), Point::default());
+            let selected: BTreeSet<String> = selected.iter().map(|id| (*id).to_owned()).collect();
+            let z = PaintZ::new(&placed, mode, true, &selected, &BTreeSet::new());
+
+            node_at_flow_point(&placed, point, &z).map(|entry| entry.payload.id.clone())
+        };
+
+        assert_eq!(
+            hit(
+                vec![node("a", Some(20), false), node("b", Some(0), false)],
+                ZIndexMode::Manual,
+                &[],
+            )
+            .as_deref(),
+            Some("a"),
+            "the higher manual z hits first, opposing graph order",
+        );
+        assert_eq!(
+            hit(
+                vec![node("a", Some(0), false), node("b", Some(0), false)],
+                ZIndexMode::Manual,
+                &[],
+            )
+            .as_deref(),
+            Some("b"),
+            "an equal z keeps the later graph entry, like the stable paint order",
+        );
+        assert_eq!(
+            hit(
+                vec![node("a", Some(0), false), node("b", Some(100), true)],
+                ZIndexMode::Manual,
+                &[],
+            )
+            .as_deref(),
+            Some("a"),
+            "a hidden node never hits, whatever its z",
+        );
+        assert_eq!(
+            hit(
+                vec![node("a", Some(0), false), node("b", Some(10), false)],
+                ZIndexMode::Basic,
+                &["a"],
+            )
+            .as_deref(),
+            Some("a"),
+            "a selected node's paint lift also lifts its hit",
+        );
+    }
+
+    #[test]
+    fn an_edge_hit_breaks_distance_ties_in_paint_order() {
+        use crate::components::flow_view::placement::{derive_edge_visibility, route_edge};
+
+        let sized = |id: &str, x: f64| NodeRender {
+            width: Some(150.0),
+            height: Some(56.0),
+            ..NodeRender::new(id, x, 0.0, id)
+        };
+        let placed = place_nodes(
+            Rc::new(vec![sized("a", 0.0), sized("b", 200.0)]),
+            Point::default(),
+        );
+        let registry = crate::components::connect::HandleRegistry::default();
+        let edge = |id: &str, z: i32| {
+            let mut edge = EdgeRender {
+                id: id.to_owned(),
+                source: "a".to_owned(),
+                target: "b".to_owned(),
+                ..EdgeRender::default()
+            };
+            edge.z_index = Some(z);
+
+            edge
+        };
+        // Every edge takes the identical a -> b route; the point sits on it,
+        // so every distance ties at zero and only paint order decides.
+        let point = Point { x: 175.0, y: 28.0 };
+        let hit = |edges: &[EdgeRender]| {
+            let routed: Vec<Option<RoutedEdge>> = edges
+                .iter()
+                .map(|edge| {
+                    route_edge(
+                        edge,
+                        &placed,
+                        &registry,
+                        None,
+                        crate::core::hit::ConnectionMode::Strict,
+                    )
+                })
+                .collect();
+            let visibility = derive_edge_visibility(&placed, edges, None);
+            let z = manual_paint(&placed);
+
+            edge_at_flow_point(
+                edges,
+                &routed,
+                &visibility,
+                &z,
+                point,
+                10.0,
+                EdgeHitGate::Hover,
+            )
+        };
+
+        assert_eq!(
+            hit(&[edge("low", 0), edge("high", 5)]).as_deref(),
+            Some("high"),
+            "the higher paint z beats the first payload candidate",
+        );
+        assert_eq!(
+            hit(&[edge("high", 5), edge("low", 0)]).as_deref(),
+            Some("high"),
+            "the higher paint z also beats the later payload candidate",
+        );
+        assert_eq!(
+            hit(&[edge("first", 3), edge("second", 3)]).as_deref(),
+            Some("second"),
+            "an equal z keeps the later payload entry, like the stable paint order",
+        );
+    }
+
     /// A fixed-seed generator for the parity points: deterministic, no crates.
     struct Lcg(u64);
 
@@ -275,9 +488,15 @@ mod tests {
 
     /// The multi-edge graph the parity and counter tests hit-test over:
     /// every route kind, a hidden edge, a hidden endpoint node, selectable
-    /// gates both ways, a per-edge interaction width, and a fully culled
-    /// pair far outside the visible rectangle.
-    fn hit_parity_fixture() -> (Vec<EdgeRender>, Vec<Option<RoutedEdge>>, EdgeVisibilitySet) {
+    /// gates both ways, a per-edge interaction width, a differing edge z on
+    /// an overlapping pair, and a fully culled pair far outside the visible
+    /// rectangle.
+    fn hit_parity_fixture() -> (
+        Vec<EdgeRender>,
+        Vec<Option<RoutedEdge>>,
+        EdgeVisibilitySet,
+        PaintZ,
+    ) {
         use crate::bridge::EdgeKind;
         use crate::components::flow_view::placement::{derive_edge_visibility, route_edge};
         use crate::core::hit::ConnectionMode;
@@ -327,6 +546,11 @@ mod tests {
         edges[5].selectable = Some(true);
         edges[6].selectable = Some(false);
         edges[7].hidden = true;
+        // `straight` and `long` overlap along y = 28 at equal distance: the
+        // straight edge's higher z must win that tie (the later payload
+        // entry would otherwise), so the parity points exercise the z
+        // tie-break, not only the payload-order one.
+        edges[0].z_index = Some(1);
 
         let routed: Vec<Option<RoutedEdge>> = edges
             .iter()
@@ -341,22 +565,34 @@ mod tests {
             height: 800.0,
         };
         let visibility = derive_edge_visibility(&placed, &edges, Some(visible));
+        let paint = PaintZ::new(
+            &placed,
+            ZIndexMode::Basic,
+            true,
+            &BTreeSet::new(),
+            &BTreeSet::new(),
+        );
 
-        (edges, routed, visibility)
+        (edges, routed, visibility, paint)
     }
 
-    /// The unfiltered reference: the same selectable, visibility and
-    /// width gates as [`edge_at_flow_point`], but every surviving edge
+    /// The unfiltered reference: the same selectable, visibility, width and
+    /// paint-order gates as [`edge_at_flow_point`], but every surviving edge
     /// is measured with `distance_to_edge` and none is bounds-rejected.
+    #[expect(
+        clippy::float_cmp,
+        reason = "an exact distance tie is what paint order breaks; a margin would reorder near-equal hits"
+    )]
     fn brute_force_hit(
         edges: &[EdgeRender],
         routed: &[Option<RoutedEdge>],
         visibility: &EdgeVisibilitySet,
-        point: Point,
+        paint: &PaintZ,
+        flow: Point,
         width: f64,
         gate: EdgeHitGate,
     ) -> Option<String> {
-        let mut nearest: Option<(&str, f64)> = None;
+        let mut nearest: Option<(&str, f64, i32)> = None;
 
         for (index, edge) in edges.iter().enumerate() {
             let Some(routed_edge) = routed.get(index).and_then(Option::as_ref) else {
@@ -383,7 +619,7 @@ mod tests {
             }
 
             let distance = distance_to_edge(
-                point,
+                flow,
                 EdgeHit {
                     id: edge.id.as_str(),
                     source: routed_edge.source,
@@ -397,17 +633,28 @@ mod tests {
                 continue;
             }
 
-            if nearest.is_none_or(|(_, best)| distance < best) {
-                nearest = Some((edge.id.as_str(), distance));
+            let z = paint.edge_z(edge);
+
+            // The same order as the component path: nearest first, then the
+            // higher z, then the later payload entry on an exact tie.
+            let replaces = match nearest {
+                None => true,
+                Some((_, best_distance, best_z)) => {
+                    distance < best_distance || (distance == best_distance && z >= best_z)
+                }
+            };
+
+            if replaces {
+                nearest = Some((edge.id.as_str(), distance, z));
             }
         }
 
-        nearest.map(|(id, _)| id.to_owned())
+        nearest.map(|(id, _, _)| id.to_owned())
     }
 
     #[test]
     fn bounds_rejection_matches_the_unfiltered_distance_measure() {
-        let (edges, routed, visibility) = hit_parity_fixture();
+        let (edges, routed, visibility, paint) = hit_parity_fixture();
 
         let mut points = Vec::new();
         let mut lcg = Lcg(0x2545_F491_4F6C_DD1D);
@@ -453,8 +700,17 @@ mod tests {
         for point in &points {
             for width in [0.0, 10.0, 25.0] {
                 for gate in gates {
-                    let got = edge_at_flow_point(&edges, &routed, &visibility, *point, width, gate);
-                    let want = brute_force_hit(&edges, &routed, &visibility, *point, width, gate);
+                    let got = edge_at_flow_point(
+                        &edges,
+                        &routed,
+                        &visibility,
+                        &paint,
+                        *point,
+                        width,
+                        gate,
+                    );
+                    let want =
+                        brute_force_hit(&edges, &routed, &visibility, &paint, *point, width, gate);
 
                     assert_eq!(
                         got, want,
@@ -463,11 +719,31 @@ mod tests {
                 }
             }
         }
+
+        // The overlapping straight/long pair shares the y = 28 line, so
+        // this point ties on distance: the straight edge's higher z must
+        // win over the later payload entry, proving the z tie-break is
+        // exercised, not only compared.
+        let shared = Point { x: 175.0, y: 28.0 };
+        assert_eq!(
+            edge_at_flow_point(
+                &edges,
+                &routed,
+                &visibility,
+                &paint,
+                shared,
+                10.0,
+                EdgeHitGate::Hover,
+            )
+            .as_deref(),
+            Some("straight"),
+            "the higher z wins the equal-distance tie over the later payload entry",
+        );
     }
 
     #[test]
     fn a_huge_interaction_width_still_hits_through_the_bounds_gate() {
-        let (mut edges, routed, visibility) = hit_parity_fixture();
+        let (mut edges, routed, visibility, z) = hit_parity_fixture();
 
         // Wide enough that expanding the straight route's bounds by it
         // overflows the rectangle extents to infinity.
@@ -481,8 +757,8 @@ mod tests {
             },
             EdgeHitGate::Hover,
         ] {
-            let got = edge_at_flow_point(&edges, &routed, &visibility, point, 10.0, gate);
-            let want = brute_force_hit(&edges, &routed, &visibility, point, 10.0, gate);
+            let got = edge_at_flow_point(&edges, &routed, &visibility, &z, point, 10.0, gate);
+            let want = brute_force_hit(&edges, &routed, &visibility, &z, point, 10.0, gate);
 
             assert_eq!(
                 got.as_deref(),
@@ -499,7 +775,7 @@ mod tests {
     #[cfg(feature = "stats")]
     #[test]
     fn bounds_rejections_and_distance_checks_advance() {
-        let (edges, routed, visibility) = hit_parity_fixture();
+        let (edges, routed, visibility, paint) = hit_parity_fixture();
 
         let _guard = crate::stats::test_guard();
 
@@ -510,6 +786,7 @@ mod tests {
             &edges,
             &routed,
             &visibility,
+            &paint,
             Point {
                 x: 10_000.0,
                 y: 10_000.0,
@@ -529,6 +806,7 @@ mod tests {
             &edges,
             &routed,
             &visibility,
+            &paint,
             Point { x: 175.0, y: 28.0 },
             10.0,
             EdgeHitGate::Hover,

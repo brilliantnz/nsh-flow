@@ -726,11 +726,13 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
         let hit_edge = state.core.edges.with(|edges| {
             let routed = state.routed_edges.get_untracked();
             let visibility = state.edge_visibility.get_untracked();
+            let paint = state.paint_z.get_untracked();
 
             edge_at_flow_point(
                 edges,
                 &routed,
                 &visibility,
+                &paint,
                 flow,
                 width,
                 EdgeHitGate::Press {
@@ -842,6 +844,9 @@ fn mouse_flow(state: &State, event: &MouseEvent) -> Point {
 
 /// The id of the edge under `flow`, if any: a node over it wins, and a
 /// hover skips the selectable gates a press applies.
+///
+/// The node check reads the node paint snapshot and the edge search the
+/// edge canvas table, so each hit follows the stacking its paint path uses.
 fn edge_hit(
     state: &State,
     placed: &crate::components::flow_view::placement::PlacedNodes,
@@ -849,14 +854,25 @@ fn edge_hit(
     flow: Point,
     width: f64,
 ) -> Option<String> {
-    if node_at_flow_point(placed, flow).is_some() {
+    let node_paint = state.paint_z_snapshot.get_untracked();
+
+    if node_at_flow_point(placed, flow, &node_paint).is_some() {
         return None;
     }
 
     let routed = state.routed_edges.get_untracked();
     let visibility = state.edge_visibility.get_untracked();
+    let paint = state.paint_z.get_untracked();
 
-    edge_at_flow_point(edges, &routed, &visibility, flow, width, EdgeHitGate::Hover)
+    edge_at_flow_point(
+        edges,
+        &routed,
+        &visibility,
+        &paint,
+        flow,
+        width,
+        EdgeHitGate::Hover,
+    )
 }
 
 /// The interaction width for edge hit-testing.
@@ -955,11 +971,13 @@ fn right_button_move(state: &State, event: &MouseEvent) {
         let on_edge = state.core.edges.with(|edges| {
             let routed = state.routed_edges.get_untracked();
             let visibility = state.edge_visibility.get_untracked();
+            let z = state.paint_z.get_untracked();
 
             edge_at_flow_point(
                 edges,
                 &routed,
                 &visibility,
+                &z,
                 flow,
                 edge_width(state),
                 EdgeHitGate::Press {
@@ -1182,7 +1200,10 @@ pub(super) fn aux_click(state: &State) -> impl Fn(&nsh_core::AuxClickEvent) + 's
 
         let nodes = state.core.nodes.get_untracked();
         let placed = state.live_placed.get_untracked();
-        let node = match node_at_flow_point(&placed, flow) {
+        // Node targets follow the node islands' stacking; the edge target
+        // below follows the edge canvases' table.
+        let node_paint = state.paint_z_snapshot.get_untracked();
+        let node = match node_at_flow_point(&placed, flow, &node_paint) {
             Some(hit) => match nodes.iter().find(|node| node.id == hit.payload.id) {
                 Some(node) => Some(node.clone()),
                 // A placed node without a payload cannot be reported; the
@@ -1200,11 +1221,13 @@ pub(super) fn aux_click(state: &State) -> impl Fn(&nsh_core::AuxClickEvent) + 's
             let hit = state.core.edges.with(|edges| {
                 let routed = state.routed_edges.get_untracked();
                 let visibility = state.edge_visibility.get_untracked();
+                let paint = state.paint_z.get_untracked();
 
                 edge_at_flow_point(
                     edges,
                     &routed,
                     &visibility,
+                    &paint,
                     flow,
                     width,
                     EdgeHitGate::Press {
