@@ -5,7 +5,7 @@
 
 use super::payload::{edge_deletable, node_deletable};
 use super::placement::{PlacedNodes, place_nodes};
-use super::selection::{Selection, with_descendants};
+use super::selection::{Selection, commit_selection, with_descendants};
 use super::{
     AriaStrings, BTreeSet, BeforeDelete, BeforeDeleteInner, ControllerHandle, DefaultEdgeOptions,
     DeleteEvent, DeleteSet, EdgeRender, NodeRender, NshFlowViewEvent, Rc, Signal, Stored,
@@ -62,7 +62,7 @@ pub(super) fn delete_set(
     reason = "shared list needs Rc::make_mut for copy-on-write commits"
 )]
 pub(super) fn perform_delete(
-    controller: Option<ControllerHandle>,
+    controller: Option<&ControllerHandle>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
     edges: Signal<Rc<Vec<EdgeRender>>>,
     selection: Signal<Selection>,
@@ -89,11 +89,11 @@ pub(super) fn perform_delete(
         announce.announced.replace(true);
     }
 
-    batch(|| {
-        nodes.update(|list| Rc::make_mut(list).retain(|node| !removed_nodes.contains(&node.id)));
-        edges.update(|list| Rc::make_mut(list).retain(|edge| !removed_edges.contains(&edge.id)));
-        selection.set(Selection::default());
-    });
+    remove_deleted_from_signals(nodes, edges, selection, &removed_nodes, &removed_edges);
+
+    // Mirror the cleared selection so the controller echo cannot restore
+    // `selected: true` on retained elements.
+    commit_selection(controller, &Selection::default());
 
     if let Some(aria) = &announce.text {
         announce_for_accessibility(aria.deletion_text(set.nodes.len(), set.edges.len()));
@@ -119,6 +119,45 @@ pub(super) fn perform_delete(
         edges: set.edges,
     }));
     deferred_seq(emit, delete_events);
+}
+
+/// Removes the deleted ids from the local signals and clears the selection.
+///
+/// Called by [`perform_delete`] after the controller write; kept separate so
+/// the signal mutation is testable without the engine executor. Retained
+/// elements lose their selection too: payload flags derive from `Selection`,
+/// so a retained non-deletable element must not keep a stale `selected: true`
+/// beside the empty selection.
+#[expect(
+    clippy::rc_buffer,
+    reason = "shared list needs Rc::make_mut for copy-on-write commits"
+)]
+fn remove_deleted_from_signals(
+    nodes: Signal<Rc<Vec<NodeRender>>>,
+    edges: Signal<Rc<Vec<EdgeRender>>>,
+    selection: Signal<Selection>,
+    removed_nodes: &BTreeSet<String>,
+    removed_edges: &BTreeSet<String>,
+) {
+    batch(|| {
+        nodes.update(|list| {
+            let list = Rc::make_mut(list);
+            list.retain(|node| !removed_nodes.contains(&node.id));
+
+            for node in list.iter_mut() {
+                node.selected = false;
+            }
+        });
+        edges.update(|list| {
+            let list = Rc::make_mut(list);
+            list.retain(|edge| !removed_edges.contains(&edge.id));
+
+            for edge in list.iter_mut() {
+                edge.selected = false;
+            }
+        });
+        selection.set(Selection::default());
+    });
 }
 
 /// What the delete flow asks before and says after a deletion.
@@ -253,7 +292,15 @@ pub(super) fn request_delete(
                     ),
                 };
 
-                perform_delete(controller, nodes, edges, selection, &announce, emit, set);
+                perform_delete(
+                    controller.as_ref(),
+                    nodes,
+                    edges,
+                    selection,
+                    &announce,
+                    emit,
+                    set,
+                );
                 return;
             }
             BeforeDeleteInner::Js(callback) => {
@@ -289,7 +336,7 @@ pub(super) fn request_delete(
                     };
 
                     perform_delete(
-                        task_controller,
+                        task_controller.as_ref(),
                         nodes,
                         edges,
                         selection,
@@ -304,7 +351,15 @@ pub(super) fn request_delete(
         }
     }
 
-    perform_delete(controller, nodes, edges, selection, &announce, emit, set);
+    perform_delete(
+        controller.as_ref(),
+        nodes,
+        edges,
+        selection,
+        &announce,
+        emit,
+        set,
+    );
 }
 
 #[cfg(test)]
@@ -414,6 +469,102 @@ mod tests {
             removed,
             vec!["p", "c"],
             "naming a group removes its children but not a non-deletable branch"
+        );
+    }
+
+    #[test]
+    fn a_delete_clears_selected_flags_on_retained_elements() {
+        use nsh_core::element::reactive::Runtime;
+        use nsh_core::prelude::signal;
+
+        let runtime = Runtime::default();
+        let _entered = runtime.enter();
+
+        let mut removable = NodeRender::new("a", 0.0, 0.0, "A");
+        removable.selected = true;
+        let mut blocked = NodeRender::new("b", 100.0, 0.0, "B");
+        blocked.selected = true;
+        blocked.deletable = Some(false);
+
+        let mut blocked_edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            selected: true,
+            ..EdgeRender::default()
+        };
+        blocked_edge.deletable = Some(false);
+        let removable_edge = EdgeRender {
+            id: "e2".to_owned(),
+            source: "b".to_owned(),
+            target: "c".to_owned(),
+            selected: true,
+            ..EdgeRender::default()
+        };
+
+        let selection = Selection {
+            nodes: BTreeSet::from(["a".to_owned(), "b".to_owned()]),
+            edges: BTreeSet::from(["e1".to_owned(), "e2".to_owned()]),
+        };
+        let placed = place_nodes(
+            Rc::new(vec![removable.clone(), blocked.clone()]),
+            crate::core::viewport::Point::default(),
+        );
+        let set = delete_set(
+            &placed,
+            &[blocked_edge.clone(), removable_edge.clone()],
+            &selection,
+            None,
+        );
+
+        let nodes = signal(Rc::new(vec![removable, blocked]));
+        let edges = signal(Rc::new(vec![blocked_edge, removable_edge]));
+        let selection_signal = signal(selection);
+        let removed_nodes: BTreeSet<String> =
+            set.nodes.iter().map(|node| node.id.clone()).collect();
+        let removed_edges: BTreeSet<String> =
+            set.edges.iter().map(|edge| edge.id.clone()).collect();
+
+        // The signal half of `perform_delete`: its deferred emit needs the
+        // engine executor, which a plain `Runtime` test does not have.
+        remove_deleted_from_signals(
+            nodes,
+            edges,
+            selection_signal,
+            &removed_nodes,
+            &removed_edges,
+        );
+
+        let remaining_nodes = nodes.get_untracked();
+        assert_eq!(
+            remaining_nodes
+                .iter()
+                .map(|node| node.id.as_str())
+                .collect::<Vec<_>>(),
+            ["b"],
+            "the deletable node is gone and the blocked node stays",
+        );
+        assert!(
+            !remaining_nodes[0].selected,
+            "the retained node does not keep a stale selected flag",
+        );
+
+        let remaining_edges = edges.get_untracked();
+        assert_eq!(
+            remaining_edges
+                .iter()
+                .map(|edge| edge.id.as_str())
+                .collect::<Vec<_>>(),
+            ["e1"],
+            "the deletable edge is gone and the blocked edge stays",
+        );
+        assert!(
+            !remaining_edges[0].selected,
+            "the retained edge does not keep a stale selected flag",
+        );
+        assert!(
+            selection_signal.get_untracked().is_empty(),
+            "the selection is empty after the delete",
         );
     }
 }
