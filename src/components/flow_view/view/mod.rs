@@ -110,11 +110,6 @@ pub(super) struct State {
     /// paths (payload clones, context menus, the edge toolbar).
     edges_by_id: Memo<Rc<rustc_hash::FxHashMap<String, usize>>>,
 
-    /// The edge list with its selection flags cleared: focus stops read
-    /// this, so a selection update leaves their build inputs equal and
-    /// their mounted stops (and element refs, focus) stay in place.
-    edges_focus: Memo<Rc<[EdgeRender]>>,
-
     /// Edge indices grouped by source node id, in edge order: a node's
     /// frame renders its outgoing edges' focus stops right after its own
     /// stop and handles, so Tab walks node, handles, then its edges.
@@ -918,24 +913,6 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         })
     };
 
-    let edges_focus = {
-        let edges = core.edges;
-
-        computed(move || {
-            let list = edges
-                .get()
-                .iter()
-                .map(|edge| {
-                    let mut focus = edge.clone();
-                    focus.selected = false;
-                    focus
-                })
-                .collect::<Vec<_>>();
-
-            Rc::from(list)
-        })
-    };
-
     let edges_by_id = {
         let edges = core.edges;
 
@@ -1013,7 +990,6 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         live_placed,
         routed_edges,
         edges_by_id,
-        edges_focus,
         edges_by_source,
         paint_z,
         paint_z_snapshot,

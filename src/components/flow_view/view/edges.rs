@@ -1179,7 +1179,7 @@ fn edge_focus_stop(state: &State, edge: &EdgeRender, routed: &RoutedEdge) -> Any
 /// edge memo, the routing and the edge visibility itself, so the node
 /// island subscribes to none of them.
 pub(super) fn node_edge_stops(state: &State, source_id: String) -> AnyElement {
-    let edges = state.edges_focus;
+    let edges = state.core.edges;
     let routed_edges = state.routed_edges;
     let visibility = state.edge_visibility;
     let edges_by_source = state.edges_by_source;
@@ -1244,7 +1244,7 @@ pub(super) fn node_edge_stops(state: &State, source_id: String) -> AnyElement {
 /// culled, so it keeps a stop at the painted midpoint outside the node
 /// islands. Mounted sources carry their edges' stops in their own island.
 pub(super) fn focus_stops(state: &State) -> AnyElement {
-    let edges = state.edges_focus;
+    let edges = state.core.edges;
     let routed_edges = state.routed_edges;
     let visibility = state.edge_visibility;
     let node_visibility = state.node_visibility;

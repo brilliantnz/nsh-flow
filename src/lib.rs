@@ -6735,6 +6735,16 @@ mod tests {
         app.press_key("space")?;
         app.wait_for("sel - / -")?;
 
+        // The toggle must not remount e1's focused stop: Tab advances to
+        // the stop after e1 (node b, in this fixture's order of root,
+        // node a, edge e1, node b, …), not back to the first stop.
+        let next = tab_stop_announcements(&mut app, "tab")?;
+        if next != vec!["node b".to_owned()] {
+            return Err(format!(
+                "selection toggle must not remount e1's focused stop: Tab after Space reached {next:?}"
+            ));
+        }
+
         Ok(())
     }
 
