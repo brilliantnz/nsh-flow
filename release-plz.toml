@@ -3,6 +3,10 @@
 
 [workspace]
 release_always = false
+# This repo's 0.x minor line carries features, so a feat commit bumps
+# the minor even before 1.0, instead of the release-plz default of
+# reserving 0.x minor bumps for breaking changes.
+features_always_increment_minor = true
 
 [changelog]
 header = """# Changelog
