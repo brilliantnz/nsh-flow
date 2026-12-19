@@ -742,6 +742,171 @@ mod tests {
     }
 
     #[test]
+    fn rounded_bounds_contain_every_rounded_sampled_point() {
+        use crate::bridge::EdgeKind;
+        use crate::components::flow_view::placement::route_edge;
+        use crate::core::edges::{
+            PathKind, round_coord, routed_path, routed_path_only_with_bounds,
+        };
+        use crate::core::hit::ConnectionMode;
+
+        // Fractional endpoints (10.04, 20.06) to (130.24, 88.06): rounding
+        // moves every hull corner, unlike the integral parity fixture
+        // above where `round_coord` is a no-op. Node a's right midpoint
+        // and node b's left midpoint land exactly on those points.
+        let sized = |id: &str, x: f64, y: f64| NodeRender {
+            width: Some(150.0),
+            height: Some(56.0),
+            ..NodeRender::new(id, x, y, id)
+        };
+        let placed = place_nodes(
+            Rc::new(vec![sized("a", -139.96, -7.94), sized("b", 130.24, 60.06)]),
+            Point::default(),
+        );
+        let registry = crate::components::connect::HandleRegistry::default();
+
+        for (edge_kind, path_kind) in [
+            (EdgeKind::Straight, PathKind::Straight),
+            (EdgeKind::Step, PathKind::Step),
+            (EdgeKind::SmoothStep, PathKind::SmoothStep),
+            (EdgeKind::Bezier, PathKind::Bezier),
+            (EdgeKind::SimpleBezier, PathKind::SimpleBezier),
+        ] {
+            let edge = EdgeRender {
+                id: "e".to_owned(),
+                source: "a".to_owned(),
+                target: "b".to_owned(),
+                kind: Some(edge_kind),
+                ..EdgeRender::default()
+            };
+            let routed_edge = route_edge(&edge, &placed, &registry, None, ConnectionMode::Strict)
+                .expect("the fractional edge routes");
+
+            assert_eq!(
+                routed_edge.resolved.kind, path_kind,
+                "the routed edge keeps the requested kind for {path_kind:?}",
+            );
+
+            let sampled = routed_path(
+                path_kind,
+                routed_edge.source,
+                routed_edge.target,
+                routed_edge.resolved.path_options,
+            );
+            let (_, exact_bounds) = routed_path_only_with_bounds(
+                path_kind,
+                routed_edge.source,
+                routed_edge.target,
+                routed_edge.resolved.path_options,
+            );
+
+            // Sensitivity guard: at least one rounded sample (the rounded
+            // source endpoint) must fall outside the exact hull, so this
+            // test would fail if the stored bounds were exact instead of
+            // rounded.
+            let mut saw_outside_exact = false;
+
+            for point in &sampled.points {
+                let rounded = Point {
+                    x: round_coord(point.x),
+                    y: round_coord(point.y),
+                };
+
+                if !exact_bounds.contains_point(rounded) {
+                    saw_outside_exact = true;
+                }
+
+                assert!(
+                    routed_edge.bounds.contains_point(rounded),
+                    "{path_kind:?}: rounded sampled point {rounded:?} (from {point:?}) \
+                     lies outside the rounded bounds {:?} (exact bounds {exact_bounds:?})",
+                    routed_edge.bounds,
+                );
+            }
+
+            assert!(
+                saw_outside_exact,
+                "{path_kind:?}: the fractional fixture must move a rounded sample \
+                 outside the exact hull, or the containment check is insensitive",
+            );
+        }
+    }
+
+    #[test]
+    fn a_width_zero_hit_lands_on_the_rounded_painted_straight_start() {
+        use crate::bridge::EdgeKind;
+        use crate::components::flow_view::placement::{derive_edge_visibility, route_edge};
+        use crate::core::hit::ConnectionMode;
+
+        // Node a's right midpoint is (10.04, 20.06) and node b's left
+        // midpoint is (30.24, 40), so the straight edge paints
+        // `M 10,20.1L 30.2,40` while its exact start sits off the painted
+        // line. At a zero interaction width the painted start used to be
+        // bounds-rejected (and is ~0.057 from the exact segment); hit
+        // geometry now rounds with the painting, so it hits.
+        let sized = |id: &str, x: f64, y: f64| NodeRender {
+            width: Some(150.0),
+            height: Some(56.0),
+            ..NodeRender::new(id, x, y, id)
+        };
+        let placed = place_nodes(
+            Rc::new(vec![sized("a", -139.96, -7.94), sized("b", 30.24, 12.0)]),
+            Point::default(),
+        );
+        let registry = crate::components::connect::HandleRegistry::default();
+        let edges = vec![EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            kind: Some(EdgeKind::Straight),
+            ..EdgeRender::default()
+        }];
+        let routed: Vec<Option<RoutedEdge>> = edges
+            .iter()
+            .map(|edge| route_edge(edge, &placed, &registry, None, ConnectionMode::Strict))
+            .collect();
+        let visibility = derive_edge_visibility(&placed, &edges, None);
+        let paint = manual_paint(&placed);
+
+        let routed_edge = routed[0].as_ref().expect("the regression edge routes");
+        assert_eq!(
+            routed_edge.path.path.path, "M 10,20.1L 30.2,40",
+            "the painted string rounds the endpoints to a tenth",
+        );
+        assert!(
+            (routed_edge.bounds.x - 10.0).abs() < 1e-9
+                && (routed_edge.bounds.y - 20.1).abs() < 1e-9
+                && (routed_edge.bounds.x + routed_edge.bounds.width - 30.2).abs() < 1e-9
+                && (routed_edge.bounds.y + routed_edge.bounds.height - 40.0).abs() < 1e-9,
+            "the route bounds follow the rounded painted endpoints; got {:?}",
+            routed_edge.bounds,
+        );
+
+        let hit = |point: Point| {
+            edge_at_flow_point(
+                &edges,
+                &routed,
+                &visibility,
+                &paint,
+                point,
+                0.0,
+                EdgeHitGate::Hover,
+            )
+        };
+
+        assert_eq!(
+            hit(Point { x: 10.0, y: 20.1 }).as_deref(),
+            Some("e"),
+            "a pointer exactly on the painted start hits at width zero",
+        );
+        assert_eq!(
+            hit(Point { x: 10.04, y: 20.06 }),
+            None,
+            "the exact unpainted start is outside the rounded hit geometry at width zero",
+        );
+    }
+
+    #[test]
     fn a_huge_interaction_width_still_hits_through_the_bounds_gate() {
         let (mut edges, routed, visibility, z) = hit_parity_fixture();
 

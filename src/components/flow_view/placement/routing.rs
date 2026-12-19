@@ -6,10 +6,12 @@
 use super::super::{
     BTreeSet, ConnectionMode, DefaultEdgeOptions, EdgeEndpoint, EdgeMarker, EdgeRender,
     ErrorHandler, ErrorHandlerInner, FlowError, HandleKind, HandleRegistry, Ink, PathKind,
-    PathOptions, Point, Rect, RoutedPath, Stored, routed_path_only_with_bounds,
+    PathOptions, RoutedPath, Stored, routed_path_only_with_bounds,
 };
 
 use super::{PlacedNodes, edge_endpoint};
+use crate::core::edges::round_coord;
+use crate::core::viewport::{Point, Rect};
 
 /// Both endpoints of an edge, resolved through the handle registry.
 pub(crate) fn edge_endpoints(
@@ -150,8 +152,11 @@ pub(crate) struct RoutedEdge {
     /// the endpoints' rectangle, and for the orthogonal kinds it is the
     /// exact rectangle over every route point (rounded-corner arcs lie
     /// inside it by a convexity argument: each arc is a convex combination
-    /// of its tangent points and its corner, all route points). Hit
-    /// testing expands this rectangle by an edge's interaction width and
+    /// of its tangent points and its corner, all route points). The stored
+    /// rectangle rounds those candidate coordinates to a tenth, the
+    /// painted coordinates the hit distance measures, so a point on the
+    /// painted path at a zero interaction width is never bounds-rejected.
+    /// Hit testing expands this rectangle by an edge's interaction width and
     /// skips the distance measure for points outside it.
     pub(crate) bounds: Rect,
 }
@@ -164,6 +169,29 @@ impl RoutedEdge {
             y: self.path.path.label_y,
         }
     }
+}
+
+/// `bounds` rounded to the painted coordinates: each rectangle corner at a
+/// tenth of a flow unit, through the same `round_coord` the path strings
+/// use.
+///
+/// Rounding is monotonic, so rounding the exact rectangle's corners gives
+/// the hull of the rounded candidate points (endpoints, controls or route
+/// points). The curved hulls arrive padded by a few ulps; rounding a
+/// padded corner can only widen the rectangle past the rounded hull, never
+/// cut inside it, so the rounded bounds always contain the rounded hit
+/// polyline the distance measure samples.
+fn rounded_bounds(bounds: Rect) -> Rect {
+    Rect::from_points(
+        Point {
+            x: round_coord(bounds.x),
+            y: round_coord(bounds.y),
+        },
+        Point {
+            x: round_coord(bounds.x + bounds.width),
+            y: round_coord(bounds.y + bounds.height),
+        },
+    )
 }
 
 /// The routed edge of an edge, or `None` when an endpoint node is missing
@@ -186,7 +214,7 @@ pub(crate) fn route_edge(
         resolved,
         source,
         target,
-        bounds,
+        bounds: rounded_bounds(bounds),
     })
 }
 
