@@ -6,3 +6,6 @@
 # builds still need CARGO_TARGET_DIR pointed at this same directory.
 [build]
 target-dir = "target"
+
+[profile.dev.package.nsh-flow]
+opt-level = 3
