@@ -10,13 +10,12 @@
 // It fails when:
 //   - the published `nsh-*` requirements in the root `Cargo.toml` disagree
 //     on a band,
-//   - a README `## Compatibility` row has an unbounded or malformed Rust
-//     range or a TSX cell that is not a semver minor band,
+//   - a README `## Compatibility` row has an unbounded or malformed NSH
+//     range,
 //   - the Compatibility section regresses to an unbounded NSH statement,
 //   - no (or more than one) matrix row matches the Cargo floor/upper band,
 //     or
-//   - the CI-pinned NSH version falls outside the matched row's Rust range
-//     or does not match its TSX band.
+//   - the CI-pinned NSH version falls outside the matched row's NSH range.
 // It prints one line per problem and exits 1; clean trees exit 0 apart
 // from a one-line summary.
 import { existsSync, readFileSync } from 'node:fs';
@@ -249,35 +248,26 @@ if (compatStart === -1) {
     }
 
     const label = (cells[0] ?? '?').replaceAll('`', '');
-    if (cells.length !== 4) {
+    if (cells.length !== 2) {
       problems.push(
-        `README.md Compatibility row (${label}): expected 4 columns, got ${cells.length}: ${trimmed}`,
+        `README.md Compatibility row (${label}): expected 2 columns, got ${cells.length}: ${trimmed}`,
       );
       continue;
     }
 
-    const rustCell = cells[1].replaceAll('`', '').trim();
-    const rustMatch = rustCell.match(/^>=\s*(\d+)\.(\d+)\.(\d+)\s*,\s*<\s*(\d+)\.(\d+)\.(\d+)$/);
-    if (!rustMatch) {
+    const nshCell = cells[1].replaceAll('`', '').trim();
+    const nshMatch = nshCell.match(/^>=\s*(\d+)\.(\d+)\.(\d+)\s*,\s*<\s*(\d+)\.(\d+)\.(\d+)$/);
+    if (!nshMatch) {
       problems.push(
-        `README.md Compatibility row (${label}): Rust range must be bounded like ">=0.10.0, <0.11.0", got "${cells[1]}"`,
+        `README.md Compatibility row (${label}): NSH range must be bounded like ">=0.10.0, <0.11.0", got "${cells[1]}"`,
       );
       continue;
     }
-    const floor = [Number(rustMatch[1]), Number(rustMatch[2]), Number(rustMatch[3])];
-    const upper = [Number(rustMatch[4]), Number(rustMatch[5]), Number(rustMatch[6])];
+    const floor = [Number(nshMatch[1]), Number(nshMatch[2]), Number(nshMatch[3])];
+    const upper = [Number(nshMatch[4]), Number(nshMatch[5]), Number(nshMatch[6])];
     if (compareVersion(floor, upper) >= 0) {
       problems.push(
-        `README.md Compatibility row (${label}): Rust range ${formatBand({ floor, upper })} is empty or inverted`,
-      );
-      continue;
-    }
-
-    const tsxCell = cells[2].replaceAll('`', '').trim();
-    const tsxMatch = tsxCell.match(/^(\d+)\.(\d+)\.x$/);
-    if (!tsxMatch) {
-      problems.push(
-        `README.md Compatibility row (${label}): TSX band must be a semver minor band like "0.10.x", got "${cells[2]}"`,
+        `README.md Compatibility row (${label}): NSH range ${formatBand({ floor, upper })} is empty or inverted`,
       );
       continue;
     }
@@ -286,8 +276,8 @@ if (compatStart === -1) {
       label,
       floor,
       upper,
-      tsxMajor: Number(tsxMatch[1]),
-      tsxMinor: Number(tsxMatch[2]),
+      tsxMajor: floor[0],
+      tsxMinor: floor[1],
     });
   }
 
@@ -353,13 +343,13 @@ if (matchedRow && ciVersion) {
   ) {
     problems.push(
       `CI-pinned NSH v${formatVersion(ciVersion)} is outside the matched matrix row ` +
-        `(${matchedRow.label}, Rust ${range})`,
+        `(${matchedRow.label}, NSH ${range})`,
     );
   }
   if (ciVersion[0] !== matchedRow.tsxMajor || ciVersion[1] !== matchedRow.tsxMinor) {
     problems.push(
       `CI-pinned NSH v${formatVersion(ciVersion)} (${ciVersion[0]}.${ciVersion[1]}.x) does not match ` +
-        `the matched matrix row TSX band ${matchedRow.tsxMajor}.${matchedRow.tsxMinor}.x (${matchedRow.label})`,
+        `the matched matrix row NSH band ${matchedRow.tsxMajor}.${matchedRow.tsxMinor}.x (${matchedRow.label})`,
     );
   }
 }
