@@ -762,10 +762,7 @@ pub(super) fn focused_node_ring(state: &State) -> AnyElement {
         }
 
         let placed_now = placed.get();
-        let Some(entry) = placed_now
-            .iter()
-            .find(|entry| entry.payload.id == focused_id)
-        else {
+        let Some(entry) = placed_now.get(&focused_id) else {
             return view().into_element();
         };
 
