@@ -29,8 +29,8 @@ use crate::core::changes::{
 };
 use crate::core::elements::{Edge, ElementData, Node, Size};
 use crate::core::graph::{
-    IntersectionMode, get_nodes_bounds as collect_nodes_bounds, intersecting_positions,
-    placed_boxes, rects_intersect,
+    IntersectionMode, get_nodes_bounds as collect_nodes_bounds, get_nodes_bounds_for_ids,
+    intersecting_positions, placed_boxes, rects_intersect,
 };
 use crate::core::hit::normalized_handle;
 use crate::core::subflows::{PlacementNode, absolute_box_of, absolute_boxes, children_index};
@@ -1367,20 +1367,20 @@ impl Controller {
             .as_ref()
             .and_then(|options| options.include_hidden_nodes)
             .unwrap_or(false);
-        // The whole-node bounds resolve parent chains, so a child inside a
-        // group frames where it is drawn.
-        let framed: Vec<Node<JsonValue>> = self
+        // Bounds resolve parent chains through the whole node list, so a
+        // visible child of a hidden group frames where it is drawn.
+        let framed_ids: Vec<String> = self
             .nodes
             .iter()
             .filter(|node| include_hidden || !node.hidden)
-            .cloned()
+            .map(|node| node.id.clone())
             .collect();
 
-        if framed.is_empty() {
+        if framed_ids.is_empty() {
             return;
         }
 
-        let bounds = collect_nodes_bounds(&framed, self.node_origin);
+        let bounds = get_nodes_bounds_for_ids(&framed_ids, &self.nodes, self.node_origin);
         let padding = fit_padding(options.as_ref().and_then(|options| options.padding));
         let range = fit_zoom_range(
             &self.limits,
@@ -4558,6 +4558,46 @@ mod tests {
             ..FitViewOptions::default()
         }));
         assert_close(flow.get_viewport().y, 0.0, "the hidden node joins the box");
+    }
+
+    #[test]
+    fn fit_view_frames_a_visible_child_at_its_absolute_position() {
+        let mut parent = sized_node("parent", 100.0, 100.0, 200.0, 200.0);
+        parent.hidden = true;
+
+        let mut flow = controller(
+            vec![
+                parent,
+                ControllerNode {
+                    parent_id: Some("parent".to_owned()),
+                    ..sized_node("child", 10.0, 10.0, 100.0, 100.0)
+                },
+            ],
+            vec![],
+        );
+        flow.set_view_size(900.0, 600.0);
+
+        flow.fit_view(Some(FitViewOptions {
+            padding: Some(0.0),
+            max_zoom: Some(1.0),
+            ..FitViewOptions::default()
+        }));
+
+        // The child's absolute box is (110, 110) to (210, 210), centred at
+        // (160, 160): at zoom 1 the 900x600 view therefore starts at
+        // (450 - 160, 300 - 160). Framing its relative position would centre
+        // on (60, 60), and framing the hidden parent on (200, 200).
+        assert_close(flow.get_zoom(), 1.0, "the zoom option caps the fit");
+        assert_close(
+            flow.get_viewport().x,
+            290.0,
+            "the visible child centres at its absolute centre",
+        );
+        assert_close(
+            flow.get_viewport().y,
+            140.0,
+            "the visible child centres at its absolute centre",
+        );
     }
 
     #[test]
