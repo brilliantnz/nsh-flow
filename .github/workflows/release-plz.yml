@@ -4,6 +4,12 @@ name: Release Plz
 # pushes to `main` never open a release PR; after release-plz opens one,
 # merge it (default merge commit) and push the `vX.Y.Z` tag to trigger the
 # Release workflow that publishes.
+#
+# After release-plz opens or updates its Release PR, the job also refreshes
+# the example and test app lockfiles on that PR branch: release-plz only
+# bumps the root lockfile, and CI builds the Rust example with --locked.
+# The refresh push uses GITHUB_TOKEN, which does not retrigger CI on the PR;
+# the in-workflow --locked check is the guard (a manual re-run stays available).
 on:
   workflow_dispatch:
 
@@ -35,3 +41,51 @@ jobs:
           version: 0.5.0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # release-plz updates only the root Cargo.toml/Cargo.lock/CHANGELOG.md.
+      # The example apps and the test app are separate workspaces whose
+      # lockfiles record the root path dependency's version, so regenerate
+      # them on the Release PR branch and push the result there.
+      - name: Find Release PR branch
+        id: release-pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          branch="$(gh pr list --state open --json headRefName,updatedAt \
+            --jq '[.[] | select(.headRefName | startswith("release-plz"))] | sort_by(.updatedAt) | last | .headRefName // empty')"
+          echo "branch=$branch" >> "$GITHUB_OUTPUT"
+      - name: Checkout Release PR branch
+        if: ${{ steps.release-pr.outputs.branch != '' }}
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.release-pr.outputs.branch }}
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Setup NSH
+        if: ${{ steps.release-pr.outputs.branch != '' }}
+        uses: ./.github/actions/setup-nsh
+      - name: Refresh example lockfiles
+        if: ${{ steps.release-pr.outputs.branch != '' }}
+        run: ./scripts/refresh-example-locks.sh
+      - name: Verify Rust example lockfile
+        if: ${{ steps.release-pr.outputs.branch != '' }}
+        working-directory: examples/flow-studio-rs
+        run: cargo check --lib --tests --no-default-features --locked
+      - name: Commit refreshed lockfiles
+        if: ${{ steps.release-pr.outputs.branch != '' }}
+        env:
+          BRANCH: ${{ steps.release-pr.outputs.branch }}
+        run: |
+          if git diff --quiet -- \
+            examples/flow-studio-rs/Cargo.lock \
+            examples/flow-studio-tsx/nsh.lock \
+            tests/app/nsh.lock; then
+            echo "Lockfiles already current; nothing to commit."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add examples/flow-studio-rs/Cargo.lock examples/flow-studio-tsx/nsh.lock tests/app/nsh.lock
+          git commit -m "chore(examples): refresh nsh-flow lockfiles for the release" \
+            -m "release-plz only bumps the root lockfile; the example and test app locks follow the root version."
+          git push origin "HEAD:${BRANCH}"
