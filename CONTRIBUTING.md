@@ -163,7 +163,7 @@ These rules apply to both TSX apps. The demo app lives in
 ## Tests and performance evidence
 
 - `tests/api-surface.txt` is the snapshot of the public surface. While the
-  crate is 0.1.x the surface only grows, apart from reviewed and documented
+  crate is pre-1.0 the surface only grows, apart from reviewed and documented
   removals. Append names and never remove or change them casually.
 - To add exports, regenerate the snapshot deliberately with
   `NSH_FLOW_BLESS=1 cargo test --test api` and review the diff. Do not bless an
@@ -188,6 +188,12 @@ These rules apply to both TSX apps. The demo app lives in
 ## Releases
 
 Releases are automated but maintainer-driven, nothing publishes on its own.
+
+One active NSH line at a time (no dual-line shims before 1.0). The floor
+never rises silently in a patch release, and an NSH minor bump forces an
+nsh-flow minor bump. Rust follows `rust-version` in `Cargo.toml`.
+`node scripts/check-compat.mjs` keeps the README compatibility table in
+sync with `Cargo.toml` and CI.
 
 ## Licensing and attribution
 
