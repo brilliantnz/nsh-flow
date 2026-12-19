@@ -1017,7 +1017,11 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             position: flow,
         };
 
-        if let Some(hit) = node_at_flow_point(&placed_nodes, flow) {
+        // Node targets follow the node islands' stacking (the snapshot z
+        // table); the edge target below follows the edge canvases' table.
+        let node_paint = state.paint_z_snapshot.get_untracked();
+
+        if let Some(hit) = node_at_flow_point(&placed_nodes, flow, &node_paint) {
             let Some(node) = current_nodes
                 .iter()
                 .find(|node| node.id == hit.payload.id)
@@ -1053,11 +1057,13 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
         let hit_edge = state.core.edges.with(|edges| {
             let routed = state.routed_edges.get_untracked();
             let visibility = state.edge_visibility.get_untracked();
+            let paint = state.paint_z.get_untracked();
 
             edge_at_flow_point(
                 edges,
                 &routed,
                 &visibility,
+                &paint,
                 flow,
                 width,
                 EdgeHitGate::Press {
