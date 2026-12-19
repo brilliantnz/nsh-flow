@@ -1,5 +1,5 @@
 # nsh-flow public surface: one item per line, sorted.
-# `field` lines pin the `pub` fields of `JsObject` structs and `patch_object!` structs; `variant` lines pin a public enum's variants (payload ignored).
+# `field` lines pin the `pub` fields of `JsObject` structs and `patch_object!` structs; `variant` lines pin a public enum's variants and `variant-field` lines pin each payload field (name or index, plus normalized type); `variant-caveat` lines record payload shapes the scanner cannot resolve, with the normalized raw payload text.
 # While the crate is 0.1.x this list only grows: append items, never remove them.
 # Removals are limited to the reviewed list in `ALIGNMENT_REMOVALS`.
 # Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
@@ -657,3 +657,90 @@ variant ToolbarPosition.Top
 variant ZIndexMode.Auto
 variant ZIndexMode.Basic
 variant ZIndexMode.Manual
+variant-field DeleteDecision.Substitute.edges: Vec<String>
+variant-field DeleteDecision.Substitute.nodes: Vec<String>
+variant-field EdgeChange.Add.id: String
+variant-field EdgeChange.Add.index: Option<usize>
+variant-field EdgeChange.Add.item: Edge<T>
+variant-field EdgeChange.Data.data: T
+variant-field EdgeChange.Data.id: String
+variant-field EdgeChange.Data.replace: bool
+variant-field EdgeChange.Remove.id: String
+variant-field EdgeChange.Replace.id: String
+variant-field EdgeChange.Replace.item: Edge<T>
+variant-field EdgeChange.Select.id: String
+variant-field EdgeChange.Select.selected: bool
+variant-field EdgeChange.Update.id: String
+variant-field EdgeChange.Update.patch: EdgePatch<T>
+variant-field Extent.Corners.max: Point
+variant-field Extent.Corners.min: Point
+variant-field Extent.Rect.0: Rect
+variant-field NodeChange.Add.id: String
+variant-field NodeChange.Add.index: Option<usize>
+variant-field NodeChange.Add.item: Node<T>
+variant-field NodeChange.Data.data: T
+variant-field NodeChange.Data.id: String
+variant-field NodeChange.Data.replace: bool
+variant-field NodeChange.Dimensions.dimensions: Option<Size>
+variant-field NodeChange.Dimensions.id: String
+variant-field NodeChange.Dimensions.resizing: Option<bool>
+variant-field NodeChange.Dimensions.set_attributes: Option<DimensionAttribute>
+variant-field NodeChange.Position.dragging: Option<bool>
+variant-field NodeChange.Position.id: String
+variant-field NodeChange.Position.position: Option<Point>
+variant-field NodeChange.Remove.id: String
+variant-field NodeChange.Replace.id: String
+variant-field NodeChange.Replace.item: Node<T>
+variant-field NodeChange.Select.id: String
+variant-field NodeChange.Select.selected: bool
+variant-field NodeChange.Update.id: String
+variant-field NodeChange.Update.patch: NodePatch<T>
+variant-field NodeExtent.Rect.0: Rect
+variant-field NshFlowViewEvent.AuxClick.0: crate::bridge::AuxClickEvent
+variant-field NshFlowViewEvent.ClickConnectEnd.0: crate::bridge::ClickConnectEndEvent
+variant-field NshFlowViewEvent.ClickConnectStart.0: crate::bridge::ConnectStartEvent
+variant-field NshFlowViewEvent.Connect.0: crate::bridge::Connection
+variant-field NshFlowViewEvent.ConnectEnd.0: ConnectEndEvent
+variant-field NshFlowViewEvent.ConnectStart.0: crate::bridge::ConnectStartEvent
+variant-field NshFlowViewEvent.Delete.0: DeleteEvent
+variant-field NshFlowViewEvent.EdgeClick.0: crate::bridge::EdgePointerEvent
+variant-field NshFlowViewEvent.EdgeContextMenu.0: crate::bridge::EdgeContextMenuEvent
+variant-field NshFlowViewEvent.EdgeDoubleClick.0: crate::bridge::EdgePointerEvent
+variant-field NshFlowViewEvent.EdgeMouseEnter.0: crate::bridge::EdgePointerEvent
+variant-field NshFlowViewEvent.EdgeMouseLeave.0: crate::bridge::EdgePointerEvent
+variant-field NshFlowViewEvent.EdgeMouseMove.0: crate::bridge::EdgePointerEvent
+variant-field NshFlowViewEvent.EdgesChange.0: EdgeChangeset<JsonValue>
+variant-field NshFlowViewEvent.EdgesDelete.0: crate::bridge::EdgesDeleteEvent
+variant-field NshFlowViewEvent.Init.0: crate::bridge::InitEvent
+variant-field NshFlowViewEvent.Move.0: MoveEvent
+variant-field NshFlowViewEvent.MoveEnd.0: MoveEvent
+variant-field NshFlowViewEvent.MoveStart.0: MoveEvent
+variant-field NshFlowViewEvent.NodeClick.0: crate::bridge::NodePointerEvent
+variant-field NshFlowViewEvent.NodeContextMenu.0: crate::bridge::NodeContextMenuEvent
+variant-field NshFlowViewEvent.NodeDoubleClick.0: crate::bridge::NodePointerEvent
+variant-field NshFlowViewEvent.NodeDrag.0: NodeDragEvent
+variant-field NshFlowViewEvent.NodeDragStart.0: NodeDragEvent
+variant-field NshFlowViewEvent.NodeDragStop.0: NodeDragEvent
+variant-field NshFlowViewEvent.NodeMouseEnter.0: crate::bridge::NodePointerEvent
+variant-field NshFlowViewEvent.NodeMouseLeave.0: crate::bridge::NodePointerEvent
+variant-field NshFlowViewEvent.NodeMouseMove.0: crate::bridge::NodePointerEvent
+variant-field NshFlowViewEvent.NodesChange.0: NodeChangeset<JsonValue>
+variant-field NshFlowViewEvent.NodesDelete.0: crate::bridge::NodesDeleteEvent
+variant-field NshFlowViewEvent.PaneContextMenu.0: PaneEvent
+variant-field NshFlowViewEvent.PaneMouseEnter.0: PaneEvent
+variant-field NshFlowViewEvent.PaneMouseLeave.0: PaneEvent
+variant-field NshFlowViewEvent.PaneMouseMove.0: PaneEvent
+variant-field NshFlowViewEvent.PanePress.0: PaneEvent
+variant-field NshFlowViewEvent.PaneScroll.0: crate::bridge::PaneScrollEvent
+variant-field NshFlowViewEvent.Reconnect.0: crate::bridge::ReconnectEvent
+variant-field NshFlowViewEvent.ReconnectEnd.0: crate::bridge::ReconnectEndEvent
+variant-field NshFlowViewEvent.ReconnectStart.0: crate::bridge::ReconnectStartEvent
+variant-field NshFlowViewEvent.SelectionChange.0: SelectionEvent
+variant-field NshFlowViewEvent.SelectionContextMenu.0: crate::bridge::SelectionContextMenuEvent
+variant-field NshFlowViewEvent.SelectionDrag.0: crate::bridge::SelectionDragEvent
+variant-field NshFlowViewEvent.SelectionDragStart.0: crate::bridge::SelectionDragEvent
+variant-field NshFlowViewEvent.SelectionDragStop.0: crate::bridge::SelectionDragEvent
+variant-field NshFlowViewEvent.SelectionEnd.0: PaneEvent
+variant-field NshFlowViewEvent.SelectionStart.0: PaneEvent
+variant-field NshFlowViewEvent.ViewportChange.0: Viewport
+variant-field PatchField.Set.0: T

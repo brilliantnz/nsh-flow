@@ -29,9 +29,14 @@
 //! own, so it is recorded as a `fn`. It also pins the `pub` fields of every
 //! `JsObject` struct and every `patch_object!` struct
 //! (`field <Struct>.<name>: <type>`) and every variant of every public enum
-//! (`variant <Enum>.<Variant>`, payload ignored), so a field rename, a field
-//! type change, or a variant change fails here instead of passing behind an
-//! unchanged item name. While the crate is 0.1.x the list only grows; the
+//! (`variant <Enum>.<Variant>`) with each payload field pinned
+//! (`variant-field <Enum>.<Variant>.<field>: <type>` for a struct variant,
+//! `variant-field <Enum>.<Variant>.<index>: <type>` for a tuple variant), so
+//! a field rename, a field type change, a payload change, or a variant
+//! change fails here instead of passing behind an unchanged item name.
+//! A payload shape the scanner cannot resolve is pinned instead as
+//! `variant-caveat <Enum>.<Variant>: <normalized raw payload text>`, never
+//! silently skipped. While the crate is 0.1.x the list only grows; the
 //! reviewed removals are the one exception, listed in `ALIGNMENT_REMOVALS`.
 //! Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
 //!
@@ -124,6 +129,34 @@ struct Field {
 
     /// The zero-based line index of the declaration.
     line: usize,
+}
+
+/// One payload field of an enum variant.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VariantField {
+    /// The field name, or the zero-based tuple index as text.
+    name: String,
+
+    /// The field's type, with any trailing comma removed.
+    ty: String,
+}
+
+/// One variant of a public enum, with its pinned payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EnumVariant {
+    /// The enum that declares the variant.
+    enum_name: String,
+
+    /// The declared variant name.
+    variant: String,
+
+    /// The payload fields, in declaration order; empty for a unit or
+    /// discriminant-only variant.
+    fields: Vec<VariantField>,
+
+    /// The normalized raw payload text when the scanner cannot resolve the
+    /// payload shape, so the shape is pinned explicitly instead of skipped.
+    caveat: Option<String>,
 }
 
 /// A root `pub use` entry: the module it comes from and the exported name.
@@ -1132,9 +1165,27 @@ fn enum_variant_at(trimmed: &str) -> Option<String> {
 ///
 /// Only lines at the enum's own level count: the fields of a struct variant
 /// and the payload lines of a wrapped tuple variant sit deeper and are not
-/// variants of their own. Payloads are ignored, so a payload change alone
-/// does not move the snapshot.
+/// variants of their own. The payloads are pinned by
+/// [`public_enum_variant_details`]; this view keeps the bare variant names.
 fn public_enum_variants(source: &ScannedSource) -> Vec<(String, String)> {
+    public_enum_variant_details(source)
+        .into_iter()
+        .map(|variant| (variant.enum_name, variant.variant))
+        .collect()
+}
+
+/// Every variant of every public enum in `source`, with its payload pinned.
+///
+/// A struct variant yields one field per declared field, a tuple variant
+/// one field per positional type (named by index), and a unit or
+/// discriminant-only variant no fields. A declaration wrapped across lines
+/// is joined until its terminating comma with every bracket closed, like
+/// the struct-field scanner; doc lines, plain comments, attribute lines,
+/// and `#[cfg(test)]` lines never become payload text. A payload shape the
+/// scanner cannot resolve yields no fields and a `caveat` holding the
+/// normalized raw payload text, so the shape is recorded explicitly in the
+/// snapshot instead of being silently skipped.
+fn public_enum_variant_details(source: &ScannedSource) -> Vec<EnumVariant> {
     let mut variants = Vec::new();
 
     for item in pub_items(source) {
@@ -1143,36 +1194,280 @@ fn public_enum_variants(source: &ScannedSource) -> Vec<(String, String)> {
         }
 
         let end = block_end(&source.lines, item.line);
-        let mut brace_depth = 0i32;
-        let mut paren_depth = 0i32;
+        let mut cursor = item.line + 1;
 
-        for cursor in item.line..=end {
-            if cursor > item.line
-                && !source.test[cursor]
-                && brace_depth == 1
-                && paren_depth == 0
-                && let Some(name) =
-                    enum_variant_at(without_line_comment(&source.lines[cursor]).trim_start())
-            {
-                variants.push((item.name.clone(), name));
+        while cursor < end {
+            if source.test[cursor] || source.attribute[cursor] || source.doc[cursor] {
+                cursor += 1;
+                continue;
             }
 
-            for byte in sanitized(&source.lines[cursor]).bytes() {
-                match byte {
-                    b'{' => brace_depth += 1,
-                    b'}' => brace_depth -= 1,
-                    b'(' => paren_depth += 1,
-                    b')' => paren_depth -= 1,
-                    _ => {}
-                }
+            let first = without_line_comment(&source.lines[cursor]);
+            let trimmed = first.trim_start();
+
+            if trimmed.is_empty() || trimmed.starts_with("//") {
+                cursor += 1;
+                continue;
             }
 
-            brace_depth = brace_depth.max(0);
-            paren_depth = paren_depth.max(0);
+            // A resolvable declaration is a variant by the existing rule; an
+            // uppercase identifier the rule rejects is still a variant whose
+            // payload shape the scanner cannot resolve, so it falls through
+            // to the caveat path in `parse_variant_payload` rather than
+            // being skipped.
+            let recognized = enum_variant_at(trimmed);
+            let fallback = identifier(trimmed).filter(|name| {
+                name.chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_uppercase())
+            });
+            let Some(variant) = recognized.or(fallback) else {
+                cursor += 1;
+                continue;
+            };
+
+            let (declaration, last) = joined_variant_declaration(source, cursor, end);
+            let (fields, caveat) = parse_variant_payload(&declaration, &variant);
+
+            variants.push(EnumVariant {
+                enum_name: item.name.clone(),
+                variant,
+                fields,
+                caveat,
+            });
+
+            cursor = last + 1;
         }
     }
 
     variants
+}
+
+/// The variant declaration starting at `start`, joined across wrapped lines
+/// until `declaration_is_complete`, as `(text, last line consumed)`.
+///
+/// Lines inside `#[cfg(test)]` modules, attribute lines, and doc lines are
+/// consumed without contributing text, so an attribute or a doc comment on
+/// a payload field never pollutes the field text.
+fn joined_variant_declaration(source: &ScannedSource, start: usize, end: usize) -> (String, usize) {
+    let mut text = without_line_comment(&source.lines[start]);
+    let mut cursor = start;
+
+    while !declaration_is_complete(&text) && cursor + 1 < end {
+        cursor += 1;
+
+        if source.test[cursor] || source.attribute[cursor] || source.doc[cursor] {
+            continue;
+        }
+
+        let line = without_line_comment(&source.lines[cursor]);
+
+        if line.trim().is_empty() {
+            continue;
+        }
+
+        text.push(' ');
+        text.push_str(line.trim());
+    }
+
+    (text, cursor)
+}
+
+/// The payload fields of the variant `declaration` declares, plus the
+/// normalized raw payload text when the shape cannot be resolved.
+///
+/// Structure is read from the sanitized declaration (string contents and
+/// comments removed, so a delimiter inside a literal cannot mislead the
+/// matching); the caveat text is taken from the declaration itself.
+fn parse_variant_payload(declaration: &str, variant: &str) -> (Vec<VariantField>, Option<String>) {
+    let declared = declaration.trim_start();
+    let raw_rest = declared
+        .strip_prefix(variant)
+        .map_or("", str::trim_start)
+        .trim();
+    let raw_rest = raw_rest.strip_suffix(',').unwrap_or(raw_rest).trim();
+    let caveat = || Some(normalize_type(raw_rest));
+
+    let code = sanitized(declaration);
+    let code = code.trim_start();
+    let Some(name) = identifier(code) else {
+        return (Vec::new(), caveat());
+    };
+    let rest = code[name.len()..].trim_start();
+
+    if rest.is_empty() || rest.starts_with(',') || rest.starts_with('=') {
+        return (Vec::new(), None);
+    }
+
+    if let Some((inner, after)) = payload_parts(rest, '(', ')') {
+        if !(after.is_empty() || after == ",") {
+            return (Vec::new(), caveat());
+        }
+
+        let Some(fields) = tuple_fields(inner) else {
+            return (Vec::new(), caveat());
+        };
+
+        return (fields, None);
+    }
+
+    if let Some((inner, after)) = payload_parts(rest, '{', '}') {
+        if !(after.is_empty() || after == ",") {
+            return (Vec::new(), caveat());
+        }
+
+        let Some(fields) = struct_variant_fields(inner) else {
+            return (Vec::new(), caveat());
+        };
+
+        return (fields, None);
+    }
+
+    (Vec::new(), caveat())
+}
+
+/// The inside of a payload opening with `open`, and the trimmed text after
+/// its matching `close`, when the delimiters match.
+fn payload_parts(rest: &str, open: char, close: char) -> Option<(&str, &str)> {
+    if !rest.starts_with(open) {
+        return None;
+    }
+
+    let matching = matching_delimiter(rest, open, close)?;
+
+    Some((&rest[1..matching], rest[matching + 1..].trim()))
+}
+
+/// The byte index of the delimiter matching the one at the start of `text`.
+fn matching_delimiter(text: &str, open: char, close: char) -> Option<usize> {
+    let mut depth = 0i32;
+
+    for (index, ch) in text.char_indices() {
+        match ch {
+            ch if ch == open => depth += 1,
+            ch if ch == close => {
+                depth -= 1;
+
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    None
+}
+
+/// `inner` split on the commas at its own level, with no empty text kept.
+fn split_top_level_commas(inner: &str) -> Vec<String> {
+    let chars: Vec<(usize, char)> = inner.char_indices().collect();
+    let mut segments = Vec::new();
+    let mut angle = 0i32;
+    let mut paren = 0i32;
+    let mut bracket = 0i32;
+    let mut brace = 0i32;
+    let mut start = 0usize;
+    let mut index = 0usize;
+
+    while index < chars.len() {
+        let (byte, ch) = chars[index];
+
+        // The `>` of `->` and `=>` is not a generic close.
+        if (ch == '-' || ch == '=') && chars.get(index + 1).is_some_and(|&(_, next)| next == '>') {
+            index += 2;
+            continue;
+        }
+
+        match ch {
+            '<' => angle += 1,
+            '>' => angle = (angle - 1).max(0),
+            '(' => paren += 1,
+            ')' => paren = (paren - 1).max(0),
+            '[' => bracket += 1,
+            ']' => bracket = (bracket - 1).max(0),
+            '{' => brace += 1,
+            '}' => brace = (brace - 1).max(0),
+            ',' if angle == 0 && paren == 0 && bracket == 0 && brace == 0 => {
+                segments.push(inner[start..byte].trim().to_owned());
+                start = byte + 1;
+            }
+            _ => {}
+        }
+
+        index += 1;
+    }
+
+    segments.push(inner[start..].trim().to_owned());
+    segments
+}
+
+/// The segments of a payload body: a single trailing empty segment (from a
+/// trailing comma) is dropped, while an empty segment anywhere else makes
+/// the shape unresolvable.
+fn payload_segments(inner: &str) -> Option<Vec<String>> {
+    let mut segments = split_top_level_commas(inner);
+
+    if segments.last().is_some_and(String::is_empty) {
+        segments.pop();
+    }
+
+    if segments.iter().any(String::is_empty) {
+        None
+    } else {
+        Some(segments)
+    }
+}
+
+/// The positional fields of a tuple payload body.
+fn tuple_fields(inner: &str) -> Option<Vec<VariantField>> {
+    if inner.trim().is_empty() {
+        return Some(Vec::new());
+    }
+
+    payload_segments(inner).map(|segments| {
+        segments
+            .into_iter()
+            .enumerate()
+            .map(|(index, ty)| VariantField {
+                name: index.to_string(),
+                ty,
+            })
+            .collect()
+    })
+}
+
+/// The named fields of a struct payload body.
+fn struct_variant_fields(inner: &str) -> Option<Vec<VariantField>> {
+    if inner.trim().is_empty() {
+        return Some(Vec::new());
+    }
+
+    let segments = payload_segments(inner)?;
+    let mut fields = Vec::new();
+
+    for segment in &segments {
+        fields.push(parse_variant_struct_field(segment)?);
+    }
+
+    Some(fields)
+}
+
+/// The name and type of one `name: Type` struct-variant field segment.
+fn parse_variant_struct_field(segment: &str) -> Option<VariantField> {
+    let name = identifier(segment)?;
+    let rest = segment[name.len()..].trim_start();
+    let ty = rest.strip_prefix(':')?.trim();
+    let ty = ty.strip_suffix(',').unwrap_or(ty).trim();
+
+    if ty.is_empty() {
+        return None;
+    }
+
+    Some(VariantField {
+        name,
+        ty: ty.to_owned(),
+    })
 }
 
 #[test]
@@ -1189,7 +1484,7 @@ fn wrapped_field_types_join_into_one_declaration() {
 }
 
 #[test]
-fn enum_variants_ignore_struct_variant_fields() {
+fn enum_variant_payloads_pin_struct_variant_fields() {
     let source = ScannedSource::new(
         PathBuf::from("src/x.rs"),
         "pub enum Shape {\n    Rect(Rect),\n    Corners { min: Rect, max: Rect },\n    Tagged = 1,\n    Legacy // retired\n}\n",
@@ -1201,6 +1496,237 @@ fn enum_variants_ignore_struct_variant_fields() {
         .collect();
 
     assert_eq!(variants, ["Rect", "Corners", "Tagged", "Legacy"]);
+
+    let details = public_enum_variant_details(&source);
+
+    assert_eq!(
+        details,
+        [
+            EnumVariant {
+                enum_name: "Shape".to_owned(),
+                variant: "Rect".to_owned(),
+                fields: vec![VariantField {
+                    name: "0".to_owned(),
+                    ty: "Rect".to_owned(),
+                }],
+                caveat: None,
+            },
+            EnumVariant {
+                enum_name: "Shape".to_owned(),
+                variant: "Corners".to_owned(),
+                fields: vec![
+                    VariantField {
+                        name: "min".to_owned(),
+                        ty: "Rect".to_owned(),
+                    },
+                    VariantField {
+                        name: "max".to_owned(),
+                        ty: "Rect".to_owned(),
+                    },
+                ],
+                caveat: None,
+            },
+            EnumVariant {
+                enum_name: "Shape".to_owned(),
+                variant: "Tagged".to_owned(),
+                fields: Vec::new(),
+                caveat: None,
+            },
+            EnumVariant {
+                enum_name: "Shape".to_owned(),
+                variant: "Legacy".to_owned(),
+                fields: Vec::new(),
+                caveat: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn enum_variant_payloads_cover_unit_and_discriminant_variants() {
+    let source = ScannedSource::new(
+        PathBuf::from("src/x.rs"),
+        "pub enum Mode {\n    #[default]\n    /// The plain mode.\n    Plain,\n    Numbered = 3,\n    Last\n}\n",
+    );
+
+    let details = public_enum_variant_details(&source);
+
+    assert_eq!(
+        details
+            .iter()
+            .map(|variant| variant.variant.as_str())
+            .collect::<Vec<_>>(),
+        ["Plain", "Numbered", "Last"]
+    );
+    assert!(
+        details
+            .iter()
+            .all(|variant| variant.fields.is_empty() && variant.caveat.is_none()),
+        "unit and discriminant variants carry no payload fields: {details:?}"
+    );
+}
+
+#[test]
+fn enum_variant_payloads_cover_tuple_variants() {
+    let source = ScannedSource::new(
+        PathBuf::from("src/x.rs"),
+        "pub enum Wrap {\n    One(String),\n    Pair(String, i32),\n    Wrapped(\n        Vec<\n            Option<String>,\n        >,\n    ),\n}\n",
+    );
+
+    let details = public_enum_variant_details(&source);
+
+    assert_eq!(
+        details,
+        [
+            EnumVariant {
+                enum_name: "Wrap".to_owned(),
+                variant: "One".to_owned(),
+                fields: vec![VariantField {
+                    name: "0".to_owned(),
+                    ty: "String".to_owned(),
+                }],
+                caveat: None,
+            },
+            EnumVariant {
+                enum_name: "Wrap".to_owned(),
+                variant: "Pair".to_owned(),
+                fields: vec![
+                    VariantField {
+                        name: "0".to_owned(),
+                        ty: "String".to_owned(),
+                    },
+                    VariantField {
+                        name: "1".to_owned(),
+                        ty: "i32".to_owned(),
+                    },
+                ],
+                caveat: None,
+            },
+            EnumVariant {
+                enum_name: "Wrap".to_owned(),
+                variant: "Wrapped".to_owned(),
+                fields: vec![VariantField {
+                    name: "0".to_owned(),
+                    ty: "Vec< Option<String>, >".to_owned(),
+                }],
+                caveat: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn enum_variant_payloads_cover_struct_variants() {
+    let source = ScannedSource::new(
+        PathBuf::from("src/x.rs"),
+        "pub enum Form {\n    Inline { id: String, count: u32 },\n    Wrapped {\n        /// The identifier.\n        id: String,\n\n        /// The values.\n        values: Vec<\n            Option<String>,\n        >,\n    },\n}\n",
+    );
+
+    let details = public_enum_variant_details(&source);
+
+    assert_eq!(
+        details,
+        [
+            EnumVariant {
+                enum_name: "Form".to_owned(),
+                variant: "Inline".to_owned(),
+                fields: vec![
+                    VariantField {
+                        name: "id".to_owned(),
+                        ty: "String".to_owned(),
+                    },
+                    VariantField {
+                        name: "count".to_owned(),
+                        ty: "u32".to_owned(),
+                    },
+                ],
+                caveat: None,
+            },
+            EnumVariant {
+                enum_name: "Form".to_owned(),
+                variant: "Wrapped".to_owned(),
+                fields: vec![
+                    VariantField {
+                        name: "id".to_owned(),
+                        ty: "String".to_owned(),
+                    },
+                    VariantField {
+                        name: "values".to_owned(),
+                        ty: "Vec< Option<String>, >".to_owned(),
+                    },
+                ],
+                caveat: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn enum_variant_payloads_skip_doc_attribute_and_test_lines() {
+    let source = ScannedSource::new(
+        PathBuf::from("src/x.rs"),
+        "#[cfg(test)]\nmod tests {\n    pub enum Hidden {\n        Ghost(u8),\n    }\n}\n\npub enum Marked {\n    /// The plain mode.\n    #[default]\n    /// More detail.\n    Plain,\n    // A plain comment naming Nope(u8).\n    /// The payload mode.\n    #[args(event)]\n    Payload(\n        /// The carried value.\n        String,\n    ),\n}\n",
+    );
+
+    let details = public_enum_variant_details(&source);
+
+    assert_eq!(
+        details,
+        [
+            EnumVariant {
+                enum_name: "Marked".to_owned(),
+                variant: "Plain".to_owned(),
+                fields: Vec::new(),
+                caveat: None,
+            },
+            EnumVariant {
+                enum_name: "Marked".to_owned(),
+                variant: "Payload".to_owned(),
+                fields: vec![VariantField {
+                    name: "0".to_owned(),
+                    ty: "String".to_owned(),
+                }],
+                caveat: None,
+            },
+        ]
+    );
+}
+
+#[test]
+fn enum_variant_payloads_record_unresolvable_shapes_as_caveats() {
+    let source = ScannedSource::new(
+        PathBuf::from("src/x.rs"),
+        "pub enum Broken {\n    Fine(u8),\n    MissingColon { field_without_type },\n    Bracketed[NotResolved],\n}\n",
+    );
+
+    let details = public_enum_variant_details(&source);
+
+    assert_eq!(
+        details,
+        [
+            EnumVariant {
+                enum_name: "Broken".to_owned(),
+                variant: "Fine".to_owned(),
+                fields: vec![VariantField {
+                    name: "0".to_owned(),
+                    ty: "u8".to_owned(),
+                }],
+                caveat: None,
+            },
+            EnumVariant {
+                enum_name: "Broken".to_owned(),
+                variant: "MissingColon".to_owned(),
+                fields: Vec::new(),
+                caveat: Some("{ field_without_type }".to_owned()),
+            },
+            EnumVariant {
+                enum_name: "Broken".to_owned(),
+                variant: "Bracketed".to_owned(),
+                fields: Vec::new(),
+                caveat: Some("[NotResolved]".to_owned()),
+            },
+        ]
+    );
 }
 
 #[test]
@@ -1401,8 +1927,10 @@ fn reexport_kind(
 }
 
 /// The crate's public surface, sorted: the item lines of the root export
-/// surface, plus one `field` line per TSX-facing field and one `variant` line
-/// per public enum variant.
+/// surface, plus one `field` line per TSX-facing field, one `variant` line
+/// per public enum variant, one `variant-field` line per payload field,
+/// and one `variant-caveat` line per payload shape the scanner cannot
+/// resolve.
 fn public_surface() -> BTreeSet<String> {
     let sources = scanned_sources();
     let lib = source(&sources, Path::new("src/lib.rs"));
@@ -1433,8 +1961,9 @@ fn public_surface() -> BTreeSet<String> {
     }
 
     // The field and variant lines pin what an item line cannot: renaming a
-    // field, changing its type, or renaming a variant leaves every item line
-    // above untouched, so without these lines such a change passes unnoticed.
+    // field, changing its type, changing a variant payload, or renaming a
+    // variant leaves every item line above untouched, so without these
+    // lines such a change passes unnoticed.
     for source in &sources {
         for field in tsx_facing_fields(source) {
             surface.insert(format!(
@@ -1445,8 +1974,26 @@ fn public_surface() -> BTreeSet<String> {
             ));
         }
 
-        for (enum_name, variant) in public_enum_variants(source) {
-            surface.insert(format!("variant {enum_name}.{variant}"));
+        for variant in public_enum_variant_details(source) {
+            let enum_name = &variant.enum_name;
+            let variant_name = &variant.variant;
+
+            surface.insert(format!("variant {enum_name}.{variant_name}"));
+
+            for field in &variant.fields {
+                surface.insert(format!(
+                    "variant-field {enum_name}.{variant_name}.{}: {}",
+                    field.name,
+                    normalize_type(&field.ty),
+                ));
+            }
+
+            if let Some(caveat) = &variant.caveat {
+                surface.insert(format!(
+                    "variant-caveat {enum_name}.{variant_name}: {}",
+                    normalize_type(caveat),
+                ));
+            }
         }
     }
 
@@ -1459,7 +2006,7 @@ fn snapshot_text(surface: &BTreeSet<String>) -> String {
 
     text.push_str("# nsh-flow public surface: one item per line, sorted.\n");
     text.push_str(
-        "# `field` lines pin the `pub` fields of `JsObject` structs and `patch_object!` structs; `variant` lines pin a public enum's variants (payload ignored).\n",
+        "# `field` lines pin the `pub` fields of `JsObject` structs and `patch_object!` structs; `variant` lines pin a public enum's variants and `variant-field` lines pin each payload field (name or index, plus normalized type); `variant-caveat` lines record payload shapes the scanner cannot resolve, with the normalized raw payload text.\n",
     );
     text.push_str(
         "# While the crate is 0.1.x this list only grows: append items, never remove them.\n# Removals are limited to the reviewed list in `ALIGNMENT_REMOVALS`.\n",
