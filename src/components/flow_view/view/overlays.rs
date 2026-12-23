@@ -475,7 +475,7 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
                     .get()
                     .and_then(|point| hub.live_connection_at(point));
                 let to = match live {
-                    Some(live) => live.snap.unwrap_or(live.pointer),
+                    Some(live) => live.end(),
                     None => active.press,
                 };
                 let render = ConnectionLineRender {

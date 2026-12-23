@@ -21,7 +21,7 @@ use crate::components::flow_view::placement::PlacedNodes;
 use crate::core::edges::FlowPosition;
 use crate::core::hit::{
     ConnectionMode, ConnectionRule as CoreConnectionRule, EdgeGraph, HandleKind, RegisteredHandle,
-    connection_valid_in, handle_anchor, normalized_handle, same_handle,
+    connection_valid_in, handle_anchor, normalized_handle, same_handle, within_radius,
 };
 use crate::core::viewport::{Point, Rect, Viewport, usable_zoom};
 
@@ -722,6 +722,9 @@ struct ConnectionInner {
     /// runtime rule change reaches gestures as it reaches rendering.
     rule_prop: Prop<Option<ConnectionRule>>,
     radius: f64,
+    /// The handle the snap locked onto for the rest of this gesture, kept
+    /// while the pointer stays within `radius` of its anchor.
+    latched: Stored<Option<RegisteredHandle>>,
     drag_threshold: f64,
     connect_on_click: bool,
     node_connectable: Rc<dyn Fn(&str) -> bool>,
@@ -755,23 +758,12 @@ pub(crate) struct LiveConnection {
     pub snap: Option<Point>,
 }
 
-/// The flow-space correction that moves the built-in connection line's
-/// animated endpoint onto a valid snap target: `snap - pointer`, or `None`
-/// when the line keeps ending at the pointer.
-///
-/// The built-in line is built from animated values, so it cannot jump to a
-/// constant per tick; adding this correction keeps its animated shape and
-/// lands its end on the snap anchor, recomputed each paint from the live
-/// pointer.
-pub(crate) fn snap_correction(live: &LiveConnection) -> Option<Point> {
-    if !live.valid {
-        return None;
+impl LiveConnection {
+    /// The line's free end: the locked target's anchor when snapped, else
+    /// the pointer.
+    pub(crate) fn end(&self) -> Point {
+        self.snap.unwrap_or(self.pointer)
     }
-
-    live.snap.map(|snap| Point {
-        x: snap.x - live.pointer.x,
-        y: snap.y - live.pointer.y,
-    })
 }
 
 pub(crate) struct ConnectionParts {
@@ -825,6 +817,7 @@ impl ConnectionContext {
             page_origin: parts.page_origin,
             rule_prop: parts.rule_prop,
             radius: parts.radius.unwrap_or(DEFAULT_CONNECTION_RADIUS),
+            latched: stored(None),
             drag_threshold: parts.drag_threshold,
             connect_on_click: parts.connect_on_click,
             node_connectable: parts.node_connectable,
@@ -915,6 +908,7 @@ impl ConnectionContext {
 
         self.0.conn_x.set(0.0);
         self.0.conn_y.set(0.0);
+        self.0.latched.replace(None);
 
         let nodes = self.0.nodes.get_untracked();
         let edges = self.0.edges.get_untracked();
@@ -1159,19 +1153,28 @@ impl ConnectionContext {
 
     /// The handle a drop at `point` would accept, if any.
     fn accepted_entry(&self, active: &ActiveConnection, point: Point) -> Option<RegisteredEntry> {
-        let entry = self
-            .0
-            .registry
-            .closest_entry(point, self.0.radius, &active.from)?;
+        self.0.latched.with(|latched| {
+            snap_entry(
+                &self.0.registry,
+                latched,
+                point,
+                self.0.radius,
+                &active.from,
+                |entry| self.accepts(active, entry),
+            )
+        })
+    }
 
+    /// Whether `entry` is a valid drop target for `active`.
+    fn accepts(&self, active: &ActiveConnection, entry: &RegisteredEntry) -> bool {
         if !self.node_connectable(&active.from.node_id)
             || !self.node_connectable(&entry.handle.node_id)
         {
-            return None;
+            return false;
         }
 
         if !entry.connectable || !entry.connectable_end {
-            return None;
+            return false;
         }
 
         let validation = &active.validation;
@@ -1195,7 +1198,6 @@ impl ConnectionContext {
             validation.kind_of(&entry.handle.node_id),
             validation.connections,
         )
-        .then_some(entry)
     }
 
     /// Resolves the gesture at a flow point: validates, emits, and clears.
@@ -1248,6 +1250,7 @@ impl ConnectionContext {
     fn clear(&self) {
         self.0.conn_x.set(0.0);
         self.0.conn_y.set(0.0);
+        self.0.latched.replace(None);
         self.0.state.set(None);
     }
 
@@ -1298,6 +1301,39 @@ impl ConnectionContext {
             },
         )
     }
+}
+
+/// The snap candidate for `point`: the gesture's locked handle while the
+/// pointer stays within `radius` of its anchor, else the nearest handle.
+///
+/// A locked handle does not switch to a nearer one and does not drop at the
+/// radius boundary under a moving pointer; leaving the radius releases it
+/// and the next candidate re-latches. `accept` is the drop validation, so an
+/// invalid handle never stays locked.
+fn snap_entry(
+    registry: &HandleRegistry,
+    latched: &mut Option<RegisteredHandle>,
+    point: Point,
+    radius: f64,
+    from: &RegisteredHandle,
+    accept: impl Fn(&RegisteredEntry) -> bool,
+) -> Option<RegisteredEntry> {
+    if let Some(handle) = latched.as_ref() {
+        if within_radius(handle_anchor(handle).distance_squared(point), radius)
+            && let Some(entry) = registry.find(&handle.node_id, handle.kind, handle.id.as_deref())
+            && accept(&entry)
+        {
+            return Some(entry);
+        }
+        *latched = None;
+    }
+
+    let entry = registry.closest_entry(point, radius, from)?;
+    if !accept(&entry) {
+        return None;
+    }
+    *latched = Some(entry.handle.clone());
+    Some(entry)
 }
 
 /// The connection an accepted pair asks for.
@@ -1548,6 +1584,212 @@ mod tests {
             found.is_none(),
             "the handle a gesture started at is skipped"
         );
+    }
+
+    /// A registry holding `handles`, keyed as the component registers them.
+    fn snap_registry(handles: &[RegisteredHandle]) -> HandleRegistry {
+        let registry = HandleRegistry::default();
+
+        for handle in handles {
+            registry.insert(
+                handle_key(&handle.node_id, handle.kind, handle.id.as_deref()),
+                entry(handle),
+            );
+        }
+
+        registry
+    }
+
+    #[test]
+    fn the_snap_lock_keeps_its_handle_while_another_is_nearer() {
+        let a = handle("a", HandleKind::Target, 0.0, 0.0);
+        let b = handle("b", HandleKind::Target, 10.0, 0.0);
+        let registry = snap_registry(&[a.clone(), b]);
+        let from = handle("from", HandleKind::Source, 500.0, 500.0);
+        let mut latched = Some(a);
+
+        // a is 8 away and b only 2, both inside the radius of 20.
+        let found = snap_entry(
+            &registry,
+            &mut latched,
+            Point { x: 8.0, y: 0.0 },
+            20.0,
+            &from,
+            |_| true,
+        );
+
+        assert_eq!(
+            found.map(|entry| entry.handle.node_id),
+            Some("a".to_owned()),
+            "a nearer handle must not steal the lock while the pointer stays in radius",
+        );
+        assert_eq!(
+            latched.map(|handle| handle.node_id),
+            Some("a".to_owned()),
+            "the lock still holds the first handle",
+        );
+    }
+
+    #[test]
+    fn the_snap_lock_releases_past_the_radius() {
+        let a = handle("a", HandleKind::Target, 0.0, 0.0);
+        let b = handle("b", HandleKind::Target, 10.0, 0.0);
+        let registry = snap_registry(&[a.clone(), b]);
+        let from = handle("from", HandleKind::Source, 500.0, 500.0);
+        let mut latched = Some(a);
+
+        let found = snap_entry(
+            &registry,
+            &mut latched,
+            Point { x: 21.0, y: 0.0 },
+            20.0,
+            &from,
+            |_| true,
+        );
+
+        assert_eq!(
+            found.map(|entry| entry.handle.node_id),
+            Some("b".to_owned()),
+            "leaving the radius releases the lock and re-latches the nearest handle",
+        );
+        assert_eq!(
+            latched.map(|handle| handle.node_id),
+            Some("b".to_owned()),
+            "the lock now holds the nearest handle",
+        );
+    }
+
+    #[test]
+    fn the_snap_lock_latches_the_nearest_on_a_fresh_resolve() {
+        let a = handle("a", HandleKind::Target, 0.0, 0.0);
+        let b = handle("b", HandleKind::Target, 10.0, 0.0);
+        let registry = snap_registry(&[a, b]);
+        let from = handle("from", HandleKind::Source, 500.0, 500.0);
+        let mut latched = None;
+
+        let found = snap_entry(
+            &registry,
+            &mut latched,
+            Point { x: 9.0, y: 0.0 },
+            20.0,
+            &from,
+            |_| true,
+        );
+
+        assert_eq!(
+            found.map(|entry| entry.handle.node_id),
+            Some("b".to_owned()),
+            "a fresh resolve takes the nearest handle",
+        );
+        assert_eq!(
+            latched.map(|handle| handle.node_id),
+            Some("b".to_owned()),
+            "the lock holds the resolved handle",
+        );
+    }
+
+    #[test]
+    fn an_invalid_handle_never_stays_locked() {
+        let a = handle("a", HandleKind::Target, 0.0, 0.0);
+        let b = handle("b", HandleKind::Target, 10.0, 0.0);
+        let registry = snap_registry(&[a.clone(), b]);
+        let from = handle("from", HandleKind::Source, 500.0, 500.0);
+        let accept = |entry: &RegisteredEntry| entry.handle.node_id != "a";
+
+        // Only the invalid a is in range: the lock releases and nothing
+        // re-latches.
+        let mut latched = Some(a.clone());
+        let found = snap_entry(
+            &registry,
+            &mut latched,
+            Point { x: 0.0, y: 0.0 },
+            20.0,
+            &from,
+            accept,
+        );
+
+        assert_eq!(found, None, "an invalid nearest handle resolves no snap");
+        assert_eq!(latched, None, "an invalid locked handle is released");
+
+        // b is the accepted nearest: the lock moves to it.
+        let mut latched = Some(a);
+        let found = snap_entry(
+            &registry,
+            &mut latched,
+            Point { x: 8.0, y: 0.0 },
+            20.0,
+            &from,
+            accept,
+        );
+
+        assert_eq!(
+            found.map(|entry| entry.handle.node_id),
+            Some("b".to_owned()),
+            "the accepted nearest handle re-latches",
+        );
+        assert_eq!(
+            latched.map(|handle| handle.node_id),
+            Some("b".to_owned()),
+            "the lock follows the accepted handle",
+        );
+    }
+
+    #[test]
+    fn the_snap_lock_ignores_a_handle_outside_the_radius_on_acquire() {
+        let registry = snap_registry(&[handle("a", HandleKind::Target, 100.0, 0.0)]);
+        let from = handle("from", HandleKind::Source, 500.0, 500.0);
+        let mut latched = None;
+
+        let found = snap_entry(
+            &registry,
+            &mut latched,
+            Point { x: 0.0, y: 0.0 },
+            20.0,
+            &from,
+            |_| true,
+        );
+
+        assert_eq!(
+            found, None,
+            "a fresh resolve with nothing in radius finds nothing"
+        );
+        assert_eq!(latched, None, "nothing latches when nothing is in radius");
+    }
+
+    #[test]
+    fn the_snap_lock_holds_and_is_idempotent_on_the_radius_boundary() {
+        let a = handle("a", HandleKind::Target, 0.0, 0.0);
+        let b = handle("b", HandleKind::Target, 10.0, 0.0);
+        let registry = snap_registry(&[a.clone(), b]);
+        let from = handle("from", HandleKind::Source, 500.0, 500.0);
+        let mut latched = Some(a.clone());
+
+        // a is exactly 20 away (the radius boundary holds the lock) and b is
+        // exactly 10 away (nearer).
+        let first = snap_entry(
+            &registry,
+            &mut latched,
+            Point { x: 20.0, y: 0.0 },
+            20.0,
+            &from,
+            |_| true,
+        );
+        let second = snap_entry(
+            &registry,
+            &mut latched,
+            Point { x: 20.0, y: 0.0 },
+            20.0,
+            &from,
+            |_| true,
+        );
+
+        assert_eq!(
+            first.as_ref().map(|entry| entry.handle.node_id.as_str()),
+            Some("a"),
+            "the exact radius boundary still holds the lock",
+        );
+        assert_eq!(second, first, "two resolutions in one frame must agree");
+        assert_eq!(latched, Some(a), "the lock still holds the boundary handle");
     }
 
     #[test]
@@ -2698,36 +2940,29 @@ mod tests {
     }
 
     #[test]
-    fn snap_correction_moves_the_endpoint_onto_a_valid_snap_only() {
+    fn end_is_the_snap_anchor_when_snapped_and_the_pointer_otherwise() {
         let pointer = Point { x: 10.0, y: 20.0 };
         let snap = Point { x: 13.0, y: 17.0 };
 
         assert_eq!(
-            snap_correction(&LiveConnection {
+            LiveConnection {
                 valid: true,
                 pointer,
                 snap: Some(snap),
-            }),
-            Some(Point { x: 3.0, y: -3.0 }),
-            "a valid snap corrects the animated endpoint by snap minus pointer",
+            }
+            .end(),
+            snap,
+            "a snapped line ends exactly on the locked target's anchor",
         );
         assert_eq!(
-            snap_correction(&LiveConnection {
+            LiveConnection {
                 valid: true,
                 pointer,
                 snap: None,
-            }),
-            None,
-            "no snap target keeps the endpoint at the pointer",
-        );
-        assert_eq!(
-            snap_correction(&LiveConnection {
-                valid: false,
-                pointer,
-                snap: Some(snap),
-            }),
-            None,
-            "an invalid candidate never snaps the line",
+            }
+            .end(),
+            pointer,
+            "an unsnapped line ends at the pointer",
         );
     }
 
