@@ -28,7 +28,7 @@ pull request that can be reviewed and merged.
   before building.
 - **Node 24 and pnpm 12** for the formatting check. `package.json` declares
   `node >= 24` and `pnpm@12.26.0`, and `pnpm-lock.yaml` is committed.
-- **The `nsh` CLI, 0.10.x**, to build, type-check, and test the TSX apps and
+- **The `nsh` CLI, 0.11.x**, to build, type-check, and test the TSX apps and
   their native module. `tests/app/nsh.json` declares `nsh-flow` as a path
   dependency on `../..`, so the CLI always builds the library from this checkout.
 

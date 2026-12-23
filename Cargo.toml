@@ -31,16 +31,16 @@ path = "src/lib.rs"
 stats = []
 
 [dependencies]
-log = "0.4"
-nsh-base = { version = "0.10" }
-nsh-core = { version = "0.10" }
+log = "0.4.35"
+nsh-base = { version = "0.11" }
+nsh-core = { version = "0.11" }
 rustc-hash = "2.1.5"
 
 [dev-dependencies]
-nsh-core = { version = "0.10", features = ["declarations", "shader"] }
-nsh-engine = { version = "0.10", default-features = false }
-nsh-testing = { version = "0.10", default-features = false }
-approx = "0.7.0"
+nsh-core = { version = "0.11", features = ["declarations", "shader"] }
+nsh-engine = { version = "0.11", default-features = false }
+nsh-testing = { version = "0.11", default-features = false }
+approx = "0.7.2"
 criterion = "0.8.2"
 proptest = "1.12.0"
 serde_json = "1"
