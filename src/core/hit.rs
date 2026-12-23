@@ -134,7 +134,6 @@ pub(crate) fn closest_handle_in<'a>(
     handles: impl IntoIterator<Item = &'a RegisteredHandle>,
     from: &RegisteredHandle,
 ) -> Option<&'a RegisteredHandle> {
-    let radius_squared = radius * radius;
     let mut best = f64::INFINITY;
     let mut nearest: Vec<&RegisteredHandle> = Vec::new();
 
@@ -144,7 +143,7 @@ pub(crate) fn closest_handle_in<'a>(
         }
 
         let distance = handle_anchor(handle).distance_squared(point);
-        if distance > radius_squared {
+        if !within_radius(distance, radius) {
             continue;
         }
 
@@ -164,6 +163,12 @@ pub(crate) fn closest_handle_in<'a>(
     }
 
     nearest.first().copied()
+}
+
+/// Whether a squared distance lies within `radius`: the bound the handle
+/// search and the connection snap's lock share.
+pub(crate) fn within_radius(distance_squared: f64, radius: f64) -> bool {
+    distance_squared <= radius * radius
 }
 
 /// Whether the kind rules allow `from` → `to`.

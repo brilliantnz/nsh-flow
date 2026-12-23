@@ -1152,18 +1152,30 @@ mod tests {
             point(px(60.0), px(40.0)),
             DragOptions::default(),
         )?;
+        // A straight edge's label is its midpoint: the node moved 60,40, so
+        // the midpoint moves half of it while the gesture is held. The drag
+        // applies over several frames, so wait for the full half-offset (a
+        // weaker condition would assert mid-drag), then assert it strictly.
+        let expected = (30.0, 20.0);
         app.wait_until("the live label offset", Duration::from_secs(2), |screen| {
             screen
                 .layout("id:probe-edge")
                 .ok()
                 .flatten()
-                .is_some_and(|layout| f64::from(layout.bounds.origin.x.0) > before.0 + 1.0)
+                .is_some_and(|layout| {
+                    offset_matches(
+                        before,
+                        (
+                            f64::from(layout.bounds.origin.x.0),
+                            f64::from(layout.bounds.origin.y.0),
+                        ),
+                        expected,
+                    )
+                })
         })?;
 
-        // A straight edge's label is its midpoint: the node moved 60,40, so
-        // the midpoint moved half of it while the gesture is still held.
         let during = probe_corner(&app)?;
-        assert_offset(before, during, (30.0, 20.0), "the live label")?;
+        assert_offset(before, during, expected, "the live label")?;
 
         app.drop_held()?;
         let after = probe_corner(&app)?;
@@ -3455,6 +3467,98 @@ mod tests {
         })?;
         app.drop_held()?;
         app.wait_for("end connect b - > c -")?;
+
+        Ok(())
+    }
+
+    /// The snap-lock geometry: every node carries one left-side target handle
+    /// and the drag runs from s's handle straight right, passing t1's anchor
+    /// first and ending nearer t2's. Nodes carry only the handles the
+    /// scenario needs, so no fallback handle competes in the closest search.
+    #[component]
+    fn SnapLockHost() -> impl IntoElement {
+        use crate::components::handle::nsh_flow_handle;
+
+        let connect = signal("connect -".to_owned());
+
+        // Small boxes keep every handle on the phone-sized headless surface.
+        let node = |id: &str, x: f64, y: f64| NodeRender {
+            width: Some(60.0),
+            height: Some(40.0),
+            ..NodeRender::new(id, x, y, id.to_uppercase())
+        };
+
+        view()
+            .flex_1()
+            .child(text(move || connect.get()).test_id("snap-connect"))
+            .child(
+                nsh_flow_view()
+                    .nodes(vec![
+                        node("s", 84.0, 100.0),
+                        node("t1", 250.0, 100.0),
+                        node("t2", 268.0, 112.0),
+                    ])
+                    // Loose pairing lets the gesture run between two target
+                    // handles, so one identical handle per node suffices.
+                    .connection_rule(Some(ConnectionRule {
+                        mode: Some(ConnectionMode::Loose),
+                        ..ConnectionRule::default()
+                    }))
+                    // The drag stays on the canvas; auto-pan has its own test.
+                    .auto_pan_on_connect(false)
+                    .render_node(move |node: &NodeRender| {
+                        view()
+                            .child(
+                                nsh_flow_handle()
+                                    .node(node.id.clone())
+                                    .kind(HandleType::Target)
+                                    .position(crate::bridge::HandleSide::Left)
+                                    .id(Some("h".to_owned())),
+                            )
+                            .child(text(node.label.clone()))
+                    })
+                    // The line's free end as a text: the pin is observable
+                    // before the drop, not only through the connection it makes.
+                    .connection_line_component(|render: &ConnectionLineRender| {
+                        text(format!(
+                            "line {} {:.0},{:.0}",
+                            if render.valid { "valid" } else { "invalid" },
+                            render.to.x,
+                            render.to.y,
+                        ))
+                    })
+                    .on_connect(move |connection: &Connection| {
+                        connect.set(connection_readout(connection));
+                    }),
+            )
+    }
+
+    #[test]
+    fn the_snap_lock_holds_its_target_past_a_nearer_handle() -> Result<(), String> {
+        let mut app = Headless::start(EngineConfig::new(Root::of::<SnapLockHost>()))
+            .map_err(|error| error.to_string())?;
+        app.wait_for("S")?;
+
+        // The drag leaves s's handle dot (84, 120) straight right in
+        // 10-point steps to (265, 120). t1's anchor (246, 120) is the only
+        // handle in radius from x≈227 and the nearest until x≈259; at the
+        // drop t1 is 19 away (still in radius) while t2's anchor
+        // (264, 132) is only about 12 away. Without the lock the nearest
+        // handle at the drop is t2, so the line would end there and the
+        // connection would name t2. A loose pairing from a target handle
+        // reverses the endpoints, so the dropped node is the source.
+        app.drag_and_hold(
+            "label:handle s target h",
+            point(px(181.0), px(0.0)),
+            DragOptions::default(),
+        )?;
+        app.wait_until("the locked line", Duration::from_secs(2), |screen| {
+            screen.texts().contains(&"line valid 246,120")
+        })?;
+        app.drop_held()?;
+        app.wait_until("the locked connection", Duration::from_secs(2), |screen| {
+            screen.texts().contains(&"connect t1 h > s h")
+        })?;
 
         Ok(())
     }
@@ -8864,6 +8968,14 @@ mod tests {
         ))
     }
 
+    /// Whether `to` sits `offset` points from `from`, within the layout
+    /// tolerance.
+    fn offset_matches(from: (f64, f64), to: (f64, f64), offset: (f64, f64)) -> bool {
+        let actual = (to.0 - from.0, to.1 - from.1);
+
+        (actual.0 - offset.0).abs() <= 0.6 && (actual.1 - offset.1).abs() <= 0.6
+    }
+
     /// Asserts that `to` sits `offset` points from `from`.
     fn assert_offset(
         from: (f64, f64),
@@ -8871,15 +8983,15 @@ mod tests {
         offset: (f64, f64),
         what: &str,
     ) -> Result<(), String> {
-        let actual = (to.0 - from.0, to.1 - from.1);
-
-        if (actual.0 - offset.0).abs() > 0.6 || (actual.1 - offset.1).abs() > 0.6 {
-            return Err(format!(
-                "{what} must sit {offset:?} inside its parent; it is at {actual:?}"
-            ));
+        if offset_matches(from, to, offset) {
+            return Ok(());
         }
 
-        Ok(())
+        let actual = (to.0 - from.0, to.1 - from.1);
+
+        Err(format!(
+            "{what} must sit {offset:?} inside its parent; it is at {actual:?}"
+        ))
     }
 
     #[test]

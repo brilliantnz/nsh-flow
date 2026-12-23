@@ -454,6 +454,19 @@ pub(super) fn resolved_connection_line(
     (ink, width, dashed)
 }
 
+/// `value` cancelled to zero, then `target` added: an animated node that
+/// evaluates exactly to `target` on every replay.
+///
+/// A pinned end must not move with the pointer. The animated base keeps
+/// advancing between the tracking tick that resolved the snap and the
+/// canvas replay, and `base + (target - base)` would still trail by that
+/// delta (and is not exact in floating point). `base - base` is the exact
+/// zero the graph can express for a finite `value`, so adding the target
+/// gives exactly the target.
+fn pinned(value: AnimatedNode, target: f64) -> AnimatedNode {
+    value.sub(&value).add(px(target))
+}
+
 /// Draws the in-progress connection from its fixed anchor to the animated
 /// pointer offset, in the chosen line kind.
 ///
@@ -463,13 +476,12 @@ pub(super) fn resolved_connection_line(
 /// pointer moves. The bezier control points are a fraction of the current
 /// offset rather than the reference's sqrt-distance curvature: animated
 /// arithmetic has no square root, and the line must follow without a
-/// per-frame callback. `correction` carries a valid snap target's offset
-/// from the pointer (see `connect::snap_correction`): added to the animated
-/// endpoint, it lands the line's end on the snap handle's anchor while the
-/// shape stays animated.
+/// per-frame callback. `snap` is a locked target handle's anchor: when
+/// given, the endpoint is pinned exactly there instead of following the
+/// animated base.
 #[expect(
     clippy::too_many_arguments,
-    reason = "anchor, animated endpoint, transform, kind, style and snap correction ride together"
+    reason = "anchor, animated endpoint, transform, kind, style and snap target ride together"
 )]
 pub(super) fn paint_connection(
     mut painter: Painter,
@@ -479,7 +491,7 @@ pub(super) fn paint_connection(
     zoom: AnimatedNode,
     kind: ConnectionLineKind,
     style: Option<&ConnectionLineStyle>,
-    correction: Option<Point>,
+    snap: Option<Point>,
 ) -> Painter {
     // The fallback ink and width read the connection tokens first, so a
     // theme can restyle the preview line without touching committed edges.
@@ -489,10 +501,13 @@ pub(super) fn paint_connection(
     let anchor = handle_anchor(&active.from);
     let ax = px(anchor.x);
     let ay = px(anchor.y);
-    let (correct_x, correct_y) = correction.map_or((0.0, 0.0), |point| (point.x, point.y));
 
-    let to_x = conn_x.div(&zoom).add(px(active.press.x)).add(px(correct_x));
-    let to_y = conn_y.div(&zoom).add(px(active.press.y)).add(px(correct_y));
+    let base_x = conn_x.div(&zoom).add(px(active.press.x));
+    let base_y = conn_y.div(&zoom).add(px(active.press.y));
+    let (to_x, to_y) = match snap {
+        Some(snap) => (pinned(base_x, snap.x), pinned(base_y, snap.y)),
+        None => (base_x, base_y),
+    };
 
     painter = painter.stroke_style(ink).line_width(px(width)).begin_path();
 

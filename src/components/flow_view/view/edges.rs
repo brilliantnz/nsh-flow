@@ -566,20 +566,19 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
 
         // Snap the built-in line to a valid drop candidate, the same
         // signal the custom line renderer reads: the tracking tick's
-        // live pointer resolves through the hub, and a valid snap becomes
-        // the correction the animated endpoint carries. Reading
+        // live pointer resolves through the hub, and a locked target
+        // pins the line's free end to its anchor. Reading
         // `live_pointer` here repaints on each tick; connection gestures
         // always tick (pointer-only when live tracking is off), so the
         // snap resolves in both configurations.
-        let correction = live_pointer
+        let snap = live_pointer
             .get()
             .and_then(|point| hub.live_connection_at(point))
-            .as_ref()
-            .and_then(crate::components::connect::snap_correction);
+            .and_then(|live| live.snap);
 
         // `live_pointer` divides by the committed zoom, the painted
-        // endpoint by the animated display zoom: mid-animation the snap
-        // trails by that delta and settles at rest.
+        // base uses the animated display zoom: mid-zoom the pin is exact
+        // anyway, because it replaces the base instead of correcting it.
         let live_x = pan_x.add(&auto_x).add(&gesture_x);
         let live_y = pan_y.add(&auto_y).add(&gesture_y);
         // Scale-first, as in `edge_paint_canvas` for graphs under the edge
@@ -601,7 +600,7 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
             zoom_display,
             line_kind,
             line_style.as_ref(),
-            correction,
+            snap,
         )
     }
 }
