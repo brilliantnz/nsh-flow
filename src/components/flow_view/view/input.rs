@@ -11,7 +11,6 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use nsh_core::keymap::{Keystroke, Modifiers};
-use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
@@ -568,7 +567,7 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
                     return None;
                 }
 
-                let target = wheel_zoom_target(current.zoom, event.delta, true, os() == Os::MacOs);
+                let target = wheel_zoom_target(current.zoom, event.delta, true);
                 Some(current.zoomed_around(anchor, target, &state.core.limits))
             } else if state.core.pan_on_scroll.get_untracked() && panning {
                 let (delta_x, delta_y) =
@@ -581,7 +580,7 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
                     zoom: current.zoom,
                 })
             } else if state.core.zoom_on_scroll.get_untracked() && zooming {
-                let target = wheel_zoom_target(current.zoom, event.delta, false, os() == Os::MacOs);
+                let target = wheel_zoom_target(current.zoom, event.delta, false);
                 Some(current.zoomed_around(anchor, target, &state.core.limits))
             } else {
                 None

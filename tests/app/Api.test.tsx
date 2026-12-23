@@ -274,8 +274,8 @@ test('the viewport options page cycles the live view props', async () => {
   await app.waitUntil(() => app.texts().includes('x -80 · y -40 · zoom 1.00'));
 
   // A Control-wheel is a trackpad pinch: it zooms even while panOnScroll
-  // pans. macOS scales the notch by ten, so the rounded readout rises to
-  // about 1.25.
+  // pans. Control scales the notch by ten on every platform, so the rounded
+  // readout rises to about 1.25.
   await app.keyboard.down('ctrl');
   await app.wheel('id:flow', { y: -16 });
   await app.keyboard.up('ctrl');

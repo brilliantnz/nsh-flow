@@ -870,20 +870,30 @@ pub(crate) fn viewport_changed(before: Viewport, after: Viewport) -> bool {
         || (after.zoom - before.zoom).abs() >= 1e-9
 }
 
-/// The zoom a wheel asks for, with the reference's delta normalization.
+/// The multiplicative zoom factor of one wheel step, with the reference's
+/// delta normalization.
 ///
-/// A precise (point) delta is `-deltaY * 0.002`; a line delta is
-/// `-deltaY * 0.05`. A Control-wheel is a trackpad pinch on macOS, where the
-/// reference multiplies the delta by ten.
-pub(crate) fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool, macos: bool) -> f64 {
+/// A precise (point) delta is `2^(-deltaY × 0.002)`, a line delta
+/// `2^(-deltaY × 0.05)`. A Control-wheel is a trackpad pinch in a browser,
+/// ten times stronger on every platform: d3-zoom's default `wheelDelta`
+/// applies that factor whenever Control is held, while the reference
+/// overrides it with a macOS-only check. A web host cannot know the OS
+/// under the browser, so gating on macOS makes non-macOS browser pinches
+/// ten times slower.
+fn wheel_zoom_factor(delta: WheelDelta, ctrl: bool) -> f64 {
     let (_, delta_y) = delta.xy();
     let per_unit = match delta {
         WheelDelta::Points(_) => 0.002,
         WheelDelta::Lines(_) => 0.05,
     };
-    let pinch = if ctrl && macos { 10.0 } else { 1.0 };
+    let pinch = if ctrl { 10.0 } else { 1.0 };
 
-    current * 2.0_f64.powf(-f64::from(delta_y) * per_unit * pinch)
+    2.0_f64.powf(-f64::from(delta_y) * per_unit * pinch)
+}
+
+/// The zoom a wheel asks for: [`wheel_zoom_factor`] applied to `current`.
+pub(crate) fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool) -> f64 {
+    viewport_ops::zoom_after_factor(current, wheel_zoom_factor(delta, ctrl))
 }
 
 /// The viewport a running pan has reached, or the committed one at rest:
@@ -941,35 +951,38 @@ mod tests {
 
     #[test]
     fn wheel_zoom_uses_the_reference_normalization() {
-        let unchanged = wheel_zoom_target(
-            1.5,
-            WheelDelta::Points(point(px(0.0), px(0.0))),
-            false,
-            true,
-        );
+        let unchanged = wheel_zoom_target(1.5, WheelDelta::Points(point(px(0.0), px(0.0))), false);
         assert!(
             (unchanged - 1.5).abs() < 1e-9,
             "a zero wheel delta must not zoom; got {unchanged}"
         );
 
         let notch = WheelDelta::Points(point(px(0.0), px(-16.0)));
-        let up = wheel_zoom_target(1.0, notch, false, true);
+        let up = wheel_zoom_target(1.0, notch, false);
         assert!(
             (up - 2.0_f64.powf(0.032)).abs() < 1e-9,
             "a point notch must scale by 2^0.032; got {up}"
         );
 
-        let pinch = wheel_zoom_target(1.0, notch, true, true);
+        // A Control-wheel is a trackpad pinch on every platform, so the
+        // ten-times factor applies wherever the browser runs.
+        let pinch = wheel_zoom_target(1.0, notch, true);
         assert!(
             (pinch - 2.0_f64.powf(0.32)).abs() < 1e-9,
-            "a macOS Control-wheel must scale by 2^0.32; got {pinch}"
+            "a Control-wheel must scale by 2^0.32; got {pinch}"
         );
 
         let lines = WheelDelta::Lines(point(0.0, -2.0));
-        let line_zoom = wheel_zoom_target(1.0, lines, false, true);
+        let line_zoom = wheel_zoom_target(1.0, lines, false);
         assert!(
             (line_zoom - 2.0_f64.powf(0.1)).abs() < 1e-9,
             "a line notch must scale by 2^0.1; got {line_zoom}"
+        );
+
+        let ctrl_lines = wheel_zoom_target(1.0, lines, true);
+        assert!(
+            (ctrl_lines - 2.0_f64.powf(1.0)).abs() < 1e-9,
+            "a Control-wheel with line deltas must scale by 2^1; got {ctrl_lines}"
         );
     }
 
