@@ -1152,18 +1152,30 @@ mod tests {
             point(px(60.0), px(40.0)),
             DragOptions::default(),
         )?;
+        // A straight edge's label is its midpoint: the node moved 60,40, so
+        // the midpoint moves half of it while the gesture is held. The drag
+        // applies over several frames, so wait for the full half-offset (a
+        // weaker condition would assert mid-drag), then assert it strictly.
+        let expected = (30.0, 20.0);
         app.wait_until("the live label offset", Duration::from_secs(2), |screen| {
             screen
                 .layout("id:probe-edge")
                 .ok()
                 .flatten()
-                .is_some_and(|layout| f64::from(layout.bounds.origin.x.0) > before.0 + 1.0)
+                .is_some_and(|layout| {
+                    offset_matches(
+                        before,
+                        (
+                            f64::from(layout.bounds.origin.x.0),
+                            f64::from(layout.bounds.origin.y.0),
+                        ),
+                        expected,
+                    )
+                })
         })?;
 
-        // A straight edge's label is its midpoint: the node moved 60,40, so
-        // the midpoint moved half of it while the gesture is still held.
         let during = probe_corner(&app)?;
-        assert_offset(before, during, (30.0, 20.0), "the live label")?;
+        assert_offset(before, during, expected, "the live label")?;
 
         app.drop_held()?;
         let after = probe_corner(&app)?;
@@ -8956,6 +8968,14 @@ mod tests {
         ))
     }
 
+    /// Whether `to` sits `offset` points from `from`, within the layout
+    /// tolerance.
+    fn offset_matches(from: (f64, f64), to: (f64, f64), offset: (f64, f64)) -> bool {
+        let actual = (to.0 - from.0, to.1 - from.1);
+
+        (actual.0 - offset.0).abs() <= 0.6 && (actual.1 - offset.1).abs() <= 0.6
+    }
+
     /// Asserts that `to` sits `offset` points from `from`.
     fn assert_offset(
         from: (f64, f64),
@@ -8963,15 +8983,15 @@ mod tests {
         offset: (f64, f64),
         what: &str,
     ) -> Result<(), String> {
-        let actual = (to.0 - from.0, to.1 - from.1);
-
-        if (actual.0 - offset.0).abs() > 0.6 || (actual.1 - offset.1).abs() > 0.6 {
-            return Err(format!(
-                "{what} must sit {offset:?} inside its parent; it is at {actual:?}"
-            ));
+        if offset_matches(from, to, offset) {
+            return Ok(());
         }
 
-        Ok(())
+        let actual = (to.0 - from.0, to.1 - from.1);
+
+        Err(format!(
+            "{what} must sit {offset:?} inside its parent; it is at {actual:?}"
+        ))
     }
 
     #[test]
