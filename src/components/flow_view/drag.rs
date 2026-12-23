@@ -14,7 +14,7 @@ use super::{
 };
 use crate::components::geom::px;
 use crate::core::elements::NodeExtent;
-use crate::core::viewport::{Point, clamp_axis, snap_to};
+use crate::core::viewport::{Point, clamp_axis, is_positive_finite, snap_to};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -407,12 +407,15 @@ pub(super) fn move_commits(
 
     let grid = grid.unwrap_or(DEFAULT_SNAP_GRID);
     let (dx, dy) = if snap {
-        let step_x = if grid.x > 0.0 {
+        // A non-finite grid is not a usable step: it would turn the cell
+        // count into an infinite offset and poison the committed box, so
+        // it falls back to the default grid like a non-positive one.
+        let step_x = if is_positive_finite(grid.x) {
             grid.x
         } else {
             DEFAULT_SNAP_GRID.x
         };
-        let step_y = if grid.y > 0.0 {
+        let step_y = if is_positive_finite(grid.y) {
             grid.y
         } else {
             DEFAULT_SNAP_GRID.y
@@ -1689,6 +1692,36 @@ mod tests {
             (commits[0].x, commits[0].y),
             (40.0, 60.0),
             "a zero move does not jump to the grid",
+        );
+    }
+
+    #[test]
+    fn move_commits_ignore_a_non_finite_grid() {
+        let (placed, _nodes) = placed_of(vec![NodeRender::new("a", 40.0, 60.0, "A")]);
+        let selection = Selection {
+            nodes: BTreeSet::from(["a".to_owned()]),
+            ..Selection::default()
+        };
+
+        let commits = move_commits(
+            &placed,
+            &selection,
+            5.0,
+            5.0,
+            1.0,
+            true,
+            Some(Point {
+                x: f64::INFINITY,
+                y: f64::INFINITY,
+            }),
+            None,
+            true,
+        );
+
+        assert_eq!(
+            (commits[0].x, commits[0].y),
+            (55.0, 75.0),
+            "an infinite grid falls back to the default cell instead of an infinite offset",
         );
     }
 

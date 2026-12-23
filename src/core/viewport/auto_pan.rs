@@ -25,6 +25,13 @@ pub fn auto_pan_movement(point: Point, width: f64, height: f64, speed: f64) -> P
         return Point::default();
     }
 
+    // Two bands or narrower leave no inner (non-panning) region; below two
+    // bands `min` would exceed `max` and even the centre would pan. There is
+    // nothing to pan toward, so hold still.
+    if width <= 2.0 * distance || height <= 2.0 * distance {
+        return Point::default();
+    }
+
     Point {
         x: auto_pan_velocity(point.x, distance, width - distance) * speed,
         y: auto_pan_velocity(point.y, distance, height - distance) * speed,
@@ -114,6 +121,27 @@ mod tests {
                 y: -speed
             },
             "a pointer outside the canvas keeps full speed",
+        );
+    }
+
+    #[test]
+    fn a_canvas_no_wider_than_two_bands_does_not_auto_pan() {
+        let speed = DEFAULT_AUTO_PAN_SPEED;
+
+        assert_eq!(
+            auto_pan_movement(Point { x: 30.0, y: 30.0 }, 60.0, 60.0, speed),
+            Point::default(),
+            "a 60-point canvas is all band; its centre must not pan",
+        );
+        assert_eq!(
+            auto_pan_movement(Point { x: 20.0, y: 300.0 }, 80.0, 600.0, speed),
+            Point::default(),
+            "a canvas exactly two bands wide has no inner region",
+        );
+        assert_eq!(
+            auto_pan_movement(Point { x: 0.0, y: 0.0 }, 60.0, 600.0, speed),
+            Point::default(),
+            "one narrow axis holds both axes still",
         );
     }
 
