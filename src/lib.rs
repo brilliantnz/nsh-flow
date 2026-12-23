@@ -4313,10 +4313,9 @@ mod tests {
         app.wheel("flow", point(px(0.0), px(-16.0)))?;
         app.hold_keys("ctrl", false)?;
 
-        // A Control-wheel is a pinch: it zooms, not pans. The reference's
-        // tenfold macOS factor is covered by the pure unit test; the web
-        // runtime this host reports takes the plain notch.
-        app.wait_for("vp -10.09,-6.73,1.0224")?;
+        // A Control-wheel is a pinch: it zooms, not pans, with the
+        // reference's tenfold factor on every platform.
+        app.wait_for("vp -111.75,-74.50,1.2483")?;
 
         Ok(())
     }

@@ -6,7 +6,6 @@ use nsh_base::theme;
 use nsh_core::element::{
     Arg, Callback, Color as Ink, JsHost, JsIn, JsOwned, JsValue, Painter, PropError, TsTypes,
 };
-use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
 use crate::bridge::{EdgeRender, NodeRender, PanelPosition};
@@ -575,12 +574,7 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
                 ZoomRange::try_new(wheel_scope.min_zoom, wheel_scope.max_zoom).unwrap_or_default();
             // A Control-wheel is a trackpad pinch on some platforms: the
             // canvas normalizes it the same way, so the map must too.
-            let target = wheel_zoom_target(
-                current.zoom,
-                event.delta,
-                event.modifiers.ctrl,
-                os() == Os::MacOs,
-            );
+            let target = wheel_zoom_target(current.zoom, event.delta, event.modifiers.ctrl);
             let step = zoom_step
                 .get_untracked()
                 .filter(|step| step.is_finite() && *step > 0.0)

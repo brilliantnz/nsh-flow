@@ -50,18 +50,29 @@ pub(super) fn wheel_pan_delta(delta: WheelDelta, mode: PanOnScrollMode) -> (f64,
 /// gesture from reporting moves without changing the picture.
 pub(super) const PINCH_STEP_EPSILON: f64 = 1e-4;
 
+/// `current` scaled by one step's multiplicative `factor`, unchanged for
+/// non-finite input.
+///
+/// Every pinch-like source normalizes into a factor first - a native
+/// pinch's incremental scale (`1 + delta`) or a wheel's reference
+/// normalization (`flow_view::wheel_zoom_factor`) - so the finite guard
+/// lives once.
+pub(super) fn zoom_after_factor(current: f64, factor: f64) -> f64 {
+    if !current.is_finite() || !factor.is_finite() {
+        return current;
+    }
+
+    current * factor
+}
+
 /// Zoom after one pinch step: the reported delta is the scale change since
-/// the last event, added onto the running factor.
+/// the last event, so its factor is `1 + delta`.
 ///
 /// Callers clamp the result: the Move handler runs it through
 /// `clamp_zoom` and `zoomed_around`, so a non-finite pass-through still
 /// lands inside the zoom range at the composed outcome.
 pub(super) fn pinch_step_zoom(current: f64, delta: f64) -> f64 {
-    if !current.is_finite() || !delta.is_finite() {
-        return current;
-    }
-
-    current * (1.0 + delta)
+    zoom_after_factor(current, 1.0 + delta)
 }
 
 /// The viewport a native-visual pinch settles to: the starting zoom times
@@ -84,7 +95,7 @@ pub(super) fn pinch_settled_viewport(start: Viewport, factor: f64, limits: &Zoom
     Viewport {
         x: start.x,
         y: start.y,
-        zoom: limits.clamp_zoom(start.zoom * factor),
+        zoom: limits.clamp_zoom(zoom_after_factor(start.zoom, factor)),
     }
 }
 
