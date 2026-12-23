@@ -361,7 +361,7 @@ impl ZoomRange {
 }
 
 /// Reports whether a value is a usable dimension: finite and positive.
-fn is_positive_finite(value: f64) -> bool {
+pub(crate) fn is_positive_finite(value: f64) -> bool {
     value.is_finite() && value > 0.0
 }
 
@@ -387,10 +387,10 @@ pub(crate) fn clamp_axis(value: f64, min: f64, max: f64) -> f64 {
 
 /// Snaps `value` to the nearest multiple of a positive `step`.
 ///
-/// A non-positive step returns the value unchanged.
+/// A non-positive or non-finite step returns the value unchanged.
 #[must_use]
 pub(crate) fn snap_to(value: f64, step: f64) -> f64 {
-    if step > 0.0 {
+    if is_positive_finite(step) {
         step * (value / step).round()
     } else {
         value
@@ -920,7 +920,7 @@ mod tests {
     }
 
     #[test]
-    fn snap_to_handles_positive_and_non_positive_steps() {
+    fn snap_to_handles_positive_non_positive_and_non_finite_steps() {
         assert_scalar_close(
             snap_to(37.0, 15.0),
             30.0,
@@ -945,6 +945,16 @@ mod tests {
             snap_to(37.0, -15.0),
             37.0,
             "a negative step must return the value unchanged",
+        );
+        assert_scalar_close(
+            snap_to(37.0, f64::INFINITY),
+            37.0,
+            "an infinite step must return the value unchanged",
+        );
+        assert_scalar_close(
+            snap_to(37.0, f64::NAN),
+            37.0,
+            "a NaN step must return the value unchanged",
         );
     }
 
