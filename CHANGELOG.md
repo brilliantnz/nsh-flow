@@ -3,6 +3,14 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.2.1](https://github.com/brilliantnz/nsh-flow/compare/v0.2.0...v0.2.1) - 2026-12-23
+
+### Fixed
+
+- *(flow-view)* apply the tenfold pinch factor on every platform ([#131](https://github.com/brilliantnz/nsh-flow/pull/131))
+- *(viewport)* guard narrow auto-pan and non-finite snap steps ([#130](https://github.com/brilliantnz/nsh-flow/pull/130))
+- *(flow-view)* lock the connection snap until the pointer leaves the radius ([#129](https://github.com/brilliantnz/nsh-flow/pull/129))
+
 ## [0.2.0](https://github.com/brilliantnz/nsh-flow/compare/v0.1.1...v0.2.0) - 2026-12-19
 
 ### Added
