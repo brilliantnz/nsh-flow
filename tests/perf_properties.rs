@@ -8,9 +8,9 @@
 
 use approx::abs_diff_eq;
 use nsh_flow::core::hit::creates_cycle;
+use nsh_flow::core::viewport::{Point, Rect, Viewport};
 use nsh_flow::{
-    DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, Point, Rect, Size, Viewport, constrain_viewport,
-    distance_to_bezier,
+    DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, Size, constrain_viewport, distance_to_bezier,
 };
 
 /// The handle sides the golden endpoints cycle through.

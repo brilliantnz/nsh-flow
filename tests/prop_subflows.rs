@@ -9,7 +9,8 @@
 
 use approx::abs_diff_eq;
 use nsh_flow::core::subflows::{PlacementNode, absolute_box_of, absolute_boxes, node_size};
-use nsh_flow::{Node, Point, Size};
+use nsh_flow::core::viewport::Point;
+use nsh_flow::{Node, Size};
 use proptest::prop_assert;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 

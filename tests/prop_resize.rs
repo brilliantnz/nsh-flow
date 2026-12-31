@@ -8,7 +8,8 @@
 
 use approx::abs_diff_eq;
 use nsh_flow::core::resize::{ResizeDirection, ResizePosition};
-use nsh_flow::{DEFAULT_MIN_SIZE, Point, Rect, ResizeLimits, resized_box};
+use nsh_flow::core::viewport::{Point, Rect};
+use nsh_flow::{DEFAULT_MIN_SIZE, ResizeLimits, resized_box};
 use proptest::prop_assert;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 

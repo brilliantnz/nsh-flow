@@ -418,9 +418,11 @@ impl GestureState {
                                     y: value_y - total.y,
                                 };
                                 let snap = loop_snap.get_untracked();
-                                let grid = loop_grid.get_untracked();
-                                let extent =
-                                    loop_node_extent.get_untracked().and_then(Extent::rect);
+                                let grid = loop_grid.get_untracked().map(Into::into);
+                                let extent = loop_node_extent
+                                    .get_untracked()
+                                    .and_then(Extent::rect)
+                                    .map(Into::into);
                                 let raw = drag_offset(&drag.items, screen, zoom_now, snap, grid);
                                 let clamped = live_drag_offset(
                                     &drag.items,
@@ -448,7 +450,10 @@ impl GestureState {
                             let clamped = constrain_viewport(
                                 candidate,
                                 crate::core::elements::Size { width, height },
-                                loop_extent.get_untracked().and_then(Extent::rect),
+                                loop_extent
+                                    .get_untracked()
+                                    .and_then(Extent::rect)
+                                    .map(Into::into),
                             );
                             let next = Point {
                                 x: clamped.x - base.x,

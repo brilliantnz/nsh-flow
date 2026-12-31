@@ -285,8 +285,11 @@ pub(super) fn register_arrows(state: &State) {
                             selection,
                             draggable: move_draggable.get_untracked(),
                             snap: move_snap.get_untracked(),
-                            grid: move_grid.get_untracked(),
-                            extent: move_extent.get_untracked().and_then(Extent::rect),
+                            grid: move_grid.get_untracked().map(Into::into),
+                            extent: move_extent
+                                .get_untracked()
+                                .and_then(Extent::rect)
+                                .map(Into::into),
                         };
 
                         let Some(commit) = target.move_selected(dx, dy, factor) else {
@@ -483,7 +486,9 @@ pub(super) fn pan_start(state: &State) -> impl Fn(&PanEvent) + 'static {
             });
             deferred_scope(
                 state.core.cx,
-                NshFlowViewEvent::SelectionStart(PaneEvent { position: flow }),
+                NshFlowViewEvent::SelectionStart(PaneEvent {
+                    position: flow.into(),
+                }),
             );
             // The settle above parked the pan mirror at rest, and a box never
             // writes it: the layers stay put while the marquee runs.
@@ -597,8 +602,8 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
             deferred(
                 &state.core.emit,
                 NshFlowViewEvent::PaneScroll(PaneScrollEvent {
-                    position: scrolled.screen_to_flow(anchor),
-                    delta: Point {
+                    position: scrolled.screen_to_flow(anchor).into(),
+                    delta: crate::bridge::Point {
                         x: f64::from(wheel_points.x.0),
                         y: f64::from(wheel_points.y.0),
                     },
@@ -626,8 +631,8 @@ pub(super) fn wheel(state: &State) -> impl Fn(&WheelEvent) + 'static {
         deferred(
             &state.core.emit,
             NshFlowViewEvent::PaneScroll(PaneScrollEvent {
-                position: current.screen_to_flow(anchor),
-                delta: Point {
+                position: current.screen_to_flow(anchor).into(),
+                delta: crate::bridge::Point {
                     x: f64::from(wheel_points.x.0),
                     y: f64::from(wheel_points.y.0),
                 },
@@ -835,10 +840,9 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
             );
         }
 
-        state
-            .core
-            .cx
-            .emit(NshFlowViewEvent::PanePress(PaneEvent { position: flow }));
+        state.core.cx.emit(NshFlowViewEvent::PanePress(PaneEvent {
+            position: flow.into(),
+        }));
     }
 }
 
@@ -1234,7 +1238,7 @@ pub(super) fn aux_click(state: &State) -> impl Fn(&nsh_core::AuxClickEvent) + 's
             NshFlowViewEvent::AuxClick(AuxClickEvent {
                 button,
                 native_button,
-                position: flow,
+                position: flow.into(),
                 node,
                 edge,
             }),
@@ -1267,7 +1271,9 @@ pub(super) fn pane_mouse_enter(state: &State) -> impl Fn(&MouseEvent) + 'static 
         let flow = mouse_flow(&state, event);
         deferred(
             &state.core.emit,
-            NshFlowViewEvent::PaneMouseEnter(PaneEvent { position: flow }),
+            NshFlowViewEvent::PaneMouseEnter(PaneEvent {
+                position: flow.into(),
+            }),
         );
     }
 }
@@ -1314,7 +1320,7 @@ pub(super) fn pane_mouse_leave(state: &State) -> impl Fn(&MouseEvent) + 'static 
         }
 
         events.push(NshFlowViewEvent::PaneMouseLeave(PaneEvent {
-            position: flow,
+            position: flow.into(),
         }));
         deferred_seq(&state.core.emit, events);
     }
@@ -1373,7 +1379,7 @@ pub(super) fn pane_mouse_move(state: &State) -> impl Fn(&MouseEvent) + 'static {
 
         // The edge is inside the pane, so its events come before the pane's.
         events.push(NshFlowViewEvent::PaneMouseMove(PaneEvent {
-            position: flow,
+            position: flow.into(),
         }));
         deferred_seq(&state.core.emit, events);
     }

@@ -479,8 +479,8 @@ pub(super) fn custom_line(state: &State) -> Option<impl IntoElement> {
                     None => active.press,
                 };
                 let render = ConnectionLineRender {
-                    from,
-                    to,
+                    from: from.into(),
+                    to: to.into(),
                     kind,
                     valid: live.is_some_and(|live| live.valid),
                 };
@@ -910,13 +910,13 @@ pub(super) fn emit_pane_context_menu(state: &State, flow: Point) {
                     .filter(|node| selected.contains_node(&node.id))
                     .cloned()
                     .collect(),
-                position: flow,
+                position: flow.into(),
             },
         ));
     }
 
     events.push(NshFlowViewEvent::PaneContextMenu(PaneEvent {
-        position: flow,
+        position: flow.into(),
     }));
     deferred_seq(&state.core.emit, events);
 }
@@ -1010,7 +1010,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                 .filter(|node| selected.contains_node(&node.id))
                 .cloned()
                 .collect(),
-            position: flow,
+            position: flow.into(),
         };
 
         // One joint resolution: the topmost node or edge by paint stacking,
@@ -1046,7 +1046,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             );
             let mut events = vec![NshFlowViewEvent::NodeContextMenu(NodeContextMenuEvent {
                 node: node.clone(),
-                position: flow,
+                position: flow.into(),
             })];
 
             if selected.contains_node(&node.id) {
@@ -1080,7 +1080,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                     &state.core.emit,
                     NshFlowViewEvent::EdgeContextMenu(EdgeContextMenuEvent {
                         edge,
-                        position: flow,
+                        position: flow.into(),
                     }),
                 );
                 return;

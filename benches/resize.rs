@@ -10,7 +10,8 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use nsh_flow::core::resize::{ResizeDirection, ResizePosition};
-use nsh_flow::{Point, Rect, ResizeLimits, resized_box};
+use nsh_flow::core::viewport::{Point, Rect};
+use nsh_flow::{ResizeLimits, resized_box};
 
 /// All eight control positions around a node box.
 const POSITIONS: [ResizePosition; 8] = [

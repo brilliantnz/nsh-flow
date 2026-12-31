@@ -1,18 +1,12 @@
 //! Pure viewport math for the flow canvas.
 //!
-//! The math here is pure and uses only the standard library; the plain
-//! value types (`Point`, `Rect`, `Viewport`) additionally derive their
-//! NSH bridge conversions via `JsObject`.
-//!
-//! Bridge note: the derived `from_js` converters report NSH's canonical
-//! errors — a missing or null field yields `` `x` is missing `` and a
-//! wrong-typed field yields `` `x`: expected a number, … ``. The accepted
-//! value shapes and the objects `to_js` writes are unchanged.
+//! The math here is pure and uses only the standard library. The plain
+//! value types (`Point`, `Rect`, `Viewport`) carry no framework
+//! conversions; callers outside this module convert them at their own
+//! boundary.
 //!
 //! Coordinates follow `screen = viewport_offset + zoom * flow`: flow coordinates
 //! describe graph space, and screen coordinates describe view space in points.
-
-use nsh_core::element::JsObject;
 
 mod auto_pan;
 mod constrain;
@@ -46,12 +40,8 @@ pub(crate) const DEFAULT_SNAP_GRID: Point = Point { x: 15.0, y: 15.0 };
 /// One zoom-in step's factor; zoom-out divides by it.
 pub(crate) const ZOOM_STEP: f64 = 1.2;
 
-// The `JsObject` derive copies literal-string doc comments into the
-// generated TypeScript declaration, which for these types must stay
-// doc-free to keep the emitted `.d.ts` byte-identical; a `concat!` doc
-// still renders in rustdoc but is invisible to the derive's collector.
-#[doc = concat!("A point in flow or screen coordinates (interpretation is per call site).")]
-#[derive(Debug, Clone, Copy, PartialEq, Default, JsObject)]
+/// A point in flow or screen coordinates (interpretation is per call site).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Point {
     /// Horizontal coordinate in the chosen space.
     pub x: f64,
@@ -94,8 +84,8 @@ pub enum FlowPosition {
     Bottom,
 }
 
-#[doc = concat!("The canvas viewport: translation in screen points plus zoom scale.")]
-#[derive(Debug, Clone, Copy, PartialEq, JsObject)]
+/// The canvas viewport: translation in screen points plus zoom scale.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Viewport {
     /// Horizontal translation in screen points.
     pub x: f64,
@@ -180,8 +170,8 @@ impl Viewport {
     }
 }
 
-#[doc = concat!("An axis-aligned rectangle used for node/graph bounds, in flow coordinates.")]
-#[derive(Debug, Clone, Copy, PartialEq, Default, JsObject)]
+/// An axis-aligned rectangle used for node/graph bounds, in flow coordinates.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     /// Horizontal coordinate of the rectangle's left edge.
     pub x: f64,

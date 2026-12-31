@@ -1131,7 +1131,7 @@ impl ConnectionContext {
             if !active.click {
                 (self.0.emit)(NshFlowViewEvent::ConnectEnd(ConnectEndEvent {
                     connection: None,
-                    position: point,
+                    position: point.into(),
                 }));
             }
 
@@ -1230,7 +1230,7 @@ impl ConnectionContext {
             if !active.click {
                 (self.0.emit)(NshFlowViewEvent::ConnectEnd(ConnectEndEvent {
                     connection: accepted.clone(),
-                    position: point,
+                    position: point.into(),
                 }));
             }
 

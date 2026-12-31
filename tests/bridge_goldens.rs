@@ -103,12 +103,15 @@ fn node_renders() -> Vec<NodeRender> {
             aria_label: Some("Group node".to_owned()),
             aria_role: Some("group".to_owned()),
             parent_id: None,
-            extent: Some(NodeExtent::Rect(Rect {
-                x: -100.0,
-                y: -100.0,
-                width: 800.0,
-                height: 600.0,
-            })),
+            extent: Some(NodeExtent::Rect(
+                Rect {
+                    x: -100.0,
+                    y: -100.0,
+                    width: 800.0,
+                    height: 600.0,
+                }
+                .into(),
+            )),
             expand_parent: false,
             origin: Some(Point { x: 0.0, y: 0.0 }),
             initial_width: Some(300.0),
@@ -316,12 +319,15 @@ fn controller_nodes() -> Vec<ControllerNode> {
             aria_label: None,
             aria_role: None,
             parent_id: None,
-            extent: Some(NodeExtent::Rect(Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 400.0,
-                height: 300.0,
-            })),
+            extent: Some(NodeExtent::Rect(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 400.0,
+                    height: 300.0,
+                }
+                .into(),
+            )),
             expand_parent: false,
             origin: None,
             initial_width: None,

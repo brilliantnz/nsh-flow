@@ -201,8 +201,11 @@ pub(in super::super) fn node_drag_end(
             },
             zoom,
             end_snap_to_grid.get_untracked(),
-            end_snap_grid.get_untracked(),
-            end_extent.get_untracked().and_then(Extent::rect),
+            end_snap_grid.get_untracked().map(Into::into),
+            end_extent
+                .get_untracked()
+                .and_then(Extent::rect)
+                .map(Into::into),
         );
 
         // An app list written mid-drag settles first, so the commit writes
@@ -362,7 +365,7 @@ pub(in super::super) fn follow_drag(
                 // item's commit delta.
                 let placed_now = placed.get_untracked();
                 let snap_now = snap.get_untracked();
-                let grid_now = grid.get_untracked();
+                let grid_now = grid.get_untracked().map(Into::into);
                 let frame_commits = if zoom_now.is_finite() && zoom_now > 0.0 {
                     drag_commits(
                         &items,
@@ -371,7 +374,10 @@ pub(in super::super) fn follow_drag(
                         zoom_now,
                         snap_now,
                         grid_now,
-                        extent.get_untracked().and_then(Extent::rect),
+                        extent
+                            .get_untracked()
+                            .and_then(Extent::rect)
+                            .map(Into::into),
                     )
                 } else {
                     Vec::new()

@@ -821,7 +821,10 @@ mod tests {
     /// The placed form of parentless payloads: their painted boxes are the
     /// absolute boxes, so the helper stamps them without the resolver.
     fn placed_of(nodes: Vec<NodeRender>) -> PlacedNodes {
-        let boxes: Vec<Rect> = nodes.iter().map(crate::bridge::node_bounds).collect();
+        let boxes: Vec<Rect> = nodes
+            .iter()
+            .map(|node| crate::bridge::node_bounds(node).into())
+            .collect();
 
         PlacedNodes::new(std::rc::Rc::new(nodes), boxes)
     }

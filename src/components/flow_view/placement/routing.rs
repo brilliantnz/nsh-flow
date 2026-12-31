@@ -521,7 +521,7 @@ mod tests {
                 border_radius: Some(8.0),
                 offset: Some(30.0),
                 step_position: Some(0.25),
-                center: Some(Point { x: 7.0, y: 9.0 }),
+                center: Some(crate::bridge::Point { x: 7.0, y: 9.0 }),
             }),
             marker_start: Some(EdgeMarker {
                 kind: MarkerType::Arrow,

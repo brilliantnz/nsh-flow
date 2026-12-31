@@ -8,7 +8,9 @@ pub use nsh_core::overlay::Align;
 use crate::core::edges::{MarkerKind, PathKind};
 use crate::core::hit::{ConnectionMode as CoreConnectionMode, HandleKind};
 use crate::core::select::SelectionMode as CoreSelectionMode;
-use crate::core::viewport::{FlowPosition, Point, Rect};
+use crate::core::viewport::FlowPosition;
+
+use super::js::{Point, Rect};
 
 /// Which end of an edge a handle serves.
 #[non_exhaustive]

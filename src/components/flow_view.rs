@@ -26,6 +26,7 @@ use nsh_core::WheelDelta;
 use nsh_core::element::{CanvasArg, Color as Ink, EdgeInsets};
 use nsh_core::prelude::*;
 
+use crate::bridge::Viewport;
 use crate::bridge::{
     BeforeDelete, BeforeDeleteInner, ConnectEndEvent, ConnectionLineKind, ConnectionLineStyle,
     DefaultEdgeOptions, DeleteEvent, DeleteSet, EdgeMarker, EdgeRender, ErrorHandler,
@@ -51,7 +52,7 @@ use crate::core::hit::{ConnectionMode, HandleKind, RegisteredHandle, handle_anch
 use crate::core::select::{EdgeHit, distance_to_edge};
 use crate::core::viewport::{
     DEFAULT_AUTO_PAN_SPEED, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, DEFAULT_SNAP_GRID, Point, Rect,
-    Viewport, ZoomRange,
+    Viewport as CoreViewport, ZoomRange,
 };
 
 mod a11y;
@@ -207,11 +208,11 @@ const DEFAULT_DELETE_KEY: &str = "Backspace";
 #[derive(Clone)]
 pub(crate) struct NshFlowViewScope {
     /// The committed viewport.
-    pub(crate) viewport: Signal<Viewport>,
+    pub(crate) viewport: Signal<CoreViewport>,
 
     /// The viewport a running pan has reached but not committed; `None` at
     /// rest.
-    pub(crate) live_viewport: Signal<Option<Viewport>>,
+    pub(crate) live_viewport: Signal<Option<CoreViewport>>,
 
     /// The live pan a gesture adds on top of the committed pan, so a flow
     /// overlay follows a drag instead of waiting for the commit.
@@ -306,7 +307,7 @@ pub(crate) struct NshFlowViewScope {
     pub(crate) controller: Option<ControllerHandle>,
 
     /// Moves the viewport with the canvas's animation and constraints.
-    pub(crate) set_viewport: Rc<dyn Fn(Viewport)>,
+    pub(crate) set_viewport: Rc<dyn Fn(CoreViewport)>,
 
     /// Fits the nodes into the view.
     pub(crate) fit_view: Rc<dyn Fn()>,
@@ -864,7 +865,7 @@ pub(crate) fn refresh_nodes(
 }
 
 /// Whether a wheel step changed the viewport enough to report.
-pub(crate) fn viewport_changed(before: Viewport, after: Viewport) -> bool {
+pub(crate) fn viewport_changed(before: CoreViewport, after: CoreViewport) -> bool {
     (after.x - before.x).abs() >= 1e-9
         || (after.y - before.y).abs() >= 1e-9
         || (after.zoom - before.zoom).abs() >= 1e-9
@@ -903,15 +904,15 @@ pub(crate) fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool) -> 
 /// (`gestures/live.rs`), so reading the committed signal only on the
 /// `None` arm subscribes exactly the inputs this run depends on.
 pub(crate) fn effective_viewport(
-    live_viewport: Signal<Option<Viewport>>,
-    viewport: Signal<Viewport>,
-) -> Viewport {
+    live_viewport: Signal<Option<CoreViewport>>,
+    viewport: Signal<CoreViewport>,
+) -> CoreViewport {
     live_viewport.get().unwrap_or_else(|| viewport.get())
 }
 
 /// The flow rectangle the canvas shows; empty before the canvas has a usable
 /// size or zoom.
-pub(crate) fn visible_flow_rect(viewport: Viewport, size: (f64, f64)) -> Rect {
+pub(crate) fn visible_flow_rect(viewport: CoreViewport, size: (f64, f64)) -> Rect {
     if !size.0.is_finite()
         || !size.1.is_finite()
         || !viewport.zoom.is_finite()
@@ -989,7 +990,7 @@ mod tests {
     #[test]
     fn visible_flow_rect_follows_the_viewport() {
         let rect = visible_flow_rect(
-            Viewport {
+            CoreViewport {
                 x: 40.0,
                 y: -20.0,
                 zoom: 2.0,
@@ -1009,7 +1010,7 @@ mod tests {
         );
 
         assert_eq!(
-            visible_flow_rect(Viewport::default(), (0.0, 600.0)),
+            visible_flow_rect(CoreViewport::default(), (0.0, 600.0)),
             Rect::default(),
             "a canvas without a size has an empty visible rectangle",
         );
@@ -1036,15 +1037,15 @@ mod tests {
         );
         assert_eq!(
             NshFlowViewEvent::PaneScroll(crate::bridge::PaneScrollEvent {
-                position: Point::default(),
-                delta: Point::default(),
+                position: crate::bridge::Point::default(),
+                delta: crate::bridge::Point::default(),
             })
             .name(),
             "paneScroll",
         );
         assert_eq!(
             NshFlowViewEvent::Init(crate::bridge::InitEvent {
-                viewport: Viewport::default(),
+                viewport: crate::bridge::Viewport::default(),
             })
             .name(),
             "init",

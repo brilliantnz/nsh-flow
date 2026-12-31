@@ -35,7 +35,9 @@ pub(super) fn commit_settled_box(
 
     deferred_scope(
         state.core.cx,
-        NshFlowViewEvent::SelectionEnd(PaneEvent { position: end }),
+        NshFlowViewEvent::SelectionEnd(PaneEvent {
+            position: end.into(),
+        }),
     );
 
     let rect = rect_from_points(start, end);

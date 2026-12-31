@@ -1,6 +1,6 @@
 //! Selection math: rectangles, containment, edge hit-testing, and covered nodes.
 //!
-//! Pure geometry over flow coordinates: no NSH types and no controller. A drag
+//! Pure geometry over flow coordinates, with no view or controller types. A drag
 //! on the pane turns into a rectangle with
 //! [`rect_from_points`](crate::core::select::rect_from_points), a node counts as covered by
 //! [`node_fully_inside`](crate::core::select::node_fully_inside) or by the overlap

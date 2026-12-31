@@ -309,7 +309,9 @@ impl MovePairing {
         #[cfg(feature = "stats")]
         crate::stats::record_move_event();
 
-        (self.emit)(NshFlowViewEvent::Move(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::Move(MoveEvent {
+            viewport: viewport.into(),
+        }));
     }
 
     /// Opens a pan, superseding whatever ran; returns its generation for the
@@ -323,7 +325,9 @@ impl MovePairing {
             generation,
             reports,
         });
-        (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent {
+            viewport: viewport.into(),
+        }));
         generation
     }
 
@@ -344,7 +348,9 @@ impl MovePairing {
 
         self.gesture.set(Gesture::Idle);
         self.report_if(Some(reports), viewport);
-        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent {
+            viewport: viewport.into(),
+        }));
         true
     }
 
@@ -356,7 +362,9 @@ impl MovePairing {
         }
 
         self.gesture.set(Gesture::Idle);
-        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent {
+            viewport: viewport.into(),
+        }));
         true
     }
 
@@ -382,7 +390,9 @@ impl MovePairing {
             stepped: false,
             reports,
         });
-        (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent {
+            viewport: viewport.into(),
+        }));
     }
 
     /// Marks the running pinch as stepped after a per-step zoom applied.
@@ -422,7 +432,9 @@ impl MovePairing {
 
         self.gesture.set(Gesture::Idle);
         self.report_if(Some(reports), viewport);
-        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent {
+            viewport: viewport.into(),
+        }));
         true
     }
 
@@ -434,7 +446,9 @@ impl MovePairing {
         }
 
         self.gesture.set(Gesture::Idle);
-        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent {
+            viewport: viewport.into(),
+        }));
         true
     }
 
@@ -462,7 +476,9 @@ impl MovePairing {
         });
 
         if running.is_none() {
-            (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
+            (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent {
+                viewport: viewport.into(),
+            }));
         }
 
         self.report_if(Some(reports), viewport);
@@ -485,7 +501,9 @@ impl MovePairing {
         }
 
         self.gesture.set(Gesture::Idle);
-        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent {
+            viewport: viewport.into(),
+        }));
         true
     }
 
@@ -517,7 +535,9 @@ impl MovePairing {
             return false;
         }
 
-        (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::MoveStart(MoveEvent {
+            viewport: viewport.into(),
+        }));
         true
     }
 
@@ -548,7 +568,9 @@ impl MovePairing {
             }
         });
 
-        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent { viewport }));
+        (self.emit)(NshFlowViewEvent::MoveEnd(MoveEvent {
+            viewport: viewport.into(),
+        }));
         true
     }
 }
@@ -702,7 +724,9 @@ pub(in super::super) fn settle_running_gesture(state: &State, anchor: Option<Poi
 
                 deferred_scope(
                     state.core.cx,
-                    NshFlowViewEvent::SelectionEnd(PaneEvent { position: start }),
+                    NshFlowViewEvent::SelectionEnd(PaneEvent {
+                        position: start.into(),
+                    }),
                 );
                 apply_selection(
                     state.core.controller.as_ref(),
@@ -796,7 +820,7 @@ mod tests {
                 NshFlowViewEvent::MoveEnd(MoveEvent { viewport }) => ('E', viewport),
                 other => panic!("only move events are recorded, got {other:?}"),
             };
-            logged.borrow_mut().push((kind, viewport));
+            logged.borrow_mut().push((kind, viewport.into()));
         });
         let gesture = signal(Gesture::Idle);
         let clock = Rc::new(Cell::new(0_u64));

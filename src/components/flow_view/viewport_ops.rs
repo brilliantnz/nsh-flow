@@ -3,14 +3,15 @@
 //! The controller value, zoom clamping, wheel panning and pinch zoom settle
 //! here so gesture wiring reads one small vocabulary.
 
+use crate::core::viewport::Viewport;
+
 use super::{
-    Controller, ControllerHandle, PanOnScrollMode, Viewport, WHEEL_LINE_POINTS, WheelDelta,
-    ZoomRange,
+    Controller, ControllerHandle, PanOnScrollMode, WHEEL_LINE_POINTS, WheelDelta, ZoomRange,
 };
 
 /// The controller's current viewport.
 pub(super) fn stored_controller_value(handle: &ControllerHandle) -> Viewport {
-    handle.with(Controller::get_viewport)
+    handle.with(Controller::get_viewport).into()
 }
 
 /// Clamps a viewport's zoom to `limits`, leaving its translation alone.

@@ -469,7 +469,7 @@ fn placeable(node: &NodeRender) -> Placement<'_> {
             y: node.y,
         },
         size: placed_size(node),
-        origin: node.origin,
+        origin: node.origin.map(Into::into),
         parent_id: node.parent_id.as_deref(),
         extent: node.extent,
         expand_parent: node.expand_parent,

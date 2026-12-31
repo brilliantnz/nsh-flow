@@ -9,10 +9,9 @@ use nsh_core::prelude::*;
 use crate::bridge::{
     AriaLabelConfig, BeforeDelete, ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle,
     ConnectionRule, DefaultEdgeOptions, EdgeRender, ErrorHandler, Extent, FitViewOptions, KeySpec,
-    NodeRender, PanOnScrollMode, PanelPosition, SelectionMode, ZIndexMode,
+    NodeRender, PanOnScrollMode, PanelPosition, Point, SelectionMode, Viewport, ZIndexMode,
 };
 use crate::controller::ControllerHandle;
-use crate::core::viewport::{Point, Viewport};
 
 use super::input::DEFAULT_SELECTION_KEY;
 use super::{DEFAULT_ANIMATED_DASH_FRAME_RATE, DEFAULT_DELETE_KEY};

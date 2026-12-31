@@ -1,6 +1,6 @@
-//! NshFlowHandle registration, hit-testing, and declarative connection rules.
+//! Handle registration, hit-testing, and declarative connection rules.
 //!
-//! Pure geometry and rule evaluation: no NSH types and no controller. The
+//! Pure geometry and rule evaluation, with no view or controller types. The
 //! view measures handles into [`RegisteredHandle`](crate::core::hit::RegisteredHandle)
 //! values in flow coordinates, then resolves a pointer point with
 //! [`get_closest_handle`](crate::core::hit::get_closest_handle) and accepts or rejects

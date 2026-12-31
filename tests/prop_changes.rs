@@ -6,9 +6,8 @@
 //! Every run uses a fixed seed with a limited case count, so a failure
 //! replays byte-identically without a seed file.
 
-use nsh_flow::{
-    Edge, EdgeChange, EdgeChangeset, Node, NodeChange, NodeChangeset, NodePatch, Point, Size,
-};
+use nsh_flow::core::viewport::Point;
+use nsh_flow::{Edge, EdgeChange, EdgeChangeset, Node, NodeChange, NodeChangeset, NodePatch, Size};
 use proptest::prop_assert;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 

@@ -315,10 +315,10 @@ impl ViewportSeed {
                     .get()
                     .or_else(|| props.default_viewport.get())
                     .map_or_else(Viewport::default, |viewport| {
-                        domain_viewport_ops::clamp_viewport(viewport, &limits)
+                        domain_viewport_ops::clamp_viewport(viewport.into(), &limits)
                     })
             },
-            |handle| handle.with(Controller::get_viewport),
+            |handle| handle.with(Controller::get_viewport).into(),
         );
 
         Self {
@@ -443,7 +443,7 @@ impl CoreState {
         // applied, expanding parents grown. Painting, routing, hit testing and
         // culling read this; a commit still writes the payload's relative
         // position. The origin prop is read once, like the canvas's limits.
-        let node_origin = props.node_origin.get().unwrap_or_default();
+        let node_origin = props.node_origin.get().map_or_default(Into::into);
         let placed = computed(move || domain_placement::place_nodes(nodes.get(), node_origin));
         let pending_props_nodes = Rc::new(RefCell::new(None::<Vec<NodeRender>>));
 

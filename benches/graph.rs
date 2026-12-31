@@ -7,8 +7,9 @@
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use nsh_flow::core::viewport::Point;
 use nsh_flow::{
-    Edge, Node, Point, Size, get_connected_edges, get_incomers, get_nodes_bounds, get_outgoers,
+    Edge, Node, Size, get_connected_edges, get_incomers, get_nodes_bounds, get_outgoers,
 };
 
 #[path = "common.rs"]

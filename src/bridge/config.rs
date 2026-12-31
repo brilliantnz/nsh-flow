@@ -3,7 +3,7 @@
 use nsh_core::element::{JsHost, JsIn, JsOwned, JsValue, PropError, TsTypes};
 use nsh_core::prelude::*;
 
-use crate::core::viewport::{Point, Viewport};
+use super::js::{Point, Viewport};
 
 use super::enums::Extent;
 use super::payload::{ControllerEdge, ControllerNode};

@@ -282,7 +282,7 @@ pub(crate) struct ResizeLayerParts {
     pub(crate) snap: Prop<bool>,
 
     /// The grid a committed resize snaps to.
-    pub(crate) grid: Prop<Option<Point>>,
+    pub(crate) grid: Prop<Option<crate::bridge::Point>>,
 
     /// The flow-space extent a resized box stays inside.
     pub(crate) extent: Prop<Option<crate::bridge::Extent>>,
@@ -801,7 +801,7 @@ fn resize_start_handler(
             );
         }
 
-        let params = ResizeParams::from_rect(start);
+        let params = ResizeParams::from_rect(start.into());
         if let Some(event) = resize_event(&placed, &node_list, &node_id, params) {
             fire_handler(spec.on_start.as_ref(), &event);
         }
@@ -949,10 +949,12 @@ fn resize_box(
         start,
         control.position,
         delta,
-        parts
-            .snap
-            .get_untracked()
-            .then(|| parts.grid.get_untracked().unwrap_or(DEFAULT_SNAP_GRID)),
+        parts.snap.get_untracked().then(|| {
+            parts
+                .grid
+                .get_untracked()
+                .map_or(DEFAULT_SNAP_GRID, Into::into)
+        }),
     );
 
     let (next, direction) = resized_box(
@@ -1054,7 +1056,7 @@ fn start_live_resize(
                         &parts.placed.get_untracked(),
                         &parts.nodes.get_untracked(),
                         &loop_node,
-                        ResizeParams::from_rect(next),
+                        ResizeParams::from_rect(next.into()),
                     )
                 {
                     fire_handler(spec.on_resize.as_ref(), &event);
@@ -1120,7 +1122,8 @@ fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
         return parts
             .extent
             .get_untracked()
-            .and_then(crate::bridge::Extent::rect);
+            .and_then(crate::bridge::Extent::rect)
+            .map(Into::into);
     };
 
     // A node that names its own extent is clamped by that extent alone; only
@@ -1129,7 +1132,8 @@ fn resize_extent(parts: &ResizeLayerParts, id: &str) -> Option<Rect> {
         return parts
             .extent
             .get_untracked()
-            .and_then(crate::bridge::Extent::rect);
+            .and_then(crate::bridge::Extent::rect)
+            .map(Into::into);
     }
 
     extent_box(entry.payload, &placed)

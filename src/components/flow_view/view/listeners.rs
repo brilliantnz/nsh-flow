@@ -794,7 +794,7 @@ pub(super) fn mirror_viewport_prop(core: &CoreState, viewport_state: &ViewportSt
         }
 
         if let Some(next) = viewport_prop.get() {
-            let next = clamp_viewport(next, &limits);
+            let next = clamp_viewport(next.into(), &limits);
 
             // The write is a deliberate reaction to the prop change, not a
             // computation: run untracked so the debug effect-write diagnostic
@@ -849,23 +849,26 @@ pub(super) fn init(
                 constrain_viewport(
                     clamped,
                     crate::core::elements::Size { width, height },
-                    translate_extent.get_untracked().and_then(Extent::rect),
+                    translate_extent
+                        .get_untracked()
+                        .and_then(Extent::rect)
+                        .map(Into::into),
                 )
             };
 
             if let Some(handle) = &controller_handle {
                 let stored = handle.with_mut(|flow| {
-                    flow.set_viewport(next);
+                    flow.set_viewport(next.into());
                     flow.get_viewport()
                 });
 
-                let stored = finalize(stored);
+                let stored = finalize(stored.into());
 
                 // The controller constrains with its own extent; when the view's
                 // extent is tighter, the constrained value goes back so the one
                 // source of truth holds what the layers show.
                 if stored != stored_controller_value(handle) {
-                    handle.with_mut(|flow| flow.set_viewport(stored));
+                    handle.with_mut(|flow| flow.set_viewport(stored.into()));
                 }
 
                 // The controller's notification echoes this write back through
@@ -876,13 +879,13 @@ pub(super) fn init(
                 self_write.replace(Some(stored));
 
                 apply_visuals(pan_x, pan_y, zoom, viewport, stored, animate);
-                cx.emit(NshFlowViewEvent::ViewportChange(stored));
+                cx.emit(NshFlowViewEvent::ViewportChange(stored.into()));
                 return stored;
             }
 
             let next = finalize(next);
             apply_visuals(pan_x, pan_y, zoom, viewport, next, animate);
-            cx.emit(NshFlowViewEvent::ViewportChange(next));
+            cx.emit(NshFlowViewEvent::ViewportChange(next.into()));
             next
         });
 

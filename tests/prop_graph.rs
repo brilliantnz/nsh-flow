@@ -5,9 +5,10 @@
 //! consistency. Every run uses a fixed seed with a limited case count, so a
 //! failure replays byte-identically without a seed file.
 
+use nsh_flow::core::viewport::{Point, Rect};
 use nsh_flow::{
-    Edge, IntersectionMode, Node, Point, Rect, Size, get_bounds_of_rects, get_connected_edges,
-    get_incomers, get_intersecting_nodes, get_nodes_bounds, get_nodes_bounds_for_ids, get_outgoers,
+    Edge, IntersectionMode, Node, Size, get_bounds_of_rects, get_connected_edges, get_incomers,
+    get_intersecting_nodes, get_nodes_bounds, get_nodes_bounds_for_ids, get_outgoers,
     is_node_intersecting, node_rect,
 };
 use proptest::prop_assert;

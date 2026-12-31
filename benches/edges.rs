@@ -13,8 +13,9 @@ use std::hint::black_box;
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use nsh_core::canvas::CanvasOp;
 use nsh_core::prelude::Painter;
+use nsh_flow::core::viewport::Point;
 use nsh_flow::{
-    DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, PathKind, PathOptions, Point, SmoothStepOptions,
+    DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, PathKind, PathOptions, SmoothStepOptions,
     bezier_control_points, bezier_path, marker_triangle, routed_path, simple_bezier_control_points,
     smoothstep_path, straight_path,
 };
