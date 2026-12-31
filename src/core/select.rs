@@ -174,11 +174,13 @@ pub struct EdgeHit<'a> {
 
 /// The distance from `point` to the painted edge `edge`, in flow points.
 ///
-/// Hit geometry follows the painted string, not the exact route: the
-/// straight and orthogonal kinds measure the route polyline with every
-/// point rounded to a tenth (the painted endpoints and corners), and the
-/// curved kinds sample the cubic from its rounded endpoints and control
-/// points at the same 48 steps the canvas sampling uses. A point exactly
+/// Hit geometry follows the painted string, not the exact route: `Straight`
+/// and `Step` measure the sharp route polyline with every point rounded to a
+/// tenth (the painted endpoints and corners), `SmoothStep` measures the
+/// arc-sampled polyline that follows its painted quadratic bends (rounded
+/// the same way), and the curved kinds sample the cubic from its rounded
+/// endpoints and control points at the same 48 steps the canvas sampling
+/// uses. A point exactly
 /// on the painted start therefore measures zero even at a zero interaction
 /// width. Label, midpoint and marker placement never read this measure and
 /// stay on the exact geometry.
@@ -573,6 +575,39 @@ mod tests {
         assert!(
             edge_distance < 1e-9,
             "the painted bezier midpoint must measure zero via the edge; got {edge_distance}",
+        );
+    }
+
+    #[test]
+    fn smoothstep_distance_measures_the_rounded_arc() {
+        // The canonical smoothstep route (0, 0) → (100, 100) paints its
+        // first corner as `L 45,0 Q 50,0 50,5`: the quadratic arc between
+        // tangents (45, 0) and (50, 5) through the sharp corner (50, 0).
+        // Its midpoint is (48.75, 1.25) — about 1.77pt from that corner.
+        let smoothstep = hit(
+            "smoothstep",
+            endpoint(0.0, 0.0, FlowPosition::Right),
+            endpoint(100.0, 100.0, FlowPosition::Left),
+            PathKind::SmoothStep,
+        );
+
+        // The distance measure rounds sampled points to a tenth (the
+        // painted coordinates), so the midpoint lands within a few
+        // hundredths rather than exactly zero.
+        let arc_midpoint = distance_to_edge(point(48.75, 1.25), smoothstep);
+        assert!(
+            arc_midpoint < 0.1,
+            "the painted arc midpoint must measure ~0; got {arc_midpoint}",
+        );
+
+        let sharp_corner = distance_to_edge(point(50.0, 0.0), smoothstep);
+        assert!(
+            sharp_corner > 1.0,
+            "the sharp corner the paint cuts must no longer measure zero; got {sharp_corner}",
+        );
+        assert!(
+            sharp_corner < 2.0,
+            "the sharp corner sits ~1.77pt from the arc midpoint; got {sharp_corner}",
         );
     }
 

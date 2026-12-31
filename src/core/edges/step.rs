@@ -4,7 +4,9 @@
 use super::bezier::{
     bezier_control_points, bezier_path, simple_bezier_control_points, simple_bezier_path,
 };
-use super::smoothstep::{cubic_tangents, polyline_tangents, sample_cubic, smoothstep_parts};
+use super::smoothstep::{
+    cubic_tangents, polyline_tangents, sample_cubic, sample_rounded_route, smoothstep_parts,
+};
 use super::straight::straight_path;
 use super::{
     Axis, DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, PathKind, PathOptions, RoutedPath,
@@ -244,48 +246,77 @@ pub(super) fn points_for_route(
     )
 }
 
-/// Formats one rounded corner of an orthogonal path.
+/// The tangent points where the rounded corner at `b` meets its adjoining
+/// segments: an arc starts at the first and ends at the second, with `b`
+/// itself as the quadratic control point. `None` when the triple is
+/// collinear, so the painted path runs straight through `b`.
+///
+/// This is the single source of truth for corner geometry: [`bend`]
+/// formats these points into the path string and the hit sampler walks
+/// the same arc, so paint and hit testing cannot drift apart. A zero
+/// `size` makes both tangents coincide with `b`, the sharp corner.
 #[expect(
     clippy::float_cmp,
     reason = "the reference branches on exact coordinate equality; a tolerance would round different corners"
 )]
-pub(super) fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
+pub(super) fn bend_tangents(a: Point, b: Point, c: Point, size: f64) -> Option<(Point, Point)> {
     let bend_size = (a.distance(b) / 2.0).min(b.distance(c) / 2.0).min(size);
     let Point { x, y } = b;
 
     if (a.x == x && x == c.x) || (a.y == y && y == c.y) {
-        return format!("L{} {}", round_coord(x), round_coord(y));
+        return None;
     }
-
-    // Every rounded bend emits the corner twice; round it once here.
-    let (rx, ry) = (round_coord(x), round_coord(y));
 
     if a.y == y {
         let x_dir = if a.x < c.x { -1.0 } else { 1.0 };
         let y_dir = if a.y < c.y { 1.0 } else { -1.0 };
 
-        return format!(
-            "L {},{}Q {},{} {},{}",
-            round_coord(x + bend_size * x_dir),
-            ry,
-            rx,
-            ry,
-            rx,
-            round_coord(y + bend_size * y_dir),
-        );
+        return Some((
+            Point {
+                x: x + bend_size * x_dir,
+                y,
+            },
+            Point {
+                x,
+                y: y + bend_size * y_dir,
+            },
+        ));
     }
 
     let x_dir = if a.x < c.x { 1.0 } else { -1.0 };
     let y_dir = if a.y < c.y { -1.0 } else { 1.0 };
 
+    Some((
+        Point {
+            x,
+            y: y + bend_size * y_dir,
+        },
+        Point {
+            x: x + bend_size * x_dir,
+            y,
+        },
+    ))
+}
+
+/// Formats one rounded corner of an orthogonal path.
+pub(super) fn bend(a: Point, b: Point, c: Point, size: f64) -> String {
+    let Point { x, y } = b;
+
+    let Some((tangent_in, tangent_out)) = bend_tangents(a, b, c, size) else {
+        return format!("L{} {}", round_coord(x), round_coord(y));
+    };
+
+    // Every rounded bend emits the corner twice; round it once here.
+    let (rx, ry) = (round_coord(x), round_coord(y));
+
     format!(
         "L {},{}Q {},{} {},{}",
-        rx,
-        round_coord(y + bend_size * y_dir),
+        round_coord(tangent_in.x),
+        round_coord(tangent_in.y),
         rx,
         ry,
-        round_coord(x + bend_size * x_dir),
-        ry,
+        round_coord(tangent_out.x),
+        round_coord(tangent_out.y),
     )
 }
 
@@ -383,14 +414,16 @@ pub fn routed_path(
 ///   four points, so the rectangle spans the curve.
 /// - `Straight`: the two endpoints, which span the segment exactly.
 /// - `Step` and `SmoothStep`: every route point `smoothstep_parts` builds.
-///   The sampled polyline is those points, so route-point containment holds
-///   by construction (and is pinned by the containment test below). Each
-///   rounded corner is a quadratic curve through tangent points on the
-///   adjoining segments with the corner itself as control; that every arc
-///   point lies inside the rectangle follows by the convexity argument (an
-///   arc point is a convex combination of its tangent points and the
-///   corner), not by the test — distance measurement uses the corner
-///   polyline in any case.
+///   The sampled polyline walks those points, replacing each rounded
+///   corner with samples along the quadratic arc between its tangent
+///   points on the adjoining segments (a zero radius leaves the sharp
+///   corner itself), so every sampled point lies on a segment between
+///   route points or on such an arc. Route-point containment is also
+///   pinned by the containment test below; that every arc point lies
+///   inside the rectangle follows by the convexity argument (an arc
+///   point is a convex combination of its tangent points and the corner),
+///   not by the test. Distance measurement uses this sampled form, so it
+///   measures the painted rounded geometry.
 ///
 /// Degenerate routes still produce a valid rectangle: coincident endpoints
 /// give a zero-area rectangle at that point.
@@ -535,8 +568,10 @@ fn routed_path_inner(
             let (path, points) = smoothstep_parts(source, target, smooth);
             let (source_tangent, target_tangent) = polyline_tangents(&points);
 
-            // The sampled polyline is exactly these route points. With a
-            // zero border radius there are no arcs to span beyond them.
+            // With a zero border radius the rounded-route sampler
+            // degenerates to the sharp route points (consecutive
+            // duplicates collapse), so there are no arcs to span beyond
+            // them.
             let bounds = match sampling {
                 RouteSampling::PathOnly => Some(bounds_of_points(points.iter().copied())),
                 RouteSampling::Sampled => None,
@@ -546,7 +581,7 @@ fn routed_path_inner(
                 RoutedPath {
                     path,
                     points: match sampling {
-                        RouteSampling::Sampled => points,
+                        RouteSampling::Sampled => sample_rounded_route(&points, 0.0),
                         RouteSampling::PathOnly => Vec::new(),
                     },
                     source_tangent,
@@ -566,13 +601,13 @@ fn routed_path_inner(
             let (path, points) = smoothstep_parts(source, target, smooth);
             let (source_tangent, target_tangent) = polyline_tangents(&points);
 
-            // The sampled polyline is exactly these route points, so
-            // route-point containment is by construction. Each rounded
-            // corner arcs from a tangent point on one adjoining segment,
-            // through the corner as its quadratic control, to a tangent
-            // point on the next segment; that it stays inside the
-            // rectangle is the convexity argument in
-            // `routed_path_only_with_bounds`, not something the test proves.
+            // The sampled form expands the sharp route points into the
+            // painted geometry: straight runs to each tangent point, then
+            // samples along the quadratic arc through the corner (see
+            // `sample_rounded_route`). Arc points are convex combinations
+            // of their tangent points and the corner, so they stay inside
+            // the route-point rectangle by the convexity argument in
+            // `routed_path_only_with_bounds`.
             let bounds = match sampling {
                 RouteSampling::PathOnly => Some(bounds_of_points(points.iter().copied())),
                 RouteSampling::Sampled => None,
@@ -582,7 +617,9 @@ fn routed_path_inner(
                 RoutedPath {
                     path,
                     points: match sampling {
-                        RouteSampling::Sampled => points,
+                        RouteSampling::Sampled => {
+                            sample_rounded_route(&points, smooth.border_radius)
+                        }
                         RouteSampling::PathOnly => Vec::new(),
                     },
                     source_tangent,

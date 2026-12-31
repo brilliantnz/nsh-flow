@@ -161,9 +161,10 @@ pub struct MarkerSpec {
 /// A painted edge: the path string, its sampling polyline, and its end
 /// tangents.
 ///
-/// `points` is the polyline the canvas approximates (the exact route for the
-/// orthogonal kinds, a sample of the curve for the curved kinds), so a hit
-/// test measures the same line the view draws. `source_tangent` points away
+/// `points` is the polyline the canvas approximates (the arc-sampled route
+/// for `SmoothStep`, the sharp route for `Step` and `Straight`, a sample of
+/// the curve for the curved kinds), so a hit test measures the same line the
+/// view draws. `source_tangent` points away
 /// from the path at the source (a source marker points back along it), and
 /// `target_tangent` points along the path at the target.
 ///
