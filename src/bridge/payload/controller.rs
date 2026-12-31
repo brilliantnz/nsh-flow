@@ -1020,9 +1020,11 @@ impl<T: JsValue> JsValue for PatchField<T> {
 #[non_exhaustive]
 pub struct Deletion {
     /// Nodes that were removed, in graph order.
+    #[prop(ts = "ControllerNode[]")]
     pub deleted_nodes: Vec<ControllerNode>,
 
     /// Edges that were removed, in graph order.
+    #[prop(ts = "ControllerEdge[]")]
     pub deleted_edges: Vec<ControllerEdge>,
 }
 
@@ -1031,9 +1033,11 @@ pub struct Deletion {
 #[non_exhaustive]
 pub struct Snapshot {
     /// Every node, in graph order.
+    #[prop(ts = "ControllerNode[]")]
     pub nodes: Vec<ControllerNode>,
 
     /// Every edge, in graph order.
+    #[prop(ts = "ControllerEdge[]")]
     pub edges: Vec<ControllerEdge>,
 
     /// The current viewport.

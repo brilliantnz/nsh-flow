@@ -25,9 +25,11 @@ pub struct PaneEvent {
 #[non_exhaustive]
 pub struct SelectionEvent {
     /// The selected nodes, in graph order.
+    #[prop(ts = "NodeRender[]")]
     pub nodes: Vec<NodeRender>,
 
     /// The selected edges, in graph order.
+    #[prop(ts = "EdgeRender[]")]
     pub edges: Vec<EdgeRender>,
 }
 
@@ -36,10 +38,12 @@ pub struct SelectionEvent {
 #[non_exhaustive]
 pub struct DeleteEvent {
     /// The removed nodes, in graph order.
+    #[prop(ts = "NodeRender[]")]
     pub nodes: Vec<NodeRender>,
 
     /// The removed edges, in graph order, including edges that only touched a
     /// removed node.
+    #[prop(ts = "EdgeRender[]")]
     pub edges: Vec<EdgeRender>,
 }
 
@@ -84,9 +88,9 @@ pub struct EdgeContextMenuEvent {
 /// A non-primary button click over the canvas: the pane, a node or an edge.
 ///
 /// The target follows the context menu's precedence: a click over a node
-/// names it in `node` and leaves `edge` absent, a click over an edge names it
-/// in `edge` and leaves `node` absent, and a click over the pane leaves both
-/// absent. `position` is the flow point under the pointer, in the committed
+/// names it in `node` and leaves `edge` `null`, a click over an edge names it
+/// in `edge` and leaves `node` `null`, and a click over the pane leaves both
+/// `null`. `position` is the flow point under the pointer, in the committed
 /// viewport at the click.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 #[non_exhaustive]
@@ -94,17 +98,20 @@ pub struct AuxClickEvent {
     /// Which non-primary button clicked.
     pub button: AuxClickButton,
 
-    /// The platform's button number when `button` is `other`; absent for the
+    /// The platform's button number when `button` is `other`; `null` for the
     /// named buttons.
+    #[prop(nullable)]
     pub native_button: Option<u32>,
 
     /// The flow point under the pointer.
     pub position: Point,
 
-    /// The node under the pointer, when the click landed on a node.
+    /// The node under the pointer, or `null` when the click landed elsewhere.
+    #[prop(nullable)]
     pub node: Option<NodeRender>,
 
-    /// The edge under the pointer, when the click landed on an edge.
+    /// The edge under the pointer, or `null` when the click landed elsewhere.
+    #[prop(nullable)]
     pub edge: Option<EdgeRender>,
 }
 
@@ -124,6 +131,7 @@ pub struct PaneScrollEvent {
 #[non_exhaustive]
 pub struct SelectionDragEvent {
     /// The selected nodes the drag moves, in graph order.
+    #[prop(ts = "NodeRender[]")]
     pub nodes: Vec<NodeRender>,
 }
 
@@ -132,6 +140,7 @@ pub struct SelectionDragEvent {
 #[non_exhaustive]
 pub struct SelectionContextMenuEvent {
     /// The selected nodes, in graph order.
+    #[prop(ts = "NodeRender[]")]
     pub nodes: Vec<NodeRender>,
 
     /// The flow point under the pointer.
@@ -143,6 +152,7 @@ pub struct SelectionContextMenuEvent {
 #[non_exhaustive]
 pub struct NodesDeleteEvent {
     /// The removed nodes, in graph order.
+    #[prop(ts = "NodeRender[]")]
     pub nodes: Vec<NodeRender>,
 }
 
@@ -151,6 +161,7 @@ pub struct NodesDeleteEvent {
 #[non_exhaustive]
 pub struct EdgesDeleteEvent {
     /// The removed edges, in graph order.
+    #[prop(ts = "EdgeRender[]")]
     pub edges: Vec<EdgeRender>,
 }
 
@@ -158,7 +169,8 @@ pub struct EdgesDeleteEvent {
 #[derive(Debug, Clone, PartialEq, JsObject)]
 #[non_exhaustive]
 pub struct ClickConnectEndEvent {
-    /// The accepted connection, or `None` when the click did not connect.
+    /// The accepted connection, or `null` when the click did not connect.
+    #[prop(nullable)]
     pub connection: Option<Connection>,
 }
 
@@ -185,7 +197,8 @@ pub struct ConnectStartEvent {
     /// The node the gesture started at.
     pub node: String,
 
-    /// The handle id the gesture started at, when it has one.
+    /// The handle id the gesture started at, or `null` when it has none.
+    #[prop(nullable)]
     pub handle: Option<String>,
 
     /// Which end of an edge the starting handle serves.
@@ -196,7 +209,8 @@ pub struct ConnectStartEvent {
 #[derive(Debug, Clone, PartialEq, JsObject)]
 #[non_exhaustive]
 pub struct ConnectEndEvent {
-    /// The accepted connection, or `None` when the attempt did not connect.
+    /// The accepted connection, or `null` when the attempt did not connect.
+    #[prop(nullable)]
     pub connection: Option<Connection>,
 
     /// The flow point under the pointer at release.
@@ -232,6 +246,7 @@ pub struct ReconnectEndEvent {
     /// The edge being reconnected.
     pub edge: EdgeRender,
 
-    /// The accepted connection, or `None` when the attempt did not connect.
+    /// The accepted connection, or `null` when the attempt did not connect.
+    #[prop(nullable)]
     pub connection: Option<Connection>,
 }

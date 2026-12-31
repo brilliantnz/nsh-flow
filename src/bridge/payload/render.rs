@@ -264,6 +264,7 @@ pub struct NodeDragEvent {
     pub node: NodeRender,
 
     /// Every node the gesture moved, in graph order, including `node`.
+    #[prop(ts = "NodeRender[]")]
     pub nodes: Vec<NodeRender>,
 }
 
