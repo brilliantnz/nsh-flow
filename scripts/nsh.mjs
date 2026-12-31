@@ -10,6 +10,7 @@
 // install directories to PATH. That makes the pnpm scripts work identically
 // on macOS, Linux, and Windows with no manual `export` or `cd` first.
 import { spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,6 +35,21 @@ const env = { ...process.env };
 // One shared build directory for cargo and every nsh-spawned build. Respect
 // an explicit override; the nsh CLI pins its builds to this variable.
 env.CARGO_TARGET_DIR ??= path.join(root, 'target');
+
+// A Rust-root app (nsh.json "rust") on the pinned nsh 0.12.0 CLI: its debug
+// `run` links the Rust dev dylib, whose re-exported upstream crates make rustc
+// export trait impls it never compiled (undefined quickjs_jit_stdlib FromJs
+// symbols on macOS). Newer nsh falls back to linking without the dylib on such
+// errors; until the CLI pin carries that, run Rust-root apps without the dylib
+// (the app is the same; a Rust edit relinks the whole program). An explicit
+// NSH_DEV_DYLIB still wins, and this can go when the CLI pin does.
+if (args[0] === 'run') {
+  const manifestPath = path.join(root, appDir, 'nsh.json');
+  if (existsSync(manifestPath)) {
+    const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+    if (manifest.rust !== undefined) env.NSH_DEV_DYLIB ??= '0';
+  }
+}
 
 // Find `nsh` (and cargo, which `nsh check` shells out to) even when the
 // caller's PATH was never extended by hand. The NSH installer puts its
