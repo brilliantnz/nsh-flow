@@ -5,6 +5,7 @@
 
 use std::rc::Rc;
 
+use nsh_core::element::LinkedSignal;
 use nsh_core::prelude::Signal;
 
 use super::Stored;
@@ -42,7 +43,7 @@ pub(super) fn clear_pointer_focus(pending: Stored<Option<String>>, id: &str) {
 /// zero-size midpoint bounds of a focused edge, as `autoPanOnNodeFocus` does.
 pub(super) fn follow_focus(
     bounds: Rect,
-    viewport: Signal<Viewport>,
+    viewport: LinkedSignal<Viewport>,
     size: Signal<(f64, f64)>,
     limits: ZoomRange,
     apply: &Rc<dyn Fn(Viewport) -> Viewport>,

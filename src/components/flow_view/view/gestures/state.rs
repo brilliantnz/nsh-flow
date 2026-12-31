@@ -21,6 +21,7 @@ use super::super::super::selection::Selection;
 use super::super::super::{AutoPanFold, AutoPanStart, DragState};
 use super::super::{CoreState, ViewportState};
 use super::drag::extent_limited_movement;
+use super::focus::{TrackedFocus, TrackedFocusVisible};
 use super::lifecycle::Gesture;
 use super::live::LiveDrag;
 
@@ -68,14 +69,15 @@ pub(in super::super) struct GestureState {
     pub(in super::super) pointer_focus: Stored<Option<String>>,
     /// A deletion announced itself; the selection clear must stay quiet.
     pub(in super::super) deletion_announced: Stored<bool>,
-    /// The node or edge the keyboard last focused.
-    pub(in super::super) focused_node: Signal<Option<String>>,
-    pub(in super::super) focused_edge: Signal<Option<String>>,
+    /// The node the keyboard last focused, cleared when it leaves the graph.
+    pub(in super::super) focused_node: TrackedFocus,
+    /// The edge the keyboard last focused, cleared when it leaves the graph.
+    pub(in super::super) focused_edge: TrackedFocus,
     /// Whether the current node or edge focus should show its ring: focus
     /// the keyboard, assistive technology or app gave, never a pointer
     /// press (whose focus only keeps keys and pointer agreeing, like
-    /// CSS `:focus-visible`).
-    pub(in super::super) focus_visible: Signal<bool>,
+    /// CSS `:focus-visible`). It clears with the focus.
+    pub(in super::super) focus_visible: TrackedFocusVisible,
     /// The mounted nodes' focus refs, by id.
     pub(in super::super) node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>>,
     /// The mounted edge focus stops' refs, by edge id: a press on an edge
@@ -264,11 +266,12 @@ impl GestureState {
         let deletion_announced = stored(false);
 
         // Keyboard focus: the node or the edge the keyboard and assistive
-        // technologies last focused. The node refs let arrow navigation move the
-        // focus and keep the focused node in view.
-        let focused_node = signal(None::<String>);
-        let focused_edge = signal(None::<String>);
-        let focus_visible = signal(false);
+        // technologies last focused, linked to its list so a removed element
+        // clears the focus without an effect. The node refs let arrow
+        // navigation move the focus and keep the focused node in view.
+        let focused_node = TrackedFocus::new(core.nodes);
+        let focused_edge = TrackedFocus::new(core.edges);
+        let focus_visible = TrackedFocusVisible::new(focused_node, focused_edge);
         let node_refs: Rc<RefCell<BTreeMap<String, ElementRef>>> =
             Rc::new(RefCell::new(BTreeMap::new()));
         let edge_refs: Rc<RefCell<BTreeMap<String, ElementRef>>> =

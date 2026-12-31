@@ -10,6 +10,7 @@ use std::rc::Rc;
 
 use nsh_base::theme;
 use nsh_core::element::EdgeInsets;
+use nsh_core::element::LinkedSignal;
 use nsh_core::prelude::*;
 
 use crate::bridge::{ConnectionRule, HandleSide, HandleType, HandleVariant};
@@ -115,7 +116,7 @@ fn variant_extent(variant: HandleVariant, dot_size: f64, ring_size: f64) -> f64 
 /// canvas zooms out.
 fn handle_focus_ring(
     show_ring: Signal<bool>,
-    viewport: Option<Signal<Viewport>>,
+    viewport: Option<LinkedSignal<Viewport>>,
     disable_keyboard_a11y: Option<Prop<bool>>,
 ) -> AnyElement {
     dynamic(move || {

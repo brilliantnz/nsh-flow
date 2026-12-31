@@ -25,7 +25,7 @@ use crate::core::elements::NodeExtent;
 use crate::core::hit::ConnectionMode;
 use crate::core::viewport::{Point, Viewport, constrain_viewport};
 
-use super::super::drag::apply_visuals;
+use super::super::drag::{apply_layers, apply_visuals};
 use super::super::payload::{
     render_controller_edge, render_controller_node, selected_node_ids, selected_render_ids,
 };
@@ -189,7 +189,8 @@ fn clear_reaction(core: &CoreState, gestures: &GestureState) -> (LockDecide, Loc
     let pointer_focus = gestures.pointer_focus;
     let gesture = gestures.gesture;
 
-    // The decision reads tracked: a focus acquired while locked (keyboard,
+    // The decision subscribes the caller to selection and explicit focus
+    // writes (`watch_writes`), so a focus acquired while locked (keyboard,
     // a11y or an app write) must rerun the caller and clear too. The
     // pointer-focus record is a plain stored value, not a signal, so it
     // stays untracked.
@@ -197,8 +198,10 @@ fn clear_reaction(core: &CoreState, gestures: &GestureState) -> (LockDecide, Loc
         // Only a box end path writes the selection (commit or press-time
         // restore), so only a running box keeps its own end path in charge.
         let box_running = gesture.with_untracked(|current| matches!(current, Gesture::Box { .. }));
-        let focus_set = focused_node.get().is_some()
-            || focused_edge.get().is_some()
+        focused_node.watch_writes();
+        focused_edge.watch_writes();
+        let focus_set = focused_node.get_untracked().is_some()
+            || focused_edge.get_untracked().is_some()
             || pointer_focus.with(|slot| slot.is_some());
         let current = selection.get();
 
@@ -235,7 +238,9 @@ pub(super) fn arm_lock(core: &CoreState, lock: &LockReaction) {
 
     effect(move || {
         if !interactive.get() || !interactive_prop.get() {
-            arm();
+            // The lock reaction transitions the gesture state and emits the
+            // ended gesture's events: a deliberate step, so untracked.
+            untracked(|| arm());
         }
     });
 }
@@ -419,6 +424,7 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
     let nodes = core.nodes;
     let edges = core.edges;
     let viewport_target = viewport.viewport;
+    let viewport_committed = viewport.committed;
     let pan_x = viewport.pan_x;
     let pan_y = viewport.pan_y;
     let zoom = viewport.zoom;
@@ -525,7 +531,15 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                     let from_self = self_write_task.replace(None) == Some(next);
                     let animate = animate_viewport.get_untracked() && !from_self;
 
-                    apply_visuals(pan_x, pan_y, zoom, viewport_target, next, animate);
+                    apply_visuals(
+                        pan_x,
+                        pan_y,
+                        zoom,
+                        viewport_target,
+                        viewport_committed,
+                        next,
+                        animate,
+                    );
                 }
             }
         });
@@ -560,30 +574,36 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
         effect(move || {
             let next = props_nodes.get();
 
-            if !next.is_empty() {
-                nodes_taken.set(true);
-            }
+            // The mirror writes are deliberate steps, not a derived value:
+            // the seeded/taken ownership and the mid-drag deferral need the
+            // current list and the pending slot, so the prop read above stays
+            // tracked while the writes run untracked.
+            untracked(|| {
+                if !next.is_empty() {
+                    nodes_taken.set(true);
+                }
 
-            if seeded && next.is_empty() && !nodes_taken.get() {
-                return;
-            }
+                if seeded && next.is_empty() && !nodes_taken.get() {
+                    return;
+                }
 
-            // Gated like the set it replaces: an unchanged echo must not
-            // rebuild the layers mid-gesture.
-            let nodes = selected_render_ids(&next);
-            let current = nodes_selection.get_untracked();
-            if current.nodes != nodes {
-                nodes_selection.set(Selection {
-                    nodes,
-                    edges: current.edges,
-                });
-            }
+                // Gated like the set it replaces: an unchanged echo must not
+                // rebuild the layers mid-gesture.
+                let nodes = selected_render_ids(&next);
+                let current = nodes_selection.get_untracked();
+                if current.nodes != nodes {
+                    nodes_selection.set(Selection {
+                        nodes,
+                        edges: current.edges,
+                    });
+                }
 
-            if dragging.get() {
-                *pending.borrow_mut() = Some(next);
-            } else {
-                target.set(Rc::new(next));
-            }
+                if dragging.get() {
+                    *pending.borrow_mut() = Some(next);
+                } else {
+                    target.set(Rc::new(next));
+                }
+            });
         });
 
         let target = edges;
@@ -591,25 +611,29 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
         effect(move || {
             let next = props_edges.get();
 
-            if !next.is_empty() {
-                edges_taken.set(true);
-            }
+            // As above: the edge half follows only its own prop and defers
+            // nothing, but its writes stay a deliberate step.
+            untracked(|| {
+                if !next.is_empty() {
+                    edges_taken.set(true);
+                }
 
-            if seeded_edges && next.is_empty() && !edges_taken.get() {
-                return;
-            }
+                if seeded_edges && next.is_empty() && !edges_taken.get() {
+                    return;
+                }
 
-            // Gated like the set it replaces: an unchanged echo must not
-            // rebuild the layers mid-gesture.
-            let edges = selected_edge_ids(&next);
-            let current = edges_selection.get_untracked();
-            if current.edges != edges {
-                edges_selection.set(Selection {
-                    nodes: current.nodes,
-                    edges,
-                });
-            }
-            target.set(Rc::new(next));
+                // Gated like the set it replaces: an unchanged echo must not
+                // rebuild the layers mid-gesture.
+                let edges = selected_edge_ids(&next);
+                let current = edges_selection.get_untracked();
+                if current.edges != edges {
+                    edges_selection.set(Selection {
+                        nodes: current.nodes,
+                        edges,
+                    });
+                }
+                target.set(Rc::new(next));
+            });
         });
     }
 }
@@ -676,56 +700,12 @@ pub(super) fn report_selection(core: &CoreState, gestures: &GestureState) {
     });
 }
 
-/// Clears a focus the graph no longer holds.
-///
-/// A node or edge that left the graph cannot keep the focus: arrows would
-/// navigate from a box that no longer exists and the focus state would be
-/// stuck. This covers every removal path, the delete key and an app's own
-/// writes alike. A merely culled element stays, so arrows still leave it
-/// for a mounted neighbor.
-pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
-    let nodes = core.nodes;
-    let edges = core.edges;
-    let focused_node = gestures.focused_node;
-    let focused_edge = gestures.focused_edge;
-    let focus_visible = gestures.focus_visible;
-    effect(move || {
-        let node_list = nodes.get();
-        let edge_list = edges.get();
-
-        let node_gone = focused_node
-            .get_untracked()
-            .as_deref()
-            .is_some_and(|id| !node_list.iter().any(|node| node.id == id));
-        // The focus clears are deliberate reactions, not computations: run
-        // untracked so the debug effect-write diagnostic stays quiet while
-        // the `nodes.get()` / `edges.get()` reads above stay tracked.
-        if node_gone {
-            untracked(|| {
-                focus_visible.set(false);
-                focused_node.set(None);
-            });
-        }
-
-        let edge_gone = focused_edge
-            .get_untracked()
-            .as_deref()
-            .is_some_and(|id| !edge_list.iter().any(|edge| edge.id == id));
-        if edge_gone {
-            untracked(|| {
-                focus_visible.set(false);
-                focused_edge.set(None);
-            });
-        }
-    });
-}
-
 /// Runs the selection and focus clear when input turns off.
 ///
-/// The effect stays subscribed to the focus and selection while locked: a
-/// value acquired then (keyboard, a11y or an app write) must rerun it and
-/// clear too. The lock press runs the same clear itself first, so this run
-/// has nothing left to write.
+/// The effect stays subscribed to selection and explicit focus writes while
+/// locked: a value acquired then (keyboard, a11y or an app write) must rerun
+/// it and clear too. The lock press runs the same clear itself first, so this
+/// run has nothing left to write.
 pub(super) fn clear_on_lock(core: &CoreState, lock: &LockReaction) {
     let interactive = core.interactive;
     let interactive_prop = core.interactive_prop;
@@ -786,7 +766,6 @@ pub(super) fn mirror_viewport_prop(core: &CoreState, viewport_state: &ViewportSt
     let pan_x = viewport_state.pan_x;
     let pan_y = viewport_state.pan_y;
     let zoom = viewport_state.zoom;
-    let viewport = viewport_state.viewport;
     let animate_viewport = core.animate_viewport;
     effect(move || {
         if props_controller.is_some() {
@@ -796,20 +775,11 @@ pub(super) fn mirror_viewport_prop(core: &CoreState, viewport_state: &ViewportSt
         if let Some(next) = viewport_prop.get() {
             let next = clamp_viewport(next.into(), &limits);
 
-            // The write is a deliberate reaction to the prop change, not a
-            // computation: run untracked so the debug effect-write diagnostic
-            // does not report `viewport.set(next)` (`drag.rs:560`). The prop
-            // read above stays tracked.
-            untracked(|| {
-                apply_visuals(
-                    pan_x,
-                    pan_y,
-                    zoom,
-                    viewport,
-                    next,
-                    animate_viewport.get_untracked(),
-                );
-            });
+            // The committed viewport follows the prop through its linked
+            // signal; this run only moves the animated layers, which is not
+            // a signal write. A prop that turns `None` does nothing here:
+            // the linked source keeps the current viewport.
+            apply_layers(pan_x, pan_y, zoom, next, animate_viewport.get_untracked());
         }
     });
 }
@@ -835,6 +805,7 @@ pub(super) fn init(
     let pan_y = viewport_state.pan_y;
     let zoom = viewport_state.zoom;
     let viewport = viewport_state.viewport;
+    let committed = viewport_state.committed;
 
     // Writes a viewport into both layers and the internal signal, then tells
     // the app. Pan, wheel, pinch, and the initial fit all go through here.
@@ -878,13 +849,13 @@ pub(super) fn init(
                 // final write, so the comparison there is exact.
                 self_write.replace(Some(stored));
 
-                apply_visuals(pan_x, pan_y, zoom, viewport, stored, animate);
+                apply_visuals(pan_x, pan_y, zoom, viewport, committed, stored, animate);
                 cx.emit(NshFlowViewEvent::ViewportChange(stored.into()));
                 return stored;
             }
 
             let next = finalize(next);
-            apply_visuals(pan_x, pan_y, zoom, viewport, next, animate);
+            apply_visuals(pan_x, pan_y, zoom, viewport, committed, next, animate);
             cx.emit(NshFlowViewEvent::ViewportChange(next.into()));
             next
         });

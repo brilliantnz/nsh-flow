@@ -7,11 +7,15 @@
 //! auto-pan totals all read the same handles. Every field is a handle copy:
 //! cloning the state shares the underlying values.
 
+use nsh_core::element::{LinkedSignal, linked_signal};
 use nsh_core::platform::Os;
 use nsh_core::prelude::*;
 
+use crate::bridge::Viewport as PropViewport;
 use crate::components::geom::px;
 use crate::core::viewport::{Point, Viewport, ZoomRange};
+
+use super::super::viewport_ops::clamp_viewport;
 
 /// Which writer owns the pinch display on a platform.
 ///
@@ -72,7 +76,16 @@ pub(super) fn pinch_cancel_viewport(
 #[derive(Clone, Copy)]
 pub(super) struct ViewportState {
     /// The committed viewport the layers settle on.
-    pub(super) viewport: Signal<Viewport>,
+    ///
+    /// Without a controller it follows the `viewport` prop, clamped to the
+    /// mount-time zoom limits. A prop that turns `None` keeps the current
+    /// viewport instead of resetting it. Gestures, fits and the controller
+    /// write local values that hold until the prop changes again.
+    pub(super) viewport: LinkedSignal<Viewport>,
+
+    /// The last committed viewport, kept so a `viewport` prop that turns
+    /// `None` keeps the current viewport.
+    pub(super) committed: Stored<Viewport>,
 
     /// The viewport a running pan has reached but not committed; `None` at
     /// rest. The picture, culling and the reported moves read it, so a drag
@@ -85,8 +98,9 @@ pub(super) struct ViewportState {
     pub(super) pan_y: AnimatedValue,
     /// The live zoom the layers bind to.
     ///
-    /// This is the source handle: gestures and `apply_visuals` write it, and
-    /// the native pinch binding writes it on touch platforms. The painted
+    /// This is the source handle: gestures, `apply_layers` (both
+    /// `apply_visuals` and the prop mirror) and the native pinch binding
+    /// write it on touch platforms. The painted
     /// layers bind [`ViewportState::zoom_display`] instead, so a native
     /// overshoot past the zoom limits never shows.
     pub(super) zoom: AnimatedValue,
@@ -152,8 +166,28 @@ impl ViewportState {
     /// binding: zoom-limit props are frozen at mount (step clamp, display
     /// clamp, and pinch binding all read mount-time values); changing
     /// `min_zoom`/`max_zoom` requires a remount.
-    pub(super) fn init(initial: Viewport, limits: &ZoomRange) -> Self {
-        let viewport = signal(initial);
+    pub(super) fn init(
+        initial: Viewport,
+        limits: &ZoomRange,
+        viewport_prop: Prop<Option<PropViewport>>,
+        controlled: bool,
+    ) -> Self {
+        let limits = *limits;
+        let committed = stored(initial);
+        let viewport = linked_signal(move || {
+            if controlled {
+                return initial;
+            }
+
+            match viewport_prop.get() {
+                Some(next) => {
+                    let next = clamp_viewport(next.into(), &limits);
+                    committed.replace(next);
+                    next
+                }
+                None => committed.with(|current| *current),
+            }
+        });
         let live_viewport = signal(Option::<Viewport>::None);
 
         let pan_x = animated_value(px(initial.x));
@@ -179,6 +213,7 @@ impl ViewportState {
 
         Self {
             viewport,
+            committed,
             live_viewport,
             pan_x,
             pan_y,

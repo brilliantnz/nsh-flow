@@ -7,6 +7,7 @@
 //! viewport here.
 
 mod drag;
+mod focus;
 mod lifecycle;
 mod live;
 mod pan;
