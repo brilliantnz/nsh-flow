@@ -14,11 +14,11 @@
     "prepare": "lefthook install"
   },
   "devDependencies": {
-    "lefthook": "2.3.2",
-    "oxfmt": "0.82.0"
+    "lefthook": "2.3.3",
+    "oxfmt": "0.85.0"
   },
   "engines": {
     "node": ">=24"
   },
-  "packageManager": "pnpm@12.28.0"
+  "packageManager": "pnpm@12.31.0"
 }

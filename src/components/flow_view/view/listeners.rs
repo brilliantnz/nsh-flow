@@ -697,9 +697,14 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
             .get_untracked()
             .as_deref()
             .is_some_and(|id| !node_list.iter().any(|node| node.id == id));
+        // The focus clears are deliberate reactions, not computations: run
+        // untracked so the debug effect-write diagnostic stays quiet while
+        // the `nodes.get()` / `edges.get()` reads above stay tracked.
         if node_gone {
-            focus_visible.set(false);
-            focused_node.set(None);
+            untracked(|| {
+                focus_visible.set(false);
+                focused_node.set(None);
+            });
         }
 
         let edge_gone = focused_edge
@@ -707,8 +712,10 @@ pub(super) fn track_focus(core: &CoreState, gestures: &GestureState) {
             .as_deref()
             .is_some_and(|id| !edge_list.iter().any(|edge| edge.id == id));
         if edge_gone {
-            focus_visible.set(false);
-            focused_edge.set(None);
+            untracked(|| {
+                focus_visible.set(false);
+                focused_edge.set(None);
+            });
         }
     });
 }
@@ -788,14 +795,21 @@ pub(super) fn mirror_viewport_prop(core: &CoreState, viewport_state: &ViewportSt
 
         if let Some(next) = viewport_prop.get() {
             let next = clamp_viewport(next, &limits);
-            apply_visuals(
-                pan_x,
-                pan_y,
-                zoom,
-                viewport,
-                next,
-                animate_viewport.get_untracked(),
-            );
+
+            // The write is a deliberate reaction to the prop change, not a
+            // computation: run untracked so the debug effect-write diagnostic
+            // does not report `viewport.set(next)` (`drag.rs:560`). The prop
+            // read above stays tracked.
+            untracked(|| {
+                apply_visuals(
+                    pan_x,
+                    pan_y,
+                    zoom,
+                    viewport,
+                    next,
+                    animate_viewport.get_untracked(),
+                );
+            });
         }
     });
 }

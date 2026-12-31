@@ -20,7 +20,7 @@ pull request that can be reviewed and merged.
 
 ## Prerequisites
 
-- **Rust 1.100.1**, pinned in `rust-toolchain.toml` along with the `clippy` and
+- **Rust 1.101.0**, pinned in `rust-toolchain.toml` along with the `clippy` and
   `rustfmt` components. Running `rustup show` from the repository root installs
   and selects the pinned toolchain.
 - **A C toolchain.** The engine links a C dependency. Ubuntu CI installs
@@ -28,7 +28,7 @@ pull request that can be reviewed and merged.
   before building.
 - **Node 24 and pnpm 12** for the formatting check. `package.json` declares
   `node >= 24` and `pnpm@12.26.0`, and `pnpm-lock.yaml` is committed.
-- **The `nsh` CLI, 0.11.x**, to build, type-check, and test the TSX apps and
+- **The `nsh` CLI, 0.12.x**, to build, type-check, and test the TSX apps and
   their native module. `tests/app/nsh.json` declares `nsh-flow` as a path
   dependency on `../..`, so the CLI always builds the library from this checkout.
 
