@@ -394,7 +394,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             let hover_node = Rc::clone(&event_node);
             let press_emit = Rc::clone(&owned.core.emit);
             let node_armed_hub = owned.gestures.hub.clone();
-            let node_armed_viewport = viewport;
 
             // A registered node kind wins over the single renderer; an
             // unknown kind falls through to it, then to the built-in box.
@@ -623,20 +622,15 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         return;
                     }
 
-                    // The press point in flow coordinates, shared by the
-                    // armed-connection check and the stacking deferral.
-                    let press_flow = node_armed_viewport.get_untracked().screen_to_flow(Point {
-                        x: f64::from(event.position.x.0),
-                        y: f64::from(event.position.y.0),
-                    });
                     let armed = node_armed_hub
                         .state()
                         .get_untracked()
                         .is_some_and(|active| active.click);
 
-                    // The press reports points in the pressed view, so the
-                    // stacking deferral adds the node's placed origin. (The
-                    // armed path above keeps its existing canvas conversion.)
+                    // Press positions are view-local with transforms
+                    // undone, so both the armed-connection check and the
+                    // stacking deferral convert them by adding the node's
+                    // placed origin.
                     let stacked_flow = Point {
                         x: bounds.x + f64::from(event.position.x.0),
                         y: bounds.y + f64::from(event.position.y.0),
@@ -671,7 +665,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                     // An armed click connection resolves on the next press,
                     // even when it lands on a node.
                     if armed {
-                        node_armed_hub.press_outside(press_flow);
+                        node_armed_hub.press_outside(stacked_flow);
                         return;
                     }
 
