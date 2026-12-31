@@ -75,7 +75,7 @@ pub fn docs() -> impl IntoElement {
 
 `input()` setters: `value`, `default_value`, `placeholder`, `placeholder_color`, `caret_color`, `selection_color`,
 `masked`, `multiline`, `readonly`, `max_length`, `keyboard_type`, `return_key_type`, `submit_behavior`, `auto_capitalize`,
-`auto_correct`, `auto_fill`, `auto_focus`, `selected_range`. Listeners: `on_change(&str)`, `on_submit(&str)`, `on_focus`,
+`auto_correct`, `spell_check`, `auto_fill`, `auto_focus`, `selected_range`. Listeners: `on_change(&str)`, `on_submit(&str)`, `on_focus`,
 `on_blur`, `on_key_press(&str)`, `on_selection_change`, `on_composition_change`, `on_paste`.
 
 ```rust
@@ -659,7 +659,8 @@ fn quotes() -> impl IntoElement {
   cells, and a column's `header_class` / `cell_class` paints that column. The table's own selection stays one item.
 - A table's own width: `table_cell` and `table_head` take the widths. A static table does not virtualize or scroll by
   itself; put it in a `scroll().horizontal()` when it can overflow.
-- `.render_cell(|cell: &DataTableCell| ..)` runs per visible cell. Keep it light.
+- `.render_cell(|cell: &DataTableCell| ..)` runs per visible cell. Keep it light. What its views hold (the text
+  typed in an `input()`, the focus) goes once the row is a few rows out of view: keep what must last in the app's data.
 
 ## Editor
 
