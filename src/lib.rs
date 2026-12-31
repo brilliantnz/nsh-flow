@@ -1065,18 +1065,32 @@ mod tests {
         // drag before any commit. (Whether the per-frame emits were
         // suppressed is not observable from outside — with no handler
         // registered the readout simply never moves either way.)
+
+        // A straight edge's label is its midpoint: the node moved 60,40,
+        // so the midpoint moves half of it while the gesture is held. The
+        // drag applies over several frames, so wait for the full
+        // half-offset (a weaker condition would assert mid-drag), then
+        // assert it strictly.
+        let expected = (30.0, 20.0);
         app.wait_until("the live label offset", Duration::from_secs(2), |screen| {
             screen
                 .layout("id:probe-edge")
                 .ok()
                 .flatten()
-                .is_some_and(|layout| f64::from(layout.bounds.origin.x.0) > before.0 + 1.0)
+                .is_some_and(|layout| {
+                    offset_matches(
+                        before,
+                        (
+                            f64::from(layout.bounds.origin.x.0),
+                            f64::from(layout.bounds.origin.y.0),
+                        ),
+                        expected,
+                    )
+                })
         })?;
 
-        // A straight edge's label is its midpoint: the node moved 60,40,
-        // so the midpoint moved half of it while the gesture is held.
         let during = probe_corner(&app)?;
-        assert_offset(before, during, (30.0, 20.0), "the live label")?;
+        assert_offset(before, during, expected, "the live label")?;
 
         let readout = live_text(&app);
         if !readout.starts_with("drags 0 moves 0 ") {
