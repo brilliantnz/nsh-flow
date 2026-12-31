@@ -8263,6 +8263,14 @@ mod tests {
         Ok(())
     }
 
+    /// Whether the `cull-mounted` readout lists `id` (the layout ids it
+    /// joins with commas).
+    fn mounted(texts: &[&str], id: &str) -> bool {
+        texts
+            .iter()
+            .any(|text| text.split(',').any(|part| part == id))
+    }
+
     /// Parses the `pan {x},{y}` readout the auto-pan culling host shows.
     fn read_pan_x(app: &Headless) -> Result<f64, String> {
         let text = app
@@ -8309,16 +8317,12 @@ mod tests {
         // pan: culling followed the quantized live viewport. The mounted
         // readout records layout (a culled node never lays out), because
         // the screen snapshot does not refresh node labels while the
-        // platform holds the pan.
+        // platform holds the pan and, from 0.12, `screen().texts()` lists
+        // drawn geometry only (a label drawn past the edge leaves it).
         app.wait_until(
             "the far node to mount during the held drag",
             Duration::from_secs(3),
-            |screen| {
-                screen
-                    .texts()
-                    .iter()
-                    .any(|text| text.split(',').any(|part| part == "far"))
-            },
+            |screen| mounted(&screen.texts(), "far"),
         )?;
 
         // Keep dwelling: auto-pan runs well past the far node, and the
@@ -8329,9 +8333,11 @@ mod tests {
         //
         // The dwell polls state in bounded increments instead of sleeping
         // blind: neither the pan readout (committed-only until the fold)
-        // nor screen layouts/texts refresh while the platform holds the
+        // nor node layouts/labels refresh while the platform holds the
         // pan in headless, so the mounted readout — the one live signal —
-        // is the observable; it must keep reporting both nodes. The total
+        // is the observable. The readout is append-only (`on_layout` adds
+        // each id once), so it proves each node mounted during the hold;
+        // the drop landing below proves the drag survived. The total
         // dwell is what carries the fold past the far node, which the
         // final pan assert below verifies by distance (past −1150 is at
         // least fifteen further 64px quantized steps after the reveal).
@@ -8342,23 +8348,19 @@ mod tests {
             dwelt += Duration::from_millis(200);
 
             let texts = app.screen().texts();
-            let far_mounted = texts
-                .iter()
-                .any(|text| text.split(',').any(|part| part == "far"));
-            let drag_mounted = texts.iter().any(|text| text.contains("DragMe"));
+            let far_mounted = mounted(&texts, "far");
+            // 0.12 `screen().texts()` lists drawn geometry only, so the dragged
+            // label leaves the readout past the viewport edge; the mount readout
+            // records layout instead.
+            let drag_mounted = mounted(&texts, "drag");
 
             if !far_mounted || !drag_mounted {
-                return Err("both nodes must stay mounted for the whole held drag".to_owned());
+                return Err("both nodes must mount during the whole held drag".to_owned());
             }
         }
 
-        if !app
-            .screen()
-            .texts()
-            .iter()
-            .any(|text| text.contains("DragMe"))
-        {
-            return Err("the dragged node must stay mounted throughout the drag".to_owned());
+        if !mounted(&app.screen().texts(), "drag") {
+            return Err("the dragged node must mount before the drop".to_owned());
         }
 
         app.drop_held()?;
