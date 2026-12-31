@@ -2884,6 +2884,57 @@ mod tests {
         Ok(())
     }
 
+    /// At zoom 2 over a (100, 50) pan, a press inside a node near its
+    /// target handle must not cancel an armed click connection: the press
+    /// position is view-local with transforms undone, so the node handler
+    /// converts it by adding the node's placed origin. Converting it as a
+    /// screen point instead double-applies the inverse viewport transform
+    /// and cancels at a flow point far from every handle.
+    #[test]
+    fn an_armed_press_on_a_node_handle_at_zoom_does_not_cancel() -> Result<(), String> {
+        let mut app = start_zoomed_connections()?;
+
+        // Arm a click connection from b's source handle at zoom 2.
+        app.press("label:handle b source default")?;
+        app.wait_for("click-start b")?;
+
+        // The probe sits inside c's view near its target handle, within
+        // the handle's connection slop: pressing it does not finish the
+        // connection, but `press_outside` exempts a point on a handle, so
+        // the armed connection survives until c's real handle is pressed.
+        app.press("probe-in-c-target")?;
+        app.wait(Duration::from_millis(100))?;
+
+        let texts = app.screen().texts();
+
+        if texts.contains(&"click-end none") {
+            return Err(
+                "a press on a target handle inside a node cancelled the armed connection at zoom"
+                    .to_owned(),
+            );
+        }
+
+        if !texts.contains(&"click-end -") {
+            return Err(format!(
+                "the press on the target handle area ended the armed connection: {texts:?}"
+            ));
+        }
+
+        if !texts.contains(&"connect -") {
+            return Err("the press on the target handle area resolved a connection".to_owned());
+        }
+
+        // The connection is still armed: pressing c's target handle itself
+        // resolves it.
+        app.press("label:handle c target default")?;
+        app.wait_until("the click connection", Duration::from_secs(1), |screen| {
+            screen.texts().contains(&"connect b - > c -")
+        })?;
+        app.wait_for("click-end connect b - > c -")?;
+
+        Ok(())
+    }
+
     #[test]
     fn a_node_drag_commits_through_the_controller_without_panning() -> Result<(), String> {
         let mut app = start_controller()?;
@@ -3146,18 +3197,21 @@ mod tests {
 
     /// A host that draws the controller's graph with the fallback handles,
     /// applies accepted connections like an app, and reports every event so a
-    /// test can see what the view decided.
-    #[component]
-    fn ConnectionHost() -> impl IntoElement {
+    /// test can see what the view decided. `probe_in_c` renders every node
+    /// with explicit handles for the fallback pair and adds a probe inside
+    /// node `c` near its target handle, for the zoomed armed-press test.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one builder for the shared connection test host"
+    )]
+    fn build_connection_host(initial_viewport: Viewport, probe_in_c: bool) -> impl IntoElement {
+        use crate::components::handle::nsh_flow_handle;
+
         let flow = Instance::new(Controller::new(ControllerConfig {
             node_origin: None,
             initial_nodes: connection_nodes(),
             initial_edges: connection_edges(),
-            viewport: Some(Viewport {
-                x: 0.0,
-                y: 0.0,
-                zoom: 1.0,
-            }),
+            viewport: Some(initial_viewport),
             min_zoom: None,
             max_zoom: None,
             translate_extent: None,
@@ -3177,12 +3231,10 @@ mod tests {
         let click_end_text = signal("click-end -".to_owned());
 
         let stops = stored(Vec::<Stop>::new());
-        let node_instance = flow.clone();
         let node_stop = flow.with(|controller| {
             let target = positions_text;
             controller.on_nodes_change_native(move |nodes| target.set(positions(nodes)))
         });
-        let edge_instance = flow.clone();
         let edge_stop = flow.with(|controller| {
             let target = edges_text;
             controller.on_edges_change_native(move |edges| target.set(edge_readout(edges)))
@@ -3194,6 +3246,152 @@ mod tests {
 
         let connect_flow = flow.clone();
         let reconnect_flow = flow.clone();
+
+        let mut flow_view = nsh_flow_view()
+            .controller(Some(ControllerHandle::new(flow)))
+            .connection_rule(Some(ConnectionRule {
+                mode: Some(ConnectionMode::Strict),
+                max_connections: Some(2),
+                allow_cycles: Some(false),
+                source_kinds: None,
+                target_kinds: None,
+            }))
+            .connect_on_click(true)
+            // These hosts assert connection resolution on a narrow
+            // canvas, where the target sits inside the auto-pan band;
+            // auto-pan has its own test.
+            .auto_pan_on_connect(false)
+            // The live target a held connection would accept, so a
+            // test can watch it before the drop.
+            .connection_line_component(|render: &ConnectionLineRender| {
+                text(if render.valid {
+                    "line valid"
+                } else {
+                    "line invalid"
+                })
+            })
+            .on_connect_start(move |event: &ConnectStartEvent| {
+                start_text.set(format!(
+                    "start {} {} {}",
+                    event.node,
+                    match event.kind {
+                        HandleType::Source => "source",
+                        HandleType::Target => "target",
+                    },
+                    event.handle.as_deref().unwrap_or("default"),
+                ));
+            })
+            .on_connect(move |connection: &Connection| {
+                connect_text.set(connection_readout(connection));
+
+                let edges = Geometry::add_edge(
+                    connection.clone(),
+                    connect_flow.with(Controller::get_edges),
+                );
+                connect_flow.with_mut(|controller| controller.set_edges(edges));
+            })
+            .on_connect_end(move |event: &ConnectEndEvent| {
+                let accepted = event
+                    .connection
+                    .as_ref()
+                    .map_or_else(|| "none".to_owned(), connection_readout);
+                end_text.set(format!("end {accepted}"));
+                end_pos_text.set(format!(
+                    "endpos {:.0},{:.0}",
+                    event.position.x, event.position.y
+                ));
+            })
+            .on_click_connect_start(move |event: &ConnectStartEvent| {
+                click_start_text.set(format!("click-start {}", event.node));
+            })
+            .on_click_connect_end(move |event: &ClickConnectEndEvent| {
+                let accepted = event
+                    .connection
+                    .as_ref()
+                    .map_or_else(|| "none".to_owned(), connection_readout);
+                click_end_text.set(format!("click-end {accepted}"));
+            })
+            .on_reconnect_start(move |event: &crate::bridge::ReconnectStartEvent| {
+                reconnect_start_text.set(format!(
+                    "reconnect-start {} {}",
+                    event.edge.id,
+                    match event.side {
+                        HandleType::Source => "source",
+                        HandleType::Target => "target",
+                    },
+                ));
+            })
+            .on_reconnect(move |event: &ReconnectEvent| {
+                reconnect_text.set(format!(
+                    "reconnect {} {} -> {}",
+                    event.old_edge.id, event.connection.source, event.connection.target,
+                ));
+
+                let old = reconnect_flow
+                    .with(|controller| controller.get_edge(event.old_edge.id.clone()));
+
+                let Some(old) = old else {
+                    return;
+                };
+
+                let edges = Geometry::reconnect_edge(
+                    old,
+                    event.connection.clone(),
+                    reconnect_flow.with(Controller::get_edges),
+                    crate::bridge::ReconnectOptions::default(),
+                );
+                reconnect_flow.with_mut(|controller| controller.set_edges(edges));
+            })
+            .on_reconnect_end(move |event: &crate::bridge::ReconnectEndEvent| {
+                reconnect_end_text.set(format!(
+                    "reconnect-end {} {}",
+                    event.edge.id,
+                    event.connection.is_some(),
+                ));
+            });
+
+        // The zoomed armed-press test renders explicit handles plus a
+        // probe inside node `c` near its target handle; the identity host
+        // keeps the fallback handles, so `render_node` stays unset there.
+        // The `render_node` setter takes a closure, not an `Option`, so
+        // the renderer is applied conditionally after the chain.
+        if probe_in_c {
+            flow_view = flow_view.render_node(move |node: &NodeRender| {
+                let content = view()
+                    .child(
+                        nsh_flow_handle()
+                            .node(node.id.clone())
+                            .kind(HandleType::Source)
+                            .position(crate::bridge::HandleSide::Right),
+                    )
+                    .child(
+                        nsh_flow_handle()
+                            .node(node.id.clone())
+                            .kind(HandleType::Target)
+                            .position(crate::bridge::HandleSide::Left),
+                    )
+                    .child(text(node.label.clone()));
+
+                // The probe's centre sits a few points inside `c`'s left
+                // edge at mid-height, within the target handle's
+                // connection slop.
+                if node.id == "c" {
+                    content
+                        .child(
+                            view()
+                                .absolute()
+                                .left(px(6.0))
+                                .top(px(27.0))
+                                .w(px(1.0))
+                                .h(px(1.0))
+                                .test_id("probe-in-c-target"),
+                        )
+                        .into_element()
+                } else {
+                    content.into_element()
+                }
+            });
+        }
 
         view()
             .flex_1()
@@ -3209,110 +3407,49 @@ mod tests {
             .child(text(move || reconnect_start_text.get()).test_id("conn-reconnect-start"))
             .child(text(move || click_start_text.get()).test_id("conn-click-start"))
             .child(text(move || click_end_text.get()).test_id("conn-click-end"))
-            .child(
-                nsh_flow_view()
-                    .controller(Some(ControllerHandle::new(flow)))
-                    .connection_rule(Some(ConnectionRule {
-                        mode: Some(ConnectionMode::Strict),
-                        max_connections: Some(2),
-                        allow_cycles: Some(false),
-                        source_kinds: None,
-                        target_kinds: None,
-                    }))
-                    .connect_on_click(true)
-                    // These hosts assert connection resolution on a narrow
-                    // canvas, where the target sits inside the auto-pan band;
-                    // auto-pan has its own test.
-                    .auto_pan_on_connect(false)
-                    // The live target a held connection would accept, so a
-                    // test can watch it before the drop.
-                    .connection_line_component(|render: &ConnectionLineRender| {
-                        text(if render.valid {
-                            "line valid"
-                        } else {
-                            "line invalid"
-                        })
-                    })
-                    .on_connect_start(move |event: &ConnectStartEvent| {
-                        start_text.set(format!(
-                            "start {} {} {}",
-                            event.node,
-                            match event.kind {
-                                HandleType::Source => "source",
-                                HandleType::Target => "target",
-                            },
-                            event.handle.as_deref().unwrap_or("default"),
-                        ));
-                    })
-                    .on_connect(move |connection: &Connection| {
-                        connect_text.set(connection_readout(connection));
+            .child(flow_view)
+    }
 
-                        let edges = Geometry::add_edge(
-                            connection.clone(),
-                            connect_flow.with(Controller::get_edges),
-                        );
-                        connect_flow.with_mut(|controller| controller.set_edges(edges));
-                    })
-                    .on_connect_end(move |event: &ConnectEndEvent| {
-                        let accepted = event
-                            .connection
-                            .as_ref()
-                            .map_or_else(|| "none".to_owned(), connection_readout);
-                        end_text.set(format!("end {accepted}"));
-                        end_pos_text.set(format!(
-                            "endpos {:.0},{:.0}",
-                            event.position.x, event.position.y
-                        ));
-                    })
-                    .on_click_connect_start(move |event: &ConnectStartEvent| {
-                        click_start_text.set(format!("click-start {}", event.node));
-                    })
-                    .on_click_connect_end(move |event: &ClickConnectEndEvent| {
-                        let accepted = event
-                            .connection
-                            .as_ref()
-                            .map_or_else(|| "none".to_owned(), connection_readout);
-                        click_end_text.set(format!("click-end {accepted}"));
-                    })
-                    .on_reconnect_start(move |event: &crate::bridge::ReconnectStartEvent| {
-                        reconnect_start_text.set(format!(
-                            "reconnect-start {} {}",
-                            event.edge.id,
-                            match event.side {
-                                HandleType::Source => "source",
-                                HandleType::Target => "target",
-                            },
-                        ));
-                    })
-                    .on_reconnect(move |event: &ReconnectEvent| {
-                        reconnect_text.set(format!(
-                            "reconnect {} {} -> {}",
-                            event.old_edge.id, event.connection.source, event.connection.target,
-                        ));
+    /// The connection graph at the identity viewport, with fallback handles.
+    #[component]
+    fn ConnectionHost() -> impl IntoElement {
+        build_connection_host(
+            Viewport {
+                x: 0.0,
+                y: 0.0,
+                zoom: 1.0,
+            },
+            false,
+        )
+    }
 
-                        let old = reconnect_flow
-                            .with(|controller| controller.get_edge(event.old_edge.id.clone()));
+    /// The connection graph at zoom 2 over a (100, 50) pan, with explicit
+    /// handles and the in-node probe, for the armed node-press test.
+    #[component]
+    fn ZoomedConnectionHost() -> impl IntoElement {
+        build_connection_host(
+            Viewport {
+                x: 100.0,
+                y: 50.0,
+                zoom: 2.0,
+            },
+            true,
+        )
+    }
 
-                        let Some(old) = old else {
-                            return;
-                        };
+    /// The zoomed connection host on a surface large enough for every
+    /// node at zoom 2 under the readout texts.
+    fn start_zoomed_connections() -> Result<Headless, String> {
+        let mut config = EngineConfig::new(Root::of::<ZoomedConnectionHost>());
+        config.viewport = nsh_core::Size::new(Points(1200.0), Points(1200.0));
+        config.environment.os = nsh_core::platform::Os::Web;
+        config.environment.idiom = nsh_core::platform::Idiom::Desktop;
 
-                        let edges = Geometry::reconnect_edge(
-                            old,
-                            event.connection.clone(),
-                            reconnect_flow.with(Controller::get_edges),
-                            crate::bridge::ReconnectOptions::default(),
-                        );
-                        reconnect_flow.with_mut(|controller| controller.set_edges(edges));
-                    })
-                    .on_reconnect_end(move |event: &crate::bridge::ReconnectEndEvent| {
-                        reconnect_end_text.set(format!(
-                            "reconnect-end {} {}",
-                            event.edge.id,
-                            event.connection.is_some(),
-                        ));
-                    }),
-            )
+        let mut app = Headless::start(config).map_err(|error| error.to_string())?;
+        app.wait_for("a 40,60; b 200,200; c 40,300; d 200,400")?;
+        app.wait_for("edges e1 a>- b>- · e2 a>- c>-")?;
+
+        Ok(app)
     }
 
     fn start_connections() -> Result<Headless, String> {
