@@ -300,14 +300,19 @@ pub fn node_bounds(node: &NodeRender) -> Rect {
 /// measured-or-zero size and is not this box.
 #[must_use]
 pub(crate) fn paint_node_size(node: &NodeRender) -> Size {
+    // Non-finite app-supplied sizes fall back per axis so paint and
+    // geometry never see an infinite size; finite values, including
+    // non-positive ones, pass through.
     Size {
         width: node
             .width
-            .or(node.initial_width)
+            .filter(|v| v.is_finite())
+            .or_else(|| node.initial_width.filter(|v| v.is_finite()))
             .unwrap_or(FALLBACK_NODE_SIZE.width),
         height: node
             .height
-            .or(node.initial_height)
+            .filter(|v| v.is_finite())
+            .or_else(|| node.initial_height.filter(|v| v.is_finite()))
             .unwrap_or(FALLBACK_NODE_SIZE.height),
     }
 }
@@ -340,6 +345,88 @@ mod tests {
                 height: FALLBACK_NODE_SIZE.height,
             },
             "an explicit width must win while the height keeps the fallback",
+        );
+    }
+
+    #[test]
+    fn node_bounds_falls_back_for_non_finite_sizes() {
+        let mut node = NodeRender::new("a", 10.0, 20.0, "A");
+
+        node.width = Some(f64::INFINITY);
+        node.height = Some(f64::NEG_INFINITY);
+        assert_eq!(
+            node_bounds(&node),
+            Rect {
+                x: 10.0,
+                y: 20.0,
+                width: FALLBACK_NODE_SIZE.width,
+                height: FALLBACK_NODE_SIZE.height,
+            },
+            "infinite sizes must fall back per axis",
+        );
+
+        node.width = Some(f64::NAN);
+        node.height = Some(f64::NAN);
+        assert_eq!(
+            node_bounds(&node),
+            Rect {
+                x: 10.0,
+                y: 20.0,
+                width: FALLBACK_NODE_SIZE.width,
+                height: FALLBACK_NODE_SIZE.height,
+            },
+            "NaN sizes with no finite initial size must fall back per axis",
+        );
+    }
+
+    #[test]
+    fn node_bounds_falls_through_non_finite_to_initial_size() {
+        let mut node = NodeRender::new("a", 10.0, 20.0, "A");
+
+        node.width = Some(f64::NAN);
+        node.initial_width = Some(120.0);
+        node.height = Some(f64::NAN);
+        node.initial_height = Some(40.0);
+        assert_eq!(
+            node_bounds(&node),
+            Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 120.0,
+                height: 40.0,
+            },
+            "NaN sizes must fall through to the finite initial size",
+        );
+
+        node.width = Some(f64::INFINITY);
+        node.height = Some(f64::NEG_INFINITY);
+        assert_eq!(
+            node_bounds(&node),
+            Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 120.0,
+                height: 40.0,
+            },
+            "infinite sizes must fall through to the finite initial size",
+        );
+    }
+
+    #[test]
+    fn node_bounds_passes_finite_sizes_through_unchanged() {
+        let mut node = NodeRender::new("a", 10.0, 20.0, "A");
+
+        node.width = Some(200.0);
+        node.height = Some(80.0);
+        assert_eq!(
+            node_bounds(&node),
+            Rect {
+                x: 10.0,
+                y: 20.0,
+                width: 200.0,
+                height: 80.0,
+            },
+            "finite sizes must pass through unchanged",
         );
     }
 }

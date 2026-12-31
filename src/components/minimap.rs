@@ -1293,7 +1293,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_box_with_no_usable_size_is_skipped() {
+    fn usable_box_skips_non_usable_boxes_after_size_fallback() {
         let good = NodeRender::new("a", 60.0, 80.0, "A");
         let negative = NodeRender {
             width: Some(-50.0),
@@ -1345,9 +1345,17 @@ mod tests {
             usable_box(placed_of(vec![zero]).box_of("d").expect("d is placed")),
             None
         );
+        // A non-finite declared size never reaches placement: the size
+        // guard falls back to the default node size, so the placed box is
+        // a usable fallback box the minimap paints like everywhere else.
         assert_eq!(
             usable_box(placed_of(vec![infinite]).box_of("e").expect("e is placed")),
-            None
+            Some(Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 150.0,
+                height: 56.0,
+            })
         );
         assert_eq!(
             usable_box(placed_of(vec![far]).box_of("f").expect("f is placed")),
