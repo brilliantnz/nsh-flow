@@ -8,10 +8,17 @@
 //! The controller is a plain Rust value (`Controller::new(ControllerConfig)`)
 //! and needs no NSH harness, so the bench measures the real public entry
 //! point rather than a helper underneath it.
+//!
+//! The bulk benches cover `set_nodes` and `add_nodes` at 1,000 and 10,000
+//! fresh nodes through the same public API. Each iteration builds its
+//! controller and node batch in the untimed setup, so the timing is the call
+//! itself. `bulk_set_nodes` is the baseline that bypasses the changeset;
+//! `bulk_add_nodes` exercises `Changeset::add`.
 
 use std::hint::black_box;
+use std::time::Duration;
 
-use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
+use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use nsh_core::JsonValue;
 use nsh_flow::{Controller, ControllerConfig, ControllerNode, ControllerNodePatch};
 
@@ -53,6 +60,30 @@ fn controller_node(id: String, parent_id: Option<String>) -> ControllerNode {
         initial_width: Some(150.0),
         initial_height: Some(56.0),
     }
+}
+
+/// A bench count as an `f64` coordinate.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "bench counts are small exact integers"
+)]
+fn points_of(value: usize) -> f64 {
+    value as f64
+}
+
+/// Builds `count` parent-free nodes on a deterministic grid.
+fn flat_nodes(count: usize) -> Vec<ControllerNode> {
+    (0..count)
+        .map(|index| {
+            let mut node = controller_node(format!("n{index}"), None);
+
+            node.x = points_of(index % 100) * 10.0;
+            node.y = points_of(index / 100) * 10.0;
+
+            node
+        })
+        .collect()
 }
 
 /// Builds `count` nodes as chains of `chain` links, each chain rooted.
@@ -216,10 +247,82 @@ fn update_node_selected_large_payload(criterion: &mut Criterion) {
     });
 }
 
+/// Measures bulk `set_nodes` with fresh nodes on a fresh controller.
+fn bulk_set_nodes(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("controller");
+
+    // Bound the wall time explicitly: `sample_size` alone does not cap how
+    // long a bench runs, so the warm-up and measurement budgets keep both
+    // counts watchable for a quadratic regression without long runs.
+    group.sample_size(10);
+    group.warm_up_time(Duration::from_millis(200));
+    group.measurement_time(Duration::from_secs(1));
+
+    for count in [1_000_usize, 10_000] {
+        let template = flat_nodes(count);
+
+        group.bench_function(BenchmarkId::new("set_nodes", count), |bench| {
+            bench.iter_batched(
+                || {
+                    (
+                        Controller::new(ControllerConfig::default()),
+                        template.clone(),
+                    )
+                },
+                |(mut controller, nodes)| {
+                    controller.set_nodes(nodes);
+
+                    black_box(controller)
+                },
+                BatchSize::PerIteration,
+            );
+        });
+    }
+
+    group.finish();
+}
+
+/// Measures bulk `add_nodes` with fresh nodes on a fresh empty controller.
+///
+/// Every node is a first add, so this is the path whose cost grew
+/// quadratically when each add scanned every queued change id.
+fn bulk_add_nodes(criterion: &mut Criterion) {
+    let mut group = criterion.benchmark_group("controller");
+
+    group.sample_size(10);
+    group.warm_up_time(Duration::from_millis(200));
+    group.measurement_time(Duration::from_secs(1));
+
+    for count in [1_000_usize, 10_000] {
+        let template = flat_nodes(count);
+
+        group.bench_function(BenchmarkId::new("add_nodes", count), |bench| {
+            bench.iter_batched(
+                || {
+                    (
+                        Controller::new(ControllerConfig::default()),
+                        template.clone(),
+                    )
+                },
+                |(mut controller, nodes)| {
+                    controller.add_nodes(nodes);
+
+                    black_box(controller)
+                },
+                BatchSize::PerIteration,
+            );
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     controller,
     measure,
     update_node_selected,
-    update_node_selected_large_payload
+    update_node_selected_large_payload,
+    bulk_set_nodes,
+    bulk_add_nodes
 );
 criterion_main!(controller);
