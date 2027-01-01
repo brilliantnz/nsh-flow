@@ -217,14 +217,18 @@ pub(super) struct CoreState {
 
     /// The canvas's size in points.
     pub(super) size: Signal<(f64, f64)>,
-    /// Whether the initial fit and the first layout report already ran.
-    pub(super) fitted: Stored<bool>,
+    /// Whether the one-shot initial fit is queued; cleared once it applies.
+    ///
+    /// A `fitView` prop change queues or cancels it, and a resize never
+    /// re-queues it. `init_done` tracks the first layout report.
+    pub(super) fit_queued: Signal<bool>,
     pub(super) init_done: Stored<bool>,
 
-    /// The last viewport a gesture wrote through the controller, in its
-    /// post-writeback form; the mirror task suppresses the animation only
-    /// when the incoming echo equals it exactly (the value round-trips
-    /// unmodified, so float equality is safe), and spends it on read.
+    /// The last viewport a gesture or view-originated fit wrote through the
+    /// controller, in its post-writeback form; the mirror task skips the echo
+    /// replay entirely when the incoming echo equals it exactly (the value
+    /// round-trips unmodified, so float equality is safe), and spends it on
+    /// read.
     pub(super) self_write: Stored<Option<Viewport>>,
     /// The edge the pointer is over: a move reports enter and leave once,
     /// and the edge layers read it so the hovered edge paints bright. A
@@ -459,7 +463,7 @@ impl CoreState {
         let limits = seed.limits;
 
         let size = signal((0.0_f64, 0.0_f64));
-        let fitted = stored(false);
+        let fit_queued = signal(props.fit_view.get());
         let init_done = stored(false);
 
         // A gesture writes its viewport through the controller; the listener
@@ -499,7 +503,7 @@ impl CoreState {
             limits,
             controller: seed.controller,
             size,
-            fitted,
+            fit_queued,
             init_done,
             self_write,
             hovered_edge,
@@ -1144,6 +1148,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
 
     nodes::register_changes(&state);
     edges::register_dash(&state);
+    edges::register_initial_fit(&state);
     input::register_delete_key(&state);
     input::register_arrows(&state);
     listeners::diagnostics(&state.core);

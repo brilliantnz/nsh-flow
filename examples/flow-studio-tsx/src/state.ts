@@ -156,6 +156,8 @@ export function formatViewport(value: Viewport): string {
 // init can measure a smaller canvas than the one the app finally gets. Until
 // the user moves the view, a canvas resize refits the graph, so it opens
 // centered on the space it actually has instead of sticking to a corner.
+// This is an app-level override: the canvas's fitView only frames the seed
+// once when it arrives, so the restored window frame is handled here.
 let viewportPristine = true;
 let settleFitTimers: number[] = [];
 

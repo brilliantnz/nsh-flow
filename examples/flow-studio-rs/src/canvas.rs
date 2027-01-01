@@ -327,11 +327,15 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                 .flex_1()
                 .min_h(px(0.0))
                 .fit_view(true)
+                // Ease the mount fit into the graph like the Fit button;
+                // reduced motion lands it at once. The library's
+                // fitViewOptions.animate.
                 .fit_view_options(Some({
                     let mut options = FitViewOptions::default();
                     options.padding = Some(FIT_PADDING);
                     options.min_zoom = Some(0.2);
-                    options.max_zoom = Some(1.4);
+                    options.max_zoom = Some(1.2);
+                    options.animate = Some(true);
                     options
                 }))
                 .render_node(|node: &NodeRender| node_card(node))
@@ -647,12 +651,12 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                         &format_viewport(&event.viewport),
                     );
                     // The document loads once the canvas and its kind
-                    // registries are mounted; the controller's fit then
-                    // frames the whole graph. The window frame can still be
-                    // restored after this layout, so the startup window
-                    // refits when the canvas settles at its real size.
+                    // registries are mounted; the canvas's fitView frames the
+                    // whole graph as the seed arrives. The window frame can
+                    // still be restored after this layout, so the startup
+                    // window refits when the canvas settles at its real size
+                    // (the app's override, not a library behavior).
                     crate::state::store().load_seed();
-                    crate::state::store().fit_graph();
                 })
                 .on_nodes_change(|changes: &nsh_flow::NodeChangeset<JsonValue>| {
                     crate::state::store().sync_mirrors();

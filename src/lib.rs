@@ -4926,6 +4926,106 @@ mod tests {
         })
     }
 
+    /// A controller viewport far from its node, with a button that queues a
+    /// `fitView` prop with `animate: true` after mount.
+    #[component]
+    fn AnimatedFitHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            initial_nodes: vec![sized("a", 0.0, 0.0, "A")],
+            viewport: Some(Viewport {
+                x: 5000.0,
+                y: 5000.0,
+                zoom: 1.0,
+            }),
+            ..ControllerConfig::default()
+        }));
+        let fit_enabled = signal(false);
+        let viewport_text = signal(format!(
+            "vp {}",
+            precise_viewport(flow.with(Controller::get_viewport))
+        ));
+        let stops = stored(Vec::<Stop>::new());
+        let viewport_stop = flow.with(|controller| {
+            let target = viewport_text;
+            controller.on_viewport_change_native(move |next| {
+                target.set(format!("vp {}", precise_viewport((*next).into())));
+            })
+        });
+        stops.with(|stops| stops.push(viewport_stop));
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .fit_view(move || fit_enabled.get())
+                .fit_view_options(Some(FitViewOptions {
+                    padding: Some(0.0),
+                    include_hidden_nodes: None,
+                    min_zoom: Some(0.5),
+                    max_zoom: Some(1.0),
+                    animate: Some(true),
+                }))
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .top(px(8.0))
+                        .child(text(move || viewport_text.get()).test_id("vp")),
+                )
+                .child(
+                    view().absolute().left(px(8.0)).bottom(px(8.0)).child(
+                        button()
+                            .test_id("fit-animated")
+                            .on_press(move || fit_enabled.set(true))
+                            .child(text("Fit animated")),
+                    ),
+                ),
+        )
+    }
+
+    /// A controller viewport far from its node, with `fitView` on at mount
+    /// and `animate: true`: the mount fit itself starts an ease.
+    #[component]
+    fn AnimatedMountFitHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            initial_nodes: vec![sized("a", 0.0, 0.0, "A")],
+            viewport: Some(Viewport {
+                x: 5000.0,
+                y: 5000.0,
+                zoom: 1.0,
+            }),
+            ..ControllerConfig::default()
+        }));
+        let init_text = signal("init -".to_owned());
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .fit_view(true)
+                .fit_view_options(Some(FitViewOptions {
+                    padding: Some(0.0),
+                    include_hidden_nodes: None,
+                    min_zoom: Some(0.5),
+                    max_zoom: Some(1.0),
+                    animate: Some(true),
+                }))
+                .on_init(move |event: &InitEvent| {
+                    init_text.set(format!(
+                        "init {:.2} @ {:.0},{:.0}",
+                        event.viewport.zoom, event.viewport.x, event.viewport.y
+                    ));
+                })
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .top(px(8.0))
+                        .child(text(move || init_text.get()).test_id("init")),
+                ),
+        )
+    }
+
     #[component]
     fn PanFreeHost() -> impl IntoElement {
         viewport_host(ViewportHostConfig {
@@ -5666,6 +5766,56 @@ mod tests {
                 "the eased viewport change must reach the new viewport; node A still shows: {:?}",
                 app.screen().texts()
             ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_view_originated_animated_fit_keeps_its_ease() -> Result<(), String> {
+        let mut app = start_desktop_with_clock(Root::of::<AnimatedFitHost>(), false)?;
+        app.wait_for("vp 5000.00,5000.00,1.0000")?;
+
+        app.pause_clock()?;
+        app.press("id:fit-animated")?;
+        app.wait_for("vp 375.00,272.00,1.0000")?;
+
+        // The ease started, not jumped: node A stays off screen on the
+        // press's frame even though the committed viewport is the fitted one.
+        if app.screen().shows("A") {
+            return Err(format!(
+                "the eased fit must not jump to its end; node A shows: {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        // Stepping past the ease brings the fitted node on screen.
+        app.run_for(Duration::from_millis(250))?;
+        if !app.screen().shows("A") {
+            return Err("the eased fit must reach the fitted viewport".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_animated_mount_fit_keeps_its_ease() -> Result<(), String> {
+        let mut app = start_desktop_with_clock(Root::of::<AnimatedMountFitHost>(), false)?;
+        app.pause_clock()?;
+        app.wait_for("text:init 1.00 @ 375,272")?;
+
+        // The mount fit starts an ease: Init already reports the fitted
+        // viewport while the layers stay at the starting viewport.
+        if app.screen().shows("A") {
+            return Err(format!(
+                "the animated mount fit must not jump to its end; node A shows: {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        app.run_for(Duration::from_millis(250))?;
+        if !app.screen().shows("A") {
+            return Err("the animated mount fit must reach the fitted viewport".to_owned());
         }
 
         Ok(())
@@ -10300,6 +10450,274 @@ mod tests {
         // to the top edge.
         let mut with_hidden = start_desktop(Root::of::<FitOptionsWithHiddenHost>())?;
         with_hidden.wait_for("init 1.00 @ 300,0")?;
+
+        Ok(())
+    }
+
+    /// An empty controller whose nodes load after the first layout, the way
+    /// an app loading its document from `Init` does, with a user viewport
+    /// write and a `fitView` prop toggle available as well.
+    #[component]
+    fn LateContentFitHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig::default()));
+        let fit_enabled = signal(true);
+        let viewport_text = signal(format!(
+            "vp {}",
+            precise_viewport(flow.with(Controller::get_viewport))
+        ));
+        let stops = stored(Vec::<Stop>::new());
+        let viewport_stop = flow.with(|controller| {
+            let target = viewport_text;
+            controller.on_viewport_change_native(move |next| {
+                target.set(format!("vp {}", precise_viewport((*next).into())));
+            })
+        });
+        stops.with(|stops| stops.push(viewport_stop));
+
+        let load_flow = flow.clone();
+        let user_flow = flow.clone();
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .fit_view(move || fit_enabled.get())
+                .fit_view_options(Some(FitViewOptions {
+                    padding: Some(0.0),
+                    include_hidden_nodes: None,
+                    min_zoom: Some(0.5),
+                    max_zoom: Some(1.0),
+                    animate: None,
+                }))
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .top(px(8.0))
+                        .child(text(move || viewport_text.get()).test_id("vp")),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .bottom(px(8.0))
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            button()
+                                .test_id("load-late")
+                                .on_press(move || {
+                                    load_flow.with_mut(|controller| {
+                                        controller.set_nodes(vec![
+                                            ControllerNode {
+                                                id: "a".to_owned(),
+                                                x: 0.0,
+                                                y: 0.0,
+                                                width: Some(100.0),
+                                                height: Some(100.0),
+                                                label: Some("A".to_owned()),
+                                                ..ControllerNode::default()
+                                            },
+                                            ControllerNode {
+                                                id: "b".to_owned(),
+                                                x: 200.0,
+                                                y: 0.0,
+                                                width: Some(100.0),
+                                                height: Some(100.0),
+                                                label: Some("B".to_owned()),
+                                                ..ControllerNode::default()
+                                            },
+                                        ]);
+                                    });
+                                })
+                                .child(text("Load late")),
+                        )
+                        .child(
+                            button()
+                                .test_id("user-view")
+                                .on_press(move || {
+                                    user_flow.with_mut(|controller| {
+                                        controller.set_viewport(Viewport {
+                                            x: 25.0,
+                                            y: 15.0,
+                                            zoom: 1.5,
+                                        });
+                                    });
+                                })
+                                .child(text("User view")),
+                        )
+                        .child(
+                            button()
+                                .test_id("cancel-fit")
+                                .on_press(move || fit_enabled.set(false))
+                                .child(text("Cancel fit")),
+                        ),
+                ),
+        )
+    }
+
+    /// A controller-backed canvas whose nodes are present at mount, with
+    /// `fitView` on, plus a viewport write and prop toggle to drive it.
+    #[component]
+    fn MountedFitOrderHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            initial_nodes: vec![
+                selection_node("a", 0.0, 0.0, false),
+                selection_node("b", 200.0, 0.0, false),
+            ],
+            ..ControllerConfig::default()
+        }));
+        let fit_enabled = signal(true);
+        let init_text = signal("init -".to_owned());
+        let changes_text = signal("changes:".to_owned());
+        let stops = stored(Vec::<Stop>::new());
+        let viewport_stop = flow.with(|controller| {
+            let target = changes_text;
+            controller.on_viewport_change_native(move |next| {
+                target.update(|text| {
+                    let _ = write!(text, " {}", precise_viewport((*next).into()));
+                });
+            })
+        });
+        stops.with(|stops| stops.push(viewport_stop));
+
+        let user_flow = flow.clone();
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .fit_view(move || fit_enabled.get())
+                .fit_view_options(Some(FitViewOptions {
+                    padding: Some(0.0),
+                    include_hidden_nodes: None,
+                    min_zoom: Some(0.5),
+                    max_zoom: Some(1.0),
+                    animate: None,
+                }))
+                .on_init(move |event: &InitEvent| {
+                    init_text.set(format!(
+                        "init {:.2} @ {:.0},{:.0}",
+                        event.viewport.zoom, event.viewport.x, event.viewport.y
+                    ));
+                })
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .top(px(8.0))
+                        .flex_col()
+                        .child(text(move || init_text.get()).test_id("init"))
+                        .child(text(move || changes_text.get()).test_id("changes")),
+                )
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .bottom(px(8.0))
+                        .flex_row()
+                        .gap_2()
+                        .child(
+                            button()
+                                .test_id("user-view")
+                                .on_press(move || {
+                                    user_flow.with_mut(|controller| {
+                                        controller.set_viewport(Viewport {
+                                            x: 25.0,
+                                            y: 15.0,
+                                            zoom: 1.5,
+                                        });
+                                    });
+                                })
+                                .child(text("User view")),
+                        )
+                        .child(
+                            button()
+                                .test_id("fit-off")
+                                .on_press(move || fit_enabled.set(false))
+                                .child(text("Fit off")),
+                        )
+                        .child(
+                            button()
+                                .test_id("fit-on")
+                                .on_press(move || fit_enabled.set(true))
+                                .child(text("Fit on")),
+                        ),
+                ),
+        )
+    }
+
+    #[test]
+    fn late_content_fits_once_and_a_resize_keeps_the_viewport() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LateContentFitHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // The nodes arrive after the first layout: the pending fit frames
+        // them as soon as they are placed, with no resize involved.
+        app.press("id:load-late")?;
+        app.wait_for("vp 300.00,250.00,1.0000")?;
+
+        // A later resize does not run the mount fit again.
+        app.set_viewport(nsh_core::Size::new(Points(800.0), Points(500.0)))?;
+        app.wait(Duration::from_millis(300))?;
+        app.wait_for("vp 300.00,250.00,1.0000")?;
+
+        // A viewport the user set survives a resize too: the initial fit
+        // already landed, so no resize can jump over the user's view.
+        app.press("id:user-view")?;
+        app.wait_for("vp 25.00,15.00,1.5000")?;
+        app.set_viewport(nsh_core::Size::new(Points(900.0), Points(600.0)))?;
+        app.wait(Duration::from_millis(300))?;
+        app.wait_for("vp 25.00,15.00,1.5000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn late_content_fit_overrides_a_viewport_written_before_it() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LateContentFitHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        // A viewport written while the canvas is empty does not cancel the
+        // queued mount fit (the reference's fitViewQueued behavior).
+        app.press("id:user-view")?;
+        app.wait_for("vp 25.00,15.00,1.5000")?;
+        app.press("id:load-late")?;
+        app.wait_for("vp 300.00,250.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_fit_view_prop_change_cancels_the_queued_fit() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LateContentFitHost>())?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        app.press("id:cancel-fit")?;
+        app.press("id:load-late")?;
+        app.wait(Duration::from_millis(300))?;
+
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_controller_mount_fit_lands_once_before_init() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<MountedFitOrderHost>())?;
+        app.wait_for("init 1.00 @ 275,272")?;
+
+        // Only the fitted viewport is reported: the effect does not preempt
+        // the synchronous mount fit with an identity echo.
+        app.wait_for("text:changes: 275.00,272.00,1.0000")?;
+
+        // Once one-shot, a viewport write holds until the prop toggles off
+        // and on, which queues one more fit (the reference's behavior).
+        app.press("id:user-view")?;
+        app.wait_for("text:changes: 275.00,272.00,1.0000 25.00,15.00,1.5000")?;
+        app.press("id:fit-off")?;
+        app.press("id:fit-on")?;
+        app.wait_for("text:changes: 275.00,272.00,1.0000 25.00,15.00,1.5000 275.00,272.00,1.0000")?;
 
         Ok(())
     }

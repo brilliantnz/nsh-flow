@@ -673,22 +673,25 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                 let next = viewport_task.borrow_mut().take();
 
                 if let Some(next) = next {
-                    // A view-originated write already moved the layers; only
-                    // an app-originated controller change animates. The
-                    // echo is recognized by value, so an app write coalesced
-                    // into the same pending slot still animates.
+                    // A view-originated write already moved the layers and
+                    // started any ease it asked for; replaying the echo
+                    // (which would have to be direct) would stop that ease at
+                    // its end. The echo is recognized by value, so an app
+                    // write coalesced into the same pending slot still
+                    // animates through the branch below.
                     let from_self = self_write_task.replace(None) == Some(next);
-                    let animate = animate_viewport.get_untracked() && !from_self;
 
-                    apply_visuals(
-                        pan_x,
-                        pan_y,
-                        zoom,
-                        viewport_target,
-                        viewport_committed,
-                        next,
-                        animate,
-                    );
+                    if !from_self {
+                        apply_visuals(
+                            pan_x,
+                            pan_y,
+                            zoom,
+                            viewport_target,
+                            viewport_committed,
+                            next,
+                            animate_viewport.get_untracked(),
+                        );
+                    }
                 }
             }
         });
@@ -1014,9 +1017,10 @@ pub(super) fn init(
 
                 // The controller's notification echoes this write back through
                 // the mirror task; record the post-writeback value so the task
-                // recognizes (and does not animate) exactly that echo. The
-                // pending slot holds the latest notification, which is this
-                // final write, so the comparison there is exact.
+                // recognizes and skips exactly that echo instead of snapping
+                // the layers to its end. The pending slot holds the latest
+                // notification, which is this final write, so the comparison
+                // there is exact.
                 self_write.replace(Some(stored));
 
                 apply_visuals(pan_x, pan_y, zoom, viewport, committed, stored, animate);

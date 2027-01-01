@@ -47,7 +47,6 @@ import {
   elementsSelectable,
   extentEnabled,
   finishConnect,
-  fitGraph,
   FIT_PADDING,
   flow,
   formatViewport,
@@ -268,7 +267,9 @@ export function Canvas() {
         controller={flow}
         class="flex-1 min-h-0"
         fitView
-        fitViewOptions={{ padding: FIT_PADDING, minZoom: 0.2, maxZoom: 1.4 }}
+        // Ease the mount fit into the graph like the Fit button; reduced
+        // motion lands it at once. The library's fitViewOptions.animate.
+        fitViewOptions={{ padding: FIT_PADDING, minZoom: 0.2, maxZoom: 1.2, animate: true }}
         renderNode={(node) => <NodeCard node={node} />}
         snapToGrid={snapEnabled()}
         snapGrid={{ x: 16, y: 16 }}
@@ -430,11 +431,11 @@ export function Canvas() {
         onInit={(event) => {
           recordEvent('system', 'init', formatViewport(event.viewport));
           // The document loads once the canvas and its kind registries are
-          // mounted; the controller's fit then frames the whole graph. The
-          // window frame can still be restored after this layout, so the
-          // startup window refits when the canvas settles at its real size.
+          // mounted; the canvas's fitView frames the whole graph as the seed
+          // arrives. The window frame can still be restored after this
+          // layout, so the startup window refits when the canvas settles at
+          // its real size (the app's override, not a library behavior).
           loadSeed();
-          fitGraph();
         }}
         onNodesChange={(changes) => recordEvent('node', 'changes', String(changes.length))}
         onEdgesChange={(changes) => recordEvent('edge', 'changes', String(changes.length))}

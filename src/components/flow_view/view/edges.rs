@@ -16,10 +16,12 @@ use rustc_hash::FxHashMap;
 use nsh_base::theme;
 use nsh_core::prelude::*;
 
-use crate::bridge::{DefaultEdgeOptions, EdgeRender, InitEvent, ZIndexMode};
+use crate::bridge::{DefaultEdgeOptions, EdgeRender, FitViewOptions, InitEvent, ZIndexMode};
 use crate::components::geom::px;
 use crate::components::tokens;
-use crate::core::viewport::{Point, Rect, fit_padding, fit_zoom_range, get_viewport_for_bounds};
+use crate::core::viewport::{
+    Point, Rect, Viewport, ZoomRange, fit_padding, fit_zoom_range, get_viewport_for_bounds,
+};
 
 use super::super::emit::deferred;
 use super::super::focus::{clear_pointer_focus, follow_focus, pointer_focused};
@@ -29,7 +31,8 @@ use super::super::paint::{
 };
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, gate_open};
 use super::super::placement::{
-    EdgeLayer, EdgePaint, EdgeVisibilitySet, RoutedEdge, fit_bounds, resolved_edge_options,
+    EdgeLayer, EdgePaint, EdgeVisibilitySet, PlacedNodes, RoutedEdge, fit_bounds,
+    resolved_edge_options,
 };
 use super::super::selection::{Selection, apply_selection, toggle_id};
 use super::super::viewport_ops::{PINCH_STEP_EPSILON, pinch_settled_viewport, pinch_step_zoom};
@@ -664,6 +667,59 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
     }
 }
 
+/// The viewport the initial fit frames, from the placed nodes and the view
+/// size. `None` when there is no usable content or size.
+fn initial_fit_viewport(
+    options: Option<&FitViewOptions>,
+    nodes: &PlacedNodes,
+    width: f64,
+    height: f64,
+    limits: &ZoomRange,
+) -> Option<Viewport> {
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+
+    let include_hidden = options
+        .and_then(|options| options.include_hidden_nodes)
+        .unwrap_or(false);
+    let bounds = fit_bounds(nodes, include_hidden)?;
+    let padding = fit_padding(options.and_then(|options| options.padding));
+    let range = fit_zoom_range(
+        limits,
+        options.and_then(|options| options.min_zoom),
+        options.and_then(|options| options.max_zoom),
+    );
+
+    get_viewport_for_bounds(bounds, width, height, &range, padding)
+}
+
+/// Consumes the queued initial fit and applies it.
+///
+/// The same fold the button and gestures use: it writes through a
+/// controller, reports `ViewportChange`, and settles the layers.
+fn run_initial_fit(
+    state: &State,
+    options: Option<&FitViewOptions>,
+    nodes: &PlacedNodes,
+    width: f64,
+    height: f64,
+) {
+    let Some(next) = initial_fit_viewport(options, nodes, width, height, &state.core.limits) else {
+        return;
+    };
+
+    state.core.fit_queued.set(false);
+
+    let animate = options.and_then(|options| options.animate).unwrap_or(false);
+
+    if animate {
+        (state.wiring.apply_animated)(next);
+    } else {
+        (state.wiring.apply)(next);
+    }
+}
+
 /// The paint canvas's layout: size reports and the initial fit.
 ///
 /// The first layout is the viewport's initialization: report it once, after
@@ -671,16 +727,12 @@ pub(super) fn paint_preview(state: &State) -> impl Fn() -> Painter + 'static {
 pub(super) fn paint_layout(state: &State) -> impl Fn(&Bounds<Points>) + 'static {
     let size = state.core.size;
     let size_controller = state.core.controller.clone();
-    let fitted = state.core.fitted;
+    let fit_queued = state.core.fit_queued;
     let init_done = state.core.init_done;
-    let fit_view = state.core.props.fit_view;
     let fit_view_options = state.core.props.fit_view_options;
     let placed = state.core.placed;
-    let limits = state.core.limits;
     let viewport = state.viewport.viewport;
     let init_emit = Rc::clone(&state.core.emit);
-    let apply = Rc::clone(&state.wiring.apply);
-    let apply_animated = Rc::clone(&state.wiring.apply_animated);
     let rest_state = state.clone();
 
     move |bounds: &Bounds<Points>| {
@@ -725,45 +777,64 @@ pub(super) fn paint_layout(state: &State) -> impl Fn(&Bounds<Points>) + 'static 
             }
         };
 
-        if !fitted.with(|done| *done) && fit_view.get_untracked() {
+        if fit_queued.get_untracked() {
             let options = fit_view_options.get_untracked();
             let nodes_now = placed.get_untracked();
-            let include_hidden = options
-                .as_ref()
-                .and_then(|options| options.include_hidden_nodes)
-                .unwrap_or(false);
 
-            if let Some(bounds) = fit_bounds(&nodes_now, include_hidden) {
-                let padding = fit_padding(options.as_ref().and_then(|options| options.padding));
-                let range = fit_zoom_range(
-                    &limits,
-                    options.as_ref().and_then(|options| options.min_zoom),
-                    options.as_ref().and_then(|options| options.max_zoom),
-                );
-                let animate = options
-                    .as_ref()
-                    .and_then(|options| options.animate)
-                    .unwrap_or(false);
-
-                if let Some(fitted_viewport) =
-                    get_viewport_for_bounds(bounds, next.0, next.1, &range, padding)
-                {
-                    fitted.with(|done| *done = true);
-
-                    // The same fold the button and gestures use: it writes
-                    // through a controller, reports `ViewportChange`, and
-                    // settles the layers.
-                    if animate {
-                        apply_animated(fitted_viewport);
-                    } else {
-                        apply(fitted_viewport);
-                    }
-                }
-            }
+            run_initial_fit(&rest_state, options.as_ref(), &nodes_now, next.0, next.1);
         }
 
         announce_init();
     }
+}
+
+/// Keeps the one-shot initial fit queued until the first content has a known
+/// size.
+///
+/// The layout callback fits the first layout that already has nodes. An app
+/// can mount an empty canvas and load its graph afterwards (for example from
+/// `Init`), so the queued fit also follows the placed nodes and frames the
+/// first content the canvas gets. Once it applies, the queue is cleared and a
+/// later resize leaves the viewport alone; a viewport write before content
+/// does not cancel it (the reference's `fitViewQueued` behavior). A `fitView`
+/// prop change queues or cancels the one-shot fit.
+pub(super) fn register_initial_fit(state: &State) {
+    let fit_queued = state.core.fit_queued;
+    let fit_view = state.core.props.fit_view;
+    let fit_view_options = state.core.props.fit_view_options;
+    let placed = state.core.placed;
+    let size = state.core.size;
+    let fit_state = state.clone();
+
+    // A prop change writes the queue like the reference's StoreUpdater
+    // writes `fitViewQueued`: false cancels a pending fit, true queues one.
+    // A constant `true` never re-queues a fit that already landed.
+    effect(move || {
+        let enabled = fit_view.get();
+
+        untracked(|| fit_queued.set(enabled));
+    });
+
+    // Frames content that arrives after the layout callback already ran.
+    // `size` is read untracked: `paint_layout` owns the size signal and fits
+    // the first layout synchronously before `Init`, so subscribing here
+    // would let this effect preempt a controller-backed mount fit.
+    effect(move || {
+        if !fit_queued.get() {
+            return;
+        }
+
+        let options = fit_view_options.get();
+        let nodes_now = placed.get();
+        let (width, height) = size.get_untracked();
+
+        // The writes are a deliberate step, like the lock clear: run them
+        // untracked so the debug effect-write diagnostic does not report
+        // them while the reads above stay tracked.
+        untracked(|| {
+            run_initial_fit(&fit_state, options.as_ref(), &nodes_now, width, height);
+        });
+    });
 }
 
 /// Which entry closes a pinch gesture.
