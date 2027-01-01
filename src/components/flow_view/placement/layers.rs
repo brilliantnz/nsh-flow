@@ -3,6 +3,8 @@
 //! Z-index stacking for nodes and edges, and which canvas layer paints
 //! each edge.
 
+use std::collections::VecDeque;
+
 use super::super::{BTreeSet, CanvasArg, EdgeRender, Ink, NodeRender, ZIndexMode};
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
@@ -79,56 +81,23 @@ impl PaintZ {
             .collect();
 
         // Each node's z is its base, at least one step above every ancestor
-        // the parent walk reaches. The walk resolves parents through the
-        // placed snapshot's last-wins index, exactly as the former per-call
-        // walk resolved them through its own last-wins map, and the visited
-        // marks key on that same canonical (last) entry per id, so a cycle
-        // back to a duplicated id stops where the id set stopped it. One
-        // visited vector serves every walk, reset through the touched list:
-        // no allocation or set insert per node, let alone per sort compare.
-        let mut z_by_index = base.clone();
-
-        if mode != ZIndexMode::Manual {
-            let distinct = placed.distinct_ids();
-            let mut visited = vec![false; payloads.len()];
-            let mut touched: Vec<usize> = Vec::new();
-
-            for start in 0..payloads.len() {
-                let mut z = base[start];
-                let mut current = start;
-                let mut depth: i32 = 1;
-
-                let canonical = placed
-                    .last_index_of(&payloads[start].id)
-                    .expect("a placed payload's id is in its own snapshot index");
-                visited[canonical] = true;
-                touched.push(canonical);
-                let mut seen = 1;
-
-                while seen <= distinct {
-                    let Some(parent) = placed.parent_of(current) else {
-                        break;
-                    };
-
-                    if visited[parent] {
-                        break;
-                    }
-
-                    visited[parent] = true;
-                    touched.push(parent);
-                    seen += 1;
-                    z = z.max(base[parent].saturating_add(depth));
-                    current = parent;
-                    depth = depth.saturating_add(1);
-                }
-
-                z_by_index[start] = z;
-
-                for slot in touched.drain(..) {
-                    visited[slot] = false;
-                }
-            }
-        }
+        // the parent walk reaches. With distinct ids the walk is memoised:
+        // a node's value follows its parent once, so a deep chain resolves
+        // in one linear pass instead of repeating the chain per start (the
+        // old O(N * D) walk). Each cycle resolves in O(L) with a sliding-
+        // window maximum over its doubled sequence, matching the per-start
+        // walk exactly (including the first repeated id stopping it). A
+        // duplicated id keeps the exact per-start walk because its visited
+        // marks key on the canonical (last) entry, which is not a plain
+        // per-node memo.
+        let z_by_index = if mode == ZIndexMode::Manual {
+            base
+        } else if placed.distinct_ids() == payloads.len() {
+            memoised_z_by_index(placed, &base)
+        } else {
+            // Duplicate ids keep the exact per-start walk: exactness over speed on this rare malformed graph.
+            walk_z_by_index(placed, &base)
+        };
 
         let endpoint_by_index: Vec<i32> = payloads
             .iter()
@@ -194,6 +163,204 @@ impl PaintZ {
                 .max(self.endpoint_z(&edge.target)),
         )
     }
+}
+
+/// The per-start walk, used as the fallback when payload ids repeat: the
+/// visited marks key on each id's canonical (last) entry, so one shared
+/// vector (reset through the touched list) preserves the exact semantics.
+fn walk_z_by_index(placed: &PlacedNodes, base: &[i32]) -> Vec<i32> {
+    let payloads = placed.payloads();
+    let distinct = placed.distinct_ids();
+    let mut z_by_index = base.to_vec();
+    let mut visited = vec![false; payloads.len()];
+    let mut touched: Vec<usize> = Vec::new();
+
+    for start in 0..payloads.len() {
+        let mut z = base[start];
+        let mut current = start;
+        let mut depth: i32 = 1;
+        let canonical = placed
+            .last_index_of(&payloads[start].id)
+            .expect("a placed payload's id is in its own snapshot index");
+        visited[canonical] = true;
+        touched.push(canonical);
+        let mut seen = 1;
+
+        while seen <= distinct {
+            let Some(parent) = placed.parent_of(current) else {
+                break;
+            };
+
+            if visited[parent] {
+                break;
+            }
+
+            visited[parent] = true;
+            touched.push(parent);
+            seen += 1;
+            z = z.max(base[parent].saturating_add(depth));
+            current = parent;
+            depth = depth.saturating_add(1);
+        }
+
+        z_by_index[start] = z;
+
+        for slot in touched.drain(..) {
+            visited[slot] = false;
+        }
+    }
+
+    z_by_index
+}
+
+/// Where a node is in the memoised ancestor walk's cycle detection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Visit {
+    /// Not yet on any walk.
+    Unvisited,
+
+    /// On the current walk's path: a link back here closes a cycle.
+    OnPath,
+
+    /// Fully explored by an earlier walk.
+    Done,
+}
+
+/// Resolves one directed parent cycle in O(L) time.
+///
+/// `cycle` is in parent order (`parent_of(cycle[i]) == cycle[(i + 1) % len]`),
+/// so the per-start walk from `cycle[s]` scores
+/// `max_{0 <= j < len} base[cycle[(s + j) % len]] + j` (saturating at
+/// `i32::MAX`): walking the whole cycle would revisit `cycle[s]` itself,
+/// which the walk stops at, so `j` runs only to `len - 1`.
+///
+/// Over the doubled cycle a step `k` ahead scores
+/// `base[cycle[k % len]] + k - s` for the window `[s, s + len)` it falls
+/// in, so each start's maximum is the sliding-window maximum of
+/// `base[cycle[k % len]] + k` over that window. A monotonic deque holds
+/// candidates in decreasing score, making each window's maximum its
+/// front. Scoring in `i64` keeps `i32::MAX + j` exact until the final
+/// clamp, which reproduces the walk's saturating addition.
+fn resolve_cycle(cycle: &[usize], base: &[i32], z_by_index: &mut [i32], resolved: &mut [bool]) {
+    let len = cycle.len();
+
+    if len == 0 {
+        return;
+    }
+
+    // The score of doubled-cycle position `k`, in `i64` so a base at
+    // `i32::MAX` plus its offset cannot overflow before the clamp.
+    let value = |k: usize| {
+        i64::from(base[cycle[k % len]]) + i64::try_from(k).expect("a cycle position fits i64")
+    };
+    let mut deque: VecDeque<usize> = VecDeque::new();
+
+    // Windows end at `s + len - 1` for `s` in `0..len`, so positions run
+    // to `2 * len - 2` inclusive.
+    for k in 0..(2 * len - 1) {
+        while deque.back().is_some_and(|&back| value(back) <= value(k)) {
+            deque.pop_back();
+        }
+
+        deque.push_back(k);
+
+        if k + 1 < len {
+            continue;
+        }
+
+        let start = k + 1 - len;
+
+        while deque.front().is_some_and(|&front| front < start) {
+            deque.pop_front();
+        }
+
+        let best = value(
+            deque
+                .front()
+                .copied()
+                .expect("the current window is non-empty"),
+        );
+        let offset = i64::try_from(start).expect("a cycle start position fits i64");
+        let z = (best - offset).min(i64::from(i32::MAX));
+
+        z_by_index[cycle[start]] = i32::try_from(z).expect("z is clamped to the i32 range");
+        resolved[cycle[start]] = true;
+    }
+}
+
+/// Memoised ancestor resolution for a unique-id snapshot: a non-cycle
+/// node's z follows its resolved parent once, so a deep chain is linear.
+/// Each cycle resolves in O(L) (see [`resolve_cycle`]); trees hanging off
+/// cycles follow the cycle node they reach.
+fn memoised_z_by_index(placed: &PlacedNodes, base: &[i32]) -> Vec<i32> {
+    let count = placed.payloads().len();
+    if count == 0 {
+        return Vec::new();
+    }
+
+    let mut state = vec![Visit::Unvisited; count];
+    let mut z_by_index = base.to_vec();
+    let mut resolved = vec![false; count];
+
+    for start in 0..count {
+        if state[start] != Visit::Unvisited {
+            continue;
+        }
+
+        let mut path: Vec<usize> = Vec::new();
+        let mut current = Some(start);
+
+        while let Some(index) = current {
+            match state[index] {
+                Visit::Unvisited => {
+                    state[index] = Visit::OnPath;
+                    path.push(index);
+                    current = placed.parent_of(index);
+                }
+                Visit::OnPath => {
+                    if let Some(position) = path.iter().position(|&node| node == index) {
+                        resolve_cycle(&path[position..], base, &mut z_by_index, &mut resolved);
+                    }
+                    break;
+                }
+                Visit::Done => break,
+            }
+        }
+
+        for &node in &path {
+            state[node] = Visit::Done;
+        }
+    }
+
+    for start in 0..count {
+        if resolved[start] {
+            continue;
+        }
+
+        let mut path: Vec<usize> = Vec::new();
+        let mut current = start;
+
+        while !resolved[current] {
+            path.push(current);
+            let Some(parent) = placed.parent_of(current) else {
+                break;
+            };
+            current = parent;
+        }
+
+        for &node in path.iter().rev() {
+            let z = match placed.parent_of(node) {
+                Some(parent) if resolved[parent] => {
+                    base[node].max(z_by_index[parent].saturating_add(1))
+                }
+                _ => base[node],
+            };
+            z_by_index[node] = z;
+            resolved[node] = true;
+        }
+    }
+
+    z_by_index
 }
 
 /// Which edges one canvas layer paints.
@@ -390,6 +557,131 @@ mod tests {
     }
 
     #[test]
+    fn the_memoised_walk_matches_the_per_start_walk_for_distinct_ids() {
+        // A cycle with a tree hanging off it, a chain and an unrelated root:
+        // the memoised resolution must equal the exact per-start walk for
+        // every start, including the cycle nodes whose value depends on
+        // where the walk begins.
+        let placed = placed_of(vec![
+            ordered_node("a", None, Some("b")),
+            ordered_node("b", Some(5), Some("c")),
+            ordered_node("c", Some(1), Some("a")),
+            ordered_node("d", Some(2), Some("b")),
+            ordered_node("e", None, Some("d")),
+            ordered_node("f", Some(7), None),
+            ordered_node("g", None, Some("f")),
+        ]);
+        let base: Vec<i32> = placed
+            .payloads()
+            .iter()
+            .map(|node| node.z_index.unwrap_or(0))
+            .collect();
+
+        assert_eq!(
+            memoised_z_by_index(&placed, &base),
+            walk_z_by_index(&placed, &base),
+            "the memoised and per-start walks agree on a non-trivial graph"
+        );
+    }
+
+    #[test]
+    fn the_memoised_walk_matches_the_per_start_walk_for_generated_unique_id_graphs() {
+        use proptest::prelude::{Just, prop_assert_eq, prop_oneof};
+        use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
+
+        let base_strategy = prop_oneof![-100i32..=100, Just(i32::MIN), Just(i32::MAX)];
+
+        // Unique ids `n0..`; each parent selector is absent, a generated
+        // index (taken modulo the generated count), or 12, which names a
+        // missing parent instead.
+        let generated = proptest::collection::vec(
+            (proptest::option::of(0..=12usize), base_strategy),
+            0..=12usize,
+        );
+
+        let mut runner = TestRunner::new_with_rng(
+            Config {
+                cases: 128,
+                failure_persistence: None,
+                ..Config::default()
+            },
+            TestRng::deterministic_rng(RngAlgorithm::XorShift),
+        );
+
+        let result = runner.run(&generated, |parents_and_bases| {
+            let count = parents_and_bases.len();
+            let nodes: Vec<NodeRender> = parents_and_bases
+                .iter()
+                .enumerate()
+                .map(|(index, &(parent, base))| {
+                    let parent_id = match parent {
+                        Some(12) => Some("missing".to_owned()),
+                        Some(parent) if count > 0 => Some(format!("n{}", parent % count)),
+                        None | Some(_) => None,
+                    };
+
+                    ordered_node(&format!("n{index}"), Some(base), parent_id.as_deref())
+                })
+                .collect();
+            let placed = placed_of(nodes);
+            let base: Vec<i32> = parents_and_bases.iter().map(|&(_, base)| base).collect();
+
+            prop_assert_eq!(
+                memoised_z_by_index(&placed, &base),
+                walk_z_by_index(&placed, &base),
+                "parents_and_bases: {:?}",
+                parents_and_bases
+            );
+
+            Ok(())
+        });
+
+        assert!(
+            result.is_ok(),
+            "generated unique-id graphs must match: {result:?}"
+        );
+    }
+
+    #[test]
+    fn a_self_loop_two_disjoint_cycles_and_elevated_selection_paint_exact_z() {
+        // Index order: self-loop; the a<->b cycle at the `i32::MAX`
+        // saturation limit; the c->d->e cycle; a tail hanging off `c`; and
+        // a selected root with its child. Selecting `e` and `sel` lifts
+        // their bases by 1000 before any stacking.
+        let placed = placed_of(vec![
+            ordered_node("self", Some(-5), Some("self")),
+            ordered_node("a", Some(i32::MAX), Some("b")),
+            ordered_node("b", Some(-10), Some("a")),
+            ordered_node("c", Some(3), Some("d")),
+            ordered_node("d", Some(-100), Some("e")),
+            ordered_node("e", Some(20), Some("c")),
+            ordered_node("tail", Some(-50), Some("c")),
+            ordered_node("sel", Some(0), None),
+            ordered_node("sel_child", Some(0), Some("sel")),
+        ]);
+        let selected: BTreeSet<String> = ["e", "sel"].iter().map(|id| (*id).to_owned()).collect();
+        let paint = PaintZ::new(
+            &placed,
+            ZIndexMode::Basic,
+            true,
+            &selected,
+            &BTreeSet::new(),
+        );
+        let actual: Vec<i32> = (0..placed.payloads().len())
+            .map(|index| paint.node_z_at(index))
+            .collect();
+
+        // e's lifted base (1020) dominates its cycle: c reads it two steps
+        // ahead (1022), d one step (1021), and the tail one step past c
+        // (1023). a and b both saturate at i32::MAX.
+        assert_eq!(
+            actual,
+            vec![-5, i32::MAX, i32::MAX, 1022, 1021, 1020, 1023, 1000, 1001,],
+            "self-loop, both cycles, the tail and the elevated selection"
+        );
+    }
+
+    #[test]
     fn paint_z_resolves_duplicate_parents_last_wins_and_stops_at_the_id_cycle() {
         // `a` appears twice: first parented to `b`, last a root carrying the
         // high z. The former per-call walk resolved every parent id through
@@ -446,6 +738,52 @@ mod tests {
             101,
             "b is parented and rides its stacked z"
         );
+    }
+
+    // Manual harness, kept ignored: `PaintZ` is `pub(crate)`, so a separate
+    // Criterion bench crate cannot reach it without widening public API.
+    #[test]
+    #[ignore = "manual deep-chain timing harness"]
+    #[expect(
+        clippy::print_stderr,
+        reason = "the ignored timing harness prints its measurements when run manually"
+    )]
+    fn paintz_deep_chain_timing() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for depth in [100usize, 1_000, 5_000, 10_000] {
+            let nodes: Vec<NodeRender> = (0..=depth)
+                .map(|index| {
+                    let id = format!("c{index}");
+                    ordered_node(
+                        &id,
+                        None,
+                        (index > 0).then(|| format!("c{}", index - 1)).as_deref(),
+                    )
+                })
+                .collect();
+            let placed = placed_of(nodes);
+            let iterations = match depth {
+                100 => 20,
+                1_000 => 5,
+                5_000 => 2,
+                _ => 1,
+            };
+            let empty = BTreeSet::new();
+            let started = Instant::now();
+
+            for _ in 0..iterations {
+                let paint = PaintZ::new(&placed, ZIndexMode::Auto, true, &empty, &empty);
+                black_box(paint.node_z_at(depth));
+            }
+
+            let elapsed = started.elapsed();
+            eprintln!(
+                "paintz_chain depth={depth} iterations={iterations} total={elapsed:?} per={:?}",
+                elapsed / iterations,
+            );
+        }
     }
 
     #[test]
