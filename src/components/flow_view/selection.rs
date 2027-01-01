@@ -3,24 +3,23 @@
 //! Selected ids, box-selection targets, committed selection writes, set
 //! toggles and the subtree expansion a delete seeds from.
 
-use std::rc::Rc;
-
 use nsh_core::keymap::Modifiers;
 
 use super::input::multi_modifier;
 use super::payload::{node_deletable, node_selectable};
 use super::placement::PlacedNodes;
-use super::{BTreeSet, ControllerHandle, EdgeRender, Node, NodeRender, Signal, batch};
+use super::{BTreeSet, ControllerHandle, EdgeRender, Node, NodeRender, Signal};
 use crate::bridge::KeySpec;
 use crate::core::viewport::Point;
 
 /// The view-side selection: the selected node ids and the selected edge
 /// ids, kept apart because a node and an edge may share one id.
 ///
-/// This is the view's single selection source. Payload `selected` flags are
-/// derived from it when payloads are built or synced, and the controller's
-/// flags are written only at commit, so a gesture preview never fights the
-/// controller echo.
+/// This is the view's single selection source. The geometry payload lists do
+/// not mirror it: derived snapshots (events, changesets, renderer callbacks)
+/// overlay `selected` from this value where they need it, and the
+/// controller's flags are written only at commit, so a gesture preview never
+/// fights the controller echo.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Selection {
     /// The selected node ids.
@@ -45,6 +44,30 @@ impl Selection {
     pub(crate) fn contains_edge(&self, id: &str) -> bool {
         self.edges.contains(id)
     }
+}
+
+/// `node` with `selected` stamped from the live `selection` snapshot.
+pub(crate) fn node_snapshot(selection: &Selection, node: &NodeRender) -> NodeRender {
+    NodeRender {
+        selected: selection.contains_node(node.id.as_str()),
+        ..node.clone()
+    }
+}
+
+/// `edge` with `selected` stamped from the live `selection` snapshot.
+pub(crate) fn edge_snapshot(selection: &Selection, edge: &EdgeRender) -> EdgeRender {
+    EdgeRender {
+        selected: selection.contains_edge(edge.id.as_str()),
+        ..edge.clone()
+    }
+}
+
+/// Every node in `nodes`, with `selected` stamped from the live `selection`.
+pub(crate) fn nodes_snapshot(selection: &Selection, nodes: &[NodeRender]) -> Vec<NodeRender> {
+    nodes
+        .iter()
+        .map(|node| node_snapshot(selection, node))
+        .collect()
 }
 
 /// The ids of the selected render edges.
@@ -104,73 +127,35 @@ pub(super) fn render_core_nodes(placed: &PlacedNodes, global_selectable: bool) -
 }
 
 /// Writes `next` as the selection, through the controller when there is one
-/// and through the local signals always.
+/// and through the local signal always.
 ///
-/// The local write makes the value, the payload flags, the border and the
-/// elevation order current at once; the controller commit confirms the same
-/// flags a turn later. Prefer [`sync_selection`] for previews and
-/// [`commit_selection`] for the controller write; this is the combined path
-/// every commit, restore and discrete press takes.
-#[expect(
-    clippy::rc_buffer,
-    reason = "shared list needs Rc::make_mut for copy-on-write commits"
-)]
+/// The local write makes the value, the border and the elevation order
+/// current at once; the controller commit confirms the same value a turn
+/// later. Prefer [`sync_selection`] for previews and [`commit_selection`] for
+/// the controller write; this is the combined path every commit, restore and
+/// discrete press takes.
 pub(super) fn apply_selection(
     controller: Option<&ControllerHandle>,
-    nodes: Signal<Rc<Vec<NodeRender>>>,
-    edges: Signal<Rc<Vec<EdgeRender>>>,
     selection: Signal<Selection>,
     next: &Selection,
 ) {
-    sync_selection(nodes, edges, selection, next);
+    sync_selection(selection, next);
     commit_selection(controller, next);
 }
 
-/// Writes `next` into the view's own signals: the selection value and the
-/// payload `selected` flags it derives.
+/// Writes `next` into the view's own signal: the selection value.
 ///
-/// Previews call this mid-gesture without touching the controller, so the
-/// controller echo can no longer fight a live preview; the end, cancel and
-/// lock paths then commit or restore the press-time set.
-#[expect(
-    clippy::rc_buffer,
-    reason = "shared list needs Rc::make_mut for copy-on-write commits"
-)]
-pub(super) fn sync_selection(
-    nodes: Signal<Rc<Vec<NodeRender>>>,
-    edges: Signal<Rc<Vec<EdgeRender>>>,
-    selection: Signal<Selection>,
-    next: &Selection,
-) {
-    batch(|| {
-        let nodes_differ = nodes.with_untracked(|list| {
-            list.iter()
-                .any(|node| node.selected != next.contains_node(&node.id))
-        });
-        if nodes_differ {
-            nodes.update(|list| {
-                for node in Rc::make_mut(list) {
-                    node.selected = next.contains_node(&node.id);
-                }
-            });
-        }
-
-        let edges_differ = edges.with_untracked(|list| {
-            list.iter()
-                .any(|edge| edge.selected != next.contains_edge(&edge.id))
-        });
-        if edges_differ {
-            edges.update(|list| {
-                for edge in Rc::make_mut(list) {
-                    edge.selected = next.contains_edge(&edge.id);
-                }
-            });
-        }
-
-        if selection.with_untracked(|current| current != next) {
-            selection.update(|current| *current = next.clone());
-        }
-    });
+/// The payload lists are geometry state; selection flags stay in the
+/// `Selection` signal (derived payload snapshots stamp them when an event,
+/// changeset or renderer callback needs them), so a selection change never
+/// invalidates placement, routing or the edge indexes. Previews call this
+/// mid-gesture without touching the controller, so the controller echo can
+/// no longer fight a live preview; the end, cancel and lock paths then commit
+/// or restore the press-time set.
+pub(super) fn sync_selection(selection: Signal<Selection>, next: &Selection) {
+    if selection.with_untracked(|current| current != next) {
+        selection.update(|current| *current = next.clone());
+    }
 }
 
 /// Writes `next` into the controller's selection flags, leaving the view's

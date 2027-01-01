@@ -730,8 +730,6 @@ pub(in super::super) fn settle_running_gesture(state: &State, anchor: Option<Poi
                 );
                 apply_selection(
                     state.core.controller.as_ref(),
-                    state.core.nodes,
-                    state.core.edges,
                     state.core.selection,
                     base.as_ref(),
                 );

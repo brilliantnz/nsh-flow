@@ -159,6 +159,131 @@ mod tests {
         nsh_flow_node_resizer, nsh_flow_node_type, nsh_flow_view,
     };
 
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "the timing harness converts its grid indices to flow coordinates"
+    )]
+    fn perf08_nodes(count: usize) -> Vec<ControllerNode> {
+        let cols = (count * 3 / 2).isqrt().max(1);
+        let cell_w = 880.0 / cols as f64;
+        (0..count)
+            .map(|index| ControllerNode {
+                id: format!("n{index}"),
+                x: (index % cols) as f64 * cell_w,
+                y: (index / cols) as f64 * 30.0,
+                width: Some(80.0),
+                height: Some(24.0),
+                selected: false,
+                label: Some(format!("n{index}")),
+                draggable: None,
+                kind: None,
+                data: JsonValue::Null,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    fn perf08_edges(count: usize) -> Vec<ControllerEdge> {
+        (0..count.saturating_sub(1))
+            .map(|index| ControllerEdge {
+                id: format!("e{index}"),
+                source: format!("n{index}"),
+                target: format!("n{}", index + 1),
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    fn perf08_host(count: usize) -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: perf08_nodes(count),
+            initial_edges: perf08_edges(count),
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_format: EdgeIdFormat::Injective,
+        }));
+        let selected = signal(false);
+        let toggle = flow.clone();
+
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .test_id("sel-toggle")
+                    .on_press(move || {
+                        let next = !selected.get_untracked();
+                        selected.set(next);
+                        toggle.with_mut(|controller| {
+                            controller.update_node(
+                                "n0".to_owned(),
+                                ControllerNodePatch {
+                                    selected: next.into(),
+                                    ..Default::default()
+                                },
+                            );
+                        });
+                    })
+                    .child(text("Toggle selection")),
+            )
+            .child(
+                nsh_flow_view()
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .nodes_draggable(false)
+                    .render_node(|node: &NodeRender| text(node.label.clone())),
+            )
+    }
+
+    macro_rules! perf08_hosts {
+        ($($name:ident: $count:expr),* $(,)?) => {
+            $(
+                #[component]
+                fn $name() -> impl IntoElement {
+                    perf08_host($count)
+                }
+            )*
+        };
+    }
+
+    perf08_hosts!(
+        Perf08Host1k: 1_000,
+        Perf08Host10k: 10_000,
+        Perf08Host50k: 50_000,
+    );
+
+    #[test]
+    #[ignore = "manual selection-change timing harness"]
+    #[expect(
+        clippy::print_stderr,
+        reason = "the ignored timing harness prints its measurements when run manually"
+    )]
+    fn perf08_selection_timing() -> Result<(), String> {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        for (count, root) in [
+            (1_000, Root::of::<Perf08Host1k>()),
+            (10_000, Root::of::<Perf08Host10k>()),
+            (50_000, Root::of::<Perf08Host50k>()),
+        ] {
+            let mut app = start_desktop(root)?;
+            app.wait_for_within("n0", Duration::from_secs(60))?;
+            let mut samples = Vec::new();
+            for _ in 0..3 {
+                let started = Instant::now();
+                app.press("id:sel-toggle")?;
+                samples.push(started.elapsed());
+            }
+            black_box(app.screen().texts().len());
+            eprintln!("perf08_selection count={count} samples={samples:?}");
+        }
+
+        Ok(())
+    }
+
     fn sample_nodes() -> Vec<NodeRender> {
         vec![
             NodeRender::new("a", 20.0, 40.0, "Node A"),
@@ -5607,6 +5732,102 @@ mod tests {
                 edges.join(",")
             },
         )
+    }
+
+    /// A controlled host whose custom node renderer prints the live
+    /// `NodeRender.selected` flag, for the renderer selection contract test.
+    #[component]
+    fn RendererSelectionHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: vec![
+                selection_node("a", 40.0, 60.0, false),
+                selection_node("b", 300.0, 60.0, false),
+            ],
+            initial_edges: vec![],
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_format: EdgeIdFormat::Injective,
+        }));
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .render_node(|node: &NodeRender| text(format!("{}={}", node.id, node.selected))),
+        )
+    }
+
+    #[test]
+    fn render_node_receives_live_selected_on_selection_only_changes() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<RendererSelectionHost>())?;
+        app.wait_for("a=false")?;
+        app.wait_for("b=false")?;
+
+        app.press("label:node a")?;
+        app.wait_for("a=true")?;
+
+        // A replacement selection flips both nodes without any geometry write.
+        app.press("label:node b")?;
+        app.wait_for("a=false")?;
+        app.wait_for("b=true")?;
+
+        Ok(())
+    }
+
+    /// A controlled host whose registered edge type prints the live
+    /// `EdgeRender.selected` flag, for the edge renderer contract test.
+    #[component]
+    fn EdgeRendererSelectionHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: vec![
+                selection_node("a", 40.0, 60.0, false),
+                selection_node("b", 300.0, 60.0, false),
+            ],
+            initial_edges: vec![ControllerEdge {
+                id: "e".into(),
+                source: "a".into(),
+                target: "b".into(),
+                selected: false,
+                data: JsonValue::Null,
+                edge_type: Some("fancy".into()),
+                ..ControllerEdge::default()
+            }],
+            viewport: None,
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_format: EdgeIdFormat::Injective,
+        }));
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    nsh_flow_edge_type()
+                        .kind("fancy".to_owned())
+                        .render(|edge: &EdgeRender| text(format!("e={}", edge.selected))),
+                ),
+        )
+    }
+
+    #[test]
+    fn registered_edge_type_receives_live_selected_on_selection_only_changes() -> Result<(), String>
+    {
+        let mut app = start_desktop(Root::of::<EdgeRendererSelectionHost>())?;
+        app.wait_for("e=false")?;
+
+        // e runs from a's right midpoint (190,88) to b's left (300,88).
+        app.press_at("flow", point(px(245.0), px(88.0)))?;
+        app.wait_for("e=true")?;
+
+        app.press("label:node a")?;
+        app.wait_for("e=false")?;
+
+        Ok(())
     }
 
     /// The selection fixture: three nodes and two edges on a desktop surface.

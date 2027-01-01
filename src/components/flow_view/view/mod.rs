@@ -132,13 +132,12 @@ pub(super) struct State {
     /// selection). Built after the gesture state like the routed memo.
     paint_z: Memo<Rc<domain_placement::PaintZ>>,
 
-    /// The paint z-indexes the node islands sort by: the same key as
-    /// `paint_z` but with the nodes-elevate prop and an UNTRACKED
-    /// selection snapshot, so a selection write never recomputes it
-    /// (and never reruns an island) mid-gesture. The two memos share
-    /// one compute function; the keys differ exactly where the
-    /// consumers' subscription semantics differ.
-    paint_z_snapshot: Memo<Rc<domain_placement::PaintZ>>,
+    /// The paint z-indexes the node views stack by: the same key as
+    /// `paint_z` but with the nodes-elevate prop. The node island reads it
+    /// only through the per-node `z_index` binding (never at build), so a
+    /// selection lift updates that binding without rerunning the island;
+    /// hit tables read it untracked.
+    node_paint_z: Memo<Rc<domain_placement::PaintZ>>,
 
     /// The viewport write fold the gestures commit through.
     wiring: listeners::WiringState,
@@ -157,7 +156,7 @@ impl State {
             self.core.edges.get_untracked(),
             self.routed_edges.get_untracked(),
             self.edge_visibility.get_untracked(),
-            self.paint_z_snapshot.get_untracked(),
+            self.node_paint_z.get_untracked(),
             self.paint_z.get_untracked(),
             self.core.z_index_mode.get_untracked(),
         )
@@ -1005,10 +1004,10 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     };
 
     // The two paint-z keys (see the `State` field docs): one compute
-    // function over the committed snapshot, differing only in the
-    // tracked-vs-snapshot selection read and in which elevate prop keys
-    // them. The ancestor walks run once per key per input change,
-    // shared by both canvases (tracked) or both islands (snapshot).
+    // function over the committed snapshot, both tracking selection but
+    // keyed by their own elevate prop. `paint_z` feeds the edge canvases;
+    // `node_paint_z` feeds the per-node z binding; hit tables read both
+    // untracked. The ancestor walks run once per key per input change.
     let paint_z = {
         let placed = core.placed;
         let mode = core.z_index_mode;
@@ -1026,14 +1025,14 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
             ))
         })
     };
-    let paint_z_snapshot = {
+    let node_paint_z = {
         let placed = core.placed;
         let mode = core.z_index_mode;
         let elevate = core.elevate_nodes_on_select;
         let selection = core.selection;
 
         computed(move || {
-            let current = selection.get_untracked();
+            let current = selection.get();
             Rc::new(domain_placement::PaintZ::new(
                 &placed.get(),
                 mode.get(),
@@ -1065,7 +1064,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         edges_focus,
         edges_by_source,
         paint_z,
-        paint_z_snapshot,
+        node_paint_z,
         wiring,
     };
 

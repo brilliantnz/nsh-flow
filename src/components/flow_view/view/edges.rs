@@ -999,8 +999,6 @@ fn edge_focus_stop(state: &State, edge: &EdgeRender, routed: &RoutedEdge) -> Any
     let elements_selectable = state.core.elements_selectable;
     let multi_selection_key_code = state.core.multi_selection_key_code;
     let press_controller = state.core.controller.clone();
-    let nodes = state.core.nodes;
-    let edges = state.core.edges;
     let selection = state.core.selection;
     let auto_pan_on_node_focus = state.core.auto_pan_on_node_focus;
     let viewport = state.viewport.viewport;
@@ -1136,13 +1134,7 @@ fn edge_focus_stop(state: &State, edge: &EdgeRender, routed: &RoutedEdge) -> Any
                     edges: toggle_id(current.edges, press_id.clone()),
                 };
 
-                apply_selection(
-                    press_controller.as_ref(),
-                    nodes,
-                    edges,
-                    press_selection,
-                    &next,
-                );
+                apply_selection(press_controller.as_ref(), press_selection, &next);
                 return;
             }
 
@@ -1159,8 +1151,6 @@ fn edge_focus_stop(state: &State, edge: &EdgeRender, routed: &RoutedEdge) -> Any
 
             apply_selection(
                 press_controller.as_ref(),
-                nodes,
-                edges,
                 press_selection,
                 &Selection {
                     nodes: BTreeSet::new(),
@@ -1313,6 +1303,7 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
 pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     let registered = state.core.edge_types;
     let edge_list = state.core.edges;
+    let selection_source = state.core.selection;
     let routed_edges = state.routed_edges;
     let live_drag = state.gestures.live_drag;
     let mode = state.core.z_index_mode;
@@ -1378,6 +1369,25 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                     continue;
                 };
 
+                let renderer = entry.renderer.clone();
+                let render_edge_id = edge.id.clone();
+                let live_edge = edge.clone();
+                let selected_edge_id = edge.id.clone();
+                let selected = computed(move || {
+                    selection_source
+                        .get()
+                        .edges
+                        .contains(selected_edge_id.as_str())
+                });
+                let content = dynamic(move || {
+                    let mut snapshot = live_edge.clone();
+                    snapshot.selected = selected.get();
+
+                    renderer
+                        .render(render_edge_id.clone(), snapshot)
+                        .into_element()
+                });
+
                 items.push(
                     view()
                         .absolute()
@@ -1385,7 +1395,7 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                         .top(nsh_core::element::px(px(routed.label_anchor().y)))
                         .key(edge.id.clone())
                         .pointer_events(PointerEvents::None)
-                        .child(entry.renderer.render(edge.id.clone(), edge.clone()))
+                        .child(content)
                         .into_element(),
                 );
             }

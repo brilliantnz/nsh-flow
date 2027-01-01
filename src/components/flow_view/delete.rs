@@ -5,7 +5,9 @@
 
 use super::payload::{edge_deletable, node_deletable};
 use super::placement::{PlacedNodes, place_nodes};
-use super::selection::{Selection, commit_selection, with_descendants};
+use super::selection::{
+    Selection, commit_selection, edge_snapshot, node_snapshot, with_descendants,
+};
 use super::{
     AriaStrings, BTreeSet, BeforeDelete, BeforeDeleteInner, ControllerHandle, DefaultEdgeOptions,
     DeleteEvent, DeleteSet, EdgeRender, NodeRender, NshFlowViewEvent, Rc, Signal, Stored,
@@ -46,7 +48,7 @@ pub(super) fn delete_set(
                     || node_ids.contains(edge.source.as_str())
                     || node_ids.contains(edge.target.as_str()))
         })
-        .cloned()
+        .map(|edge| edge_snapshot(selection, edge))
         .collect();
 
     DeleteSet {
@@ -124,9 +126,9 @@ pub(super) fn perform_delete(
 /// Removes the deleted ids from the local signals and clears the selection.
 ///
 /// Called by [`perform_delete`] after the controller write; kept separate so
-/// the signal mutation is testable without the engine executor. Retained
-/// elements lose their selection too: payload flags derive from `Selection`,
-/// so a retained non-deletable element must not keep a stale `selected: true`
+/// the signal mutation is testable without the engine executor. The payload
+/// lists are geometry state, but retained elements still clear their
+/// `selected` flags defensively so no raw geometry clone leaks a stale true
 /// beside the empty selection.
 #[expect(
     clippy::rc_buffer,
@@ -202,6 +204,7 @@ pub(super) struct DeleteAnnouncement {
 pub(super) fn substitute_delete_set(
     placed: &PlacedNodes,
     edges: &[EdgeRender],
+    selection: &Selection,
     node_ids: &[String],
     edge_ids: &[String],
     defaults: Option<&DefaultEdgeOptions>,
@@ -210,9 +213,10 @@ pub(super) fn substitute_delete_set(
     let wanted_nodes: BTreeSet<&str> = node_ids.iter().map(String::as_str).collect();
     let wanted_edges: BTreeSet<&str> = edge_ids.iter().map(String::as_str).collect();
 
-    // The guard names the ids, so the nodes keep their own flags: the
-    // selection remap belongs to the selection-based set only. The subtree
-    // rule still applies, so naming a group never orphans its children.
+    // The guard names the ids, so the nodes keep their live selection flags
+    // instead of being force-selected like the selection-based set; the
+    // subtree rule still applies, so naming a group never orphans its
+    // children.
     let included = with_descendants(
         placed,
         nodes
@@ -223,7 +227,7 @@ pub(super) fn substitute_delete_set(
     let selected_nodes: Vec<NodeRender> = nodes
         .iter()
         .filter(|node| included.contains(node.id.as_str()))
-        .cloned()
+        .map(|node| node_snapshot(selection, node))
         .collect();
     let removed_node_ids: BTreeSet<&str> =
         selected_nodes.iter().map(|node| node.id.as_str()).collect();
@@ -236,7 +240,7 @@ pub(super) fn substitute_delete_set(
                     || removed_node_ids.contains(edge.source.as_str())
                     || removed_node_ids.contains(edge.target.as_str()))
         })
-        .cloned()
+        .map(|edge| edge_snapshot(selection, edge))
         .collect();
 
     DeleteSet {
@@ -286,6 +290,7 @@ pub(super) fn request_delete(
                     } => substitute_delete_set(
                         &place_nodes(nodes.get_untracked(), node_origin),
                         &edges.get_untracked(),
+                        &selection.get_untracked(),
                         &node_ids,
                         &edge_ids,
                         defaults.as_ref(),
@@ -328,6 +333,7 @@ pub(super) fn request_delete(
                             substitute_delete_set(
                                 &place_nodes(Rc::clone(&task_nodes), node_origin),
                                 &task_edges,
+                                &selection.get_untracked(),
                                 &nodes,
                                 &edges,
                                 defaults.as_ref(),
@@ -386,6 +392,7 @@ mod tests {
         let set = substitute_delete_set(
             &placed,
             &[edge],
+            &Selection::default(),
             &["a".to_owned()],
             &["missing".to_owned()],
             None,
@@ -462,7 +469,14 @@ mod tests {
         let nodes = vec![parent, child, blocked, beneath];
 
         let placed = place_nodes(Rc::new(nodes), crate::core::viewport::Point::default());
-        let set = substitute_delete_set(&placed, &[], &["p".to_owned()], &[], None);
+        let set = substitute_delete_set(
+            &placed,
+            &[],
+            &Selection::default(),
+            &["p".to_owned()],
+            &[],
+            None,
+        );
         let removed: Vec<&str> = set.nodes.iter().map(|node| node.id.as_str()).collect();
 
         assert_eq!(

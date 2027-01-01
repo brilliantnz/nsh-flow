@@ -16,8 +16,8 @@ use nsh_core::element::{Color, EdgeInsets, LinkedSignal};
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    EdgeRender, NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams,
-    ResizePosition, ShouldResize,
+    NodeRender, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizePosition,
+    ShouldResize,
 };
 use crate::components::flow_view::placement::PlacedNodes;
 use crate::components::flow_view::{NshFlowViewScope, Selection, extent_box, input_allowed};
@@ -259,13 +259,6 @@ pub(crate) struct ResizeLayerParts {
         reason = "shared list needs Rc::make_mut for copy-on-write commits"
     )]
     pub(crate) nodes: Signal<Rc<Vec<NodeRender>>>,
-
-    /// The edges the canvas draws, shared by refcount like the node list.
-    #[expect(
-        clippy::rc_buffer,
-        reason = "shared list needs Rc::make_mut for copy-on-write commits"
-    )]
-    pub(crate) edges: Signal<Rc<Vec<EdgeRender>>>,
 
     /// The same nodes placed in flow coordinates.
     pub(crate) placed: Memo<PlacedNodes>,
@@ -802,7 +795,7 @@ fn resize_start_handler(
         }
 
         let params = ResizeParams::from_rect(start.into());
-        if let Some(event) = resize_event(&placed, &node_list, &node_id, params) {
+        if let Some(event) = resize_event(&placed, &node_list, &selected, &node_id, params) {
             fire_handler(spec.on_start.as_ref(), &event);
         }
     }
@@ -1055,6 +1048,7 @@ fn start_live_resize(
                     && let Some(event) = resize_event(
                         &parts.placed.get_untracked(),
                         &parts.nodes.get_untracked(),
+                        &parts.selection.get_untracked(),
                         &loop_node,
                         ResizeParams::from_rect(next.into()),
                     )
