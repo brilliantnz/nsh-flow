@@ -62,12 +62,17 @@ impl<C: ElementChange> Changeset<C> {
 
         if change.added_item().is_some() {
             // One add per element: replacing it drops the earlier add's id.
-            // A first add also records the element's add-insertion position.
-            self.change_ids.retain(|_, (queued_element, index)| {
-                *index != ADD_CHANGE_INDEX || *queued_element != element_id
-            });
+            // A first add has no `change_ids` entry to drop and instead
+            // records the element's add-insertion position, so the scan runs
+            // only on replacement; scanning per fresh add made a bulk of
+            // fresh adds quadratic instead of linear.
+            let replaced = self.adds.insert(element_id.clone(), change).is_some();
 
-            if self.adds.insert(element_id.clone(), change).is_none() {
+            if replaced {
+                self.change_ids.retain(|_, (queued_element, index)| {
+                    *index != ADD_CHANGE_INDEX || *queued_element != element_id
+                });
+            } else {
                 self.add_order.push(element_id.clone());
             }
 
@@ -446,6 +451,106 @@ mod tests {
             "changeset result: {via_changeset:?}"
         );
         assert_eq!(via_legacy, expected, "legacy result: {via_legacy:?}");
+    }
+
+    #[test]
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "test node indexes are small exact integers"
+    )]
+    fn bulk_fresh_adds_keep_insertion_order_and_apply() {
+        const COUNT: usize = 256;
+
+        let expected: Vec<Node<Payload>> = (0..COUNT)
+            .map(|index| node(&format!("n{index}"), index as f64, index as f64))
+            .collect();
+        let changes: Vec<NodeChange<Payload>> = expected
+            .iter()
+            .map(|item| NodeChange::Add {
+                id: item.id.clone(),
+                item: item.clone(),
+                index: None,
+            })
+            .collect();
+
+        let mut changeset = NodeChangeset::<Payload>::new();
+        let mut add_ids = Vec::with_capacity(changes.len());
+
+        for change in changes {
+            add_ids.push(changeset.add(change));
+        }
+
+        let new_ids: Vec<&str> = changeset
+            .new_nodes()
+            .into_iter()
+            .map(|item| item.id.as_str())
+            .collect();
+        let expected_ids: Vec<&str> = expected.iter().map(|item| item.id.as_str()).collect();
+
+        assert_eq!(
+            new_ids, expected_ids,
+            "bulk fresh adds keep their insertion order",
+        );
+        assert_eq!(
+            changeset.apply_to(&[]),
+            expected,
+            "bulk fresh adds apply in insertion order",
+        );
+        assert_eq!(
+            changeset.apply_to_owned(vec![]),
+            expected,
+            "the owned apply of bulk fresh adds matches",
+        );
+
+        // A later add for an existing id still replaces the earlier add only,
+        // keeping the element's original add-order position.
+        let stale_id = add_ids[7];
+        let replacement_id = changeset.add(NodeChange::Add {
+            id: "n7".into(),
+            item: node("n7", 700.0, 700.0),
+            index: None,
+        });
+
+        let mut replaced = expected.clone();
+        replaced[7] = node("n7", 700.0, 700.0);
+
+        assert_eq!(
+            changeset.new_nodes().len(),
+            COUNT,
+            "replacing an add queues no second add",
+        );
+        assert_eq!(
+            changeset.apply_to(&[]),
+            replaced,
+            "the later add wins at the earlier add's position",
+        );
+        assert!(
+            !changeset.remove(stale_id),
+            "the replaced add's id is stale and removes nothing",
+        );
+        assert!(
+            changeset.remove(replacement_id),
+            "the replacement add is removed by its own id",
+        );
+
+        let remaining: Vec<Node<Payload>> = expected
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 7)
+            .map(|(_, item)| item.clone())
+            .collect();
+
+        assert_eq!(
+            changeset.new_nodes().len(),
+            COUNT - 1,
+            "removing the replacement add queues no further add",
+        );
+        assert_eq!(
+            changeset.apply_to(&[]),
+            remaining,
+            "removing the replacement leaves the other adds in order",
+        );
     }
 
     #[test]
