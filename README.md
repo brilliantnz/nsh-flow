@@ -86,7 +86,7 @@ nsh add github:brilliantnz/nsh-flow
 Rust apps, under `[dependencies]` in `Cargo.toml`.
 
 ```toml
-nsh-flow = "0.2"
+nsh-flow = "0.3"
 ```
 
 Or install it with cargo.
@@ -258,8 +258,8 @@ pnpm example:studio-rs check|test|run            # pure-Rust demo app, same patt
 pnpm nsh check tests/app                         # raw passthrough from the root
 
 bash scripts/check-packaging.sh                 # fresh app installs the local crate
-bash scripts/check-packaging.sh --github v0.1.0 # ...installed from a GitHub tag
-bash scripts/check-packaging.sh --crates-io 0.1.0 # ...installed from crates.io
+bash scripts/check-packaging.sh --github v0.3.0 # ...installed from a GitHub tag
+bash scripts/check-packaging.sh --crates-io 0.3.0 # ...installed from crates.io
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the full verification checklist,

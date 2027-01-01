@@ -10,7 +10,7 @@
 
 ## Compatibility
 
-<!-- Within 0.1.x the public API only grows: state whether this PR adds, renames, or changes any export, prop, event, method, part, slot, or token. A breaking change needs a maintainer decision. Otherwise write "Additive only." -->
+<!-- State whether this PR adds, renames, or changes any export, prop, event, method, part, slot, or token. A breaking change needs a maintainer decision. Otherwise write "Additive only." -->
 
 - Public API:
 - Platforms affected (macOS, Linux, Windows, web):
