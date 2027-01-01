@@ -160,6 +160,7 @@ pub struct ResizeParamsWithDirection {
     pub height: f64,
 
     /// The pointer's direction, x then y.
+    #[prop(ts = "number[]")]
     pub direction: Vec<f64>,
 }
 
@@ -259,6 +260,7 @@ pub struct NodeResizeEvent {
     pub params: ResizeParams,
 
     /// Every node the canvas draws, in graph order, including `node`.
+    #[prop(ts = "NodeRender[]")]
     pub nodes: Vec<NodeRender>,
 }
 

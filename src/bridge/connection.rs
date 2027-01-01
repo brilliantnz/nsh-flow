@@ -23,9 +23,11 @@ pub struct ConnectionRule {
     pub allow_cycles: Option<bool>,
 
     /// Node kinds a connection's source may have, when restricted.
+    #[prop(ts = "string[] | null")]
     pub source_kinds: Option<Vec<String>>,
 
     /// Node kinds a connection's target may have, when restricted.
+    #[prop(ts = "string[] | null")]
     pub target_kinds: Option<Vec<String>>,
 }
 
@@ -66,13 +68,15 @@ pub struct NodeConnection {
     /// Identifier of the node the edge leaves.
     pub source: String,
 
-    /// Source handle identifier, when one is given.
+    /// Source handle identifier, or `null` when none is given.
+    #[prop(nullable)]
     pub source_handle: Option<String>,
 
     /// Identifier of the node the edge reaches.
     pub target: String,
 
-    /// Target handle identifier, when one is given.
+    /// Target handle identifier, or `null` when none is given.
+    #[prop(nullable)]
     pub target_handle: Option<String>,
 
     /// Identifier of the edge carrying the connection.

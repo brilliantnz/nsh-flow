@@ -15,9 +15,11 @@ use super::render::{EdgeRender, NodeRender};
 #[non_exhaustive]
 pub struct DeleteSet {
     /// The nodes that would be removed, in graph order.
+    #[prop(ts = "NodeRender[]")]
     pub nodes: Vec<NodeRender>,
 
     /// The edges that would be removed, in graph order.
+    #[prop(ts = "EdgeRender[]")]
     pub edges: Vec<EdgeRender>,
 }
 

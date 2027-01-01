@@ -182,10 +182,12 @@ pub enum EdgeIdFormat {
 pub struct ControllerConfig {
     /// Nodes the controller starts with; empty when absent.
     #[prop(default)]
+    #[prop(ts = "ControllerNode[]")]
     pub initial_nodes: Vec<ControllerNode>,
 
     /// Edges the controller starts with; empty when absent.
     #[prop(default)]
+    #[prop(ts = "ControllerEdge[]")]
     pub initial_edges: Vec<ControllerEdge>,
 
     /// Starting viewport; the identity transform when absent.
