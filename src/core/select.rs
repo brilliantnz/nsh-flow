@@ -238,6 +238,101 @@ fn rounded_polyline_distance(point: Point, points: &[Point]) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
+/// The distance from `point` to an already-measured polyline, in flow points.
+///
+/// [`edge_polyline`] returns points in this form (already rounded where the
+/// painted coordinates are rounded), so a cached polyline measures the same
+/// distance as [`distance_to_edge`] without rebuilding the route.
+pub(crate) fn polyline_distance(point: Point, points: &[Point]) -> f64 {
+    if points.len() < 2 {
+        return points
+            .first()
+            .map_or(f64::INFINITY, |only| point.distance(*only));
+    }
+
+    points
+        .windows(2)
+        .map(|window| distance_to_segment(point, window[0], window[1]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The sampled polyline [`distance_to_edge`] measures: the rounded painted
+/// coordinates for straight and orthogonal routes, and the sampled cubic
+/// from the rounded endpoints and controls for the curved kinds.
+pub(crate) fn edge_polyline(edge: EdgeHit<'_>) -> Vec<Point> {
+    match edge.kind {
+        PathKind::Bezier => {
+            let curvature = edge.options.curvature.unwrap_or(DEFAULT_CURVATURE);
+            let (source_control, target_control) =
+                bezier_control_points(edge.source, edge.target, curvature);
+
+            rounded_cubic_points(
+                edge.source.point,
+                source_control,
+                target_control,
+                edge.target.point,
+                CURVE_SAMPLES,
+            )
+        }
+        PathKind::SimpleBezier => {
+            let (source_control, target_control) =
+                simple_bezier_control_points(edge.source, edge.target);
+
+            rounded_cubic_points(
+                edge.source.point,
+                source_control,
+                target_control,
+                edge.target.point,
+                CURVE_SAMPLES,
+            )
+        }
+        PathKind::Straight | PathKind::Step | PathKind::SmoothStep => {
+            let routed = routed_path(edge.kind, edge.source, edge.target, edge.options);
+
+            routed.points.into_iter().map(rounded_point).collect()
+        }
+    }
+}
+
+/// The rounded cubic samples as a polyline: the rounded source first, then
+/// each sample at `t = i / samples`, matching [`distance_to_rounded_cubic`].
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_precision_loss,
+    reason = "a sample index to t is inherent to sampling; a count this large is far beyond any hit test"
+)]
+fn rounded_cubic_points(
+    source: Point,
+    source_control: Point,
+    target_control: Point,
+    target: Point,
+    samples: usize,
+) -> Vec<Point> {
+    let samples = samples.max(1);
+    let step = samples as f64;
+
+    let source = rounded_point(source);
+    let source_control = rounded_point(source_control);
+    let target_control = rounded_point(target_control);
+    let target = rounded_point(target);
+
+    let mut points = Vec::with_capacity(samples.saturating_add(1));
+    points.push(source);
+
+    for index in 1..=samples {
+        let t = index as f64 / step;
+        points.push(crate::core::edges::cubic_point(
+            source,
+            source_control,
+            target_control,
+            target,
+            t,
+        ));
+    }
+
+    points
+}
+
 /// The nearest edge whose painted route passes within `width` of `point`.
 ///
 /// The search keeps iteration order: on an exact tie the first edge wins. An
@@ -432,6 +527,44 @@ mod tests {
             target,
             kind,
             options: PathOptions::default(),
+        }
+    }
+
+    #[test]
+    fn cached_polylines_measure_the_same_distance_as_the_edge() {
+        let points = [
+            point(0.0, 0.0),
+            point(50.0, 0.0),
+            point(10.04, 20.06),
+            point(40.0, 50.0),
+            point(75.0, 60.5),
+            point(-12.3, 44.4),
+            point(130.24, 88.06),
+        ];
+
+        for kind in [
+            PathKind::Straight,
+            PathKind::Step,
+            PathKind::SmoothStep,
+            PathKind::Bezier,
+            PathKind::SimpleBezier,
+        ] {
+            let edge = hit(
+                "edge",
+                endpoint(10.04, 20.06, FlowPosition::Right),
+                endpoint(130.24, 88.06, FlowPosition::Bottom),
+                kind,
+            );
+            let sampled = edge_polyline(edge);
+
+            for point in points {
+                let direct = distance_to_edge(point, edge);
+                let cached = polyline_distance(point, &sampled);
+                assert!(
+                    (direct - cached).abs() < 1e-12,
+                    "{kind:?}: {point:?} measured {direct} directly and {cached} from the cached polyline",
+                );
+            }
         }
     }
 

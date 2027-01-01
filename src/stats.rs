@@ -34,13 +34,15 @@
 //!   painted edges, at the same site as `edges_painted` and likewise
 //!   once per painted edge (the focus ring reuses the same path string
 //!   but adds no characters).
-//! - `edge_hit_bounds_rejections` counts component-path edge hits
-//!   skipped because the point fell outside the routed bounds expanded
-//!   by the edge's interaction width, before any distance was measured.
-//! - `edge_hit_distance_checks` counts component-path calls to
-//!   `distance_to_edge`: edges that passed the selectable, visibility
-//!   and bounds gates and so had their distance measured. Public
-//!   `distance_to_edge` / `closest_edge` calls never count here.
+//! - `edge_hit_bounds_rejections` counts component-path edge candidates
+//!   rejected by the routed-bounds gate (the point fell outside the routed
+//!   bounds expanded by the edge's interaction width) after the spatial
+//!   index narrows the candidate set, before any distance is measured.
+//! - `edge_hit_distance_checks` counts component-path edge distance
+//!   measurements (a lazy cached sampled polyline or `distance_to_edge`):
+//!   edges that passed the selectable, visibility and bounds gates and so
+//!   had their distance measured. Public `distance_to_edge` /
+//!   `closest_edge` calls never count here.
 //! - `move_events` counts `Move` reports the gesture pairing emitted. It
 //!   stays still when the host registered no handler for the component's
 //!   events: the pairing captured that absence once at gesture start and
