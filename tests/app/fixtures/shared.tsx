@@ -777,6 +777,7 @@ type LiveViewProps = Pick<
   | 'connectionLineContainerClass'
   | 'edgesReconnectable'
   | 'zIndexMode'
+  | 'labelCollision'
 >;
 // One canvas for one fixture: the shared view props (snap, extent, the
 // default connection rule, markers, the accessible name, the guard and the
@@ -844,6 +845,7 @@ export function FlowCanvas(
       elevateNodesOnSelect={props.elevateNodesOnSelect}
       elevateEdgesOnSelect={props.elevateEdgesOnSelect}
       edgeInteractionWidth={props.edgeInteractionWidth}
+      labelCollision={props.labelCollision}
       liveTracking={props.liveTracking}
       autoPanOnNodeDrag={props.autoPanOnNodeDrag}
       autoPanOnConnect={props.autoPanOnConnect}

@@ -22,8 +22,8 @@ use nsh_flow::{
     BackgroundVariant, ConnectEndEvent, ConnectStartEvent, Connection, ConnectionMode, Controller,
     ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch,
     DefaultEdgeOptions, DeleteSet, EdgeIdFormat, EdgeKind, EdgeMarker, FitViewOptions, Geometry,
-    HandleSide, MarkerType, NodeExtent, PanOnScrollMode, PanelPosition, Point, ReconnectEvent,
-    ReconnectOptions, Rect, SelectionMode, Snapshot, Viewport, ZIndexMode,
+    HandleSide, LabelCollision, MarkerType, NodeExtent, PanOnScrollMode, PanelPosition, Point,
+    ReconnectEvent, ReconnectOptions, Rect, SelectionMode, Snapshot, Viewport, ZIndexMode,
 };
 
 use crate::catalog::{NodeKind, StudioNodeData, controller_node, kind_spec, node_kind};
@@ -113,6 +113,11 @@ pub(crate) struct Store {
     pub(crate) pan_on_scroll: Signal<bool>,
     /// The animated-dash replay cap in frames per second (0: uncapped).
     pub(crate) dash_frame_rate: Signal<f64>,
+    /// Whether built-in edge labels avoid overlaps: `None` keeps the midpoint
+    /// look, `Hide` moves or drops colliding labels along the route, `Dodge`
+    /// also offsets them beside it. Off by default so the common canvas pays
+    /// no collision pass cost.
+    pub(crate) label_collision: Signal<Option<LabelCollision>>,
     /// Whether the wheel zooms.
     pub(crate) zoom_on_scroll: Signal<bool>,
     /// Whether a double press zooms.
@@ -441,6 +446,7 @@ impl Default for Store {
             pan_on_drag: signal(true),
             pan_on_scroll: signal(false),
             dash_frame_rate: signal(30.0),
+            label_collision: signal(None),
             zoom_on_scroll: signal(true),
             zoom_on_double_click: signal(true),
             selection_on_drag: signal(false),
@@ -2065,6 +2071,64 @@ impl Store {
             "add kinds",
             &format!("{} kinds", kinds.len()),
         );
+    }
+
+    /// Adds two nodes joined by four labelled straight edges and turns on
+    /// Hide collision, so the Canvas tab can compare Off, Hide and Dodge: all
+    /// four labels share one midpoint, Hide spreads three along the route and
+    /// drops the rest, and Dodge also offsets the extras beside it. Kept in
+    /// the Demos tab so the seeded workflow graph stays clean.
+    pub(crate) fn crowded_labels(&self) {
+        let at = self.canvas_center();
+        let bottom = self
+            .get_nodes()
+            .iter()
+            .map(|node| node.y + node.height.unwrap_or(56.0))
+            .fold(0.0_f64, f64::max);
+        let left_id = self.new_node_id(NodeKind::Action);
+        let right_id = self.new_node_id(NodeKind::Action);
+        let y = (bottom + 120.0).round();
+        let node = |id: &str, x: f64, label: &str| {
+            controller_node(
+                id.to_owned(),
+                x.round(),
+                y,
+                Some(150.0),
+                Some(44.0),
+                label.to_owned(),
+                false,
+                StudioNodeData {
+                    studio_kind: Some(NodeKind::Action),
+                    note: Some("crowded label demo".to_owned()),
+                    ..StudioNodeData::default()
+                }
+                .encode(),
+            )
+        };
+        let labels = ["priority", "primary", "fallback", "overflow"];
+        let edges: Vec<ControllerEdge> = labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| ControllerEdge {
+                id: format!("{left_id}-{right_id}-{}", index + 1),
+                source: left_id.clone(),
+                target: right_id.clone(),
+                label: Some((*label).to_owned()),
+                kind: Some(EdgeKind::Straight),
+                ..ControllerEdge::default()
+            })
+            .collect();
+        let left = node(&left_id, at.x - 330.0, "Source");
+        let right = node(&right_id, at.x + 330.0, "Target");
+
+        self.deselect_all();
+        self.mutate(|controller| {
+            controller.add_nodes(vec![left, right]);
+            controller.add_edges(edges);
+        });
+        self.label_collision.set(Some(LabelCollision::Hide));
+        self.fit_graph();
+        record_event(EventCategory::App, "crowded labels", "4 labels");
     }
 
     /// Adds a demo edge with the registered `wire` edge type.

@@ -308,7 +308,11 @@ pub(crate) fn canvas() -> impl IntoElement {
 
 /// The one controlled flow view, with every overlay the library ships and
 /// the full event wiretap. `custom_line` installs the dotted preview
-/// renderer; without it the built-in dashed line draws.
+/// renderer; without it the built-in dashed line draws. Label collision is
+/// opt-in: `None` keeps built-in labels on their route midpoint, Hide moves
+/// colliding labels along the route or drops them, and Dodge also offsets
+/// them beside it; the Demos tab's crowded labels action seeds a colliding
+/// set so the choices can be compared in the Canvas tab.
 #[expect(
     clippy::field_reassign_with_default,
     reason = "FitViewOptions is non-exhaustive; its fields are set on the default"
@@ -354,6 +358,7 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                 .elevate_nodes_on_select(move || crate::state::store().elevate_nodes.get())
                 .elevate_edges_on_select(move || crate::state::store().elevate_edges.get())
                 .animated_dash_frame_rate(move || crate::state::store().dash_frame_rate.get())
+                .label_collision(move || crate::state::store().label_collision.get())
                 .connection_rule(move || {
                     Some(ConnectionRule {
                         mode: Some(crate::state::store().connection_mode.get()),
