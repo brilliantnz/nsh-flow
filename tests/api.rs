@@ -36,8 +36,8 @@
 //! change fails here instead of passing behind an unchanged item name.
 //! A payload shape the scanner cannot resolve is pinned instead as
 //! `variant-caveat <Enum>.<Variant>: <normalized raw payload text>`, never
-//! silently skipped. While the crate is 0.1.x the list only grows; the
-//! reviewed removals are the one exception, listed in `ALIGNMENT_REMOVALS`.
+//! silently skipped. The list only grows; the reviewed removals are the one
+//! exception, listed in `ALIGNMENT_REMOVALS`.
 //! Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.
 //!
 //! The snapshot pins the default surface only: a `pub mod` gated on a
@@ -2009,7 +2009,7 @@ fn snapshot_text(surface: &BTreeSet<String>) -> String {
         "# `field` lines pin the `pub` fields of `JsObject` structs and `patch_object!` structs; `variant` lines pin a public enum's variants and `variant-field` lines pin each payload field (name or index, plus normalized type); `variant-caveat` lines record payload shapes the scanner cannot resolve, with the normalized raw payload text.\n",
     );
     text.push_str(
-        "# While the crate is 0.1.x this list only grows: append items, never remove them.\n# Removals are limited to the reviewed list in `ALIGNMENT_REMOVALS`.\n",
+        "# The list only grows: append items, never remove them.\n# Removals are limited to the reviewed list in `ALIGNMENT_REMOVALS`.\n",
     );
     text.push_str("# Regenerate with `NSH_FLOW_BLESS=1 cargo test --test api`.\n");
 
@@ -2501,8 +2501,8 @@ fn public_surface_matches_the_snapshot() {
     assert!(!surface.is_empty(), "the public surface is empty");
 
     if env::var("NSH_FLOW_BLESS").is_ok_and(|value| value == "1") {
-        // The list only grows while the crate is 0.1.x, except for the
-        // renames this branch reviews below: a removal outside that list is a
+        // The list only grows, except for the reviewed removals in
+        // `ALIGNMENT_REMOVALS` below: a removal outside that list is a
         // breaking change, not a refresh.
         if let Ok(previous) = read_snapshot(&path) {
             let previous: BTreeSet<String> = previous.into_iter().collect();
@@ -2582,7 +2582,7 @@ fn public_surface_matches_the_snapshot() {
     }
 
     message.push_str(
-        "\nWhile the crate is 0.1.x the list only grows. Regenerate it with `NSH_FLOW_BLESS=1 cargo test --test api`.\n",
+        "\nThe list only grows. Regenerate it with `NSH_FLOW_BLESS=1 cargo test --test api`.\n",
     );
 
     panic!("{message}");

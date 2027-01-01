@@ -3,6 +3,35 @@
 All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.3.0](https://github.com/brilliantnz/nsh-flow/compare/v0.2.1...v0.3.0) - 2027-01-01
+
+### Added
+
+- *(flow-view)* add opt-in edge-label collision avoidance ([#146](https://github.com/brilliantnz/nsh-flow/pull/146))
+- *(flow-view)* map the splitter accessibility role ([#145](https://github.com/brilliantnz/nsh-flow/pull/145))
+
+### Fixed
+
+- *(flow-view)* keep the initial fit one-shot and eased ([#154](https://github.com/brilliantnz/nsh-flow/pull/154))
+- *(flow-view)* honor reduced motion for viewport changes ([#143](https://github.com/brilliantnz/nsh-flow/pull/143))
+- *(tests)* wait for the settled live label offset ([#137](https://github.com/brilliantnz/nsh-flow/pull/137))
+- *(edges)* measure SmoothStep hits along the painted arcs ([#136](https://github.com/brilliantnz/nsh-flow/pull/136))
+- *(nodes)* fall back on non-finite declared sizes ([#135](https://github.com/brilliantnz/nsh-flow/pull/135))
+- *(flow-view)* convert armed node presses from view-local points ([#134](https://github.com/brilliantnz/nsh-flow/pull/134))
+
+### Other
+
+- *(flow-view)* elide sub-pixel edges at low zoom ([#152](https://github.com/brilliantnz/nsh-flow/pull/152))
+- *(flow-view)* index hover candidates and cache sampled polylines ([#151](https://github.com/brilliantnz/nsh-flow/pull/151))
+- *(flow-view)* split selection from geometry state ([#150](https://github.com/brilliantnz/nsh-flow/pull/150))
+- *(core)* keep bulk addChanges linear ([#149](https://github.com/brilliantnz/nsh-flow/pull/149))
+- *(flow-view)* memoise PaintZ ancestor resolution ([#148](https://github.com/brilliantnz/nsh-flow/pull/148))
+- *(bridge)* type payload declarations honestly ([#142](https://github.com/brilliantnz/nsh-flow/pull/142))
+- *(flow-view)* derive viewport and focus with linked signals ([#140](https://github.com/brilliantnz/nsh-flow/pull/140))
+- *(core)* make the pure core framework-free in place ([#139](https://github.com/brilliantnz/nsh-flow/pull/139))
+- *(deps)* bump NSH to 0.12.0 ([#138](https://github.com/brilliantnz/nsh-flow/pull/138))
+- *(deps)* bump NSH to 0.11.0 ([#133](https://github.com/brilliantnz/nsh-flow/pull/133))
+
 ## [0.2.1](https://github.com/brilliantnz/nsh-flow/compare/v0.2.0...v0.2.1) - 2026-12-23
 
 ### Fixed
