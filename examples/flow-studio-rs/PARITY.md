@@ -52,15 +52,15 @@ Status is exactly `ported` (same behavior, idiomatic Rust form) or `adapted`
 
 ## File sizes at the last full parity pass
 
-TSX source 6,003 LOC; RS source (src/, tests excluded) about 10,344 LOC — the
+TSX source 7,248 LOC; RS source (src/, tests excluded) about 12,058 LOC — the
 Rust form spells out styles, payloads and handlers the TSX classes compress.
 Per file: App.tsx 9 → lib.rs 44 (+ main.rs 29, the cargo-run entry);
-shell.tsx 86 → shell.rs 145; topbar.tsx 101 → topbar.rs 239; canvas.tsx 590 →
-canvas.rs 960; state.ts 1,345 → state.rs 2,299; catalog.ts 235 → catalog.rs
-569; seed.ts 329 → seed.rs 435; inspector.tsx 1,551 → inspector.rs 2,726;
-node-views.tsx 245 → node_views.rs 348; palette.tsx 103 → palette.rs 219;
-wiretap.tsx 94 → wiretap.rs 202; events.ts 78 → events.rs 164; run.ts 223 →
-run.rs 366; theme.ts 473 → theme.rs 728 (+ theme.json); ui/controls.tsx 381 →
+shell.tsx 86 → shell.rs 145; topbar.tsx 101 → topbar.rs 239; canvas.tsx 759 →
+canvas.rs 1,207; state.ts 1,674 → state.rs 2,859; catalog.ts 235 → catalog.rs
+569; seed.ts 329 → seed.rs 435; inspector.tsx 2,264 → inspector.rs 3,620;
+node-views.tsx 279 → node_views.rs 361; palette.tsx 103 → palette.rs 219;
+wiretap.tsx 94 → wiretap.rs 202; events.ts 78 → events.rs 164; run.ts 235 →
+run.rs 387; theme.ts 473 → theme.rs 728 (+ theme.json); ui/controls.tsx 381 →
 ui/controls.rs 593; ui/chrome.tsx 93 → ui/chrome.rs 130; ui/icon.tsx 16 →
 ui/icon.rs 120; ui/index.ts 39 → ui/mod.rs 7. Tests:
-App.test.tsx 283 → tests/app.rs 511; Visual.test.tsx 25 → Visual.test.tsx 25.
+App.test.tsx 324 → tests/app.rs 587; Visual.test.tsx 25 → Visual.test.tsx 28.

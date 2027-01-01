@@ -528,6 +528,35 @@ fn the_canvas_tab_exposes_the_full_view_option_surface_and_demo_previews() -> Re
         );
     }
 
+    // A selected node with the resize control enabled mounts the control;
+    // the visibility toggle unmounts and remounts it live.
+    app.press("label:node start")?;
+    app.press("Canvas")?;
+    app.press("label:Node resize controls")?;
+    app.wait_for("Resize control visible")?;
+    assert!(
+        app.screen()
+            .layout("id:resize-start-handle-bottom-right")?
+            .is_some(),
+        "enabling node resize controls must mount the selected node's resize control"
+    );
+    app.press("label:Resize control visible")?;
+    app.wait_until("resize control hidden", Duration::from_secs(5), |screen| {
+        screen
+            .layout("id:resize-start-handle-bottom-right")
+            .ok()
+            .flatten()
+            .is_none()
+    })?;
+    app.press("label:Resize control visible")?;
+    app.wait_until("resize control shown", Duration::from_secs(5), |screen| {
+        screen
+            .layout("id:resize-start-handle-bottom-right")
+            .ok()
+            .flatten()
+            .is_some()
+    })?;
+
     app.press("Demos")?;
     app.wait_for("Props canvas")?;
     app.wait_for("Edge text")?;

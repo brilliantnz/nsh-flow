@@ -372,6 +372,8 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                 // Wheel-pan speed, pinch zoom, viewport animation and
                 // select-on-drag are live interaction switches: the Canvas tab
                 // flips them and the very next gesture follows, no remount.
+                // Pinch off->on needs a remount on native-visual platforms
+                // (the pinch binding is built once at mount).
                 .pan_on_scroll_speed(move || crate::state::store().pan_on_scroll_speed.get())
                 .zoom_on_scroll(move || crate::state::store().zoom_on_scroll.get())
                 .zoom_on_pinch(move || crate::state::store().zoom_on_pinch.get())
@@ -999,7 +1001,7 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                         .is_visible(move || crate::state::store().edge_toolbar_visible.get())
                         .edge(move || match crate::state::store().edge_toolbar_anchor.get() {
                             EdgeToolbarAnchor::Edge => Some("notify-merge".to_owned()),
-                            _ => None,
+                            EdgeToolbarAnchor::Selection => None,
                         })
                         .child(edge_quick_actions()),
                 )
@@ -1052,7 +1054,7 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                 .child(dynamic(|| {
                     let _store = crate::state::store();
 
-                    if !crate::state::store().show_resize_controls.get_untracked() {
+                    if !crate::state::store().show_resize_controls.get() {
                         return view().into_element();
                     }
 

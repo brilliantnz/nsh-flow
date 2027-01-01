@@ -1458,8 +1458,10 @@ export function probeController(
 
   if (kind === 'geomEdge') {
     const connection: Connection = { source: 'start', target: 'done' };
+    const before = edges().length;
     const result = Geometry.addEdge(connection, edges());
-    const added = result.some((edge) => edge.id === Geometry.edgeId(connection));
+    const added =
+      result.length > before && result.some((edge) => edge.id === Geometry.edgeId(connection));
 
     probeText.set(`geomEdge length ${result.length} · added ${added}`);
     return;

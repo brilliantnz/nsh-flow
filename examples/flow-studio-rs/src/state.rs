@@ -2307,9 +2307,11 @@ impl Store {
                     target: "done".to_owned(),
                     target_handle: None,
                 };
+                let edges = self.get_edges();
+                let before = edges.len();
                 let added_id = Geometry::edge_id(connection.clone());
-                let result = Geometry::add_edge(connection, self.get_edges());
-                let added = result.iter().any(|edge| edge.id == added_id);
+                let result = Geometry::add_edge(connection, edges);
+                let added = result.len() > before && result.iter().any(|edge| edge.id == added_id);
                 format!("geomEdge length {} · added {added}", result.len())
             }
             ProbeKind::GeomReconnect => {

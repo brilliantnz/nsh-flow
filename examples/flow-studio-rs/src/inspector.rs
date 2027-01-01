@@ -124,8 +124,8 @@ fn side_from_name(name: &str) -> HandleSide {
 fn align_name(align: ToolbarAlign) -> &'static str {
     match align {
         ToolbarAlign::Start => "start",
+        ToolbarAlign::Center => "center",
         ToolbarAlign::End => "end",
-        _ => "center",
     }
 }
 
