@@ -281,3 +281,44 @@ test('the edges list selects an edge from the nothing-selected pane', async () =
   await app.waitFor('Clear markers');
   expect(app.texts()).toContain('filter → branch');
 });
+
+test('the canvas tab exposes the full view option surface and demo previews', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('Canvas');
+  await app.waitFor('Background');
+  await app.waitFor('MiniMap');
+  await app.waitFor('Toolbars');
+  await app.waitFor('Resizer');
+  expect(app.texts()).toContain('Pan speed');
+  expect(app.texts()).toContain('Gap');
+  expect(app.texts()).toContain('Marker color');
+  expect(app.texts()).toContain('Zoom key');
+
+  await app.press('Demos');
+  await app.waitFor('Props canvas');
+  await app.waitFor('Edge text');
+  await app.press('id:demo-toggle-prop-node');
+  await app.waitFor('Props C');
+});
+
+test('controller and geometry probes cover every helper surface', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('id:probe-edge-id');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('edgeId controller')));
+  await app.press('id:probe-zoom-around');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('zoomAround')));
+  await app.press('id:probe-geom-edge');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('geomEdge')));
+  await app.press('id:probe-geom-reconnect');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('geomReconnect')));
+  await app.press('id:viewport-zoom-to');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('1.50×')));
+  await app.press('id:viewport-report-size');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('view size')));
+  await app.press('id:batch-update-nodes');
+  await app.waitUntil(() => app.texts().some((text) => text.includes('updateNodes 2')));
+});

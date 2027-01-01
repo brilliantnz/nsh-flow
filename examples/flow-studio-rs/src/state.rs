@@ -18,12 +18,14 @@ use std::time::Duration;
 use nsh_core::JsonValue;
 use nsh_core::element::Instance;
 use nsh_core::prelude::*;
+use nsh_flow::bridge::{ControllerEdgeUpdate, ControllerNodeUpdate};
 use nsh_flow::{
     BackgroundVariant, ConnectEndEvent, ConnectStartEvent, Connection, ConnectionMode, Controller,
     ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode, ControllerNodePatch,
-    DefaultEdgeOptions, DeleteSet, EdgeIdFormat, EdgeKind, EdgeMarker, FitViewOptions, Geometry,
-    HandleSide, LabelCollision, MarkerType, NodeExtent, PanOnScrollMode, PanelPosition, Point,
-    ReconnectEvent, ReconnectOptions, Rect, SelectionMode, Snapshot, Viewport, ZIndexMode,
+    DefaultEdgeOptions, DeleteSet, EdgeIdFormat, EdgeKind, EdgeMarker, EdgeRender, FitViewOptions,
+    Geometry, HandleSide, LabelCollision, MarkerType, NodeExtent, NodeRender, PanOnScrollMode,
+    PanelPosition, PatchField, Point, ReconnectEvent, ReconnectOptions, Rect, ResizeControlVariant,
+    ResizeDirection, ResizePosition, SelectionMode, Snapshot, ToolbarAlign, Viewport, ZIndexMode,
 };
 
 use crate::catalog::{NodeKind, StudioNodeData, controller_node, kind_spec, node_kind};
@@ -192,6 +194,130 @@ pub(crate) struct Store {
     pub(crate) multi_selection_key_code: Signal<String>,
     /// The uncontrolled demos canvas's viewport.
     pub(crate) demo_viewport: Signal<Viewport>,
+    /// How fast the wheel pans (`panOnScrollSpeed`; default 1).
+    pub(crate) pan_on_scroll_speed: Signal<f64>,
+    /// Whether pinch gestures zoom.
+    pub(crate) zoom_on_pinch: Signal<bool>,
+    /// Whether programmatic viewport changes animate.
+    pub(crate) animate_viewport: Signal<bool>,
+    /// Whether a node drag also selects the dragged node.
+    pub(crate) select_nodes_on_drag: Signal<bool>,
+    /// How fast the view auto-pans near an edge (default 15).
+    pub(crate) auto_pan_speed: Signal<f64>,
+    /// The edge hit width in flow points (default 10).
+    pub(crate) edge_interaction_width: Signal<f64>,
+    /// Whether nodes are keyboard focus stops.
+    pub(crate) nodes_focusable: Signal<bool>,
+    /// Whether edges are keyboard focus stops.
+    pub(crate) edges_focusable: Signal<bool>,
+    /// Whether keyboard accessibility is turned off entirely.
+    pub(crate) disable_keyboard_a11y: Signal<bool>,
+    /// Whether focusing a node auto-pans it into view.
+    pub(crate) auto_pan_on_node_focus: Signal<bool>,
+    /// The zoom activation key's code; empty is the library default.
+    pub(crate) zoom_activation_key_code: Signal<String>,
+    /// The pan activation key's code; empty is the library default.
+    pub(crate) pan_activation_key_code: Signal<String>,
+    /// The default marker color; empty falls back to the token ink.
+    pub(crate) default_marker_color: Signal<String>,
+    /// Extra class for the connection-line container; empty is unset.
+    pub(crate) connection_line_container_class: Signal<String>,
+    /// Where the built-in attribution sits.
+    pub(crate) attribution_position: Signal<PanelPosition>,
+    /// Whether the built-in attribution shows instead of the custom one.
+    pub(crate) built_in_attribution: Signal<bool>,
+    /// The background pattern gap; `None` falls back to the grid token.
+    pub(crate) background_gap: Signal<Option<f64>>,
+    /// The background pattern size; `None` falls back to the grid token.
+    pub(crate) background_size: Signal<Option<f64>>,
+    /// The background pattern's offset x.
+    pub(crate) background_offset_x: Signal<f64>,
+    /// The background pattern's offset y.
+    pub(crate) background_offset_y: Signal<f64>,
+    /// The background pattern color; empty falls back to the token ink.
+    pub(crate) background_color: Signal<String>,
+    /// The background canvas color; empty falls back to the token.
+    pub(crate) background_bg_color: Signal<String>,
+    /// The minimap node fill; empty falls back to the minimap token.
+    pub(crate) minimap_node_color: Signal<String>,
+    /// The minimap node stroke color; empty falls back to the token.
+    pub(crate) minimap_node_stroke_color: Signal<String>,
+    /// The minimap node stroke width; `None` falls back to the default.
+    pub(crate) minimap_node_stroke_width: Signal<Option<f64>>,
+    /// The minimap background color; empty falls back to the token.
+    pub(crate) minimap_bg_color: Signal<String>,
+    /// The minimap mask color; empty falls back to the token.
+    pub(crate) minimap_mask_color: Signal<String>,
+    /// The minimap mask stroke color; empty falls back to the token.
+    pub(crate) minimap_mask_stroke_color: Signal<String>,
+    /// The minimap mask stroke width; `None` falls back to the default.
+    pub(crate) minimap_mask_stroke_width: Signal<Option<f64>>,
+    /// Whether the controls' custom button is disabled.
+    pub(crate) custom_button_disabled: Signal<bool>,
+    /// Whether the controls' custom button is selected.
+    pub(crate) custom_button_selected: Signal<bool>,
+    /// Whether every handle in the node views participates in connections.
+    pub(crate) handle_connectable: Signal<bool>,
+    /// Whether connections may start at those handles.
+    pub(crate) handle_connectable_start: Signal<bool>,
+    /// Whether connections may drop at those handles.
+    pub(crate) handle_connectable_end: Signal<bool>,
+    /// Where the node toolbar slides along its side.
+    pub(crate) node_toolbar_align: Signal<ToolbarAlign>,
+    /// Whether the node toolbar shows.
+    pub(crate) node_toolbar_visible: Signal<bool>,
+    /// Which selection the node toolbar anchors to.
+    pub(crate) node_toolbar_anchor: Signal<NodeToolbarAnchor>,
+    /// Where the edge toolbar slides along its side.
+    pub(crate) edge_toolbar_align: Signal<ToolbarAlign>,
+    /// Whether the edge toolbar shows.
+    pub(crate) edge_toolbar_visible: Signal<bool>,
+    /// Which selection the edge toolbar anchors to.
+    pub(crate) edge_toolbar_anchor: Signal<EdgeToolbarAnchor>,
+    /// The resizer control color; empty falls back to the resizer token.
+    pub(crate) resize_color: Signal<String>,
+    /// Whether the node resizer shows.
+    pub(crate) resizer_visible: Signal<bool>,
+    /// Whether the node resize control shows.
+    pub(crate) resize_control_visible: Signal<bool>,
+    /// The most width a resize may produce; `None` is unbounded.
+    pub(crate) resize_max_width: Signal<Option<f64>>,
+    /// The most height a resize may produce; `None` is unbounded.
+    pub(crate) resize_max_height: Signal<Option<f64>>,
+    /// Whether a resize keeps the node's aspect ratio.
+    pub(crate) resize_keep_aspect: Signal<bool>,
+    /// Whether a resize control scales with the viewport zoom.
+    pub(crate) resize_auto_scale: Signal<bool>,
+    /// Whether resizing is allowed at all.
+    pub(crate) resize_allowed: Signal<bool>,
+    /// Where the resize control sits on the node box.
+    pub(crate) resize_control_position: Signal<ResizePosition>,
+    /// How the resize control is drawn.
+    pub(crate) resize_control_variant: Signal<ResizeControlVariant>,
+    /// The axis the resize control may move; `None` allows both.
+    pub(crate) resize_control_direction: Signal<Option<ResizeDirection>>,
+    /// The demo edge-text label's flow x.
+    pub(crate) edge_text_x: Signal<f64>,
+    /// The demo edge-text label's flow y.
+    pub(crate) edge_text_y: Signal<f64>,
+    /// The demo edge-text label's text.
+    pub(crate) edge_text_label: Signal<String>,
+    /// Whether the demo edge-text label paints its background.
+    pub(crate) edge_text_show_bg: Signal<bool>,
+    /// The demo edge-text background padding.
+    pub(crate) edge_text_bg_padding: Signal<f64>,
+    /// The demo edge-text background corner radius.
+    pub(crate) edge_text_bg_radius: Signal<f64>,
+    /// The demo edge-text color; empty falls back to the token ink.
+    pub(crate) edge_text_color: Signal<String>,
+    /// The viewport portal demo's accessible label.
+    pub(crate) portal_label: Signal<String>,
+    /// The props-only demo canvas's controlled nodes.
+    pub(crate) prop_nodes: Signal<Vec<NodeRender>>,
+    /// The props-only demo canvas's controlled edges.
+    pub(crate) prop_edges: Signal<Vec<EdgeRender>>,
+    /// The props-only demo canvas's default viewport.
+    pub(crate) prop_viewport: Signal<Viewport>,
 
     /// The selected theme preset.
     pub(crate) theme_name: Signal<ThemeName>,
@@ -313,6 +439,26 @@ pub(crate) enum PathOptionKey {
     StepPosition,
 }
 
+/// Which selection the node toolbar anchors to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NodeToolbarAnchor {
+    /// The current selection.
+    Selection,
+    /// The single `start` node.
+    Node,
+    /// The `start` and `filter` nodes together.
+    Nodes,
+}
+
+/// Which selection the edge toolbar anchors to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EdgeToolbarAnchor {
+    /// The current selection.
+    Selection,
+    /// The `notify-merge` edge.
+    Edge,
+}
+
 /// A read-only Controller or Geometry probe for the inspector.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProbeKind {
@@ -324,6 +470,24 @@ pub(crate) enum ProbeKind {
     Connections,
     /// The viewport's initialized flag and value.
     Viewport,
+    /// The nodes intersecting the selected node's box.
+    Intersect,
+    /// The nodes intersecting the fixed probe rect.
+    IntersectRect,
+    /// Whether the selected node intersects the fixed probe rect.
+    NodeIntersect,
+    /// The edge id for a sample connection, controller and geometry.
+    EdgeId,
+    /// The current zoom.
+    Zoom,
+    /// The canvas center through `flowToScreen`.
+    FlowToScreen,
+    /// A zoom around the canvas center through `zoomAroundPoint`.
+    ZoomAround,
+    /// The pure `Geometry::add_edge` result for a sample connection.
+    GeomEdge,
+    /// The pure `Geometry::reconnectEdge` result for the first edge.
+    GeomReconnect,
     /// The canvas center through `screenToFlow`.
     Geometry,
 }
@@ -485,6 +649,89 @@ impl Default for Store {
             selection_key_code: signal(String::new()),
             multi_selection_key_code: signal(String::new()),
             demo_viewport: signal(Viewport::default()),
+            pan_on_scroll_speed: signal(1.0),
+            zoom_on_pinch: signal(true),
+            animate_viewport: signal(true),
+            select_nodes_on_drag: signal(true),
+            auto_pan_speed: signal(15.0),
+            edge_interaction_width: signal(10.0),
+            nodes_focusable: signal(true),
+            edges_focusable: signal(true),
+            disable_keyboard_a11y: signal(false),
+            auto_pan_on_node_focus: signal(true),
+            zoom_activation_key_code: signal(String::new()),
+            pan_activation_key_code: signal(String::new()),
+            default_marker_color: signal(String::new()),
+            connection_line_container_class: signal(String::new()),
+            attribution_position: signal(PanelPosition::BottomLeft),
+            built_in_attribution: signal(false),
+            background_gap: signal(None),
+            background_size: signal(None),
+            background_offset_x: signal(0.0),
+            background_offset_y: signal(0.0),
+            background_color: signal(String::new()),
+            background_bg_color: signal(String::new()),
+            minimap_node_color: signal(String::new()),
+            minimap_node_stroke_color: signal(String::new()),
+            minimap_node_stroke_width: signal(None),
+            minimap_bg_color: signal(String::new()),
+            minimap_mask_color: signal(String::new()),
+            minimap_mask_stroke_color: signal(String::new()),
+            minimap_mask_stroke_width: signal(None),
+            custom_button_disabled: signal(false),
+            custom_button_selected: signal(false),
+            handle_connectable: signal(true),
+            handle_connectable_start: signal(true),
+            handle_connectable_end: signal(true),
+            node_toolbar_align: signal(Align::Center),
+            node_toolbar_visible: signal(true),
+            node_toolbar_anchor: signal(NodeToolbarAnchor::Selection),
+            edge_toolbar_align: signal(Align::Center),
+            edge_toolbar_visible: signal(true),
+            edge_toolbar_anchor: signal(EdgeToolbarAnchor::Selection),
+            resize_color: signal(String::new()),
+            resizer_visible: signal(true),
+            resize_control_visible: signal(true),
+            resize_max_width: signal(None),
+            resize_max_height: signal(None),
+            resize_keep_aspect: signal(false),
+            resize_auto_scale: signal(true),
+            resize_allowed: signal(true),
+            resize_control_position: signal(ResizePosition::BottomRight),
+            resize_control_variant: signal(ResizeControlVariant::Handle),
+            resize_control_direction: signal(None),
+            edge_text_x: signal(50.0),
+            edge_text_y: signal(214.0),
+            edge_text_label: signal("Edge text".to_owned()),
+            edge_text_show_bg: signal(true),
+            edge_text_bg_padding: signal(4.0),
+            edge_text_bg_radius: signal(2.0),
+            edge_text_color: signal(String::new()),
+            portal_label: signal("Viewport annotations".to_owned()),
+            prop_nodes: signal(vec![
+                NodeRender {
+                    width: Some(132.0),
+                    height: Some(44.0),
+                    ..NodeRender::new("prop-a", 12.0, 16.0, "Props A")
+                },
+                NodeRender {
+                    width: Some(132.0),
+                    height: Some(44.0),
+                    ..NodeRender::new("prop-b", 12.0, 84.0, "Props B")
+                },
+            ]),
+            prop_edges: signal(vec![EdgeRender {
+                id: "prop-ab".to_owned(),
+                source: "prop-a".to_owned(),
+                target: "prop-b".to_owned(),
+                data: JsonValue::Null,
+                ..EdgeRender::default()
+            }]),
+            prop_viewport: signal(Viewport {
+                x: 12.0,
+                y: 8.0,
+                zoom: 1.0,
+            }),
             theme_name: signal(ThemeName::Studio),
             theme_radius: signal(SharedString::from("0.375rem")),
             theme_edge_width: signal(SharedString::from("1.5px")),
@@ -1897,6 +2144,14 @@ impl Store {
 
     /// Runs one read-only Controller or Geometry probe and shows its result.
     pub(crate) fn probe_controller(&self, kind: ProbeKind) {
+        // The fixed rect the intersection probes test against: it covers the
+        // seeded graph, so the selected node and most of its neighbours hit it.
+        let probe_rect = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1200.0,
+            height: 700.0,
+        };
         let text = match kind {
             ProbeKind::Bounds => {
                 let bounds = self.controller.with(Controller::get_nodes_bounds);
@@ -1954,6 +2209,135 @@ impl Store {
                     format_viewport(&viewport)
                 )
             }
+            ProbeKind::Intersect => {
+                let id = self
+                    .selected_node()
+                    .map_or_else(|| "branch".to_owned(), |node| node.id);
+                let ids: Vec<String> = self
+                    .controller
+                    .with(|controller| controller.get_intersecting_nodes(id.clone(), None))
+                    .into_iter()
+                    .map(|node| node.id)
+                    .collect();
+                format!(
+                    "intersect {id}: {}",
+                    if ids.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        ids.join(",")
+                    }
+                )
+            }
+            ProbeKind::IntersectRect => {
+                let ids: Vec<String> = self
+                    .controller
+                    .with(|controller| controller.get_intersecting_nodes_in(probe_rect, None))
+                    .into_iter()
+                    .map(|node| node.id)
+                    .collect();
+                format!(
+                    "intersectRect {}×{}: {}",
+                    probe_rect.width,
+                    probe_rect.height,
+                    if ids.is_empty() {
+                        "none".to_owned()
+                    } else {
+                        ids.join(",")
+                    }
+                )
+            }
+            ProbeKind::NodeIntersect => {
+                let id = self
+                    .selected_node()
+                    .map_or_else(|| "branch".to_owned(), |node| node.id);
+                let intersecting = self.controller.with(|controller| {
+                    controller.is_node_intersecting(id.clone(), probe_rect, None)
+                });
+                format!("nodeIntersect {id}: {intersecting}")
+            }
+            ProbeKind::EdgeId => {
+                let connection = Connection {
+                    source: "start".to_owned(),
+                    source_handle: None,
+                    target: "filter".to_owned(),
+                    target_handle: None,
+                };
+                let controller_id = self
+                    .controller
+                    .with(|controller| controller.edge_id(connection.clone()));
+                let geometry_id = Geometry::edge_id(connection);
+                format!("edgeId controller {controller_id} · geometry {geometry_id}")
+            }
+            ProbeKind::Zoom => {
+                let zoom = self.controller.with(Controller::get_zoom);
+                format!("zoom {zoom:.2}×")
+            }
+            ProbeKind::FlowToScreen => {
+                let center = self.canvas_center();
+                let point =
+                    Geometry::flow_to_screen(self.viewport.get_untracked(), center.x, center.y);
+                format!(
+                    "flowToScreen center → {},{}",
+                    point.x.round(),
+                    point.y.round()
+                )
+            }
+            ProbeKind::ZoomAround => {
+                let size = self.effective_canvas_size();
+                let zoom = f64::min(2.5, self.controller.with(Controller::get_zoom) * 1.1);
+                let result = Geometry::zoom_around_point(
+                    self.viewport.get_untracked(),
+                    size.width / 2.0,
+                    size.height / 2.0,
+                    zoom,
+                    Some(0.2),
+                    Some(2.5),
+                );
+                format!(
+                    "zoomAround → x {}, y {}, {:.2}×",
+                    result.x.round(),
+                    result.y.round(),
+                    result.zoom
+                )
+            }
+            ProbeKind::GeomEdge => {
+                let connection = Connection {
+                    source: "start".to_owned(),
+                    source_handle: None,
+                    target: "done".to_owned(),
+                    target_handle: None,
+                };
+                let added_id = Geometry::edge_id(connection.clone());
+                let result = Geometry::add_edge(connection, self.get_edges());
+                let added = result.iter().any(|edge| edge.id == added_id);
+                format!("geomEdge length {} · added {added}", result.len())
+            }
+            ProbeKind::GeomReconnect => {
+                let edges = self.get_edges();
+                match edges.first().cloned() {
+                    None => "geomReconnect: no edges".to_owned(),
+                    Some(first) => {
+                        let connection = Connection {
+                            source: "start".to_owned(),
+                            source_handle: None,
+                            target: "filter".to_owned(),
+                            target_handle: None,
+                        };
+                        let result = Geometry::reconnect_edge(
+                            first,
+                            connection,
+                            edges,
+                            ReconnectOptions::default(),
+                        );
+                        let first_id = result.first().map_or("none", |edge| edge.id.as_str());
+                        let reconnected = result.last().map_or("none", |edge| edge.id.as_str());
+                        format!(
+                            "geomReconnect first {first_id} · length {} · reconnected {reconnected}",
+                            result.len()
+                        )
+                    }
+                }
+            }
             ProbeKind::Geometry => {
                 let size = self.effective_canvas_size();
                 let point = Geometry::screen_to_flow(
@@ -1970,6 +2354,181 @@ impl Store {
         };
 
         self.probe_text.set(text);
+    }
+
+    /// Zooms the controller's viewport in one step around the view center.
+    pub(crate) fn zoom_in_viewport(&self) {
+        self.note_viewport_gesture();
+        self.mutate(|controller| controller.zoom_in());
+    }
+
+    /// Zooms the controller's viewport out one step around the view center.
+    pub(crate) fn zoom_out_viewport(&self) {
+        self.note_viewport_gesture();
+        self.mutate(|controller| controller.zoom_out());
+    }
+
+    /// Zooms the controller's viewport to 1.5× around the view center.
+    pub(crate) fn zoom_to_viewport(&self) {
+        self.note_viewport_gesture();
+        self.mutate(|controller| controller.zoom_to(1.5));
+    }
+
+    /// Centers the view on the selected node's box (the start node when
+    /// nothing is selected).
+    pub(crate) fn center_view_selection(&self) {
+        self.note_viewport_gesture();
+
+        let node = self.selected_node().or_else(|| self.node_by_id("start"));
+        let width = node.as_ref().and_then(|node| node.width).unwrap_or(150.0);
+        let height = node.as_ref().and_then(|node| node.height).unwrap_or(56.0);
+        let center_x = node.as_ref().map_or(0.0, |node| node.x) + width / 2.0;
+        let center_y = node.as_ref().map_or(0.0, |node| node.y) + height / 2.0;
+        let zoom = self.controller.with(Controller::get_zoom);
+
+        self.mutate(|controller| controller.set_center(center_x, center_y, Some(zoom)));
+    }
+
+    /// Fits the fixed 1200×700 flow rect into the view.
+    pub(crate) fn fit_bounds_view(&self) {
+        self.note_viewport_gesture();
+        self.mutate(|controller| {
+            controller.fit_bounds(
+                Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 1200.0,
+                    height: 700.0,
+                },
+                None,
+            );
+        });
+    }
+
+    /// Reports the effective canvas size to the controller and shows
+    /// whether it took.
+    pub(crate) fn report_view_size(&self) {
+        let size = self.effective_canvas_size();
+
+        self.mutate(|controller| controller.set_view_size(size.width, size.height));
+        let initialized = self
+            .controller
+            .with(|controller| controller.viewport_initialized());
+        self.probe_text.set(format!(
+            "view size {}×{} · initialized {initialized}",
+            size.width, size.height
+        ));
+    }
+
+    /// Exercises the batched `update_nodes` path. A label patch writes the
+    /// node's `label` data key, so patching each label back onto itself
+    /// keeps every other field (and the picture) unchanged while the batch
+    /// still lands in one notification.
+    pub(crate) fn batch_update_nodes(&self) {
+        let start_label = self
+            .node_by_id("start")
+            .and_then(|node| node.label)
+            .unwrap_or_else(|| "Webhook".to_owned());
+        let filter_label = self
+            .node_by_id("filter")
+            .and_then(|node| node.label)
+            .unwrap_or_else(|| "Rate limit".to_owned());
+
+        self.mutate(|controller| {
+            controller.update_nodes(vec![
+                ControllerNodeUpdate {
+                    id: "start".to_owned(),
+                    patch: ControllerNodePatch {
+                        label: PatchField::Set(start_label),
+                        ..Default::default()
+                    },
+                },
+                ControllerNodeUpdate {
+                    id: "filter".to_owned(),
+                    patch: ControllerNodePatch {
+                        label: PatchField::Set(filter_label),
+                        ..Default::default()
+                    },
+                },
+            ]);
+        });
+        self.probe_text.set("updateNodes 2".to_owned());
+    }
+
+    /// Exercises the batched `update_edges` path. Each patch rewrites the
+    /// edge's current selection flag, so the batch changes nothing visually
+    /// whichever edge the user has selected, but still goes through
+    /// `update_edges` once.
+    pub(crate) fn batch_update_edges(&self) {
+        let notify_selected = self
+            .get_edge("notify-merge")
+            .is_some_and(|edge| edge.selected);
+        let ticket_selected = self
+            .get_edge("ticket-merge")
+            .is_some_and(|edge| edge.selected);
+
+        self.mutate(|controller| {
+            controller.update_edges(vec![
+                ControllerEdgeUpdate {
+                    id: "notify-merge".to_owned(),
+                    patch: ControllerEdgePatch {
+                        selected: PatchField::Set(notify_selected),
+                        ..Default::default()
+                    },
+                },
+                ControllerEdgeUpdate {
+                    id: "ticket-merge".to_owned(),
+                    patch: ControllerEdgePatch {
+                        selected: PatchField::Set(ticket_selected),
+                        ..Default::default()
+                    },
+                },
+            ]);
+        });
+        self.probe_text.set("updateEdges 2".to_owned());
+    }
+
+    /// Merges a probe key into the selected edge's data (`notify-merge`
+    /// when none is selected).
+    pub(crate) fn patch_selected_edge_data(&self) {
+        let id = self
+            .selected_edge()
+            .map_or_else(|| "notify-merge".to_owned(), |edge| edge.id);
+        let data = json_object(&[("probe", JsonValue::from("edge data"))]);
+
+        self.mutate(|controller| controller.update_edge_data(id.clone(), data, None));
+        self.probe_text.set(format!("updateEdgeData {id} · probe"));
+    }
+
+    /// Toggles a third node (and its edge) in the props-only demo graph.
+    pub(crate) fn toggle_prop_node(&self) {
+        let mut nodes = self.prop_nodes.get_untracked();
+
+        if nodes.iter().any(|node| node.id == "prop-c") {
+            nodes.retain(|node| node.id != "prop-c");
+            self.prop_nodes.set(nodes);
+
+            let mut edges = self.prop_edges.get_untracked();
+            edges.retain(|edge| edge.id != "prop-bc");
+            self.prop_edges.set(edges);
+            return;
+        }
+
+        let mut node = NodeRender::new("prop-c", 12.0, 152.0, "Props C");
+        node.width = Some(132.0);
+        node.height = Some(44.0);
+        nodes.push(node);
+        self.prop_nodes.set(nodes);
+
+        let mut edges = self.prop_edges.get_untracked();
+        edges.push(EdgeRender {
+            id: "prop-bc".to_owned(),
+            source: "prop-b".to_owned(),
+            target: "prop-c".to_owned(),
+            data: JsonValue::Null,
+            ..EdgeRender::default()
+        });
+        self.prop_edges.set(edges);
     }
 
     /// Spreads the five edge routes across the graph.

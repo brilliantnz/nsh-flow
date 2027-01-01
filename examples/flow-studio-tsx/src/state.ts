@@ -4,6 +4,7 @@ import { computed, signal, windowSize } from 'nsh';
 import {
   Controller,
   Geometry,
+  type Align,
   type BackgroundVariant,
   type ConnectEndEvent,
   type ConnectStartEvent,
@@ -26,6 +27,8 @@ import {
   type Point,
   type ReconnectEvent,
   type Rect,
+  type ResizeDirection,
+  type ResizePosition,
   type SelectionMode,
   type Snapshot,
   type Viewport,
@@ -997,6 +1000,111 @@ export const selectionKeyCode = signal('');
 export const multiSelectionKeyCode = signal('');
 export const demoViewport = signal<Viewport>({ x: 0, y: 0, zoom: 1 });
 
+// Further canvas, overlay and demo props, wired by the canvas and inspector.
+// Every default here preserves the behavior the studio showed before these
+// signals existed, so flipping one on is the only way the picture changes.
+// The `null`/`''` strings and numbers are the unset form: the canvas and
+// overlays read them as "fall back to the theme token or built-in default",
+// which keeps the token-driven look until a value is typed in.
+export const panOnScrollSpeed = signal(1);
+export const zoomOnPinch = signal(true);
+export const animateViewport = signal(true);
+export const selectNodesOnDrag = signal(true);
+export const autoPanSpeed = signal(15);
+export const edgeInteractionWidth = signal(10);
+export const nodesFocusable = signal(true);
+export const edgesFocusable = signal(true);
+export const disableKeyboardA11y = signal(false);
+export const autoPanOnNodeFocus = signal(true);
+export const zoomActivationKeyCode = signal('');
+export const panActivationKeyCode = signal('');
+export const defaultMarkerColor = signal('');
+export const connectionLineContainerClass = signal('');
+export const attributionPosition = signal<PanelPosition>('bottomLeft');
+export const builtInAttribution = signal(false);
+// Background pattern: a `null` gap/size falls back to the theme's grid
+// tokens, and an empty color string falls back to the token ink.
+export const backgroundGap = signal<number | null>(null);
+export const backgroundSize = signal<number | null>(null);
+export const backgroundOffsetX = signal(0);
+export const backgroundOffsetY = signal(0);
+export const backgroundColor = signal('');
+export const backgroundBgColor = signal('');
+// MiniMap inks and stroke widths: `''`/`null` falls back to the minimap
+// theme tokens and built-in widths.
+export const minimapNodeColor = signal('');
+export const minimapNodeStrokeColor = signal('');
+export const minimapNodeStrokeWidth = signal<number | null>(null);
+export const minimapBgColor = signal('');
+export const minimapMaskColor = signal('');
+export const minimapMaskStrokeColor = signal('');
+export const minimapMaskStrokeWidth = signal<number | null>(null);
+export const customButtonDisabled = signal(false);
+export const customButtonSelected = signal(false);
+// Handle connectability: the per-handle gates every node view passes, so
+// the Inspector can close connections at one end of a handle at a time.
+export const handleConnectable = signal(true);
+export const handleConnectableStart = signal(true);
+export const handleConnectableEnd = signal(true);
+// Toolbars: alignment plus which selection the toolbar anchors to.
+export const nodeToolbarAlign = signal<Align>('center');
+export const nodeToolbarVisible = signal(true);
+export const nodeToolbarAnchor = signal<'selection' | 'node' | 'nodes'>('selection');
+export const edgeToolbarAlign = signal<Align>('center');
+export const edgeToolbarVisible = signal(true);
+export const edgeToolbarAnchor = signal<'selection' | 'edge'>('selection');
+// Resizer and resize control: an empty color and `null` max sizes fall back
+// to the resizer tokens and the unbounded defaults.
+export const resizeColor = signal('');
+export const resizerVisible = signal(true);
+export const resizeControlVisible = signal(true);
+export const resizeMaxWidth = signal<number | null>(null);
+export const resizeMaxHeight = signal<number | null>(null);
+export const resizeKeepAspect = signal(false);
+export const resizeAutoScale = signal(true);
+export const resizeAllowed = signal(true);
+export const resizeControlPosition = signal<ResizePosition>('bottomRight');
+export const resizeControlVariant = signal<'handle' | 'line'>('handle');
+export const resizeControlDirection = signal<ResizeDirection | null>(null);
+// EdgeText demo: the standalone label placed in flow points on the canvas.
+export const edgeTextX = signal(50);
+export const edgeTextY = signal(214);
+export const edgeTextLabel = signal('Edge text');
+export const edgeTextShowBg = signal(true);
+export const edgeTextBgPadding = signal(4);
+export const edgeTextBgRadius = signal(2);
+export const edgeTextColor = signal('');
+// ViewportPortal demo: the annotations layer's accessible label.
+export const portalLabel = signal('Viewport annotations');
+// Props-only canvas demo: a graph driven by the view's own `nodes`, `edges`
+// and `defaultViewport` props instead of a controller.
+export const propNodes = signal<NodeRender[]>([
+  {
+    id: 'prop-a',
+    x: 12,
+    y: 16,
+    width: 132,
+    height: 44,
+    selected: false,
+    label: 'Props A',
+    data: null,
+  },
+  {
+    id: 'prop-b',
+    x: 12,
+    y: 84,
+    width: 132,
+    height: 44,
+    selected: false,
+    label: 'Props B',
+    data: null,
+  },
+]);
+export const propEdges = signal<EdgeRender[]>([
+  { id: 'prop-ab', source: 'prop-a', target: 'prop-b', selected: false, data: null },
+]);
+export const propViewport = signal<Viewport>({ x: 12, y: 8, zoom: 1 });
+
 /** The flow-space rectangle dragged nodes stay inside. */
 export const NODE_EXTENT: Rect = { x: -200, y: -200, width: 1800, height: 1400 };
 
@@ -1222,8 +1330,26 @@ export const probeText = signal('ready');
 
 /** Runs one read-only Controller or Geometry probe and shows its result. */
 export function probeController(
-  kind: 'bounds' | 'measure' | 'connections' | 'viewport' | 'geometry',
+  kind:
+    | 'bounds'
+    | 'measure'
+    | 'connections'
+    | 'viewport'
+    | 'geometry'
+    | 'intersect'
+    | 'intersectRect'
+    | 'nodeIntersect'
+    | 'edgeId'
+    | 'zoom'
+    | 'flowToScreen'
+    | 'zoomAround'
+    | 'geomEdge'
+    | 'geomReconnect',
 ): void {
+  // The fixed rect the intersection probes test against: it covers the
+  // seeded graph, so the selected node and most of its neighbours hit it.
+  const probeRect: Rect = { x: 0, y: 0, width: 1200, height: 700 };
+
   if (kind === 'bounds') {
     const box = flow.getNodesBounds();
 
@@ -1266,10 +1392,211 @@ export function probeController(
     return;
   }
 
+  if (kind === 'intersect') {
+    const id = selectedNode()?.id ?? 'branch';
+    const ids = flow.getIntersectingNodes(id).map((node) => node.id);
+
+    probeText.set(`intersect ${id}: ${ids.join(',') || 'none'}`);
+    return;
+  }
+
+  if (kind === 'intersectRect') {
+    const ids = flow.getIntersectingNodesIn(probeRect).map((node) => node.id);
+
+    probeText.set(
+      `intersectRect ${probeRect.width}×${probeRect.height}: ${ids.join(',') || 'none'}`,
+    );
+    return;
+  }
+
+  if (kind === 'nodeIntersect') {
+    const id = selectedNode()?.id ?? 'branch';
+
+    probeText.set(`nodeIntersect ${id}: ${flow.isNodeIntersecting(id, probeRect)}`);
+    return;
+  }
+
+  if (kind === 'edgeId') {
+    const connection: Connection = { source: 'start', target: 'filter' };
+
+    probeText.set(
+      `edgeId controller ${flow.edgeId(connection)} · geometry ${Geometry.edgeId(connection)}`,
+    );
+    return;
+  }
+
+  if (kind === 'zoom') {
+    probeText.set(`zoom ${flow.getZoom().toFixed(2)}×`);
+    return;
+  }
+
+  if (kind === 'flowToScreen') {
+    const center = canvasCenter();
+    const point = Geometry.flowToScreen(viewport(), center.x, center.y);
+
+    probeText.set(`flowToScreen center → ${Math.round(point.x)},${Math.round(point.y)}`);
+    return;
+  }
+
+  if (kind === 'zoomAround') {
+    const size = effectiveCanvasSize();
+    const zoom = Math.min(2.5, flow.getZoom() * 1.1);
+    const result = Geometry.zoomAroundPoint(
+      viewport(),
+      size.width / 2,
+      size.height / 2,
+      zoom,
+      0.2,
+      2.5,
+    );
+
+    probeText.set(
+      `zoomAround → x ${Math.round(result.x)}, y ${Math.round(result.y)}, ${result.zoom.toFixed(2)}×`,
+    );
+    return;
+  }
+
+  if (kind === 'geomEdge') {
+    const connection: Connection = { source: 'start', target: 'done' };
+    const result = Geometry.addEdge(connection, edges());
+    const added = result.some((edge) => edge.id === Geometry.edgeId(connection));
+
+    probeText.set(`geomEdge length ${result.length} · added ${added}`);
+    return;
+  }
+
+  if (kind === 'geomReconnect') {
+    const first = edges()[0];
+
+    if (!first) {
+      probeText.set('geomReconnect: no edges');
+      return;
+    }
+
+    const result = Geometry.reconnectEdge(first, { source: 'start', target: 'filter' }, edges(), {
+      shouldReplaceId: true,
+    });
+    const reconnected = result[result.length - 1];
+
+    probeText.set(
+      `geomReconnect first ${result[0]?.id ?? 'none'} · length ${result.length} · reconnected ${reconnected?.id ?? 'none'}`,
+    );
+    return;
+  }
+
   const size = effectiveCanvasSize();
   const point = Geometry.screenToFlow(viewport(), size.width / 2, size.height / 2);
 
   probeText.set(`screenToFlow center → ${Math.round(point.x)},${Math.round(point.y)}`);
+}
+
+/** Zooms the controller's viewport in one step around the view center. */
+export function zoomInViewport(): void {
+  noteViewportGesture();
+  flow.zoomIn();
+}
+
+/** Zooms the controller's viewport out one step around the view center. */
+export function zoomOutViewport(): void {
+  noteViewportGesture();
+  flow.zoomOut();
+}
+
+/** Zooms the controller's viewport to 1.5× around the view center. */
+export function zoomToViewport(): void {
+  noteViewportGesture();
+  flow.zoomTo(1.5);
+}
+
+/** Centers the view on the selected node's box (the start node when nothing is selected). */
+export function centerViewSelection(): void {
+  noteViewportGesture();
+
+  const node = selectedNode() ?? nodeById('start');
+  const width = node?.width ?? 150;
+  const height = node?.height ?? 56;
+  const centerX = (node?.x ?? 0) + width / 2;
+  const centerY = (node?.y ?? 0) + height / 2;
+
+  flow.setCenter(centerX, centerY, flow.getZoom());
+}
+
+/** Fits the fixed 1200×700 flow rect into the view. */
+export function fitBoundsView(): void {
+  noteViewportGesture();
+  flow.fitBounds({ x: 0, y: 0, width: 1200, height: 700 });
+}
+
+/** Reports the effective canvas size to the controller and shows whether it took. */
+export function reportViewSize(): void {
+  const size = effectiveCanvasSize();
+
+  flow.setViewSize(size.width, size.height);
+  probeText.set(
+    `view size ${size.width}×${size.height} · initialized ${flow.viewportInitialized()}`,
+  );
+}
+
+/**
+ * Exercises the batched `updateNodes` path. A label patch writes the node's
+ * `label` data key, so patching each label back onto itself keeps every
+ * other field (and the picture) unchanged while the batch still lands in
+ * one notification.
+ */
+export function batchUpdateNodes(): void {
+  flow.updateNodes([
+    { id: 'start', patch: { label: nodeById('start')?.label ?? 'Webhook' } },
+    { id: 'filter', patch: { label: nodeById('filter')?.label ?? 'Rate limit' } },
+  ]);
+  probeText.set('updateNodes 2');
+}
+
+/**
+ * Exercises the batched `updateEdges` path. Each patch rewrites the edge's
+ * current selection flag, so the batch changes nothing visually whichever
+ * edge the user has selected, but still goes through `updateEdges` once.
+ */
+export function batchUpdateEdges(): void {
+  flow.updateEdges([
+    { id: 'notify-merge', patch: { selected: edgeById('notify-merge')?.selected ?? false } },
+    { id: 'ticket-merge', patch: { selected: edgeById('ticket-merge')?.selected ?? false } },
+  ]);
+  probeText.set('updateEdges 2');
+}
+
+/** Merges a probe key into the selected edge's data (notify-merge when none is selected). */
+export function patchSelectedEdgeData(): void {
+  const id = selectedEdge()?.id ?? 'notify-merge';
+
+  flow.updateEdgeData(id, { probe: 'edge data' });
+  probeText.set(`updateEdgeData ${id} · probe`);
+}
+
+/** Toggles a third node (and its edge) in the props-only demo graph. */
+export function togglePropNode(): void {
+  if (propNodes().some((node) => node.id === 'prop-c')) {
+    propNodes.set(propNodes().filter((node) => node.id !== 'prop-c'));
+    propEdges.set(propEdges().filter((edge) => edge.id !== 'prop-bc'));
+    return;
+  }
+
+  propNodes.set([
+    ...propNodes(),
+    {
+      id: 'prop-c',
+      x: 12,
+      y: 152,
+      width: 132,
+      height: 44,
+      selected: false,
+      label: 'Props C',
+      data: null,
+    },
+  ]);
+  propEdges.set([
+    ...propEdges(),
+    { id: 'prop-bc', source: 'prop-b', target: 'prop-c', selected: false, data: null },
+  ]);
 }
 
 /** Spreads the five edge routes across the graph. */

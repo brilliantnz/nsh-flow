@@ -18,6 +18,7 @@ import {
   NshFlowView,
   type ConnectionLineRender,
   type EdgeRender,
+  type NodeResizeEvent,
 } from 'nsh-flow';
 import { ArrowRightLeft, Copy, Grid3x3, Play, Route, Trash2 } from 'nsh-icon-lucide';
 import { nodeKind } from './catalog';
@@ -25,12 +26,26 @@ import { recordEvent } from './events';
 import { NodeCard } from './node-views';
 import { runOrder, runStatus, runStep, startRun } from './run';
 import {
+  animateViewport,
+  attributionPosition,
   autoPanOnConnect,
-  allowCycles,
   autoPanOnNodeDrag,
+  autoPanOnNodeFocus,
   autoPanOnSelection,
+  autoPanSpeed,
+  allowCycles,
+  backgroundBgColor,
+  backgroundColor,
+  backgroundGap,
+  backgroundOffsetX,
+  backgroundOffsetY,
+  backgroundSize,
+  builtInAttribution,
+  connectionLineContainerClass,
   connectionLineKind,
   connectionRadius,
+  customButtonDisabled,
+  customButtonSelected,
   customConnectionLine,
   connectionMode,
   connectOnClick,
@@ -38,9 +53,16 @@ import {
   culling,
   dashFrameRate,
   decideDelete,
+  defaultMarkerColor,
   deleteSelected,
   deleteKeyCode,
+  disableKeyboardA11y,
   duplicateSelected,
+  edgeInteractionWidth,
+  edgeToolbarAlign,
+  edgeToolbarAnchor,
+  edgeToolbarVisible,
+  edgesFocusable,
   edgesReconnectable,
   elevateEdges,
   elevateNodes,
@@ -57,24 +79,49 @@ import {
   liveTracking,
   loadSeed,
   maxConnections,
+  minimapBgColor,
   minimapInversePan,
+  minimapMaskColor,
+  minimapMaskStrokeColor,
+  minimapMaskStrokeWidth,
+  minimapNodeColor,
+  minimapNodeStrokeColor,
+  minimapNodeStrokeWidth,
   minimapZoomStep,
   multiSelectionKeyCode,
   nodeById,
+  nodeToolbarAlign,
+  nodeToolbarAnchor,
+  nodeToolbarVisible,
   NODE_EXTENT,
   nodesConnectable,
   nodesDraggable,
+  nodesFocusable,
   noteConnectStart,
   noteNodeDrag,
+  panActivationKeyCode,
   panOnDrag,
   panOnScroll,
   panOnScrollMode,
+  panOnScrollSpeed,
   reconnectEdge,
   reconnectRadius,
   recordVerbose,
+  resizeAllowed,
+  resizeAutoScale,
+  resizeColor,
+  resizeControlDirection,
+  resizeControlPosition,
+  resizeControlVariant,
+  resizeControlVisible,
+  resizeKeepAspect,
+  resizeMaxHeight,
+  resizeMaxWidth,
+  resizerVisible,
   reverseEdge,
   selectedEdge,
   selectedGroupId,
+  selectNodesOnDrag,
   selectionMode,
   selectionOnDrag,
   selectionKeyCode,
@@ -92,7 +139,9 @@ import {
   translateExtentOn,
   viewport,
   zIndexMode,
+  zoomActivationKeyCode,
   zoomOnDoubleClick,
+  zoomOnPinch,
   zoomOnScroll,
 } from './state';
 import { Badge, Icon, IconButton } from './ui';
@@ -251,6 +300,16 @@ function CustomPreviewLine(render: ConnectionLineRender) {
   );
 }
 
+// The resizer and the single resize control share one wiretap format, so a
+// resize reads the same in the log whichever control drove it.
+function recordResize(phase: 'start' | 'resize' | 'end', event: NodeResizeEvent): void {
+  recordEvent(
+    'resize',
+    `resizer ${phase}`,
+    `${event.node.id} ${Math.round(event.params.width)}×${Math.round(event.params.height)}`,
+  );
+}
+
 // The controlled canvas wires every live view option from the store. Label
 // collision is opt-in: Off (unset) keeps built-in labels on their route
 // midpoint, Hide moves colliding labels along the route or drops them, and
@@ -270,6 +329,16 @@ export function Canvas() {
         // Ease the mount fit into the graph like the Fit button; reduced
         // motion lands it at once. The library's fitViewOptions.animate.
         fitViewOptions={{ padding: FIT_PADDING, minZoom: 0.2, maxZoom: 1.2, animate: true }}
+        // Zoom range, node origin and press thresholds are mount-time
+        // constants here: they state the studio's current effective
+        // defaults (the controller's 0.2–2.5 range, top-left origin, a
+        // 1-point press slop) explicitly, so the readout matches the view.
+        minZoom={0.2}
+        maxZoom={2.5}
+        nodeOrigin={{ x: 0, y: 0 }}
+        nodeDragThreshold={1}
+        paneDragThreshold={1}
+        connectionDragThreshold={1}
         renderNode={(node) => <NodeCard node={node} />}
         snapToGrid={snapEnabled()}
         snapGrid={{ x: 16, y: 16 }}
@@ -283,8 +352,15 @@ export function Canvas() {
         selectionMode={selectionMode()}
         selectionOnDrag={selectionOnDrag()}
         panOnScroll={panOnScroll()}
+        // Wheel-pan speed, pinch zoom, viewport animation and
+        // select-on-drag are live interaction switches: the Canvas tab
+        // flips them and the very next gesture follows, no remount.
+        panOnScrollSpeed={panOnScrollSpeed()}
         zoomOnScroll={zoomOnScroll()}
+        zoomOnPinch={zoomOnPinch()}
         zoomOnDoubleClick={zoomOnDoubleClick()}
+        animateViewport={animateViewport()}
+        selectNodesOnDrag={selectNodesOnDrag()}
         zIndexMode={zIndexMode()}
         elevateNodesOnSelect={elevateNodes()}
         elevateEdgesOnSelect={elevateEdges()}
@@ -302,22 +378,42 @@ export function Canvas() {
         deleteKeyCode={deleteKeyCode() || undefined}
         selectionKeyCode={selectionKeyCode() || undefined}
         multiSelectionKeyCode={multiSelectionKeyCode() || undefined}
+        // Keyboard focus stops and the wheel-activation modifiers: an
+        // empty activation key stays unset (wheel always zooms/pans),
+        // while a typed key gates the matching wheel gesture to it.
+        nodesFocusable={nodesFocusable()}
+        edgesFocusable={edgesFocusable()}
+        disableKeyboardA11y={disableKeyboardA11y()}
+        autoPanOnNodeFocus={autoPanOnNodeFocus()}
+        zoomActivationKeyCode={zoomActivationKeyCode() || undefined}
+        panActivationKeyCode={panActivationKeyCode() || undefined}
         connectOnClick={connectOnClick()}
         edgesReconnectable={edgesReconnectable()}
         liveTracking={liveTracking()}
         autoPanOnNodeDrag={autoPanOnNodeDrag()}
         autoPanOnConnect={autoPanOnConnect()}
         autoPanOnSelection={autoPanOnSelection()}
+        // One speed for every auto-pan gesture, and the edge hit width
+        // that decides how near a press must land to grab an edge.
+        autoPanSpeed={autoPanSpeed()}
+        edgeInteractionWidth={edgeInteractionWidth()}
         connectionLineKind={connectionLineKind()}
         connectionLineStyle={{ dashed: true }}
         connectionLineComponent={customConnectionLine() ? CustomPreviewLine : undefined}
+        // Empty strings fall back to the marker token / no container
+        // class, so the default ink and line look are unchanged.
+        defaultMarkerColor={defaultMarkerColor() || undefined}
+        connectionLineContainerClass={connectionLineContainerClass() || undefined}
         defaultEdgeOptions={{ markerEnd: { kind: 'arrowClosed' } }}
         ariaLabelConfig={{
           flow: 'Flow Studio canvas',
           nodeToolbar: 'Node actions',
           edgeToolbar: 'Edge actions',
         }}
-        attribution={false}
+        // Built-in attribution only when the Chrome toggle asks for it;
+        // otherwise the custom mark below stays the default visual.
+        attribution={builtInAttribution()}
+        attributionPosition={attributionPosition()}
         beforeDelete={decideDelete}
         onMoveStart={(event) => {
           noteViewportGesture();
@@ -368,6 +464,23 @@ export function Canvas() {
             `${Math.round(event.position.x)},${Math.round(event.position.y)}`,
           )
         }
+        // A non-primary button click: filed under its target (pane,
+        // node or edge) with the button and flow position, like the
+        // context-menu wiretap lines but for middle/back/forward clicks.
+        onAuxClick={(event) => {
+          const category = event.node ? 'node' : event.edge ? 'edge' : 'viewport';
+          const target = event.node
+            ? `node ${event.node.id}`
+            : event.edge
+              ? `edge ${event.edge.id}`
+              : 'pane';
+
+          recordEvent(
+            category,
+            'aux click',
+            `${event.button} native ${event.nativeButton ?? '-'} ${target} @ ${Math.round(event.position.x)},${Math.round(event.position.y)}`,
+          );
+        }}
         onNodeClick={(event) => recordEvent('node', 'click', event.node.id)}
         onNodeDoubleClick={(event) => recordEvent('node', 'double click', event.node.id)}
         onNodeContextMenu={(event) =>
@@ -465,7 +578,16 @@ export function Canvas() {
 
         <NshFlowEdgeType kind="wire" render={(edge) => <EdgeTag edge={edge} />} />
 
-        <NshFlowBackground variant={gridVariant()} />
+        {/* Pattern gap/size/color fall back to the grid theme tokens
+            while unset, so the studio look only changes when typed in. */}
+        <NshFlowBackground
+          variant={gridVariant()}
+          gap={backgroundGap() ?? undefined}
+          size={backgroundSize() ?? undefined}
+          offset={{ x: backgroundOffsetX(), y: backgroundOffsetY() }}
+          color={backgroundColor() || undefined}
+          bgColor={backgroundBgColor() || undefined}
+        />
 
         <NshFlowControls
           position="topRight"
@@ -489,8 +611,12 @@ export function Canvas() {
             recordEvent('viewport', 'controls', `interactive ${value}`)
           }
         >
+          {/* The custom button's disabled/selected states are live
+              toggles: disabled refuses presses, selected reads as on. */}
           <NshFlowControlButton
             label="Cycle grid"
+            disabled={customButtonDisabled()}
+            selected={customButtonSelected()}
             onPress={() =>
               gridVariant.update((current) =>
                 current === 'dots' ? 'lines' : current === 'lines' ? 'cross' : 'dots',
@@ -501,6 +627,9 @@ export function Canvas() {
           </NshFlowControlButton>
         </NshFlowControls>
 
+        {/* Node/mask inks and stroke widths stay unset (token-driven)
+            until the Canvas tab types a value; empty/null passes
+            undefined so the minimap theme roles still apply. */}
         <NshFlowMiniMap
           position="bottomRight"
           width={148}
@@ -512,13 +641,24 @@ export function Canvas() {
           zoomStep={minimapZoomStep()}
           inversePan={minimapInversePan()}
           offsetScale={6}
+          nodeColor={minimapNodeColor() || undefined}
+          nodeStrokeColor={minimapNodeStrokeColor() || undefined}
+          nodeStrokeWidth={minimapNodeStrokeWidth() ?? undefined}
+          bgColor={minimapBgColor() || undefined}
+          maskColor={minimapMaskColor() || undefined}
+          maskStrokeColor={minimapMaskStrokeColor() || undefined}
+          maskStrokeWidth={minimapMaskStrokeWidth() ?? undefined}
           ariaLabel="Flow minimap"
           onNodePress={(node) =>
             flow.setCenter(node.x + (node.width ?? 150) / 2, node.y + (node.height ?? 56) / 2)
           }
         />
 
-        <NshFlowAttribution position="bottomLeft" label="Flow Studio · nsh-flow" />
+        {/* The custom mark is the default attribution; it yields only
+            when the built-in one is switched on above. */}
+        <If when={!builtInAttribution()}>
+          <NshFlowAttribution position={attributionPosition()} label="Flow Studio · nsh-flow" />
+        </If>
 
         <NshFlowPanel position={statusPanelPosition()} label="Canvas status">
           <CanvasStatus />
@@ -531,41 +671,50 @@ export function Canvas() {
           </Text>
         </NshFlowPanel>
 
-        <NshFlowNodeToolbar position="top" offset={6}>
+        {/* Toolbars normally follow the selection; the Chrome anchor
+            choices pin them to a fixed node(s) / the notify-merge edge,
+            with alignment and visibility controlled live. */}
+        <NshFlowNodeToolbar
+          position="top"
+          offset={6}
+          align={nodeToolbarAlign()}
+          isVisible={nodeToolbarVisible()}
+          node={nodeToolbarAnchor() === 'node' ? 'start' : undefined}
+          nodes={nodeToolbarAnchor() === 'nodes' ? ['start', 'filter'] : undefined}
+        >
           <NodeQuickActions />
         </NshFlowNodeToolbar>
 
-        <NshFlowEdgeToolbar position="top" offset={6}>
+        <NshFlowEdgeToolbar
+          position="top"
+          offset={6}
+          align={edgeToolbarAlign()}
+          isVisible={edgeToolbarVisible()}
+          edge={edgeToolbarAnchor() === 'edge' ? 'notify-merge' : undefined}
+        >
           <EdgeQuickActions />
         </NshFlowEdgeToolbar>
 
+        {/* Shared resize settings: an empty color and null max sizes
+            fall back to the resizer tokens / unbounded defaults, and
+            shouldResize is the Canvas-tab allow toggle asked before a
+            resize commits (it receives the proposed box with direction). */}
         <If when={selectedGroupId()}>
           {(id) => (
             <NshFlowNodeResizer
               nodeId={id()}
               minWidth={160}
               minHeight={96}
-              onResizeStart={(event) =>
-                recordEvent(
-                  'resize',
-                  'resizer start',
-                  `${event.node.id} ${Math.round(event.params.width)}×${Math.round(event.params.height)}`,
-                )
-              }
-              onResize={(event) =>
-                recordEvent(
-                  'resize',
-                  'resizer resize',
-                  `${event.node.id} ${Math.round(event.params.width)}×${Math.round(event.params.height)}`,
-                )
-              }
-              onResizeEnd={(event) =>
-                recordEvent(
-                  'resize',
-                  'resizer end',
-                  `${event.node.id} ${Math.round(event.params.width)}×${Math.round(event.params.height)}`,
-                )
-              }
+              color={resizeColor() || undefined}
+              maxWidth={resizeMaxWidth() ?? undefined}
+              maxHeight={resizeMaxHeight() ?? undefined}
+              keepAspectRatio={resizeKeepAspect()}
+              autoScale={resizeAutoScale()}
+              shouldResize={() => resizeAllowed()}
+              isVisible={resizerVisible()}
+              onResizeStart={(event) => recordResize('start', event)}
+              onResize={(event) => recordResize('resize', event)}
+              onResizeEnd={(event) => recordResize('end', event)}
             />
           )}
         </If>
@@ -577,7 +726,26 @@ export function Canvas() {
               : null
           }
         >
-          {(id) => <NshFlowNodeResizeControl nodeId={id()} minWidth={160} minHeight={96} />}
+          {(id) => (
+            <NshFlowNodeResizeControl
+              nodeId={id()}
+              minWidth={160}
+              minHeight={96}
+              color={resizeColor() || undefined}
+              maxWidth={resizeMaxWidth() ?? undefined}
+              maxHeight={resizeMaxHeight() ?? undefined}
+              keepAspectRatio={resizeKeepAspect()}
+              autoScale={resizeAutoScale()}
+              shouldResize={() => resizeAllowed()}
+              isVisible={resizeControlVisible()}
+              position={resizeControlPosition()}
+              variant={resizeControlVariant()}
+              resizeDirection={resizeControlDirection() ?? undefined}
+              onResizeStart={(event) => recordResize('start', event)}
+              onResize={(event) => recordResize('resize', event)}
+              onResizeEnd={(event) => recordResize('end', event)}
+            />
+          )}
         </If>
 
         <NshFlowEdgeLabelRenderer label="Edge annotations" class="pointer-events-none">

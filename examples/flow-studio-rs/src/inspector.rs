@@ -4,20 +4,23 @@
 
 use nsh_base::theme;
 use nsh_core::JsonValue;
+use nsh_core::element::Color;
 use nsh_core::platform::Appearance;
 use nsh_core::prelude::*;
+use nsh_flow::components::overlays::{nsh_flow_edge_text, nsh_flow_viewport_portal};
 use nsh_flow::{
     BackgroundVariant, ConnectionMode, ControllerEdgePatch, ControllerNodePatch, EdgeRender,
     HandleSide, LabelCollision, MarkerType, NodeRender, PanOnScrollMode, PanelPosition,
-    SelectionMode, Viewport, ZIndexMode, nsh_flow_view,
+    ResizeControlVariant, ResizeDirection, ResizePosition, SelectionMode, ToolbarAlign, Viewport,
+    ZIndexMode, nsh_flow_view,
 };
 
 use crate::catalog::{EdgeRoute, NodeKind, StudioNodeData, kind_spec, node_kind};
 use crate::events::clear_events;
 use crate::run::{RunStatus, start_run, step_run, stop_run};
 use crate::state::{
-    HandlePositionKind, INSPECTOR_WIDTH, InspectorTab, MarkerDimension, MarkerEnd, PathOptionKey,
-    ProbeKind, Store, ThemePart,
+    EdgeToolbarAnchor, HandlePositionKind, INSPECTOR_WIDTH, InspectorTab, MarkerDimension,
+    MarkerEnd, NodeToolbarAnchor, PathOptionKey, ProbeKind, Store, ThemePart,
 };
 use crate::theme::{THEME_OPTIONS, ThemeName};
 use crate::ui::chrome::{BadgeTone, badge, divider, empty, metric, section};
@@ -72,6 +75,19 @@ const CONNECTION_LINE_OPTIONS: &[(EdgeRoute, &str)] = &[
 
 const EDGE_TYPE_OPTIONS: &[(&str, &str)] = &[("default", "Default"), ("wire", "Wire tag")];
 
+const ALIGN_OPTIONS: &[(&str, &str)] = &[("start", "Start"), ("center", "Center"), ("end", "End")];
+
+const RESIZE_POSITION_OPTIONS: &[(&str, &str)] = &[
+    ("topLeft", "Top left"),
+    ("topRight", "Top right"),
+    ("bottomLeft", "Bottom left"),
+    ("bottomRight", "Bottom right"),
+    ("top", "Top"),
+    ("right", "Right"),
+    ("bottom", "Bottom"),
+    ("left", "Left"),
+];
+
 const SWATCHES: &[&str] = &[
     "primary",
     "bg",
@@ -102,6 +118,55 @@ fn side_from_name(name: &str) -> HandleSide {
         "bottom" => HandleSide::Bottom,
         _ => HandleSide::Top,
     }
+}
+
+/// A toolbar align's select value.
+fn align_name(align: ToolbarAlign) -> &'static str {
+    match align {
+        ToolbarAlign::Start => "start",
+        ToolbarAlign::End => "end",
+        _ => "center",
+    }
+}
+
+/// The toolbar align named by a select value.
+fn align_from_name(name: &str) -> Option<ToolbarAlign> {
+    Some(match name {
+        "start" => ToolbarAlign::Start,
+        "end" => ToolbarAlign::End,
+        "center" => ToolbarAlign::Center,
+        _ => return None,
+    })
+}
+
+/// A resize position's select value.
+fn resize_position_name(position: ResizePosition) -> &'static str {
+    match position {
+        ResizePosition::TopLeft => "topLeft",
+        ResizePosition::TopRight => "topRight",
+        ResizePosition::BottomLeft => "bottomLeft",
+        ResizePosition::BottomRight => "bottomRight",
+        ResizePosition::Top => "top",
+        ResizePosition::Right => "right",
+        ResizePosition::Bottom => "bottom",
+        ResizePosition::Left => "left",
+        _ => "bottomRight",
+    }
+}
+
+/// The resize position named by a select value.
+fn resize_position_from_name(name: &str) -> Option<ResizePosition> {
+    Some(match name {
+        "topLeft" => ResizePosition::TopLeft,
+        "topRight" => ResizePosition::TopRight,
+        "bottomLeft" => ResizePosition::BottomLeft,
+        "bottomRight" => ResizePosition::BottomRight,
+        "top" => ResizePosition::Top,
+        "right" => ResizePosition::Right,
+        "bottom" => ResizePosition::Bottom,
+        "left" => ResizePosition::Left,
+        _ => return None,
+    })
 }
 
 /// A label-plus-control row.
@@ -1531,6 +1596,63 @@ fn graph_summary() -> impl IntoElement {
                                 });
                             },
                         )),
+                )
+                // Viewport actions drive the controller itself (zoom steps,
+                // centering, fit-bounds, size report), unlike the Fit/Identity
+                // buttons above which set the viewport directly.
+                .child(
+                    view()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            button("Zoom in", ButtonVariant::Default, ControlSize::Sm, || {
+                                crate::state::store().zoom_in_viewport()
+                            })
+                            .test_id("viewport-zoom-in"),
+                        )
+                        .child(
+                            button("Zoom out", ButtonVariant::Default, ControlSize::Sm, || {
+                                crate::state::store().zoom_out_viewport()
+                            })
+                            .test_id("viewport-zoom-out"),
+                        )
+                        .child(
+                            button(
+                                "Zoom to 1.5",
+                                ButtonVariant::Default,
+                                ControlSize::Sm,
+                                || crate::state::store().zoom_to_viewport(),
+                            )
+                            .test_id("viewport-zoom-to"),
+                        )
+                        .child(
+                            button(
+                                "Center selection",
+                                ButtonVariant::Default,
+                                ControlSize::Sm,
+                                || crate::state::store().center_view_selection(),
+                            )
+                            .test_id("viewport-center-selection"),
+                        )
+                        .child(
+                            button(
+                                "Fit bounds",
+                                ButtonVariant::Default,
+                                ControlSize::Sm,
+                                || crate::state::store().fit_bounds_view(),
+                            )
+                            .test_id("viewport-fit-bounds"),
+                        )
+                        .child(
+                            button(
+                                "Report size",
+                                ButtonVariant::Default,
+                                ControlSize::Sm,
+                                || crate::state::store().report_view_size(),
+                            )
+                            .test_id("viewport-report-size"),
+                        ),
                 ),
         )
         .child(
@@ -1570,46 +1692,122 @@ fn graph_summary() -> impl IntoElement {
                         .flex_row()
                         .flex_wrap()
                         .gap_2()
-                        .child(button(
-                            "Bounds",
-                            ButtonVariant::Default,
-                            ControlSize::Sm,
-                            || {
+                        // Probes are read-only Controller/Geometry calls reported
+                        // into probeText; the second row covers intersection,
+                        // edge-id, zoom and pure Geometry helpers the first row
+                        // does not reach.
+                        .child(
+                            button("Bounds", ButtonVariant::Default, ControlSize::Sm, || {
                                 crate::state::store().probe_controller(ProbeKind::Bounds);
-                            },
-                        ))
-                        .child(button(
-                            "Measure",
-                            ButtonVariant::Default,
-                            ControlSize::Sm,
-                            || {
+                            })
+                            .test_id("probe-bounds"),
+                        )
+                        .child(
+                            button("Measure", ButtonVariant::Default, ControlSize::Sm, || {
                                 crate::state::store().probe_controller(ProbeKind::Measure);
-                            },
-                        ))
-                        .child(button(
-                            "Links",
-                            ButtonVariant::Default,
-                            ControlSize::Sm,
-                            || {
+                            })
+                            .test_id("probe-measure"),
+                        )
+                        .child(
+                            button("Links", ButtonVariant::Default, ControlSize::Sm, || {
                                 crate::state::store().probe_controller(ProbeKind::Connections);
-                            },
-                        ))
-                        .child(button(
-                            "Viewport",
-                            ButtonVariant::Default,
-                            ControlSize::Sm,
-                            || {
+                            })
+                            .test_id("probe-links"),
+                        )
+                        .child(
+                            button("Viewport", ButtonVariant::Default, ControlSize::Sm, || {
                                 crate::state::store().probe_controller(ProbeKind::Viewport);
-                            },
-                        ))
-                        .child(button(
-                            "Geometry",
-                            ButtonVariant::Default,
-                            ControlSize::Sm,
-                            || {
+                            })
+                            .test_id("probe-viewport"),
+                        )
+                        .child(
+                            button("Geometry", ButtonVariant::Default, ControlSize::Sm, || {
                                 crate::state::store().probe_controller(ProbeKind::Geometry);
-                            },
-                        )),
+                            })
+                            .test_id("probe-geometry"),
+                        )
+                        .child(
+                            button("Intersect", ButtonVariant::Default, ControlSize::Sm, || {
+                                crate::state::store().probe_controller(ProbeKind::Intersect);
+                            })
+                            .test_id("probe-intersect"),
+                        )
+                        .child(
+                            button(
+                                "Intersect rect",
+                                ButtonVariant::Default,
+                                ControlSize::Sm,
+                                || {
+                                    crate::state::store()
+                                        .probe_controller(ProbeKind::IntersectRect);
+                                },
+                            )
+                            .test_id("probe-intersect-rect"),
+                        )
+                        .child(
+                            button(
+                                "Node intersect",
+                                ButtonVariant::Default,
+                                ControlSize::Sm,
+                                || {
+                                    crate::state::store()
+                                        .probe_controller(ProbeKind::NodeIntersect);
+                                },
+                            )
+                            .test_id("probe-node-intersect"),
+                        )
+                        .child(
+                            button("Edge id", ButtonVariant::Default, ControlSize::Sm, || {
+                                crate::state::store().probe_controller(ProbeKind::EdgeId);
+                            })
+                            .test_id("probe-edge-id"),
+                        )
+                        .child(
+                            button("Zoom", ButtonVariant::Default, ControlSize::Sm, || {
+                                crate::state::store().probe_controller(ProbeKind::Zoom);
+                            })
+                            .test_id("probe-zoom"),
+                        )
+                        .child(
+                            button(
+                                "Flow to screen",
+                                ButtonVariant::Default,
+                                ControlSize::Sm,
+                                || {
+                                    crate::state::store().probe_controller(ProbeKind::FlowToScreen);
+                                },
+                            )
+                            .test_id("probe-flow-to-screen"),
+                        )
+                        .child(
+                            button(
+                                "Zoom around",
+                                ButtonVariant::Default,
+                                ControlSize::Sm,
+                                || {
+                                    crate::state::store().probe_controller(ProbeKind::ZoomAround);
+                                },
+                            )
+                            .test_id("probe-zoom-around"),
+                        )
+                        .child(
+                            button("Geom edge", ButtonVariant::Default, ControlSize::Sm, || {
+                                crate::state::store().probe_controller(ProbeKind::GeomEdge);
+                            })
+                            .test_id("probe-geom-edge"),
+                        )
+                        .child(
+                            button(
+                                "Geom reconnect",
+                                ButtonVariant::Default,
+                                ControlSize::Sm,
+                                || {
+                                    crate::state::store()
+                                        .probe_controller(ProbeKind::GeomReconnect);
+                                },
+                            )
+                            .test_id("probe-geom-reconnect"),
+                        ),
                 )
                 .child(
                     text(move || SharedString::from(crate::state::store().probe_text.get()))
@@ -1624,6 +1822,43 @@ fn graph_summary() -> impl IntoElement {
                         .text_color(move || theme().muted_foreground)
                         .selectable(true),
                 ),
+        )
+        // Batch actions go through updateNodes/updateEdges/updateEdgeData in
+        // one notification each and report into the same probeText readout.
+        .child(
+            section("Batch writes", Some("controller batches")).child(
+                view()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        button(
+                            "Batch nodes",
+                            ButtonVariant::Default,
+                            ControlSize::Sm,
+                            || crate::state::store().batch_update_nodes(),
+                        )
+                        .test_id("batch-update-nodes"),
+                    )
+                    .child(
+                        button(
+                            "Batch edges",
+                            ButtonVariant::Default,
+                            ControlSize::Sm,
+                            || crate::state::store().batch_update_edges(),
+                        )
+                        .test_id("batch-update-edges"),
+                    )
+                    .child(
+                        button(
+                            "Patch edge data",
+                            ButtonVariant::Default,
+                            ControlSize::Sm,
+                            || crate::state::store().patch_selected_edge_data(),
+                        )
+                        .test_id("patch-edge-data"),
+                    ),
+            ),
         )
         .child(
             section("Selection", None)
@@ -1729,6 +1964,71 @@ fn option_toggle(
     )
 }
 
+/// One Canvas-tab number field bound to a plain store signal; clearing the
+/// field leaves the value unchanged, as the TSX guards do.
+fn float_field_row(
+    label: &'static str,
+    accessibility: &'static str,
+    read: fn(&Store) -> f64,
+    write: fn(&Store, f64),
+) -> impl IntoElement {
+    field_row(
+        label,
+        number_field(
+            move || Some(read(&crate::state::store())),
+            move |value| {
+                if let Some(value) = value {
+                    write(&crate::state::store(), value);
+                }
+            },
+            "",
+            accessibility,
+        )
+        .flex_1(),
+    )
+}
+
+/// One Canvas-tab number field bound to a nullable store signal; clearing
+/// the field stores `None`, restoring the token/default look.
+fn nullable_field_row(
+    label: &'static str,
+    placeholder: &'static str,
+    accessibility: &'static str,
+    read: fn(&Store) -> Option<f64>,
+    write: fn(&Store, Option<f64>),
+) -> impl IntoElement {
+    field_row(
+        label,
+        number_field(
+            move || read(&crate::state::store()),
+            move |value| write(&crate::state::store(), value),
+            placeholder,
+            accessibility,
+        )
+        .flex_1(),
+    )
+}
+
+/// One Canvas-tab text field bound to a store signal.
+fn text_field_row(
+    label: &'static str,
+    placeholder: &'static str,
+    accessibility: &'static str,
+    read: fn(&Store) -> String,
+    write: fn(&Store, String),
+) -> impl IntoElement {
+    field_row(
+        label,
+        text_input(
+            move || read(&crate::state::store()),
+            move |value| write(&crate::state::store(), value),
+            placeholder,
+            accessibility,
+        )
+        .flex_1(),
+    )
+}
+
 fn canvas_pane() -> impl IntoElement {
     let _store = crate::state::store();
 
@@ -1766,6 +2066,30 @@ fn canvas_pane() -> impl IntoElement {
                     |s| s.pan_on_scroll.get(),
                     |s, v| s.pan_on_scroll.set(v),
                 ))
+                // Wheel and pinch rates: Pan speed scales panOnScroll deltas,
+                // and the pinch toggle gates trackpad pinch zoom separately
+                // from zoomOnScroll.
+                .child(float_field_row(
+                    "Pan speed",
+                    "Pan on scroll speed",
+                    |s| s.pan_on_scroll_speed.get(),
+                    |s, v| s.pan_on_scroll_speed.set(v),
+                ))
+                .child(option_toggle(
+                    "Zoom on pinch",
+                    |s| s.zoom_on_pinch.get(),
+                    |s, v| s.zoom_on_pinch.set(v),
+                ))
+                .child(option_toggle(
+                    "Animate viewport",
+                    |s| s.animate_viewport.get(),
+                    |s, v| s.animate_viewport.set(v),
+                ))
+                .child(option_toggle(
+                    "Select nodes on drag",
+                    |s| s.select_nodes_on_drag.get(),
+                    |s, v| s.select_nodes_on_drag.set(v),
+                ))
                 .child(option_toggle(
                     "Zoom on scroll",
                     |s| s.zoom_on_scroll.get(),
@@ -1800,6 +2124,12 @@ fn canvas_pane() -> impl IntoElement {
                     "Auto-pan selection",
                     |s| s.auto_pan_on_selection.get(),
                     |s, v| s.auto_pan_on_selection.set(v),
+                ))
+                .child(float_field_row(
+                    "Auto-pan speed",
+                    "Auto-pan speed",
+                    |s| s.auto_pan_speed.get(),
+                    |s, v| s.auto_pan_speed.set(v),
                 ))
                 .child(option_toggle(
                     "Limit pan to extent",
@@ -1961,6 +2291,37 @@ fn canvas_pane() -> impl IntoElement {
                     |s| s.allow_cycles.get(),
                     |s, v| s.allow_cycles.set(v),
                 ))
+                // Per-handle connectability gates and the preview line's
+                // container class / edge hit width live here so connection
+                // behaviour is tunable in one place.
+                .child(option_toggle(
+                    "Handle connectable",
+                    |s| s.handle_connectable.get(),
+                    |s, v| s.handle_connectable.set(v),
+                ))
+                .child(option_toggle(
+                    "Handle connectable start",
+                    |s| s.handle_connectable_start.get(),
+                    |s, v| s.handle_connectable_start.set(v),
+                ))
+                .child(option_toggle(
+                    "Handle connectable end",
+                    |s| s.handle_connectable_end.get(),
+                    |s, v| s.handle_connectable_end.set(v),
+                ))
+                .child(text_field_row(
+                    "Line class",
+                    "container class",
+                    "Connection line container class",
+                    |s| s.connection_line_container_class.get(),
+                    |s, v| s.connection_line_container_class.set(v),
+                ))
+                .child(float_field_row(
+                    "Edge hit width",
+                    "Edge interaction width",
+                    |s| s.edge_interaction_width.get(),
+                    |s, v| s.edge_interaction_width.set(v),
+                ))
                 .child(field_row(
                     "Max links",
                     number_field(
@@ -2115,10 +2476,392 @@ fn canvas_pane() -> impl IntoElement {
                         "Status panel position",
                     )
                     .flex_1(),
+                ))
+                // Marker ink and attribution: an empty marker color falls back
+                // to the token ink, and builtInAttribution swaps the custom
+                // attribution for the library's own mark at the chosen panel
+                // position.
+                .child(text_field_row(
+                    "Marker color",
+                    "token default",
+                    "Default marker color",
+                    |s| s.default_marker_color.get(),
+                    |s, v| s.default_marker_color.set(v),
+                ))
+                .child(field_row(
+                    "Attribution",
+                    select_field(
+                        panel_position_options(),
+                        move || {
+                            panel_position_name(crate::state::store().attribution_position.get())
+                                .to_owned()
+                        },
+                        move |value: String| {
+                            if let Some(position) = panel_position_from_name(&value) {
+                                crate::state::store().attribution_position.set(position);
+                            }
+                        },
+                        "Attribution position",
+                    )
+                    .flex_1(),
+                ))
+                .child(option_toggle(
+                    "Built-in attribution",
+                    |s| s.built_in_attribution.get(),
+                    |s, v| s.built_in_attribution.set(v),
+                ))
+                .child(option_toggle(
+                    "Custom button disabled",
+                    |s| s.custom_button_disabled.get(),
+                    |s, v| s.custom_button_disabled.set(v),
+                ))
+                .child(option_toggle(
+                    "Custom button selected",
+                    |s| s.custom_button_selected.get(),
+                    |s, v| s.custom_button_selected.set(v),
+                )),
+        )
+        // Background pattern density and inks: null gap/size and empty colors
+        // fall back to the theme grid tokens, so clearing a field restores the
+        // token look instead of hiding the pattern.
+        .child(
+            section("Background", Some("empty = token default"))
+                .child(nullable_field_row(
+                    "Gap",
+                    "token",
+                    "Background gap",
+                    |s| s.background_gap.get(),
+                    |s, v| s.background_gap.set(v),
+                ))
+                .child(nullable_field_row(
+                    "Size",
+                    "token",
+                    "Background size",
+                    |s| s.background_size.get(),
+                    |s, v| s.background_size.set(v),
+                ))
+                .child(float_field_row(
+                    "Offset X",
+                    "Background offset x",
+                    |s| s.background_offset_x.get(),
+                    |s, v| s.background_offset_x.set(v),
+                ))
+                .child(float_field_row(
+                    "Offset Y",
+                    "Background offset y",
+                    |s| s.background_offset_y.get(),
+                    |s, v| s.background_offset_y.set(v),
+                ))
+                .child(text_field_row(
+                    "Pattern color",
+                    "token ink",
+                    "Background pattern color",
+                    |s| s.background_color.get(),
+                    |s, v| s.background_color.set(v),
+                ))
+                .child(text_field_row(
+                    "Bg color",
+                    "token",
+                    "Background background color",
+                    |s| s.background_bg_color.get(),
+                    |s, v| s.background_bg_color.set(v),
+                )),
+        )
+        // MiniMap inks and stroke widths: empty/null falls back to the minimap
+        // tokens and built-in widths.
+        .child(
+            section("MiniMap", Some("empty = token default"))
+                .child(text_field_row(
+                    "Node color",
+                    "token",
+                    "Minimap node color",
+                    |s| s.minimap_node_color.get(),
+                    |s, v| s.minimap_node_color.set(v),
+                ))
+                .child(text_field_row(
+                    "Node stroke",
+                    "token",
+                    "Minimap node stroke color",
+                    |s| s.minimap_node_stroke_color.get(),
+                    |s, v| s.minimap_node_stroke_color.set(v),
+                ))
+                .child(nullable_field_row(
+                    "Stroke width",
+                    "default",
+                    "Minimap node stroke width",
+                    |s| s.minimap_node_stroke_width.get(),
+                    |s, v| s.minimap_node_stroke_width.set(v),
+                ))
+                .child(text_field_row(
+                    "Bg color",
+                    "token",
+                    "Minimap background color",
+                    |s| s.minimap_bg_color.get(),
+                    |s, v| s.minimap_bg_color.set(v),
+                ))
+                .child(text_field_row(
+                    "Mask color",
+                    "token",
+                    "Minimap mask color",
+                    |s| s.minimap_mask_color.get(),
+                    |s, v| s.minimap_mask_color.set(v),
+                ))
+                .child(text_field_row(
+                    "Mask stroke",
+                    "token",
+                    "Minimap mask stroke color",
+                    |s| s.minimap_mask_stroke_color.get(),
+                    |s, v| s.minimap_mask_stroke_color.set(v),
+                ))
+                .child(nullable_field_row(
+                    "Mask width",
+                    "default",
+                    "Minimap mask stroke width",
+                    |s| s.minimap_mask_stroke_width.get(),
+                    |s, v| s.minimap_mask_stroke_width.set(v),
+                )),
+        )
+        // Toolbars: alignment plus which selection the toolbar anchors to
+        // (selection, one node/edge, or a fixed node list).
+        .child(
+            section("Toolbars", None)
+                .child(field_row(
+                    "Node align",
+                    select_field(
+                        select_items(ALIGN_OPTIONS),
+                        move || {
+                            align_name(crate::state::store().node_toolbar_align.get()).to_owned()
+                        },
+                        move |value: String| {
+                            if let Some(align) = align_from_name(&value) {
+                                crate::state::store().node_toolbar_align.set(align);
+                            }
+                        },
+                        "Node toolbar align",
+                    )
+                    .flex_1(),
+                ))
+                .child(option_toggle(
+                    "Node toolbar visible",
+                    |s| s.node_toolbar_visible.get(),
+                    |s, v| s.node_toolbar_visible.set(v),
+                ))
+                .child(field_row(
+                    "Node anchor",
+                    select_field(
+                        vec![
+                            ("selection".to_owned(), "Selection".to_owned()),
+                            ("node".to_owned(), "Node".to_owned()),
+                            ("nodes".to_owned(), "Nodes".to_owned()),
+                        ],
+                        move || match crate::state::store().node_toolbar_anchor.get() {
+                            NodeToolbarAnchor::Node => "node".to_owned(),
+                            NodeToolbarAnchor::Nodes => "nodes".to_owned(),
+                            NodeToolbarAnchor::Selection => "selection".to_owned(),
+                        },
+                        move |value: String| {
+                            let anchor = match value.as_str() {
+                                "node" => NodeToolbarAnchor::Node,
+                                "nodes" => NodeToolbarAnchor::Nodes,
+                                _ => NodeToolbarAnchor::Selection,
+                            };
+                            crate::state::store().node_toolbar_anchor.set(anchor);
+                        },
+                        "Node toolbar anchor",
+                    )
+                    .flex_1(),
+                ))
+                .child(field_row(
+                    "Edge align",
+                    select_field(
+                        select_items(ALIGN_OPTIONS),
+                        move || {
+                            align_name(crate::state::store().edge_toolbar_align.get()).to_owned()
+                        },
+                        move |value: String| {
+                            if let Some(align) = align_from_name(&value) {
+                                crate::state::store().edge_toolbar_align.set(align);
+                            }
+                        },
+                        "Edge toolbar align",
+                    )
+                    .flex_1(),
+                ))
+                .child(option_toggle(
+                    "Edge toolbar visible",
+                    |s| s.edge_toolbar_visible.get(),
+                    |s, v| s.edge_toolbar_visible.set(v),
+                ))
+                .child(field_row(
+                    "Edge anchor",
+                    select_field(
+                        vec![
+                            ("selection".to_owned(), "Selection".to_owned()),
+                            ("edge".to_owned(), "Edge".to_owned()),
+                        ],
+                        move || match crate::state::store().edge_toolbar_anchor.get() {
+                            EdgeToolbarAnchor::Edge => "edge".to_owned(),
+                            EdgeToolbarAnchor::Selection => "selection".to_owned(),
+                        },
+                        move |value: String| {
+                            let anchor = if value == "edge" {
+                                EdgeToolbarAnchor::Edge
+                            } else {
+                                EdgeToolbarAnchor::Selection
+                            };
+                            crate::state::store().edge_toolbar_anchor.set(anchor);
+                        },
+                        "Edge toolbar anchor",
+                    )
+                    .flex_1(),
+                )),
+        )
+        // Resizer and resize control share these props; visibility is split so
+        // the resizer outline and the corner control can be shown separately.
+        // Null max sizes are unbounded and an empty color uses the token ink.
+        .child(
+            section("Resizer", Some("empty = token default"))
+                .child(text_field_row(
+                    "Color",
+                    "token ink",
+                    "Resize color",
+                    |s| s.resize_color.get(),
+                    |s, v| s.resize_color.set(v),
+                ))
+                .child(option_toggle(
+                    "Resizer visible",
+                    |s| s.resizer_visible.get(),
+                    |s, v| s.resizer_visible.set(v),
+                ))
+                .child(option_toggle(
+                    "Resize control visible",
+                    |s| s.resize_control_visible.get(),
+                    |s, v| s.resize_control_visible.set(v),
+                ))
+                .child(nullable_field_row(
+                    "Max width",
+                    "unbounded",
+                    "Resize max width",
+                    |s| s.resize_max_width.get(),
+                    |s, v| s.resize_max_width.set(v),
+                ))
+                .child(nullable_field_row(
+                    "Max height",
+                    "unbounded",
+                    "Resize max height",
+                    |s| s.resize_max_height.get(),
+                    |s, v| s.resize_max_height.set(v),
+                ))
+                .child(option_toggle(
+                    "Keep aspect",
+                    |s| s.resize_keep_aspect.get(),
+                    |s, v| s.resize_keep_aspect.set(v),
+                ))
+                .child(option_toggle(
+                    "Auto scale",
+                    |s| s.resize_auto_scale.get(),
+                    |s, v| s.resize_auto_scale.set(v),
+                ))
+                .child(option_toggle(
+                    "Resize allowed",
+                    |s| s.resize_allowed.get(),
+                    |s, v| s.resize_allowed.set(v),
+                ))
+                .child(field_row(
+                    "Position",
+                    select_field(
+                        select_items(RESIZE_POSITION_OPTIONS),
+                        move || {
+                            resize_position_name(
+                                crate::state::store().resize_control_position.get(),
+                            )
+                            .to_owned()
+                        },
+                        move |value: String| {
+                            if let Some(position) = resize_position_from_name(&value) {
+                                crate::state::store().resize_control_position.set(position);
+                            }
+                        },
+                        "Resize control position",
+                    )
+                    .flex_1(),
+                ))
+                .child(field_row(
+                    "Variant",
+                    select_field(
+                        vec![
+                            ("handle".to_owned(), "Handle".to_owned()),
+                            ("line".to_owned(), "Line".to_owned()),
+                        ],
+                        move || match crate::state::store().resize_control_variant.get() {
+                            ResizeControlVariant::Line => "line".to_owned(),
+                            _ => "handle".to_owned(),
+                        },
+                        move |value: String| {
+                            let variant = if value == "line" {
+                                ResizeControlVariant::Line
+                            } else {
+                                ResizeControlVariant::Handle
+                            };
+                            crate::state::store().resize_control_variant.set(variant);
+                        },
+                        "Resize control variant",
+                    )
+                    .flex_1(),
+                ))
+                .child(field_row(
+                    "Direction",
+                    select_field(
+                        vec![
+                            ("".to_owned(), "Any".to_owned()),
+                            ("horizontal".to_owned(), "Horizontal".to_owned()),
+                            ("vertical".to_owned(), "Vertical".to_owned()),
+                        ],
+                        move || match crate::state::store().resize_control_direction.get() {
+                            Some(ResizeDirection::Horizontal) => "horizontal".to_owned(),
+                            Some(ResizeDirection::Vertical) => "vertical".to_owned(),
+                            _ => String::new(),
+                        },
+                        move |value: String| {
+                            let direction = match value.as_str() {
+                                "horizontal" => Some(ResizeDirection::Horizontal),
+                                "vertical" => Some(ResizeDirection::Vertical),
+                                _ => None,
+                            };
+                            crate::state::store()
+                                .resize_control_direction
+                                .set(direction);
+                        },
+                        "Resize control direction",
+                    )
+                    .flex_1(),
                 )),
         )
         .child(
             section("Keyboard", Some("empty = library default"))
+                // Focus stops and activation keys: disableKeyboardA11y turns
+                // the whole keyboard accessibility layer off, and
+                // autoPanOnNodeFocus pans a focused node into view.
+                .child(option_toggle(
+                    "Nodes focusable",
+                    |s| s.nodes_focusable.get(),
+                    |s, v| s.nodes_focusable.set(v),
+                ))
+                .child(option_toggle(
+                    "Edges focusable",
+                    |s| s.edges_focusable.get(),
+                    |s, v| s.edges_focusable.set(v),
+                ))
+                .child(option_toggle(
+                    "Disable keyboard a11y",
+                    |s| s.disable_keyboard_a11y.get(),
+                    |s, v| s.disable_keyboard_a11y.set(v),
+                ))
+                .child(option_toggle(
+                    "Auto-pan on node focus",
+                    |s| s.auto_pan_on_node_focus.get(),
+                    |s, v| s.auto_pan_on_node_focus.set(v),
+                ))
                 .child(field_row(
                     "Delete key",
                     text_input(
@@ -2148,12 +2891,32 @@ fn canvas_pane() -> impl IntoElement {
                         "Multi-select key code",
                     )
                     .flex_1(),
+                ))
+                .child(text_field_row(
+                    "Zoom key",
+                    "always on",
+                    "Zoom activation key code",
+                    |s| s.zoom_activation_key_code.get(),
+                    |s, v| s.zoom_activation_key_code.set(v),
+                ))
+                .child(text_field_row(
+                    "Pan key",
+                    "always on",
+                    "Pan activation key code",
+                    |s| s.pan_activation_key_code.get(),
+                    |s, v| s.pan_activation_key_code.set(v),
                 )),
         )
         .child(
             section("Read once at mount", Some("fixed for this session"))
                 .child(value_row("Zoom", || "0.2 – 2.5".to_owned()))
                 .child(value_row("Origin", || "0, 0".to_owned()))
+                // Mount-time drag thresholds: node, pane and connection drags
+                // each start after 1pt, matching the values the canvas was
+                // mounted with.
+                .child(value_row("Node drag", || "1".to_owned()))
+                .child(value_row("Pane drag", || "1".to_owned()))
+                .child(value_row("Connect drag", || "1".to_owned()))
                 .child(value_row("Gestures", || "live samples on".to_owned()))
                 .child(value_row("Delete", || "Backspace / Delete".to_owned())),
         )
@@ -2607,6 +3370,137 @@ fn demos_pane() -> impl IntoElement {
                                 .fit_view(true)
                                 .flex_1()
                                 .min_h(px(0.0)),
+                        ),
+                ),
+        )
+        // Props canvas: a no-controller canvas driven purely by the view's
+        // nodes/edges props, so toggling a prop node proves the graph follows
+        // prop updates. EdgeText and ViewportPortal render in flow points
+        // inside this canvas; their controls below edit them live.
+        .child(
+            section("Props canvas", Some("nodes/edges props, no controller"))
+                .child(float_field_row(
+                    "Edge text X",
+                    "Edge text x",
+                    |s| s.edge_text_x.get(),
+                    |s, v| s.edge_text_x.set(v),
+                ))
+                .child(float_field_row(
+                    "Edge text Y",
+                    "Edge text y",
+                    |s| s.edge_text_y.get(),
+                    |s, v| s.edge_text_y.set(v),
+                ))
+                .child(text_field_row(
+                    "Label",
+                    "",
+                    "Edge text label",
+                    |s| s.edge_text_label.get(),
+                    |s, v| s.edge_text_label.set(v),
+                ))
+                .child(option_toggle(
+                    "Edge text background",
+                    |s| s.edge_text_show_bg.get(),
+                    |s, v| s.edge_text_show_bg.set(v),
+                ))
+                .child(float_field_row(
+                    "Bg padding",
+                    "Edge text background padding",
+                    |s| s.edge_text_bg_padding.get(),
+                    |s, v| s.edge_text_bg_padding.set(v),
+                ))
+                .child(float_field_row(
+                    "Bg radius",
+                    "Edge text background radius",
+                    |s| s.edge_text_bg_radius.get(),
+                    |s, v| s.edge_text_bg_radius.set(v),
+                ))
+                .child(text_field_row(
+                    "Color",
+                    "token default",
+                    "Edge text color",
+                    |s| s.edge_text_color.get(),
+                    |s, v| s.edge_text_color.set(v),
+                ))
+                .child(text_field_row(
+                    "Portal label",
+                    "",
+                    "Portal label",
+                    |s| s.portal_label.get(),
+                    |s, v| s.portal_label.set(v),
+                ))
+                .child(button(
+                    "Toggle prop node",
+                    ButtonVariant::Default,
+                    ControlSize::Sm,
+                    || crate::state::store().toggle_prop_node(),
+                ).test_id("demo-toggle-prop-node"))
+                .child(
+                    view()
+                        .h(px(240.0))
+                        .flex_col()
+                        .overflow_hidden()
+                        .rounded(move || theme().radius)
+                        .border_1()
+                        .border_color(move || theme().border)
+                        .bg(move || theme().background)
+                        .child(
+                            nsh_flow_view()
+                                .nodes(move || crate::state::store().prop_nodes.get())
+                                .edges(move || crate::state::store().prop_edges.get())
+                                .default_viewport(Some(
+                                    crate::state::store().prop_viewport.get_untracked(),
+                                ))
+                                .on_viewport_change(move |next: &Viewport| {
+                                    crate::state::store().prop_viewport.set(*next);
+                                })
+                                .flex_1()
+                                .min_h(px(0.0))
+                                .child(
+                                    nsh_flow_edge_text()
+                                        .x(move || crate::state::store().edge_text_x.get())
+                                        .y(move || crate::state::store().edge_text_y.get())
+                                        .label(move || crate::state::store().edge_text_label.get())
+                                        .show_bg(move || crate::state::store().edge_text_show_bg.get())
+                                        .bg_padding(move || {
+                                            crate::state::store().edge_text_bg_padding.get()
+                                        })
+                                        .bg_radius(move || {
+                                            crate::state::store().edge_text_bg_radius.get()
+                                        })
+                                        .color(move || {
+                                            let value = crate::state::store().edge_text_color.get();
+
+                                            if value.is_empty() {
+                                                None
+                                            } else {
+                                                Color::parse(&value)
+                                            }
+                                        }),
+                                )
+                                .child(
+                                    nsh_flow_viewport_portal()
+                                        .label(move || {
+                                            Some(crate::state::store().portal_label.get())
+                                        })
+                                        .child(
+                                            view()
+                                                .absolute()
+                                                .left(px(140.0))
+                                                .top(px(200.0))
+                                                .rounded(move || theme().radius)
+                                                .border_1()
+                                                .border_color(move || theme().border)
+                                                .bg(move || theme().background)
+                                                .px(px(8.0))
+                                                .py(px(4.0))
+                                                .child(
+                                                    text("Portal badge")
+                                                        .text_xs()
+                                                        .text_color(move || theme().foreground),
+                                                ),
+                                        ),
+                                ),
                         ),
                 ),
         )

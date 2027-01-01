@@ -37,6 +37,10 @@ fn hit_slop_of(fallback: ControllerNode) -> impl Fn() -> Option<f64> + Clone {
     move || current_data(&fallback).hit_slop
 }
 
+// Every handle also takes the connectable / connectable_start /
+// connectable_end signals from state.rs: those per-handle connection gates
+// are what the Inspector toggles demonstrate, closing connections at a
+// handle, at its start end, or at its drop end independently.
 /// One target handle (a ring) at the node's target side, reading the side
 /// from the mirror inside the binding so an inspector change moves it live.
 fn target_handle(
@@ -54,7 +58,10 @@ fn target_handle(
         .variant(HandleVariant::Ring)
         .position(move || target_side_of(&current_node(&side_node)))
         .hit_slop(hit_slop_of(slop_node))
-        .id(id.to_owned());
+        .id(id.to_owned())
+        .connectable(move || crate::state::store().handle_connectable.get())
+        .connectable_start(move || crate::state::store().handle_connectable_start.get())
+        .connectable_end(move || crate::state::store().handle_connectable_end.get());
 
     if offset != 0.0 {
         handle = handle.offset(offset);
@@ -85,7 +92,10 @@ fn source_handle(
         .variant(HandleVariant::Dot)
         .position(move || source_side_of(&current_node(&side_node)))
         .hit_slop(hit_slop_of(slop_node))
-        .id(id.to_owned());
+        .id(id.to_owned())
+        .connectable(move || crate::state::store().handle_connectable.get())
+        .connectable_start(move || crate::state::store().handle_connectable_start.get())
+        .connectable_end(move || crate::state::store().handle_connectable_end.get());
 
     if offset != 0.0 {
         handle = handle.offset(offset);
@@ -115,6 +125,9 @@ fn fixed_handle(
         .position(position)
         .hit_slop(hit_slop_of(fallback.clone()))
         .id(id.to_owned())
+        .connectable(move || crate::state::store().handle_connectable.get())
+        .connectable_start(move || crate::state::store().handle_connectable_start.get())
+        .connectable_end(move || crate::state::store().handle_connectable_end.get())
 }
 
 /// The running spinner, shown while a run marks the node.

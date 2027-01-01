@@ -509,3 +509,79 @@ fn run_marks_keep_the_node_note() -> Result<(), String> {
 
     Ok(())
 }
+
+#[test]
+fn the_canvas_tab_exposes_the_full_view_option_surface_and_demo_previews() -> Result<(), String> {
+    let mut app = start()?;
+
+    app.wait_for("Webhook")?;
+    app.press("Canvas")?;
+    app.wait_for("Background")?;
+    app.wait_for("MiniMap")?;
+    app.wait_for("Toolbars")?;
+    app.wait_for("Resizer")?;
+    let texts = app.screen().texts();
+    for expected in ["Pan speed", "Gap", "Marker color", "Zoom key"] {
+        assert!(
+            texts.iter().any(|text| text.contains(expected)),
+            "the Canvas tab must show {expected}: {texts:?}"
+        );
+    }
+
+    app.press("Demos")?;
+    app.wait_for("Props canvas")?;
+    app.wait_for("Edge text")?;
+    app.press("id:demo-toggle-prop-node")?;
+    app.wait_for("Props C")?;
+
+    Ok(())
+}
+
+#[test]
+fn controller_and_geometry_probes_cover_every_helper_surface() -> Result<(), String> {
+    let mut app = start()?;
+
+    app.wait_for("Webhook")?;
+    app.press("id:probe-edge-id")?;
+    app.wait_until("edge id probe", Duration::from_secs(5), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("edgeId controller"))
+    })?;
+    app.press("id:probe-zoom-around")?;
+    app.wait_until("zoom around probe", Duration::from_secs(5), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("zoomAround"))
+    })?;
+    app.press("id:probe-geom-edge")?;
+    app.wait_until("geom edge probe", Duration::from_secs(5), |screen| {
+        screen.texts().iter().any(|text| text.contains("geomEdge"))
+    })?;
+    app.press("id:probe-geom-reconnect")?;
+    app.wait_until("geom reconnect probe", Duration::from_secs(5), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("geomReconnect"))
+    })?;
+    app.press("id:viewport-zoom-to")?;
+    app.wait_until("zoom to 1.5", Duration::from_secs(5), |screen| {
+        screen.texts().iter().any(|text| text.contains("1.50×"))
+    })?;
+    app.press("id:viewport-report-size")?;
+    app.wait_until("view size report", Duration::from_secs(5), |screen| {
+        screen.texts().iter().any(|text| text.contains("view size"))
+    })?;
+    app.press("id:batch-update-nodes")?;
+    app.wait_until("batch node update", Duration::from_secs(5), |screen| {
+        screen
+            .texts()
+            .iter()
+            .any(|text| text.contains("updateNodes 2"))
+    })?;
+
+    Ok(())
+}
