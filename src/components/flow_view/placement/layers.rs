@@ -417,6 +417,9 @@ pub(crate) struct EdgePaint<'a> {
     /// paint never reads selected flags from them.
     pub(crate) selected_edges: &'a BTreeSet<String>,
 
+    /// Whether the sub-pixel width LOD elides unhighlighted edges.
+    pub(crate) subpixel_elide: bool,
+
     /// Which edges this layer paints.
     pub(crate) layer: EdgeLayer,
 

@@ -42,6 +42,7 @@ use crate::core::viewport::{
 
 use self::domain_placement::EdgeLayer;
 use super::hit::{HitIndexCache, HitTables};
+use super::paint::SUBPIXEL_EDGE_SCREEN_WIDTH;
 use super::placement as domain_placement;
 use super::placement::PlacedNodes;
 use super::viewport_ops as domain_viewport_ops;
@@ -108,7 +109,9 @@ pub(super) struct State {
 
     /// The collision placements for built-in edge labels across both label
     /// bands, computed once per route/placed/edge/theme/prop change when the
-    /// collision prop is set; `None` when it is unset.
+    /// collision prop is set; `None` when it is unset. While the sub-pixel
+    /// LOD is active its key also reads the LOD memo and the selection,
+    /// hovered and keyboard-focus signals to skip elided labels.
     label_placements: Memo<Option<Rc<[Option<domain_placement::LabelPlacement>]>>>,
 
     /// The edges-by-id index: each edge id's first index in the edge
@@ -145,6 +148,11 @@ pub(super) struct State {
     /// never hit-tests pays nothing; selection and viewport-only changes
     /// keep the same generation and reuse it.
     hit_index: Rc<RefCell<Option<HitIndexCache>>>,
+
+    /// Whether the current zoom puts a default-width edge stroke below the
+    /// sub-pixel LOD threshold: a coarse boolean memo so zooming repaints the
+    /// edge canvases only when the LOD state flips, never every zoom step.
+    edge_lod_elide: Memo<bool>,
 
     /// The viewport write fold the gestures commit through.
     wiring: listeners::WiringState,
@@ -938,6 +946,18 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     // built-in labels and non-hidden placed node boxes, shared by both label
     // bands. Its closure only touches the inputs when the collision prop is
     // set, so the default path adds no subscription and no work.
+    let edge_lod_elide = {
+        let view = viewport.viewport;
+
+        computed(move || {
+            let zoom = view.get().zoom;
+            let width =
+                crate::components::tokens::number(crate::components::tokens::EDGE_WIDTH, 1.0);
+
+            zoom * width < SUBPIXEL_EDGE_SCREEN_WIDTH
+        })
+    };
+
     let label_placements = {
         let placed = live_placed;
         let edges = core.edges;
@@ -946,6 +966,11 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         let visibility = edge_visibility;
         let routed = routed_edges;
         let collision = core.label_collision;
+        let lod = edge_lod_elide;
+        let selection = core.selection;
+        let hovered_edge = core.hovered_edge;
+        let focused_edge = gestures.focused_edge;
+        let focus_visible = gestures.focus_visible;
 
         computed(move || {
             collision.get().map(|mode| {
@@ -956,6 +981,20 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
                 let types_now = types.get();
                 let routed_now = routed.get();
                 let placed_now = placed.get();
+                let subpixel_elide = lod.get();
+                let (selected_edges, hovered, focused) = if subpixel_elide {
+                    let hovered = hovered_edge.get();
+                    let focused = focused_edge.get();
+                    let focus_shown = focus_visible.get();
+
+                    (
+                        selection.get().edges,
+                        hovered,
+                        if focus_shown { focused } else { None },
+                    )
+                } else {
+                    (std::collections::BTreeSet::new(), None, None)
+                };
 
                 Rc::from(overlays::compute_label_placements(
                     &edges_now,
@@ -964,6 +1003,10 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
                     &routed_now,
                     &placed_now,
                     live_ids,
+                    subpixel_elide,
+                    &selected_edges,
+                    hovered.as_deref(),
+                    focused.as_deref(),
                     mode,
                 ))
             })
@@ -1093,6 +1136,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         paint_z,
         node_paint_z,
         hit_index: Rc::new(RefCell::new(None)),
+        edge_lod_elide,
         wiring,
     };
 

@@ -30,6 +30,13 @@
 //!   pass count rather than a count of distinct culled edges: an edge
 //!   culled in its own layer's pass counts once for that pass, and an
 //!   edge in the other layer's pass counts in that pass instead.
+//! - `edges_lod_elided` counts edges skipped by the edge paint pass's
+//!   sub-pixel width elision (an unhighlighted, unmarked edge whose screen
+//!   stroke width is below the threshold; a drag-incident edge stays).
+//!   Elision filters before ordering and before the loop's culling exits,
+//!   so an elided edge counts here and not as culled; like `edges_culled`
+//!   it is a per-layer pass count (both layer canvases replay on a flip).
+//!   With the LOD off (zoomed in) nothing is elided.
 //! - `edge_path_chars` sums the routed SVG path string length over the
 //!   painted edges, at the same site as `edges_painted` and likewise
 //!   once per painted edge (the focus ring reuses the same path string
@@ -77,6 +84,9 @@ static EDGES_PAINTED: AtomicU64 = AtomicU64::new(0);
 /// Edges skipped by the edge paint pass after entering it for a layer.
 static EDGES_CULLED: AtomicU64 = AtomicU64::new(0);
 
+/// Edges skipped by the sub-pixel width elision.
+static EDGES_LOD_ELIDED: AtomicU64 = AtomicU64::new(0);
+
 /// Total routed SVG path characters over the painted edges.
 static EDGE_PATH_CHARS: AtomicU64 = AtomicU64::new(0);
 
@@ -112,6 +122,9 @@ pub struct Snapshot {
     /// Edges skipped inside the paint pass for their layer.
     pub edges_culled: u64,
 
+    /// Edges skipped by the sub-pixel width elision.
+    pub edges_lod_elided: u64,
+
     /// Routed SVG path characters summed over the painted edges.
     pub edge_path_chars: u64,
 
@@ -140,6 +153,7 @@ pub fn snapshot() -> Snapshot {
     Snapshot {
         edges_painted: EDGES_PAINTED.load(Ordering::Relaxed),
         edges_culled: EDGES_CULLED.load(Ordering::Relaxed),
+        edges_lod_elided: EDGES_LOD_ELIDED.load(Ordering::Relaxed),
         edge_path_chars: EDGE_PATH_CHARS.load(Ordering::Relaxed),
         minimap_draw_calls: MINIMAP_DRAW_CALLS.load(Ordering::Relaxed),
         edge_hit_bounds_rejections: EDGE_HIT_BOUNDS_REJECTIONS.load(Ordering::Relaxed),
@@ -158,6 +172,7 @@ pub fn snapshot() -> Snapshot {
 pub fn reset() {
     EDGES_PAINTED.store(0, Ordering::Relaxed);
     EDGES_CULLED.store(0, Ordering::Relaxed);
+    EDGES_LOD_ELIDED.store(0, Ordering::Relaxed);
     EDGE_PATH_CHARS.store(0, Ordering::Relaxed);
     MINIMAP_DRAW_CALLS.store(0, Ordering::Relaxed);
     EDGE_HIT_BOUNDS_REJECTIONS.store(0, Ordering::Relaxed);
@@ -184,6 +199,11 @@ pub(crate) fn record_edge_painted(path_chars: usize) {
 #[inline]
 pub(crate) fn record_edge_culled() {
     EDGES_CULLED.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Counts one edge elided by the sub-pixel width LOD.
+pub(crate) fn record_edge_lod_elided() {
+    EDGES_LOD_ELIDED.fetch_add(1, Ordering::Relaxed);
 }
 
 /// Counts `count` minimap fill or stroke operations.

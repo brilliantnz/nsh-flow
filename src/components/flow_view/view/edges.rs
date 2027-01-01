@@ -24,7 +24,9 @@ use crate::core::viewport::{Point, Rect, fit_padding, fit_zoom_range, get_viewpo
 use super::super::emit::deferred;
 use super::super::focus::{clear_pointer_focus, follow_focus, pointer_focused};
 use super::super::input::multi_modifier;
-use super::super::paint::{TransformOrder, live_transform, paint_connection, paint_edge_set};
+use super::super::paint::{
+    TransformOrder, edge_lod_hides, live_transform, paint_connection, paint_edge_set,
+};
 use super::super::payload::{accessible_label, accessible_role, edge_focusable, gate_open};
 use super::super::placement::{
     EdgeLayer, EdgePaint, EdgeVisibilitySet, RoutedEdge, fit_bounds, resolved_edge_options,
@@ -52,12 +54,15 @@ use super::viewport::pinch_cancel_viewport;
 /// resets at that moment. Under reduced motion the gate stays closed and
 /// the cap has no effect.
 ///
-/// The gate follows painted visibility (see [`dashes_should_run`]): the
-/// effect therefore also subscribes to the placed nodes, to the shared
-/// visibility derivation (which carries the same visible rectangle the
-/// paint closures read), and to the live drag behind paint's incident
-/// bypass, so a pan, zoom or cull change that carries the last animated
-/// edge offscreen stops the tick, and carrying it back on restarts it.
+/// The gate follows painted visibility and the sub-pixel LOD (see
+/// [`dashes_should_run`]): the effect therefore also subscribes to the
+/// placed nodes, to the shared visibility derivation (which carries the
+/// same visible rectangle the paint closures read), to the live drag behind
+/// paint's incident bypass, and to the LOD memo. While the LOD is active it
+/// additionally tracks the selection, hovered edge and keyboard focus so a
+/// highlighted edge keeps ticking; a pan, zoom or cull change that carries
+/// the last painted animated edge offscreen stops the tick, and carrying it
+/// back on restarts it.
 /// The effect writes only the dash animation's start and stop, never a
 /// signal it reads, so it cannot loop.
 pub(super) fn register_dash(state: &State) {
@@ -68,6 +73,11 @@ pub(super) fn register_dash(state: &State) {
     let defaults = state.gestures.default_edge_options.clone();
     let frame_rate = state.core.props.animated_dash_frame_rate;
     let dash = state.core.dash_phase;
+    let lod = state.edge_lod_elide;
+    let selection = state.core.selection;
+    let hovered_edge = state.core.hovered_edge;
+    let focused_edge = state.gestures.focused_edge;
+    let focus_visible = state.gestures.focus_visible;
     let running = Rc::new(Cell::new(DashState::Stopped));
     let effect_running = Rc::clone(&running);
 
@@ -81,12 +91,30 @@ pub(super) fn register_dash(state: &State) {
         let _placed_snapshot = placed.get();
         let derived = visibility.get();
         let drag = live_drag.get();
+        let subpixel_elide = lod.get();
+        let (selected_edges, hovered, focused) = if subpixel_elide {
+            let hovered = hovered_edge.get();
+            let focused = focused_edge.get();
+            let focus_shown = focus_visible.get();
+
+            (
+                selection.get().edges,
+                hovered,
+                if focus_shown { focused } else { None },
+            )
+        } else {
+            (BTreeSet::new(), None, None)
+        };
         let run = dashes_should_run(
             &gated_edges.get(),
             &derived,
             defaults.as_ref(),
             reduce_motion(),
             drag.as_ref().map(|drag| drag.ids.as_ref()),
+            subpixel_elide,
+            &selected_edges,
+            hovered.as_deref(),
+            focused.as_deref(),
         );
 
         let cap = animated_dash_frame_rate_cap(frame_rate.get());
@@ -188,43 +216,71 @@ fn apply_dash_transition(dash: AnimatedValue, transition: DashTransition) {
 /// Whether the dash animation should run: an animated edge would paint
 /// and the user accepts motion.
 ///
-/// "Would paint" is the paint cull of `paint_edge_set`, minus its layer
+/// "Would paint" is the paint cull of `paint_edge_set` minus its layer
 /// split (the dash value is shared by both edge canvases, so an animated
-/// edge counts whichever layer paints it), as classified by the shared
-/// visibility derivation: both endpoints resolve on the placed nodes,
-/// neither the edge nor an endpoint is hidden, and — when culling
-/// supplies a visible rectangle — the endpoints' union box overlaps it;
-/// with culling off every unhidden animated edge paints, so the gate
-/// opens. A visible rectangle without area paints nothing, matching the
-/// paint cull. The drag-incident bypass is mirrored via `drag_ids` over
-/// the stored classification (an edge a running drag carries paints and
-/// marches even offscreen). One deliberate exclusion remains: handle
-/// routing — an edge whose handles have not registered yet paints
-/// nothing while the gate still ticks, a harmless over-tick that keeps
-/// the hub registry version out of the gate.
+/// edge counts whichever layer paints it): the shared visibility
+/// derivation shows it (endpoints placed, not hidden, inside the visible
+/// rectangle when culling is on), and the shared LOD predicate
+/// [`edge_lod_hides`] does not hide it (selected, hovered, keyboard-focused,
+/// drag-incident and marked edges always pass). With culling off and the
+/// LOD off every unhidden animated edge paints, so the gate opens. A
+/// visible rectangle without area paints nothing, matching the paint cull.
+/// The drag-incident bypass is mirrored via `drag_ids` over the stored
+/// classification. One deliberate exclusion remains: handle routing — an
+/// edge whose handles have not registered yet paints nothing while the gate
+/// still ticks, a harmless over-tick that keeps the hub registry version out
+/// of the gate.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors the paint predicate's selection, focus, drag and LOD inputs"
+)]
 fn dashes_should_run(
     edges: &[EdgeRender],
     visibility: &EdgeVisibilitySet,
     defaults: Option<&DefaultEdgeOptions>,
     reduce_motion: bool,
     drag_ids: Option<&BTreeSet<String>>,
+    subpixel_elide: bool,
+    selected_edges: &BTreeSet<String>,
+    hovered: Option<&str>,
+    focused: Option<&str>,
 ) -> bool {
     if reduce_motion {
         return false;
     }
 
     // One pass over the shared classifications: an edge ticks when its
-    // classification shows it and paint resolves it animated (the edge's
-    // own flag over the view defaults, so a default-animated edge that
-    // paints its dashes also ticks them). Routing-free by design: the
-    // classification reads the placed boxes, never a routed endpoint, so
-    // an animated edge whose handles have not registered yet still
-    // over-ticks.
+    // classification shows it, paint resolves it animated and the sub-pixel
+    // LOD does not hide it (the edge's own flag over the view defaults, so
+    // a default-animated edge that paints its dashes also ticks them).
+    // Routing-free by design: markers resolve through the static options,
+    // never a routed endpoint, so an animated edge whose handles have not
+    // registered yet still over-ticks.
     edges
         .iter()
         .zip(visibility.edges.iter())
         .any(|(edge, entry)| {
-            entry.shown(edge, drag_ids) && resolved_edge_options(edge, defaults).animated
+            if !entry.shown(edge, drag_ids) {
+                return false;
+            }
+
+            let resolved = resolved_edge_options(edge, defaults);
+
+            if !resolved.animated {
+                return false;
+            }
+
+            let marked = resolved.marker_start.is_some() || resolved.marker_end.is_some();
+
+            !edge_lod_hides(
+                edge,
+                marked,
+                subpixel_elide,
+                selected_edges,
+                hovered,
+                focused,
+                drag_ids,
+            )
         })
 }
 
@@ -412,6 +468,7 @@ pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() ->
     let routed_edges = state.routed_edges;
     let visibility = state.edge_visibility;
     let paint_z = state.paint_z;
+    let edge_lod_elide = state.edge_lod_elide;
     let paint_selection = state.core.selection;
     let focused_edge = state.gestures.focused_edge;
     let focus_visible = state.gestures.focus_visible;
@@ -459,6 +516,7 @@ pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() ->
         let edge_selection = paint_selection.get();
         let edge_list = edges.get();
         let live = live_drag.get();
+        let subpixel_elide = edge_lod_elide.get();
 
         // This canvas sits at the root; the painter carries the whole
         // live transform so a native pan repaints it at its live position
@@ -510,6 +568,7 @@ pub(super) fn edge_paint_canvas(state: &State, layer: EdgeLayer) -> impl Fn() ->
                 },
                 mode,
                 selected_edges: &edge_selection.edges,
+                subpixel_elide,
                 layer,
                 drag_ids: live.as_ref().map(|drag| drag.ids.as_ref()),
             },
@@ -1300,10 +1359,18 @@ pub(super) fn focus_stops(state: &State) -> AnyElement {
 ///
 /// A registered edge kind draws its content at the edge's label point; the
 /// path, markers and hit stops stay the canvas's own.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one custom-type layer builds registered edge content with the shared LOD filter"
+)]
 pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
     let registered = state.core.edge_types;
     let edge_list = state.core.edges;
     let selection_source = state.core.selection;
+    let hovered_edge = state.core.hovered_edge;
+    let focused_edge = state.gestures.focused_edge;
+    let focus_visible = state.gestures.focus_visible;
+    let lod = state.edge_lod_elide;
     let routed_edges = state.routed_edges;
     let live_drag = state.gestures.live_drag;
     let mode = state.core.z_index_mode;
@@ -1328,6 +1395,21 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
             let routed_edges = routed_edges.get();
             let live = live_drag.get();
             let mode = mode.get();
+            let live_ids = live.as_ref().map(|drag| drag.ids.as_ref());
+            let subpixel_elide = lod.get();
+            let (selected_edges, hovered, focused) = if subpixel_elide {
+                let hovered = hovered_edge.get();
+                let focused = focused_edge.get();
+                let focus_shown = focus_visible.get();
+
+                (
+                    selection_source.get().edges,
+                    hovered,
+                    if focus_shown { focused } else { None },
+                )
+            } else {
+                (BTreeSet::new(), None, None)
+            };
 
             // The shared derivations, read only inside this guard: with no
             // registered kind this dynamic subscribes to the registry
@@ -1361,13 +1443,28 @@ pub(super) fn custom_types(state: &State, layer: EdgeLayer) -> AnyElement {
                 // Both endpoints must render, like the painted edge; an
                 // edge incident to the dragged set keeps its registered
                 // content while the drag carries it.
-                if !classified.shown(edge, live.as_ref().map(|drag| drag.ids.as_ref())) {
+                if !classified.shown(edge, live_ids) {
                     continue;
                 }
 
                 let Some(routed) = routed_by_id.get(edge.id.as_str()).copied() else {
                     continue;
                 };
+
+                let marked =
+                    routed.resolved.marker_start.is_some() || routed.resolved.marker_end.is_some();
+
+                if edge_lod_hides(
+                    edge,
+                    marked,
+                    subpixel_elide,
+                    &selected_edges,
+                    hovered.as_deref(),
+                    focused.as_deref(),
+                    live_ids,
+                ) {
+                    continue;
+                }
 
                 let renderer = entry.renderer.clone();
                 let render_edge_id = edge.id.clone();
@@ -1713,7 +1810,86 @@ mod tests {
             defaults,
             reduce_motion,
             drag_ids,
+            false,
+            &BTreeSet::new(),
+            None,
+            None,
         )
+    }
+
+    #[test]
+    fn the_dash_gate_honors_the_sub_pixel_lod_and_its_exemptions() {
+        use crate::bridge::EdgeMarker;
+        use crate::components::flow_view::placement::derive_edge_visibility;
+
+        let placed = dash_gate_nodes();
+        let animated = [dash_gate_edge("a", "b")];
+        let visibility = derive_edge_visibility(&placed, &animated, None);
+        let empty = BTreeSet::new();
+        let selected = BTreeSet::from(["a-b".to_owned()]);
+        let drag = BTreeSet::from(["a".to_owned()]);
+        let run = |edges: &[EdgeRender],
+                   subpixel_elide: bool,
+                   selected: &BTreeSet<String>,
+                   hovered: Option<&str>,
+                   focused: Option<&str>,
+                   drag_ids: Option<&BTreeSet<String>>| {
+            let visibility = if edges.len() == animated.len()
+                && edges[0].id == animated[0].id
+                && edges[0].marker_end.is_none()
+            {
+                visibility.clone()
+            } else {
+                derive_edge_visibility(&placed, edges, None)
+            };
+
+            dashes_should_run(
+                edges,
+                &visibility,
+                None,
+                false,
+                drag_ids,
+                subpixel_elide,
+                selected,
+                hovered,
+                focused,
+            )
+        };
+
+        assert!(
+            run(&animated, false, &empty, None, None, None),
+            "the animated edge ticks with the LOD off",
+        );
+        assert!(
+            !run(&animated, true, &empty, None, None, None),
+            "the animated edge stops ticking when the LOD hides it",
+        );
+        assert!(
+            run(&animated, true, &selected, None, None, None),
+            "a selected animated edge keeps ticking",
+        );
+        assert!(
+            run(&animated, true, &empty, Some("a-b"), None, None),
+            "a hovered animated edge keeps ticking",
+        );
+        assert!(
+            run(&animated, true, &empty, None, Some("a-b"), None),
+            "a keyboard-focused animated edge keeps ticking",
+        );
+        assert!(
+            run(&animated, true, &empty, None, None, Some(&drag)),
+            "a drag-incident animated edge keeps ticking",
+        );
+
+        let mut marked = dash_gate_edge("a", "b");
+        marked.marker_end = Some(EdgeMarker {
+            kind: crate::bridge::MarkerType::Arrow,
+            ..EdgeMarker::default()
+        });
+        assert!(
+            run(&[marked], true, &empty, None, None, None),
+            "a marked animated edge keeps ticking",
+        );
     }
 
     #[test]
