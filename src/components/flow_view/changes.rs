@@ -165,7 +165,7 @@ pub(super) fn node_changes_between(
             patch.extent = node.extent.into();
         }
         if previous.origin != node.origin {
-            patch.origin = node.origin.into();
+            patch.origin = node.origin.map(Into::into).into();
         }
         if previous.initial_width != node.initial_width {
             patch.initial_width = node.initial_width.into();
@@ -523,7 +523,7 @@ mod tests {
         new.parent_id = Some("p".to_owned());
         new.extent = Some(crate::core::elements::NodeExtent::Parent);
         new.expand_parent = true;
-        new.origin = Some(Point { x: 0.5, y: 0.5 });
+        new.origin = Some(crate::bridge::Point { x: 0.5, y: 0.5 });
         new.initial_width = Some(80.0);
         new.initial_height = Some(40.0);
 

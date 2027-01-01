@@ -2,8 +2,8 @@
 
 use nsh_core::prelude::*;
 
+use super::js::Point;
 use crate::core::edges::{MarkerSpec, PathOptions};
-use crate::core::viewport::Point;
 
 use super::enums::{ConnectionLineKind, EdgeKind, MarkerType};
 
@@ -83,7 +83,7 @@ impl From<&EdgePathOptions> for PathOptions {
             border_radius: options.border_radius,
             offset: options.offset,
             step_position: options.step_position,
-            center: options.center,
+            center: options.center.map(Into::into),
         }
     }
 }
@@ -101,7 +101,7 @@ impl From<PathOptions> for EdgePathOptions {
             border_radius: options.border_radius,
             offset: options.offset,
             step_position: options.step_position,
-            center: options.center,
+            center: options.center.map(Into::into),
         }
     }
 }

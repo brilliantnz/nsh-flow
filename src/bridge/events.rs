@@ -2,7 +2,7 @@
 
 use nsh_core::prelude::*;
 
-use crate::core::viewport::{Point, Viewport};
+use super::js::{Point, Viewport};
 
 use super::connection::Connection;
 use super::enums::{AuxClickButton, HandleType};

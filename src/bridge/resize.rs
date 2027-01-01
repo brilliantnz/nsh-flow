@@ -5,8 +5,8 @@ use std::rc::Rc;
 use nsh_core::element::{Arg, JsHost, JsIn, JsOwned, JsValue, PropError, TsTypes};
 use nsh_core::prelude::*;
 
+use super::js::{Point, Rect};
 pub use crate::core::resize::{ResizeDirection, ResizePosition};
-use crate::core::viewport::{Point, Rect};
 
 use super::payload::NodeRender;
 

@@ -14,9 +14,10 @@ use nsh_core::prelude::*;
 
 use super::registry::{register, unregister};
 
+use crate::bridge::Point;
 use crate::components::flow_view::NshFlowViewScope;
 use crate::components::tokens;
-use crate::core::viewport::Point;
+use crate::core::viewport::Point as CorePoint;
 
 /// The pattern a [`NshFlowBackground`] paints.
 #[non_exhaustive]
@@ -84,7 +85,7 @@ pub(crate) struct BackgroundSpec {
     size: f64,
 
     /// The pattern's flow-space shift.
-    offset: Point,
+    offset: CorePoint,
 
     /// The pattern's ink, when the app names one.
     color: Option<Ink>,
@@ -101,7 +102,7 @@ impl BackgroundSpec {
         variant: BackgroundVariant,
         gap: Option<f64>,
         size: Option<f64>,
-        offset: Option<Point>,
+        offset: Option<CorePoint>,
         color: Option<&str>,
         bg: Option<&str>,
         tokens: GridTokens,
@@ -126,14 +127,14 @@ impl BackgroundSpec {
         let size = size
             .filter(|size| size.is_finite() && *size > 0.0)
             .map_or(default_size, |size| size.min(MAX_SIZE));
-        let offset = offset.map_or_else(Point::default, |offset| {
+        let offset = offset.map_or_else(CorePoint::default, |offset| {
             if offset.x.is_finite() && offset.y.is_finite() {
-                Point {
+                CorePoint {
                     x: offset.x,
                     y: offset.y,
                 }
             } else {
-                Point::default()
+                CorePoint::default()
             }
         });
         let color = color.and_then(Ink::parse);
@@ -165,7 +166,7 @@ impl BackgroundSpec {
     }
 
     /// The pattern's flow-space shift.
-    pub(crate) fn offset(self) -> Point {
+    pub(crate) fn offset(self) -> CorePoint {
         self.offset
     }
 
@@ -263,7 +264,7 @@ pub fn NshFlowBackground(props: NshFlowBackgroundProps) -> impl IntoElement {
             variant.get(),
             gap.get(),
             size.get(),
-            offset.get(),
+            offset.get().map(Into::into),
             color.get().as_deref(),
             bg.get().as_deref(),
             GridTokens {
@@ -305,7 +306,7 @@ mod tests {
             variant,
             gap,
             size,
-            offset,
+            offset.map(Into::into),
             None,
             None,
             GridTokens::default(),
@@ -400,7 +401,7 @@ mod tests {
 
         assert_eq!(resolved.gap(), DEFAULT_GAP);
         assert_eq!(resolved.size(), DEFAULT_SIZE);
-        assert_eq!(resolved.offset(), Point::default());
+        assert_eq!(resolved.offset(), CorePoint::default());
         assert_eq!(resolved.variant(), BackgroundVariant::Lines);
     }
 

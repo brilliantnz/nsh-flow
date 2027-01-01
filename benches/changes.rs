@@ -14,8 +14,9 @@
 use std::hint::black_box;
 
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
+use nsh_flow::core::viewport::Point;
 use nsh_flow::{
-    Edge, EdgeChange, EdgeChangeset, ElementData, Node, NodeChange, NodeChangeset, Point, Size,
+    Edge, EdgeChange, EdgeChangeset, ElementData, Node, NodeChange, NodeChangeset, Size,
 };
 
 #[path = "common.rs"]

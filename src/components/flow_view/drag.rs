@@ -10,11 +10,11 @@ use super::selection::{Selection, commit_selection};
 use super::{
     AnimatedValue, BTreeMap, ControllerHandle, DEFAULT_SNAP_GRID, DragItem, DragState,
     NodeBoxCommit, NodeRender, Rect, Signal, Size, Stored, VIEWPORT_ANIMATION_MS, VIEWPORT_EASING,
-    Viewport, batch, commit_boxes, extent_box,
+    batch, commit_boxes, extent_box,
 };
 use crate::components::geom::px;
 use crate::core::elements::NodeExtent;
-use crate::core::viewport::{Point, clamp_axis, is_positive_finite, snap_to};
+use crate::core::viewport::{Point, Viewport, clamp_axis, is_positive_finite, snap_to};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -488,7 +488,7 @@ pub(super) fn payload_position(
     });
 
     let corner = parent_corner.unwrap_or_default();
-    let origin = entry.payload.origin.unwrap_or(node_origin);
+    let origin = entry.payload.origin.map_or(node_origin, Into::into);
     let size = Size {
         width: commit.width.unwrap_or(entry.rect.width),
         height: commit.height.unwrap_or(entry.rect.height),

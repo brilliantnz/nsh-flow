@@ -6,8 +6,8 @@
 use nsh_core::JsonValue;
 use nsh_core::prelude::*;
 
+use super::super::js::{Point, Rect};
 use crate::core::elements::{NodeExtent, Size};
-use crate::core::viewport::{Point, Rect};
 
 use super::super::enums::{EdgeKind, HandleSide};
 use super::super::options::{EdgeMarker, EdgePathOptions};

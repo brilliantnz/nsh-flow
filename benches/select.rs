@@ -12,10 +12,11 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use nsh_flow::core::select::SelectionMode;
+use nsh_flow::core::viewport::{Point, Rect};
 use nsh_flow::{
-    DEFAULT_CURVATURE, EdgeEndpoint, EdgeHit, FlowPosition, Node, PathKind, PathOptions, Point,
-    Rect, Size, bezier_control_points, closest_edge, distance_to_bezier, distance_to_edge,
-    node_fully_inside, nodes_in_box, rect_from_points, simple_bezier_control_points,
+    DEFAULT_CURVATURE, EdgeEndpoint, EdgeHit, FlowPosition, Node, PathKind, PathOptions, Size,
+    bezier_control_points, closest_edge, distance_to_bezier, distance_to_edge, node_fully_inside,
+    nodes_in_box, rect_from_points, simple_bezier_control_points,
 };
 
 #[path = "common.rs"]

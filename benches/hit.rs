@@ -14,7 +14,8 @@ use nsh_flow::core::hit::{
     ConnectionMode, ConnectionRule, HandleKind, RegisteredHandle, connection_valid, creates_cycle,
     get_closest_handle,
 };
-use nsh_flow::{FlowPosition, IntersectionMode, Node, Point, Rect, Size, get_intersecting_nodes};
+use nsh_flow::core::viewport::{Point, Rect};
+use nsh_flow::{FlowPosition, IntersectionMode, Node, Size, get_intersecting_nodes};
 
 #[path = "common.rs"]
 mod common;

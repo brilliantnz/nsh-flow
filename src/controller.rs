@@ -22,7 +22,8 @@ use nsh_core::prelude::*;
 use crate::bridge::{
     Connection, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerEdgeUpdate,
     ControllerNode, ControllerNodePatch, ControllerNodeUpdate, DefaultEdgeOptions, Deletion,
-    EdgeIdFormat, Extent, FitViewOptions, NodeConnection, ReconnectOptions, Snapshot,
+    EdgeIdFormat, Extent, FitViewOptions, NodeConnection, Point, ReconnectOptions, Rect, Snapshot,
+    Viewport,
 };
 use crate::core::changes::{
     EdgeChange, NodeChange, PatchField, apply_edge_changes_owned, apply_node_changes_owned,
@@ -35,8 +36,9 @@ use crate::core::graph::{
 use crate::core::hit::normalized_handle;
 use crate::core::subflows::{PlacementNode, absolute_box_of, absolute_boxes, children_index};
 use crate::core::viewport::{
-    DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZOOM_STEP, ZoomRange,
-    constrain_viewport, fit_padding, fit_zoom_range, get_viewport_for_bounds,
+    DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point as CorePoint, Rect as CoreRect,
+    Viewport as CoreViewport, ZOOM_STEP, ZoomRange, constrain_viewport, fit_padding,
+    fit_zoom_range, get_viewport_for_bounds,
 };
 
 /// The zoom step of `zoom_in` and `zoom_out`, matching the reference's
@@ -49,7 +51,7 @@ use crate::core::viewport::{
 #[derive(Clone)]
 enum PendingViewport {
     /// Set an explicit viewport.
-    Set(Viewport),
+    Set(CoreViewport),
 
     /// Center a flow point, with an optional zoom.
     Center { x: f64, y: f64, zoom: Option<f64> },
@@ -67,7 +69,10 @@ enum PendingViewport {
     FitView { options: Option<FitViewOptions> },
 
     /// Fit a rectangle with the given padding.
-    FitBounds { bounds: Rect, padding: Option<f64> },
+    FitBounds {
+        bounds: CoreRect,
+        padding: Option<f64>,
+    },
 }
 
 /// Prefix of the id a connection without one gets.
@@ -417,7 +422,7 @@ pub struct Controller {
     edges: Vec<Edge<JsonValue>>,
 
     /// The current viewport.
-    viewport: Viewport,
+    viewport: CoreViewport,
 
     /// The inclusive zoom range every operation clamps to.
     limits: ZoomRange,
@@ -429,10 +434,10 @@ pub struct Controller {
     pending_viewport: Option<PendingViewport>,
 
     /// The flow-space rectangle the visible view stays inside.
-    translate_extent: Option<Rect>,
+    translate_extent: Option<CoreRect>,
 
     /// The fraction of a node's own size its position refers to.
-    node_origin: Point,
+    node_origin: CorePoint,
 
     /// How generated edge ids encode the endpoint parts.
     edge_id_format: EdgeIdFormat,
@@ -453,7 +458,7 @@ pub struct Controller {
     edges_native: NativeListeners<[ControllerEdge]>,
 
     /// Rust listeners told about viewport changes.
-    viewport_native: NativeListeners<Viewport>,
+    viewport_native: NativeListeners<CoreViewport>,
 }
 
 /// The graph's shape; listeners hold closures that have no debug form.
@@ -508,12 +513,14 @@ impl Controller {
             edges: config.initial_edges.into_iter().map(Edge::from).collect(),
             viewport: config
                 .viewport
-                .map_or_else(Viewport::default, Viewport::from),
+                .map_or_else(CoreViewport::default, CoreViewport::from),
             limits: zoom_limits(config.min_zoom, config.max_zoom),
             view_size: None,
             pending_viewport: None,
-            translate_extent: config.translate_extent.and_then(Extent::rect),
-            node_origin: config.node_origin.unwrap_or_default(),
+            translate_extent: config
+                .translate_extent
+                .and_then(|extent: Extent| extent.rect().map(Into::into)),
+            node_origin: config.node_origin.map_or_default(Into::into),
             edge_id_format: config.edge_id_format,
             nodes_listeners: new_listeners(),
             edges_listeners: new_listeners(),
@@ -631,10 +638,14 @@ impl Controller {
     ) -> Vec<ControllerNode> {
         let placed = placed_boxes(&self.nodes, self.node_origin);
 
-        intersecting_positions(rect, &placed, intersection_mode(partially.unwrap_or(true)))
-            .into_iter()
-            .map(|position| self.node_view(&self.nodes[position]))
-            .collect()
+        intersecting_positions(
+            rect.into(),
+            &placed,
+            intersection_mode(partially.unwrap_or(true)),
+        )
+        .into_iter()
+        .map(|position| self.node_view(&self.nodes[position]))
+        .collect()
     }
 
     /// Whether the node named `node` intersects `rect`.
@@ -649,7 +660,7 @@ impl Controller {
 
         rects_intersect(
             reference,
-            rect,
+            rect.into(),
             intersection_mode(partially.unwrap_or(true)),
         )
     }
@@ -672,18 +683,20 @@ impl Controller {
 
         let boxes = self.resolved_boxes();
 
-        ids.iter().filter_map(|id| boxes.get(id).copied()).collect()
+        ids.iter()
+            .filter_map(|id| boxes.get(id).copied().map(Into::into))
+            .collect()
     }
 
     /// Every node's box, with parent chains resolved once.
-    fn resolved_boxes(&self) -> HashMap<String, Rect> {
+    fn resolved_boxes(&self) -> HashMap<String, CoreRect> {
         let placements: Vec<_> = self.nodes.iter().map(PlacementNode::placement).collect();
 
         absolute_boxes(&placements, self.node_origin)
     }
 
     /// The placed box of one node, resolving its parent chain.
-    fn node_rect(&self, id: &str) -> Option<Rect> {
+    fn node_rect(&self, id: &str) -> Option<CoreRect> {
         absolute_box_of(id, &self.nodes, self.node_origin)
     }
 
@@ -1242,7 +1255,7 @@ impl Controller {
 
     /// Returns the current viewport.
     pub fn get_viewport(&self) -> Viewport {
-        self.viewport
+        self.viewport.into()
     }
 
     /// Sets the viewport, clamping its zoom into the configured range.
@@ -1256,11 +1269,11 @@ impl Controller {
         }
 
         if self.view_size.is_none() {
-            self.pending_viewport = Some(PendingViewport::Set(viewport));
+            self.pending_viewport = Some(PendingViewport::Set(viewport.into()));
             return;
         }
 
-        self.viewport = self.constrained(Viewport {
+        self.viewport = self.constrained(CoreViewport {
             x: viewport.x,
             y: viewport.y,
             zoom: self.limits.clamp_zoom(viewport.zoom),
@@ -1335,8 +1348,8 @@ impl Controller {
 
         let zoom = zoom.unwrap_or(self.viewport.zoom);
 
-        self.viewport = self.constrained(Viewport::centered_on(
-            Point { x, y },
+        self.viewport = self.constrained(CoreViewport::centered_on(
+            CorePoint { x, y },
             zoom,
             width,
             height,
@@ -1393,7 +1406,7 @@ impl Controller {
 
     /// Fits `bounds` with `padding` and a zoom range, keeping the controller's
     /// translate extent.
-    fn fit_bounds_in(&mut self, bounds: Rect, padding: Option<f64>, range: ZoomRange) {
+    fn fit_bounds_in(&mut self, bounds: CoreRect, padding: Option<f64>, range: ZoomRange) {
         let Some((width, height)) = self.view_size else {
             self.pending_viewport = Some(PendingViewport::FitBounds { bounds, padding });
             return;
@@ -1414,7 +1427,7 @@ impl Controller {
     /// Before a view size is reported the fit is queued and applied when the
     /// size arrives.
     pub fn fit_bounds(&mut self, bounds: Rect, padding: Option<f64>) {
-        self.fit_bounds_in(bounds, padding, self.limits);
+        self.fit_bounds_in(bounds.into(), padding, self.limits);
     }
 
     /// Returns the flow-space bounding box of every node.
@@ -1423,7 +1436,7 @@ impl Controller {
     /// the explicit width and height; a node without one contributes a
     /// zero-size box at its position.
     pub fn get_nodes_bounds(&self) -> Rect {
-        collect_nodes_bounds(&self.nodes, Point::default())
+        collect_nodes_bounds(&self.nodes, CorePoint::default()).into()
     }
 
     /// Reports the view's size in points, the signal the canvas sends on
@@ -1482,13 +1495,15 @@ impl Controller {
     /// Applies the operation that waited for the first view size.
     fn apply_pending(&mut self, pending: PendingViewport) {
         match pending {
-            PendingViewport::Set(viewport) => self.set_viewport(viewport),
+            PendingViewport::Set(viewport) => self.set_viewport(viewport.into()),
             PendingViewport::Center { x, y, zoom } => self.set_center(x, y, zoom),
             PendingViewport::ZoomIn => self.zoom_in(),
             PendingViewport::ZoomOut => self.zoom_out(),
             PendingViewport::ZoomTo(zoom) => self.zoom_to(zoom),
             PendingViewport::FitView { options } => self.fit_view(options),
-            PendingViewport::FitBounds { bounds, padding } => self.fit_bounds(bounds, padding),
+            PendingViewport::FitBounds { bounds, padding } => {
+                self.fit_bounds(bounds.into(), padding);
+            }
         }
     }
 
@@ -1498,7 +1513,7 @@ impl Controller {
             return;
         };
 
-        let anchor = Point {
+        let anchor = CorePoint {
             x: width / 2.0,
             y: height / 2.0,
         };
@@ -1512,7 +1527,7 @@ impl Controller {
 
     /// Constrains `viewport` to the configured translate extent and the
     /// reported view size, once its zoom is already clamped.
-    fn constrained(&self, viewport: Viewport) -> Viewport {
+    fn constrained(&self, viewport: CoreViewport) -> CoreViewport {
         let Some((width, height)) = self.view_size else {
             return viewport;
         };
@@ -1536,8 +1551,9 @@ impl Controller {
 
     /// Posts the current viewport to its listeners.
     fn notify_viewport(&self) {
-        let viewport = self.get_viewport();
-        notify_native(&self.viewport_native, &viewport);
+        let viewport: Viewport = self.viewport.into();
+
+        notify_native(&self.viewport_native, &self.viewport);
         notify(&self.viewport_listeners, &viewport);
     }
 }
@@ -1570,7 +1586,10 @@ impl Controller {
     /// change.
     ///
     /// Returns a [`Stop`] that removes the listener on drop.
-    pub(crate) fn on_viewport_change_native(&self, listener: impl Fn(&Viewport) + 'static) -> Stop {
+    pub(crate) fn on_viewport_change_native(
+        &self,
+        listener: impl Fn(&CoreViewport) + 'static,
+    ) -> Stop {
         add_native(&self.viewport_native, Rc::new(listener))
     }
 }
@@ -1593,14 +1612,16 @@ impl Geometry {
         max_zoom: Option<f64>,
     ) -> Viewport {
         let limits = zoom_limits(min_zoom, max_zoom);
-        let core = viewport;
+        let core: CoreViewport = viewport.into();
 
-        core.zoomed_around(Point { x, y }, zoom, &limits)
+        core.zoomed_around(CorePoint { x, y }, zoom, &limits).into()
     }
 
     /// Converts a flow point into screen coordinates through `viewport`.
     pub fn flow_to_screen(viewport: Viewport, x: f64, y: f64) -> Point {
-        viewport.flow_to_screen(Point { x, y })
+        CoreViewport::from(viewport)
+            .flow_to_screen(CorePoint { x, y })
+            .into()
     }
 
     /// Converts a screen point into flow coordinates through `viewport`.
@@ -1608,7 +1629,9 @@ impl Geometry {
     /// The viewport's zoom should be non-zero; a zero zoom makes the
     /// division undefined.
     pub fn screen_to_flow(viewport: Viewport, x: f64, y: f64) -> Point {
-        viewport.screen_to_flow(Point { x, y })
+        CoreViewport::from(viewport)
+            .screen_to_flow(CorePoint { x, y })
+            .into()
     }
 
     /// Returns the id a connection without one gets.
@@ -3516,6 +3539,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one property test covers every resolved query variant"
+    )]
     fn resolved_queries_match_the_per_id_resolution() {
         use crate::core::graph::{IntersectionMode, get_intersecting_nodes};
         use crate::core::subflows::absolute_box_of;
@@ -3573,7 +3600,9 @@ mod tests {
                 let fast = flow.measure(requested.clone());
                 let legacy: Vec<Rect> = requested
                     .iter()
-                    .filter_map(|id| absolute_box_of(id, &flow.nodes, flow.node_origin))
+                    .filter_map(|id| {
+                        absolute_box_of(id, &flow.nodes, flow.node_origin).map(Into::into)
+                    })
                     .collect();
                 prop_assert_eq!(fast, legacy);
 
@@ -3589,7 +3618,7 @@ mod tests {
                     .map(|node| node.id)
                     .collect();
                 let legacy_in: Vec<String> =
-                    get_intersecting_nodes(rect, &flow.nodes, flow.node_origin, mode)
+                    get_intersecting_nodes(rect.into(), &flow.nodes, flow.node_origin, mode)
                         .into_iter()
                         .map(|node| node.id.clone())
                         .collect();
@@ -3619,9 +3648,9 @@ mod tests {
 
                     let fast_bool =
                         flow.is_node_intersecting(reference.clone(), rect, Some(partially));
-                    let legacy_bool = flow
-                        .node_rect(reference)
-                        .is_some_and(|reference_rect| rects_intersect(reference_rect, rect, mode));
+                    let legacy_bool = flow.node_rect(reference).is_some_and(|reference_rect| {
+                        rects_intersect(reference_rect, rect.into(), mode)
+                    });
                     prop_assert_eq!(fast_bool, legacy_bool);
                 }
 
@@ -4288,7 +4317,7 @@ mod tests {
             zoom: 1.0,
         });
 
-        let center = Point { x: 600.0, y: 350.0 };
+        let center = CorePoint { x: 600.0, y: 350.0 };
         let before = flow.viewport.screen_to_flow(center);
         flow.zoom_in();
 

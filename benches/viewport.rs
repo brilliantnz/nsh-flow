@@ -9,9 +9,10 @@
 use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use nsh_flow::core::viewport::{Point, Rect, Viewport};
 use nsh_flow::{
-    DEFAULT_FIT_PADDING, Point, Rect, Size, Viewport, ZoomRange, constrain_viewport, fit_padding,
-    fit_zoom_range, get_viewport_for_bounds,
+    DEFAULT_FIT_PADDING, Size, ZoomRange, constrain_viewport, fit_padding, fit_zoom_range,
+    get_viewport_for_bounds,
 };
 
 /// A 900x600 view, the Phase 0 reference size.

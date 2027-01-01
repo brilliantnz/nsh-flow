@@ -6,10 +6,8 @@
 //! a fixed seed with a limited case count, so a failure replays
 //! byte-identically without a seed file.
 
-use nsh_flow::{
-    DEFAULT_FIT_PADDING, Point, Rect, Size, Viewport, ZoomRange, constrain_viewport,
-    get_viewport_for_bounds,
-};
+use nsh_flow::core::viewport::{Point, Rect, Viewport};
+use nsh_flow::{DEFAULT_FIT_PADDING, Size, ZoomRange, constrain_viewport, get_viewport_for_bounds};
 use proptest::prop_assert;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 

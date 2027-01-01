@@ -1,13 +1,238 @@
-//! JavaScript crossings for core value types and change sets.
+//! JavaScript crossings for bridge value-type mirrors and change sets.
 
 use nsh_core::JsonValue;
-use nsh_core::element::{JsHost, JsIn, JsOwned, JsRaw, JsValue, PropError, TsTypes};
+use nsh_core::element::{JsHost, JsIn, JsObject, JsOwned, JsRaw, JsValue, PropError, TsTypes};
 
 use crate::core::changes::{
     EdgeChange, EdgeChangeset, EdgePatch, NodeChange, NodeChangeset, NodePatch, PatchField,
 };
 use crate::core::elements::NodeExtent;
-pub use crate::core::viewport::{Point, Rect, Viewport};
+use crate::core::viewport::{
+    FlowPosition, Point as CorePoint, Rect as CoreRect, Viewport as CoreViewport, ZoomRange,
+};
+
+// The `JsObject` derive copies literal-string doc comments into the
+// generated TypeScript declaration, which for this type must stay doc-free
+// to keep the emitted `.d.ts` byte-identical; a `concat!` doc still renders
+// in rustdoc but is invisible to the derive's collector.
+#[doc = concat!("A point in flow or screen coordinates (interpretation is per call site).")]
+#[derive(Debug, Clone, Copy, PartialEq, Default, JsObject)]
+pub struct Point {
+    /// Horizontal coordinate in the chosen space.
+    pub x: f64,
+
+    /// Vertical coordinate in the chosen space.
+    pub y: f64,
+}
+
+impl From<CorePoint> for Point {
+    fn from(point: CorePoint) -> Self {
+        Self {
+            x: point.x,
+            y: point.y,
+        }
+    }
+}
+
+impl From<Point> for CorePoint {
+    fn from(point: Point) -> Self {
+        Self {
+            x: point.x,
+            y: point.y,
+        }
+    }
+}
+
+impl Point {
+    /// The Euclidean distance between this point and `other`.
+    #[must_use]
+    pub fn distance(self, other: Point) -> f64 {
+        CorePoint::from(self).distance(other.into())
+    }
+
+    /// The squared Euclidean distance between this point and `other`.
+    #[must_use]
+    pub fn distance_squared(self, other: Point) -> f64 {
+        CorePoint::from(self).distance_squared(other.into())
+    }
+}
+
+// The `concat!` doc keeps the struct doc out of the generated `.d.ts`.
+#[doc = concat!("The canvas viewport: translation in screen points plus zoom scale.")]
+#[derive(Debug, Clone, Copy, PartialEq, JsObject)]
+pub struct Viewport {
+    /// Horizontal translation in screen points.
+    pub x: f64,
+
+    /// Vertical translation in screen points.
+    pub y: f64,
+
+    /// Scale applied to flow coordinates before translation.
+    pub zoom: f64,
+}
+
+impl Default for Viewport {
+    fn default() -> Self {
+        Self {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        }
+    }
+}
+
+impl From<CoreViewport> for Viewport {
+    fn from(viewport: CoreViewport) -> Self {
+        Self {
+            x: viewport.x,
+            y: viewport.y,
+            zoom: viewport.zoom,
+        }
+    }
+}
+
+impl From<Viewport> for CoreViewport {
+    fn from(viewport: Viewport) -> Self {
+        Self {
+            x: viewport.x,
+            y: viewport.y,
+            zoom: viewport.zoom,
+        }
+    }
+}
+
+impl Viewport {
+    /// Converts a flow point into screen coordinates.
+    ///
+    /// This applies `self.zoom` first and then adds the viewport translation.
+    #[must_use = "the converted point is returned; the viewport is unchanged"]
+    pub fn flow_to_screen(self, flow: Point) -> Point {
+        CoreViewport::from(self).flow_to_screen(flow.into()).into()
+    }
+
+    /// Converts a screen point into flow coordinates.
+    ///
+    /// `self.zoom` must be non-zero and finite; a zero zoom makes this
+    /// division undefined, and an infinite zoom collapses every flow point.
+    #[must_use = "the converted point is returned; the viewport is unchanged"]
+    pub fn screen_to_flow(self, screen: Point) -> Point {
+        CoreViewport::from(self)
+            .screen_to_flow(screen.into())
+            .into()
+    }
+
+    /// Zooms around a screen-space anchor, keeping the point under it fixed.
+    ///
+    /// The flow point beneath `anchor` stays at `anchor` after the change: the
+    /// translation is adjusted by the ratio of the clamped zoom to `self.zoom`.
+    /// `self.zoom` must be non-zero and finite so that ratio is well defined.
+    #[must_use = "zooming returns a new viewport and leaves the original unchanged"]
+    pub fn zoomed_around(self, anchor: Point, target_zoom: f64, limits: &ZoomRange) -> Self {
+        CoreViewport::from(self)
+            .zoomed_around(anchor.into(), target_zoom, limits)
+            .into()
+    }
+
+    /// Builds a viewport that places a flow point at the center of the view.
+    ///
+    /// `zoom` is clamped to `limits` first. `width` and `height` must be
+    /// positive screen dimensions in points.
+    #[must_use = "centering returns a new viewport; no existing one is modified"]
+    pub fn centered_on(
+        flow: Point,
+        zoom: f64,
+        width: f64,
+        height: f64,
+        limits: &ZoomRange,
+    ) -> Self {
+        CoreViewport::centered_on(flow.into(), zoom, width, height, limits).into()
+    }
+}
+
+// The `concat!` doc keeps the struct doc out of the generated `.d.ts`.
+#[doc = concat!("An axis-aligned rectangle used for node/graph bounds, in flow coordinates.")]
+#[derive(Debug, Clone, Copy, PartialEq, Default, JsObject)]
+pub struct Rect {
+    /// Horizontal coordinate of the rectangle's left edge.
+    pub x: f64,
+
+    /// Vertical coordinate of the rectangle's top edge.
+    pub y: f64,
+
+    /// Extent of the rectangle along the x axis.
+    pub width: f64,
+
+    /// Extent of the rectangle along the y axis.
+    pub height: f64,
+}
+
+impl From<CoreRect> for Rect {
+    fn from(rect: CoreRect) -> Self {
+        Self {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        }
+    }
+}
+
+impl From<Rect> for CoreRect {
+    fn from(rect: Rect) -> Self {
+        Self {
+            x: rect.x,
+            y: rect.y,
+            width: rect.width,
+            height: rect.height,
+        }
+    }
+}
+
+impl Rect {
+    /// The smallest normalized rectangle containing both `self` and `other`.
+    ///
+    /// Each rectangle is first normalized by its corner points, so an input
+    /// with a negative width or height is treated by its corners. The width
+    /// and height of the result are non-negative.
+    #[must_use]
+    pub fn union(self, other: Rect) -> Rect {
+        CoreRect::from(self).union(other.into()).into()
+    }
+
+    /// The normalized rectangle spanning the points `a` and `b`.
+    ///
+    /// The origin is the component-wise minimum of the two points, and the
+    /// width and height are the absolute differences between them, so the
+    /// result does not depend on the drag direction.
+    #[must_use]
+    pub fn from_points(a: Point, b: Point) -> Rect {
+        CoreRect::from_points(a.into(), b.into()).into()
+    }
+
+    /// Whether `point` lies inside this rectangle, edges included.
+    #[must_use]
+    pub fn contains_point(self, point: Point) -> bool {
+        CoreRect::from(self).contains_point(point.into())
+    }
+
+    /// The center point of this rectangle.
+    #[must_use]
+    pub fn center(self) -> Point {
+        CoreRect::from(self).center().into()
+    }
+
+    /// Whether every field of this rectangle is finite.
+    #[must_use]
+    pub fn is_finite(self) -> bool {
+        CoreRect::from(self).is_finite()
+    }
+
+    /// The midpoint of the side named by `side`.
+    #[must_use]
+    pub fn side_midpoint(self, side: FlowPosition) -> Point {
+        CoreRect::from(self).side_midpoint(side).into()
+    }
+}
 
 use super::enums::{EdgeKind, HandleSide};
 use super::options::{EdgeMarker, EdgePathOptions};
@@ -32,13 +257,13 @@ impl JsValue for NodeExtent {
             };
         }
 
-        Ok(Self::Rect(<Rect as JsValue>::from_js(value)?))
+        Ok(Self::Rect(<Rect as JsValue>::from_js(value)?.into()))
     }
 
     fn to_js<'a>(&self, host: &'a dyn JsHost) -> Result<JsOwned<'a>, PropError> {
         match self {
             Self::Parent => "parent".to_owned().to_js(host),
-            Self::Rect(rect) => rect.to_js(host),
+            Self::Rect(rect) => Rect::from(*rect).to_js(host),
         }
     }
 }
@@ -196,7 +421,7 @@ fn node_patch_js(patch: &NodePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRa
         host,
         &mut entries,
         "position",
-        &patch.position,
+        &patch.position.map(Point::from),
         &Point::default(),
     )?;
     push_patch(host, &mut entries, "dragging", &patch.dragging, &false)?;
@@ -265,7 +490,7 @@ fn node_patch_js(patch: &NodePatch<JsonValue>, host: &dyn JsHost) -> Result<JsRa
         &patch.expand_parent,
         &false,
     )?;
-    push_nullable_patch(host, &mut entries, "origin", &patch.origin)?;
+    push_nullable_patch(host, &mut entries, "origin", &patch.origin.map(Point::from))?;
     push_nullable_patch(host, &mut entries, "initialWidth", &patch.initial_width)?;
     push_nullable_patch(host, &mut entries, "initialHeight", &patch.initial_height)?;
 
@@ -379,7 +604,7 @@ fn node_change_js(change: &NodeChange<JsonValue>, host: &dyn JsHost) -> Result<J
             ];
 
             if let Some(position) = position {
-                entries.push(("position", position.to_js(host)?.into_raw()));
+                entries.push(("position", Point::from(*position).to_js(host)?.into_raw()));
             }
 
             if let Some(dragging) = dragging {
@@ -569,6 +794,80 @@ mod tests {
         }
 
         object
+    }
+
+    #[test]
+    fn mirror_geometry_methods_match_the_core() {
+        let point = Point { x: 3.0, y: 4.0 };
+        let other = Point { x: 6.0, y: 8.0 };
+        let core_point = CorePoint::from(point);
+
+        assert_eq!(point.distance(other), core_point.distance(other.into()));
+        assert_eq!(
+            point.distance_squared(other),
+            core_point.distance_squared(other.into()),
+        );
+
+        let rect = Rect {
+            x: 1.0,
+            y: 2.0,
+            width: 10.0,
+            height: 20.0,
+        };
+        let core_rect = CoreRect::from(rect);
+        let other_rect = Rect {
+            x: 5.0,
+            y: -3.0,
+            width: 8.0,
+            height: 6.0,
+        };
+
+        assert_eq!(
+            rect.union(other_rect),
+            core_rect.union(other_rect.into()).into()
+        );
+        assert_eq!(
+            Rect::from_points(point, other),
+            CoreRect::from_points(point.into(), other.into()).into(),
+        );
+        assert_eq!(
+            rect.contains_point(point),
+            core_rect.contains_point(point.into())
+        );
+        assert_eq!(rect.center(), core_rect.center().into());
+        assert_eq!(rect.is_finite(), core_rect.is_finite());
+        assert_eq!(
+            rect.side_midpoint(FlowPosition::Right),
+            core_rect.side_midpoint(FlowPosition::Right).into(),
+        );
+
+        let viewport = Viewport {
+            x: -40.0,
+            y: 25.0,
+            zoom: 1.5,
+        };
+        let core_viewport = CoreViewport::from(viewport);
+        let limits = ZoomRange::try_new(0.5, 2.0).expect("the limits are valid");
+
+        assert_eq!(Viewport::default(), CoreViewport::default().into());
+        assert_eq!(
+            viewport.flow_to_screen(point),
+            core_viewport.flow_to_screen(point.into()).into(),
+        );
+        assert_eq!(
+            viewport.screen_to_flow(point),
+            core_viewport.screen_to_flow(point.into()).into(),
+        );
+        assert_eq!(
+            viewport.zoomed_around(point, 1.8, &limits),
+            core_viewport
+                .zoomed_around(point.into(), 1.8, &limits)
+                .into(),
+        );
+        assert_eq!(
+            Viewport::centered_on(point, 1.2, 800.0, 600.0, &limits),
+            CoreViewport::centered_on(point.into(), 1.2, 800.0, 600.0, &limits).into(),
+        );
     }
 
     #[test]

@@ -10,9 +10,10 @@ use nsh_core::prelude::*;
 use crate::core::changes::{EdgePatch, NodePatch, PatchField};
 use crate::core::edges::{FlowPosition, MarkerSpec, PathOptions};
 use crate::core::elements::{Edge, Node, NodeExtent};
-use crate::core::viewport::{Point, Viewport};
+use crate::core::viewport::Point as CorePoint;
 
 use super::super::enums::{EdgeKind, HandleSide};
+use super::super::js::{Point, Viewport};
 use super::super::options::{EdgeMarker, EdgePathOptions};
 use super::render::{EdgeRender, NodeRender};
 
@@ -316,7 +317,7 @@ impl From<ControllerNode> for Node<JsonValue> {
 
         Self {
             id: node.id,
-            position: Point {
+            position: CorePoint {
                 x: node.x,
                 y: node.y,
             },
@@ -342,7 +343,7 @@ impl From<ControllerNode> for Node<JsonValue> {
             parent_id: node.parent_id,
             extent: node.extent,
             expand_parent: node.expand_parent,
-            origin: node.origin,
+            origin: node.origin.map(Into::into),
             initial_width: node.initial_width,
             initial_height: node.initial_height,
         }
@@ -394,7 +395,7 @@ impl From<&NodeRender> for Node<JsonValue> {
 
         Self {
             id: node.id.clone(),
-            position: Point {
+            position: CorePoint {
                 x: node.x,
                 y: node.y,
             },
@@ -420,7 +421,7 @@ impl From<&NodeRender> for Node<JsonValue> {
             parent_id: node.parent_id.clone(),
             extent: node.extent,
             expand_parent: node.expand_parent,
-            origin: node.origin,
+            origin: node.origin.map(Into::into),
             initial_width: node.initial_width,
             initial_height: node.initial_height,
         }
@@ -457,7 +458,7 @@ impl From<Node<JsonValue>> for ControllerNode {
             parent_id: node.parent_id,
             extent: node.extent,
             expand_parent: node.expand_parent,
-            origin: node.origin,
+            origin: node.origin.map(Into::into),
             initial_width: node.initial_width,
             initial_height: node.initial_height,
         }
@@ -676,7 +677,7 @@ impl From<&EdgeRender> for Edge<JsonValue> {
                 border_radius: options.border_radius,
                 offset: options.offset,
                 step_position: options.step_position,
-                center: options.center,
+                center: options.center.map(Into::into),
             });
 
         let marker_start = edge.marker_start.as_ref().map(|marker| MarkerSpec {
@@ -829,11 +830,11 @@ impl ControllerNodePatch {
     /// Builds the core patch, combining `x` and `y` over `origin` so a
     /// single-axis update keeps the other coordinate. A cleared axis writes
     /// 0 and leaves the other axis alone.
-    pub(crate) fn into_node_patch(self, origin: Point) -> NodePatch<JsonValue> {
+    pub(crate) fn into_node_patch(self, origin: CorePoint) -> NodePatch<JsonValue> {
         let position = if self.x.is_keep() && self.y.is_keep() {
             PatchField::Keep
         } else {
-            PatchField::Set(Point {
+            PatchField::Set(CorePoint {
                 x: match self.x {
                     PatchField::Set(value) => value,
                     PatchField::Clear => 0.0,
@@ -869,7 +870,7 @@ impl ControllerNodePatch {
             parent_id: self.parent_id,
             extent: self.extent,
             expand_parent: self.expand_parent,
-            origin: self.origin,
+            origin: self.origin.map(Into::into),
             initial_width: self.initial_width,
             initial_height: self.initial_height,
         }
@@ -1045,7 +1046,7 @@ mod tests {
 
     #[test]
     fn into_node_patch_clears_axes_to_zero() {
-        let origin = Point { x: 10.0, y: 20.0 };
+        let origin = CorePoint { x: 10.0, y: 20.0 };
 
         let patch = ControllerNodePatch {
             x: PatchField::Clear,
@@ -1054,7 +1055,7 @@ mod tests {
         .into_node_patch(origin);
         assert_eq!(
             patch.position,
-            PatchField::Set(Point { x: 0.0, y: 20.0 }),
+            PatchField::Set(CorePoint { x: 0.0, y: 20.0 }),
             "a cleared x writes 0 and keeps y",
         );
 
@@ -1065,7 +1066,7 @@ mod tests {
         .into_node_patch(origin);
         assert_eq!(
             patch.position,
-            PatchField::Set(Point { x: 10.0, y: 0.0 }),
+            PatchField::Set(CorePoint { x: 10.0, y: 0.0 }),
             "a cleared y writes 0 and keeps x",
         );
 
@@ -1077,7 +1078,7 @@ mod tests {
         .into_node_patch(origin);
         assert_eq!(
             patch.position,
-            PatchField::Set(Point { x: 0.0, y: 0.0 }),
+            PatchField::Set(CorePoint { x: 0.0, y: 0.0 }),
             "both axes cleared write 0",
         );
 
@@ -1089,7 +1090,7 @@ mod tests {
         .into_node_patch(origin);
         assert_eq!(
             patch.position,
-            PatchField::Set(Point { x: 50.0, y: 0.0 }),
+            PatchField::Set(CorePoint { x: 50.0, y: 0.0 }),
             "a set x writes its value while a cleared y writes 0",
         );
 
@@ -1101,7 +1102,7 @@ mod tests {
         .into_node_patch(origin);
         assert_eq!(
             patch.position,
-            PatchField::Set(Point { x: 0.0, y: 60.0 }),
+            PatchField::Set(CorePoint { x: 0.0, y: 60.0 }),
             "a cleared x writes 0 while a set y writes its value",
         );
 

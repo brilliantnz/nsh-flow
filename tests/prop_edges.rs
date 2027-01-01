@@ -6,8 +6,9 @@
 //! a fixed seed with a limited case count, so a failure replays
 //! byte-identically without a seed file.
 
+use nsh_flow::core::viewport::Point;
 use nsh_flow::{
-    DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, PathKind, PathOptions, Point, SmoothStepOptions,
+    DEFAULT_CURVATURE, EdgeEndpoint, FlowPosition, PathKind, PathOptions, SmoothStepOptions,
     bezier_control_points, bezier_path, marker_triangle, routed_path, simple_bezier_control_points,
     simple_bezier_path, smoothstep_path, straight_path,
 };

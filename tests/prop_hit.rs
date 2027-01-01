@@ -5,11 +5,12 @@
 //! Every run uses a fixed seed with a limited case count, so a failure
 //! replays byte-identically without a seed file.
 
+use nsh_flow::FlowPosition;
 use nsh_flow::core::hit::{
     ConnectionMode, ConnectionRule, HandleKind, RegisteredHandle, connection_allowed,
     connection_valid, creates_cycle, get_closest_handle, handle_anchor,
 };
-use nsh_flow::{FlowPosition, Point, Rect};
+use nsh_flow::core::viewport::{Point, Rect};
 use proptest::prop_assert;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
 

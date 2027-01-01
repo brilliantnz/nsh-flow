@@ -38,10 +38,10 @@ pub use bridge::{
     FlowErrorCode, HandleSide, HandleType, HandleVariant, InitEvent, KeySpec, MarkerType,
     MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender,
     NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
-    ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, ResizeControlVariant,
-    ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection, ResizePosition,
-    SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode, ShouldResize,
-    Snapshot, ToggleHandler, ZIndexMode, node_bounds,
+    Point, ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, Rect,
+    ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection,
+    ResizePosition, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode,
+    ShouldResize, Snapshot, ToggleHandler, Viewport, ZIndexMode, node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -91,9 +91,12 @@ pub use core::select::{
     EdgeHit, closest_edge, distance_to_bezier, distance_to_edge, node_fully_inside, nodes_in_box,
     rect_from_points,
 };
+// Core math functions keep the pure core geometry types; the crate-root
+// `Point`, `Rect`, and `Viewport` are the bridge mirrors, convertible through
+// `From`/`Into`.
 pub use core::viewport::{
-    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, Point, Rect, Viewport, ZoomRange,
-    constrain_viewport, fit_padding, fit_zoom_range, get_viewport_for_bounds,
+    DEFAULT_FIT_PADDING, DEFAULT_MAX_ZOOM, DEFAULT_MIN_ZOOM, ZoomRange, constrain_viewport,
+    fit_padding, fit_zoom_range, get_viewport_for_bounds,
 };
 
 use nsh_core::prelude::*;
@@ -1681,7 +1684,7 @@ mod tests {
         let viewport_stop = flow.with(|controller| {
             let target = viewport_text;
             controller.on_viewport_change_native(move |next| {
-                target.set(format!("vp {}", viewport_readout(*next)));
+                target.set(format!("vp {}", viewport_readout((*next).into())));
             })
         });
         stops.with(|stops| {
@@ -2582,7 +2585,7 @@ mod tests {
         let viewport_stop = flow.with(|controller| {
             let target = viewport_text;
             controller.on_viewport_change_native(move |next| {
-                target.set(format!("vp {}", precise_viewport(*next)));
+                target.set(format!("vp {}", precise_viewport((*next).into())));
             })
         });
         stops.with(|stops| stops.push(viewport_stop));
@@ -4068,7 +4071,7 @@ mod tests {
         let viewport_stop = flow.with(|controller| {
             let target = viewport_text;
             controller.on_viewport_change_native(move |next| {
-                target.set(format!("vp {}", precise_viewport(*next)));
+                target.set(format!("vp {}", precise_viewport((*next).into())));
             })
         });
         stops.with(|stops| stops.push(viewport_stop));

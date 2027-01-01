@@ -169,7 +169,7 @@ fn report_end(
         node.y = state.start.y;
         node.width = Some(state.start.width);
         node.height = Some(state.start.height);
-        (node, ResizeParams::from_rect(state.start))
+        (node, ResizeParams::from_rect(state.start.into()))
     };
 
     let event = NodeResizeEvent {
@@ -220,7 +220,7 @@ pub(crate) fn commit_guarded(
     next: Rect,
     direction: Point,
 ) {
-    let params = ResizeParamsWithDirection::new(next, direction);
+    let params = ResizeParamsWithDirection::new(next.into(), direction.into());
 
     match spec.should_resize.as_ref().map(ShouldResize::inner) {
         None => commit_resize(parts, spec, state, next, &running),
@@ -289,7 +289,7 @@ fn commit_resize(
     // preview frame (with a controller, the write + refresh above land first).
     let placed = parts.placed.get_untracked();
     let node_list = parts.nodes.get_untracked();
-    let params = ResizeParams::from_rect(next);
+    let params = ResizeParams::from_rect(next.into());
 
     if let Some(event) = resize_event(&placed, &node_list, &state.node, params) {
         fire_handler(spec.on_resize.as_ref(), &event);

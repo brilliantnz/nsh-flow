@@ -660,7 +660,7 @@ pub(super) fn paint_layout(state: &State) -> impl Fn(&Bounds<Points>) + 'static 
                 deferred(
                     &init_emit,
                     NshFlowViewEvent::Init(InitEvent {
-                        viewport: viewport.get_untracked(),
+                        viewport: viewport.get_untracked().into(),
                     }),
                 );
             }

@@ -13,7 +13,8 @@ use std::hint::black_box;
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
 use nsh_flow::core::subflows::{PlacementNode, absolute_box_of, absolute_boxes, node_size};
-use nsh_flow::{Node, Point, Size};
+use nsh_flow::core::viewport::Point;
+use nsh_flow::{Node, Size};
 
 #[path = "common.rs"]
 mod common;

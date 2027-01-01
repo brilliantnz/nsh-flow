@@ -147,7 +147,9 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                     .screen_to_flow(point);
                 deferred_scope(
                     state.core.cx,
-                    NshFlowViewEvent::SelectionEnd(PaneEvent { position: flow }),
+                    NshFlowViewEvent::SelectionEnd(PaneEvent {
+                        position: flow.into(),
+                    }),
                 );
 
                 // The preview may have written a selection before the lock;
@@ -186,7 +188,9 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
 
                 deferred_scope(
                     state.core.cx,
-                    NshFlowViewEvent::SelectionEnd(PaneEvent { position: end }),
+                    NshFlowViewEvent::SelectionEnd(PaneEvent {
+                        position: end.into(),
+                    }),
                 );
 
                 // The box did not commit: restore the selection its preview

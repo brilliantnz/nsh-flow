@@ -7,10 +7,10 @@
 //! file.
 
 use nsh_flow::core::select::SelectionMode;
+use nsh_flow::core::viewport::{Point, Rect};
 use nsh_flow::{
-    EdgeEndpoint, EdgeHit, FlowPosition, Node, PathKind, PathOptions, Point, Rect, Size,
-    closest_edge, distance_to_bezier, distance_to_edge, node_fully_inside, nodes_in_box,
-    rect_from_points,
+    EdgeEndpoint, EdgeHit, FlowPosition, Node, PathKind, PathOptions, Size, closest_edge,
+    distance_to_bezier, distance_to_edge, node_fully_inside, nodes_in_box, rect_from_points,
 };
 use proptest::prop_assert;
 use proptest::test_runner::{Config, RngAlgorithm, TestRng, TestRunner};
