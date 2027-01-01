@@ -1017,9 +1017,10 @@ pub(super) fn init(
 
                 // The controller's notification echoes this write back through
                 // the mirror task; record the post-writeback value so the task
-                // recognizes (and does not animate) exactly that echo. The
-                // pending slot holds the latest notification, which is this
-                // final write, so the comparison there is exact.
+                // recognizes and skips exactly that echo instead of snapping
+                // the layers to its end. The pending slot holds the latest
+                // notification, which is this final write, so the comparison
+                // there is exact.
                 self_write.replace(Some(stored));
 
                 apply_visuals(pan_x, pan_y, zoom, viewport, committed, stored, animate);

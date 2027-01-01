@@ -224,10 +224,11 @@ pub(super) struct CoreState {
     pub(super) fit_queued: Signal<bool>,
     pub(super) init_done: Stored<bool>,
 
-    /// The last viewport a gesture wrote through the controller, in its
-    /// post-writeback form; the mirror task suppresses the animation only
-    /// when the incoming echo equals it exactly (the value round-trips
-    /// unmodified, so float equality is safe), and spends it on read.
+    /// The last viewport a gesture or view-originated fit wrote through the
+    /// controller, in its post-writeback form; the mirror task skips the echo
+    /// replay entirely when the incoming echo equals it exactly (the value
+    /// round-trips unmodified, so float equality is safe), and spends it on
+    /// read.
     pub(super) self_write: Stored<Option<Viewport>>,
     /// The edge the pointer is over: a move reports enter and leave once,
     /// and the edge layers read it so the hovered edge paints bright. A

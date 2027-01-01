@@ -4983,6 +4983,49 @@ mod tests {
         )
     }
 
+    /// A controller viewport far from its node, with `fitView` on at mount
+    /// and `animate: true`: the mount fit itself starts an ease.
+    #[component]
+    fn AnimatedMountFitHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            initial_nodes: vec![sized("a", 0.0, 0.0, "A")],
+            viewport: Some(Viewport {
+                x: 5000.0,
+                y: 5000.0,
+                zoom: 1.0,
+            }),
+            ..ControllerConfig::default()
+        }));
+        let init_text = signal("init -".to_owned());
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .controller(Some(ControllerHandle::new(flow)))
+                .fit_view(true)
+                .fit_view_options(Some(FitViewOptions {
+                    padding: Some(0.0),
+                    include_hidden_nodes: None,
+                    min_zoom: Some(0.5),
+                    max_zoom: Some(1.0),
+                    animate: Some(true),
+                }))
+                .on_init(move |event: &InitEvent| {
+                    init_text.set(format!(
+                        "init {:.2} @ {:.0},{:.0}",
+                        event.viewport.zoom, event.viewport.x, event.viewport.y
+                    ));
+                })
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    view()
+                        .absolute()
+                        .left(px(8.0))
+                        .top(px(8.0))
+                        .child(text(move || init_text.get()).test_id("init")),
+                ),
+        )
+    }
+
     #[component]
     fn PanFreeHost() -> impl IntoElement {
         viewport_host(ViewportHostConfig {
@@ -5750,6 +5793,29 @@ mod tests {
         app.run_for(Duration::from_millis(250))?;
         if !app.screen().shows("A") {
             return Err("the eased fit must reach the fitted viewport".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn an_animated_mount_fit_keeps_its_ease() -> Result<(), String> {
+        let mut app = start_desktop_with_clock(Root::of::<AnimatedMountFitHost>(), false)?;
+        app.pause_clock()?;
+        app.wait_for("text:init 1.00 @ 375,272")?;
+
+        // The mount fit starts an ease: Init already reports the fitted
+        // viewport while the layers stay at the starting viewport.
+        if app.screen().shows("A") {
+            return Err(format!(
+                "the animated mount fit must not jump to its end; node A shows: {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        app.run_for(Duration::from_millis(250))?;
+        if !app.screen().shows("A") {
+            return Err("the animated mount fit must reach the fitted viewport".to_owned());
         }
 
         Ok(())
