@@ -136,7 +136,7 @@ mod tests {
     use nsh_core::Command;
     use nsh_core::JsonValue;
     use nsh_core::prelude::*;
-    use nsh_engine::{EngineConfig, Root};
+    use nsh_engine::{Clock, EngineConfig, Root};
     use nsh_testing::{DragOptions, Headless};
 
     use crate::bridge::{
@@ -2895,6 +2895,40 @@ mod tests {
             )
     }
 
+    /// An uncontrolled canvas with a `viewport` prop the app can move, so a
+    /// prop-driven animation's frame and a runtime ambient flip can be held
+    /// still; the node's label shows while the layers place it on screen.
+    #[component]
+    fn PropViewportMotionHost() -> impl IntoElement {
+        let viewport = signal(Some(Viewport {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        }));
+
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .test_id("prop-vp-far")
+                    .child(text("Far viewport"))
+                    .on_press(move || {
+                        viewport.set(Some(Viewport {
+                            x: 5000.0,
+                            y: 5000.0,
+                            zoom: 1.0,
+                        }));
+                    }),
+            )
+            .child(
+                nsh_flow_view()
+                    .test_id("flow")
+                    .viewport(move || viewport.get())
+                    .nodes(vec![NodeRender::new("a", 40.0, 60.0, "A")])
+                    .render_node(|node: &NodeRender| text(node.label.clone())),
+            )
+    }
+
     #[test]
     fn a_cleared_viewport_prop_keeps_the_current_viewport() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<ViewportPropClearHost>())?;
@@ -4181,11 +4215,26 @@ mod tests {
         })
     }
 
-    fn start_desktop(root: Root) -> Result<Headless, String> {
+    /// The 900 × 600 desktop browser surface the viewport hosts run on.
+    fn desktop_config(root: Root) -> EngineConfig {
         let mut config = EngineConfig::new(root);
         config.viewport = nsh_core::Size::new(Points(900.0), Points(600.0));
         config.environment.os = nsh_core::platform::Os::Web;
         config.environment.idiom = nsh_core::platform::Idiom::Desktop;
+
+        config
+    }
+
+    fn start_desktop(root: Root) -> Result<Headless, String> {
+        Headless::start(desktop_config(root)).map_err(|error| error.to_string())
+    }
+
+    /// A desktop surface on a manual clock, with the user's reduced-motion
+    /// setting chosen by the test, so an animation's frame can be held still.
+    fn start_desktop_with_clock(root: Root, reduce_motion: bool) -> Result<Headless, String> {
+        let mut config = desktop_config(root);
+        config.environment.reduce_motion = reduce_motion;
+        config.clock = Clock::manual(std::time::SystemTime::UNIX_EPOCH);
 
         Headless::start(config).map_err(|error| error.to_string())
     }
@@ -4540,6 +4589,17 @@ mod tests {
                 data: JsonValue::Null,
                 ..Default::default()
             }],
+            ..ViewportHostConfig::default()
+        })
+    }
+
+    /// The viewport-options host with a controller node visible at the
+    /// default viewport, so the animated layers' position can be read from
+    /// whether the node's label shows on screen.
+    #[component]
+    fn AnimatedViewportHost() -> impl IntoElement {
+        viewport_host(ViewportHostConfig {
+            nodes: vec![sized("a", 40.0, 60.0, "A")],
             ..ViewportHostConfig::default()
         })
     }
@@ -5178,6 +5238,113 @@ mod tests {
                 .iter()
                 .any(|text| text.starts_with("vp ") && !text.contains("0.00,0.00,1.0000"))
         })?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_reduced_motion_prop_viewport_lands_at_once() -> Result<(), String> {
+        let mut app = start_desktop_with_clock(Root::of::<PropViewportMotionHost>(), true)?;
+        app.wait_for("A")?;
+
+        app.pause_clock()?;
+        app.press("Far viewport")?;
+
+        if app.screen().shows("A") {
+            return Err(format!(
+                "a reduced-motion prop viewport change must land at once; node A still shows: {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn flipping_reduced_motion_keeps_a_local_pan() -> Result<(), String> {
+        let mut app = start_desktop_with_clock(Root::of::<PropViewportMotionHost>(), false)?;
+        app.wait_for("A")?;
+
+        app.drag(
+            "flow",
+            point(px(-250.0), px(-150.0)),
+            DragOptions::default(),
+        )?;
+        if app.screen().shows("A") {
+            return Err(format!(
+                "the pan must carry node A off screen before the setting flips: {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        // The prop is unchanged; flipping the ambient setting must not
+        // subscribe the prop mirror and re-apply the prop over the pan.
+        app.set_environment("lock", |env| env.reduce_motion = true)?;
+        app.settle();
+        if app.screen().shows("A") {
+            return Err(format!(
+                "flipping reduced motion must not re-apply the prop viewport over the pan: {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_reduced_motion_viewport_change_lands_at_once() -> Result<(), String> {
+        let mut app = start_desktop_with_clock(Root::of::<AnimatedViewportHost>(), true)?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+        app.wait_for("A")?;
+
+        // Pause the manual clock so a native animation cannot advance between
+        // the press and the check: the frame the press lands on is the one
+        // asserted.
+        app.pause_clock()?;
+
+        app.press("Set far")?;
+        app.wait_for("vp 5000.00,5000.00,1.0000")?;
+        if app.screen().shows("A") {
+            return Err(format!(
+                "a reduced-motion viewport change must land at once; node A still shows: {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        // A fit lands at once too.
+        app.press("Fit view")?;
+        app.wait_for("A")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_motion_welcome_viewport_change_still_eases() -> Result<(), String> {
+        let mut app = start_desktop_with_clock(Root::of::<AnimatedViewportHost>(), false)?;
+        app.wait_for("vp 0.00,0.00,1.0000")?;
+        app.wait_for("A")?;
+
+        app.pause_clock()?;
+        app.press("Set far")?;
+        app.wait_for("vp 5000.00,5000.00,1.0000")?;
+
+        // The 180 ms ease has started, not jumped: the layers stay at the
+        // starting viewport on the press's frame.
+        if !app.screen().shows("A") {
+            return Err(format!(
+                "the eased viewport change must not jump to its end; node A is gone: {:?}",
+                app.screen().texts()
+            ));
+        }
+
+        // Stepping past the 180 ms ease moves the layers to the new viewport.
+        app.run_for(Duration::from_millis(250))?;
+        if app.screen().shows("A") {
+            return Err(format!(
+                "the eased viewport change must reach the new viewport; node A still shows: {:?}",
+                app.screen().texts()
+            ));
+        }
 
         Ok(())
     }
