@@ -217,7 +217,8 @@ pub(crate) struct Store {
     /// Where the running connection drag began.
     connect_start: Stored<Option<ConnectStartEvent>>,
     /// Whether the user has moved the viewport yet (the startup refit
-    /// stops at the first gesture).
+    /// stops at the first gesture; an app-level override for the restored
+    /// window frame, since the canvas's fitView only frames the seed once).
     viewport_pristine: Stored<bool>,
     /// The pending startup-settle refit's task handle.
     settle_task: Stored<Option<Spawned<()>>>,

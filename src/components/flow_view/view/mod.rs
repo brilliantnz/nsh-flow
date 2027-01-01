@@ -217,8 +217,11 @@ pub(super) struct CoreState {
 
     /// The canvas's size in points.
     pub(super) size: Signal<(f64, f64)>,
-    /// Whether the initial fit and the first layout report already ran.
-    pub(super) fitted: Stored<bool>,
+    /// Whether the one-shot initial fit is queued; cleared once it applies.
+    ///
+    /// A `fitView` prop change queues or cancels it, and a resize never
+    /// re-queues it. `init_done` tracks the first layout report.
+    pub(super) fit_queued: Signal<bool>,
     pub(super) init_done: Stored<bool>,
 
     /// The last viewport a gesture wrote through the controller, in its
@@ -459,7 +462,7 @@ impl CoreState {
         let limits = seed.limits;
 
         let size = signal((0.0_f64, 0.0_f64));
-        let fitted = stored(false);
+        let fit_queued = signal(props.fit_view.get());
         let init_done = stored(false);
 
         // A gesture writes its viewport through the controller; the listener
@@ -499,7 +502,7 @@ impl CoreState {
             limits,
             controller: seed.controller,
             size,
-            fitted,
+            fit_queued,
             init_done,
             self_write,
             hovered_edge,
@@ -1144,6 +1147,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
 
     nodes::register_changes(&state);
     edges::register_dash(&state);
+    edges::register_initial_fit(&state);
     input::register_delete_key(&state);
     input::register_arrows(&state);
     listeners::diagnostics(&state.core);

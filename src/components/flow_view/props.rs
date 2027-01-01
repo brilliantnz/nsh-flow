@@ -59,7 +59,10 @@ pub struct NshFlowViewProps {
     /// range falls back to the default 0.5–2.
     pub max_zoom: Prop<Option<f64>>,
 
-    /// Fits the nodes into the view once, on the first layout with content.
+    /// Fits the nodes into the view once, when content is first placed at a
+    /// known size (at the first layout, or as nodes arrive after mount). A
+    /// later resize never refits; toggling the prop off and on queues one
+    /// more fit.
     #[prop(default)]
     pub fit_view: Prop<bool>,
 
