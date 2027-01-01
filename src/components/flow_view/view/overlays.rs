@@ -13,6 +13,7 @@ use std::time::Duration;
 use rustc_hash::FxHashMap;
 
 use nsh_base::theme;
+use nsh_core::element::LinkedSignal;
 use nsh_core::prelude::*;
 use nsh_core::shader::Shader;
 
@@ -192,7 +193,7 @@ struct GridTransform {
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
     zoom: AnimatedNode,
-    viewport: Signal<Viewport>,
+    viewport: LinkedSignal<Viewport>,
     live_viewport: Signal<Option<Viewport>>,
     size: Signal<(f64, f64)>,
 }

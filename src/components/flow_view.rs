@@ -23,6 +23,7 @@ use std::time::Duration;
 use nsh_base::theme;
 use nsh_core::JsonValue;
 use nsh_core::WheelDelta;
+use nsh_core::element::LinkedSignal;
 use nsh_core::element::{CanvasArg, Color as Ink, EdgeInsets};
 use nsh_core::prelude::*;
 
@@ -208,7 +209,7 @@ const DEFAULT_DELETE_KEY: &str = "Backspace";
 #[derive(Clone)]
 pub(crate) struct NshFlowViewScope {
     /// The committed viewport.
-    pub(crate) viewport: Signal<CoreViewport>,
+    pub(crate) viewport: LinkedSignal<CoreViewport>,
 
     /// The viewport a running pan has reached but not committed; `None` at
     /// rest.
@@ -905,7 +906,7 @@ pub(crate) fn wheel_zoom_target(current: f64, delta: WheelDelta, ctrl: bool) -> 
 /// `None` arm subscribes exactly the inputs this run depends on.
 pub(crate) fn effective_viewport(
     live_viewport: Signal<Option<CoreViewport>>,
-    viewport: Signal<CoreViewport>,
+    viewport: LinkedSignal<CoreViewport>,
 ) -> CoreViewport {
     live_viewport.get().unwrap_or_else(|| viewport.get())
 }

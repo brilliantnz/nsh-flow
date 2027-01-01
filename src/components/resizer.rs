@@ -12,7 +12,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use nsh_base::theme;
-use nsh_core::element::{Color, EdgeInsets};
+use nsh_core::element::{Color, EdgeInsets, LinkedSignal};
 use nsh_core::prelude::*;
 
 use crate::bridge::{
@@ -297,7 +297,7 @@ pub(crate) struct ResizeLayerParts {
     pub(crate) containers: bool,
 
     /// The committed viewport.
-    pub(crate) viewport: Signal<Viewport>,
+    pub(crate) viewport: LinkedSignal<Viewport>,
 
     /// The zoom source, for clamped current-value reads. `AnimatedNode`
     /// exposes no value read (nsh-core `animated.rs` only implements

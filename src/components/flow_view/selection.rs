@@ -167,7 +167,9 @@ pub(super) fn sync_selection(
             });
         }
 
-        selection.set(next.clone());
+        if selection.with_untracked(|current| current != next) {
+            selection.update(|current| *current = next.clone());
+        }
     });
 }
 

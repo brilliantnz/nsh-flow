@@ -24,6 +24,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use nsh_base::theme;
+use nsh_core::element::LinkedSignal;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
@@ -532,7 +533,7 @@ fn visible_rect_from(
     only_render_visible: Prop<bool>,
     size: Signal<(f64, f64)>,
     live_viewport: Signal<Option<Viewport>>,
-    viewport: Signal<Viewport>,
+    viewport: LinkedSignal<Viewport>,
 ) -> Option<Rect> {
     if !only_render_visible.get() {
         return None;
@@ -800,7 +801,12 @@ fn node_layer(state: &State) -> impl IntoElement {
 )]
 pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> impl IntoElement {
     let (core, initial) = CoreState::init(cx, props);
-    let viewport = ViewportState::init(initial, &core.limits);
+    let viewport = ViewportState::init(
+        initial,
+        &core.limits,
+        core.props.viewport,
+        core.controller.is_some(),
+    );
 
     // The shared visibility derivations: one memo for the node bands over
     // the placed snapshot and the culling rectangle, one for the edge
@@ -1000,7 +1006,6 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     provide_context(gestures.hub.clone());
     listeners::mirror(&core, &gestures, &viewport);
     listeners::report_selection(&core, &gestures);
-    listeners::track_focus(&core, &gestures);
     listeners::clear_on_lock(&core, &lock_reaction);
     listeners::mirror_viewport_prop(&core, &viewport);
     let wiring = listeners::init(&core, &gestures, &viewport);

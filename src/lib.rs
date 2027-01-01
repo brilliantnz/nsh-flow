@@ -2847,6 +2847,245 @@ mod tests {
         Ok(())
     }
 
+    /// An uncontrolled canvas whose `viewport` prop the app can clear.
+    #[component]
+    fn ViewportPropClearHost() -> impl IntoElement {
+        let viewport = signal(Some(Viewport {
+            x: 60.0,
+            y: 20.0,
+            zoom: 1.0,
+        }));
+        let reported = signal("vp -".to_owned());
+
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .test_id("viewport-b")
+                    .child(text("Set viewport B"))
+                    .on_press(move || {
+                        viewport.set(Some(Viewport {
+                            x: 5.0,
+                            y: 5.0,
+                            zoom: 1.0,
+                        }));
+                    }),
+            )
+            .child(
+                button()
+                    .test_id("viewport-clear")
+                    .child(text("Clear viewport"))
+                    .on_press(move || viewport.set(None)),
+            )
+            .child(text(move || reported.get()).test_id("viewport-clear-readout"))
+            .child(
+                nsh_flow_view()
+                    .test_id("flow")
+                    .viewport(move || viewport.get())
+                    .render_node(|node: &NodeRender| text(node.label.clone()))
+                    .on_init(move |event: &InitEvent| {
+                        reported.set(format!(
+                            "init {:.2},{:.2},{:.2}",
+                            event.viewport.x, event.viewport.y, event.viewport.zoom
+                        ));
+                    })
+                    .on_viewport_change(move |next: &Viewport| {
+                        reported.set(format!("vp {:.2},{:.2},{:.2}", next.x, next.y, next.zoom));
+                    }),
+            )
+    }
+
+    #[test]
+    fn a_cleared_viewport_prop_keeps_the_current_viewport() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ViewportPropClearHost>())?;
+        app.wait_for("init 60.00,20.00,1.00")?;
+
+        // The prop turns None; the canvas keeps the viewport the prop set, so
+        // a 10-point pan adds to (60, 20) rather than starting over.
+        app.press("id:viewport-clear")?;
+        app.drag("flow", point(px(10.0), px(10.0)), DragOptions::default())?;
+        app.wait_for("vp 70.00,30.00,1.00")?;
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_viewport_prop_change_supersedes_a_local_pan() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ViewportPropClearHost>())?;
+        app.wait_for("init 60.00,20.00,1.00")?;
+
+        // A local pan writes the viewport; a following prop change takes over.
+        app.drag("flow", point(px(10.0), px(0.0)), DragOptions::default())?;
+        app.wait_for("vp 70.00,20.00,1.00")?;
+        app.press("id:viewport-b")?;
+        app.wait(Duration::from_millis(260))?;
+        app.drag("flow", point(px(10.0), px(0.0)), DragOptions::default())?;
+        app.wait_for("vp 15.00,5.00,1.00")?;
+
+        Ok(())
+    }
+
+    /// A controller-backed canvas whose app also sets a `viewport` prop.
+    #[component]
+    fn ControllerViewportPropHost() -> impl IntoElement {
+        let flow = Instance::new(Controller::new(ControllerConfig {
+            node_origin: None,
+            initial_nodes: Vec::new(),
+            initial_edges: Vec::new(),
+            viewport: Some(Viewport {
+                x: 1.0,
+                y: 2.0,
+                zoom: 1.0,
+            }),
+            min_zoom: None,
+            max_zoom: None,
+            translate_extent: None,
+            edge_id_format: EdgeIdFormat::Injective,
+        }));
+        let viewport = signal(Some(Viewport {
+            x: 100.0,
+            y: 50.0,
+            zoom: 1.0,
+        }));
+        let reported = signal("vp -".to_owned());
+
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .test_id("controller-prop-set")
+                    .child(text("Set prop"))
+                    .on_press(move || {
+                        viewport.set(Some(Viewport {
+                            x: 120.0,
+                            y: 70.0,
+                            zoom: 1.0,
+                        }));
+                    }),
+            )
+            .child(text(move || reported.get()).test_id("controller-prop-readout"))
+            .child(
+                nsh_flow_view()
+                    .test_id("flow")
+                    .controller(Some(ControllerHandle::new(flow)))
+                    .viewport(move || viewport.get())
+                    .on_viewport_change(move |next: &Viewport| {
+                        reported.set(format!("vp {:.2},{:.2},{:.2}", next.x, next.y, next.zoom));
+                    }),
+            )
+    }
+
+    #[test]
+    fn a_controller_canvas_ignores_the_viewport_prop() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<ControllerViewportPropHost>())?;
+        app.wait_for("vp -")?;
+
+        app.press("id:controller-prop-set")?;
+        app.wait(Duration::from_millis(260))?;
+        app.drag("flow", point(px(10.0), px(10.0)), DragOptions::default())?;
+        app.wait_for("vp 11.00,12.00,1.00")?;
+
+        Ok(())
+    }
+
+    /// An uncontrolled canvas whose app can remove/re-add a node and lock input.
+    #[component]
+    fn FocusFollowHost() -> impl IntoElement {
+        let nodes = signal(vec![
+            NodeRender::new("a", 40.0, 60.0, "A"),
+            NodeRender::new("b", 300.0, 60.0, "B"),
+        ]);
+        let interactive = signal(true);
+
+        view()
+            .flex_1()
+            .child(
+                button()
+                    .test_id("focus-remove-a")
+                    .child(text("Remove A"))
+                    .on_press(move || {
+                        nodes.set(vec![NodeRender::new("b", 300.0, 60.0, "B")]);
+                    }),
+            )
+            .child(
+                button()
+                    .test_id("focus-readd-a")
+                    .child(text("Re-add A"))
+                    .on_press(move || {
+                        nodes.set(vec![
+                            NodeRender::new("a", 40.0, 60.0, "A"),
+                            NodeRender::new("b", 300.0, 60.0, "B"),
+                        ]);
+                    }),
+            )
+            .child(
+                button()
+                    .test_id("focus-lock")
+                    .child(text("Lock"))
+                    .on_press(move || interactive.update(|locked| *locked = !*locked)),
+            )
+            .child(
+                nsh_flow_view()
+                    .test_id("flow")
+                    .nodes(move || nodes.get())
+                    .interactive(move || interactive.get())
+                    .render_node(|node: &NodeRender| text(node.label.clone())),
+            )
+    }
+
+    /// Tabs until a stop announces `target`; returns whether it was reached.
+    fn tab_to(app: &mut Headless, target: &str) -> Result<bool, String> {
+        for _ in 0..8 {
+            if tab_stop_announcements(app, "tab")?
+                .iter()
+                .any(|spoken| spoken == target)
+            {
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
+    }
+
+    #[test]
+    fn a_focused_node_cleared_by_removal_stays_cleared_when_readded() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<FocusFollowHost>())?;
+        app.wait_for("label:node a")?;
+
+        if !tab_to(&mut app, "node a")? {
+            return Err("Tab never reached node a".to_owned());
+        }
+        app.wait_for("id:node-focus-ring")?;
+
+        app.press("id:focus-remove-a")?;
+        app.wait_for_gone("id:node-focus-ring", Duration::from_secs(2))?;
+
+        app.press("id:focus-readd-a")?;
+        app.wait(Duration::from_millis(150))?;
+        if app.screen().view_style("id:node-focus-ring")?.is_some() {
+            return Err("a cleared focus must not return with the same node id".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn a_focus_acquired_while_locked_clears() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<FocusFollowHost>())?;
+        app.wait_for("label:node a")?;
+
+        app.press("id:focus-lock")?;
+        if !tab_to(&mut app, "node a")? {
+            return Err("Tab never reached node a while locked".to_owned());
+        }
+        app.wait(Duration::from_millis(150))?;
+        if app.screen().view_style("id:node-focus-ring")?.is_some() {
+            return Err("a focus acquired while locked must be cleared".to_owned());
+        }
+
+        Ok(())
+    }
+
     #[test]
     fn controller_host_renders_the_controllers_nodes() -> Result<(), String> {
         let mut app = start_controller()?;

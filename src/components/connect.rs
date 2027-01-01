@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
+use nsh_core::element::LinkedSignal;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
@@ -715,7 +716,7 @@ struct ConnectionInner {
         reason = "shared list needs Rc::make_mut for copy-on-write commits"
     )]
     edges: Signal<Rc<Vec<EdgeRender>>>,
-    viewport: Signal<Viewport>,
+    viewport: LinkedSignal<Viewport>,
     page_origin: Stored<Point>,
 
     /// The view's connection rule prop, read live at each validation so a
@@ -782,7 +783,7 @@ pub(crate) struct ConnectionParts {
         reason = "shared list needs Rc::make_mut for copy-on-write commits"
     )]
     pub edges: Signal<Rc<Vec<EdgeRender>>>,
-    pub viewport: Signal<Viewport>,
+    pub viewport: LinkedSignal<Viewport>,
     pub page_origin: Stored<Point>,
     /// The view's connection-rule prop, read live at each validation.
     pub rule_prop: Prop<Option<ConnectionRule>>,

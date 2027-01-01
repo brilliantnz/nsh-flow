@@ -15,6 +15,7 @@ use super::{
 use crate::components::geom::px;
 use crate::core::elements::NodeExtent;
 use crate::core::viewport::{Point, Viewport, clamp_axis, is_positive_finite, snap_to};
+use nsh_core::element::LinkedSignal;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -533,17 +534,17 @@ pub(super) fn reset_drag(
     });
 }
 
-/// Moves the layers to `next` and records it, without reporting it.
+/// Moves the animated layers to `next`, without recording it.
 ///
 /// `animate` eases the three transform values into place for a discrete
 /// change; a gesture applies its values directly so the layers never trail
-/// the pointer. The viewport signal always takes the final value at once, so
-/// readouts and culling see the committed state.
-pub(super) fn apply_visuals(
+/// the pointer. The committed viewport signal records the final value at
+/// once (see [`apply_visuals`]), so readouts and culling see the committed
+/// state.
+pub(super) fn apply_layers(
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
     zoom: AnimatedValue,
-    viewport: Signal<Viewport>,
     next: Viewport,
     animate: bool,
 ) {
@@ -556,7 +557,24 @@ pub(super) fn apply_visuals(
         pan_y.set(px(next.y));
         zoom.set(px(next.zoom));
     }
+}
 
+/// Moves the layers to `next` and records it, without reporting it.
+///
+/// A gesture, a fit or a controller write takes this path; the prop mirror
+/// moves only the layers and lets the linked viewport signal follow the
+/// prop. `animate` is described by [`apply_layers`].
+pub(super) fn apply_visuals(
+    pan_x: AnimatedValue,
+    pan_y: AnimatedValue,
+    zoom: AnimatedValue,
+    viewport: LinkedSignal<Viewport>,
+    committed: Stored<Viewport>,
+    next: Viewport,
+    animate: bool,
+) {
+    apply_layers(pan_x, pan_y, zoom, next, animate);
+    committed.replace(next);
     viewport.set(next);
 }
 
