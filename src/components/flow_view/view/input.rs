@@ -23,7 +23,7 @@ use crate::core::viewport::{Point, Viewport, usable_zoom};
 use super::super::delete::{DeleteGuard, delete_set, request_delete};
 use super::super::drag::MoveTarget;
 use super::super::emit::{deferred, deferred_scope, deferred_seq};
-use super::super::hit::{CanvasTarget, EdgeHitGate, edge_at_flow_point};
+use super::super::hit::{CanvasTarget, EdgeHitGate};
 use super::super::input::{multi_modifier, selection_modifier, spec_matches};
 use super::super::payload::usable_width;
 use super::super::selection::{
@@ -972,25 +972,16 @@ fn right_button_move(state: &State, event: &MouseEvent) {
     if armed.is_none() {
         // The platform has no press event for the secondary button, so a
         // move over a node, a handle or an edge must not start the pan.
-        let on_edge = state.core.edges.with(|edges| {
-            let routed = state.routed_edges.get_untracked();
-            let visibility = state.edge_visibility.get_untracked();
-            let z = state.paint_z.get_untracked();
-
-            edge_at_flow_point(
-                edges,
-                &routed,
-                &visibility,
-                &z,
-                state.core.z_index_mode.get_untracked(),
+        let on_edge = state
+            .hit_tables()
+            .edge_at_flow_point(
                 flow,
                 edge_width(state),
                 EdgeHitGate::Press {
                     global_selectable: state.core.elements_selectable.get_untracked(),
                 },
             )
-            .is_some()
-        });
+            .is_some();
 
         if state.gestures.hub.point_on_node(flow)
             || state.gestures.hub.point_on_handle(flow)

@@ -6,12 +6,14 @@
 //! in, so hit testing follows the same band order as paint across layers,
 //! not only within one.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use super::payload::{edge_hit_width, gate_open};
 use super::placement::{EdgeLayer, EdgeVisibilitySet, PaintZ, PlacedNode, PlacedNodes, RoutedEdge};
 use super::view::{Z_ABOVE_EDGES, Z_BELOW_EDGES, Z_CONTAINERS, Z_NODES};
 use super::{EdgeHit, EdgeRender, ZIndexMode, distance_to_edge};
+use crate::core::select::{edge_polyline, polyline_distance};
 use crate::core::viewport::{Point, Rect};
 
 /// The stacking key of one canvas item: a higher key paints on top.
@@ -80,21 +82,40 @@ impl PaintOrder {
     }
 }
 
-/// The topmost visible node under `flow`, with its stacking key.
+/// The topmost visible node under `flow` over the whole placed snapshot.
+#[cfg(test)]
+fn node_candidate<'placed>(
+    placed: &'placed PlacedNodes,
+    flow: Point,
+    paint: &PaintZ,
+) -> Option<(PlacedNode<'placed>, PaintOrder)> {
+    node_candidate_from(placed, flow, paint, 0..placed.payloads().len())
+}
+
+/// The topmost visible node among `indices` under `flow`, with its key.
 ///
 /// Among the visible entries containing the point, the highest key wins:
 /// the band first (a container-band entry stacks under every regular-node
 /// band entry), then the shared node paint z ([`PaintZ::node_z_at`]), then
 /// the later graph entry, exactly as the node views stack (explicit band
 /// wrappers, stable sibling order inside each).
-fn node_candidate<'placed>(
+fn node_candidate_from<'placed>(
     placed: &'placed PlacedNodes,
     flow: Point,
     paint: &PaintZ,
+    indices: impl Iterator<Item = usize>,
 ) -> Option<(PlacedNode<'placed>, PaintOrder)> {
     let mut topmost: Option<(PlacedNode<'_>, PaintOrder)> = None;
 
-    for entry in placed.iter() {
+    for index in indices {
+        let Some(entry) = placed.payloads().get(index).map(|payload| PlacedNode {
+            index,
+            payload,
+            rect: placed.at(index).rect,
+        }) else {
+            continue;
+        };
+
         if entry.payload.hidden || !entry.rect.contains_point(flow) {
             continue;
         }
@@ -110,6 +131,421 @@ fn node_candidate<'placed>(
     }
 
     topmost
+}
+
+/// A uniform-grid spatial index over axis-aligned boxes.
+///
+/// The grid spans the union of the finite boxes at a cell size that keeps
+/// each axis around `INDEX_TARGET_CELLS` cells. A box spanning more than
+/// `INDEX_MAX_CELLS_PER_ITEM` cells (or a non-finite box) goes to the
+/// overflow list, which every query includes; a query that covers the whole
+/// grid returns every inserted index directly. Cell and overflow lists are
+/// built in ascending item order, so candidate order follows graph order.
+struct SpatialGrid {
+    cell: f64,
+    min_x: f64,
+    min_y: f64,
+    max_x: f64,
+    max_y: f64,
+    cols: usize,
+    rows: usize,
+    cells: Vec<Vec<usize>>,
+    overflow: Vec<usize>,
+    all: Vec<usize>,
+}
+
+/// Whether `rect` and its far corners stay finite, so the grid can place
+/// it; an overflowing far corner takes the overflow list like a non-finite
+/// box instead of collapsing the grid's union to an infinite extent.
+fn finite_box(rect: Rect) -> bool {
+    rect.is_finite() && (rect.x + rect.width).is_finite() && (rect.y + rect.height).is_finite()
+}
+
+/// The number of cells each grid axis aims for.
+const INDEX_TARGET_CELLS: f64 = 64.0;
+
+/// The most cells one box may occupy before it joins the overflow list.
+const INDEX_MAX_CELLS_PER_ITEM: usize = 64;
+
+/// A floating cell coordinate to an integer grid coordinate.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    reason = "cell coordinates lie inside the bounded grid, far below the isize range"
+)]
+fn grid_coord(value: f64) -> isize {
+    value.floor() as isize
+}
+
+/// A finite non-negative cell count to usize.
+#[expect(
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the grid dimensions are bounded by the target cell count"
+)]
+fn grid_size(value: f64) -> usize {
+    value.floor().max(0.0) as usize
+}
+
+/// A grid dimension to a non-negative isize coordinate.
+fn grid_isize(value: usize) -> isize {
+    isize::try_from(value).unwrap_or(isize::MAX)
+}
+
+/// A clamped non-negative grid coordinate to usize.
+fn grid_usize(value: isize) -> usize {
+    usize::try_from(value).unwrap_or(0)
+}
+
+impl SpatialGrid {
+    /// Builds the grid over the boxes `rect_of` returns for `0..len`.
+    ///
+    /// `None` skips an item (hidden nodes, unrouted edges); a non-finite box
+    /// enters the overflow list so it is still offered to every query, like
+    /// the bounds gates that fall through on non-finite bounds.
+    fn build(len: usize, rect_of: impl Fn(usize) -> Option<Rect>) -> Self {
+        let mut union: Option<Rect> = None;
+
+        for index in 0..len {
+            let Some(rect) = rect_of(index) else {
+                continue;
+            };
+
+            if !finite_box(rect) {
+                continue;
+            }
+
+            let rect_points = Rect::from_points(
+                Point {
+                    x: rect.x,
+                    y: rect.y,
+                },
+                Point {
+                    x: rect.x + rect.width,
+                    y: rect.y + rect.height,
+                },
+            );
+            union = Some(union.map_or(rect_points, |current| current.union(rect_points)));
+        }
+
+        let (cell, min_x, min_y, max_x, max_y, cols, rows) =
+            union.map_or((1.0, 0.0, 0.0, 0.0, 0.0, 0, 0), |bounds| {
+                let max_x = bounds.x + bounds.width;
+                let max_y = bounds.y + bounds.height;
+
+                if !max_x.is_finite() || !max_y.is_finite() {
+                    return (1.0, 0.0, 0.0, 0.0, 0.0, 0, 0);
+                }
+
+                let extent = bounds.width.max(bounds.height).max(1.0);
+                let cell = (extent / INDEX_TARGET_CELLS).max(1.0);
+                let cols = grid_size(bounds.width / cell) + 1;
+                let rows = grid_size(bounds.height / cell) + 1;
+
+                (cell, bounds.x, bounds.y, max_x, max_y, cols, rows)
+            });
+
+        let mut grid = Self {
+            cell,
+            min_x,
+            min_y,
+            max_x,
+            max_y,
+            cols,
+            rows,
+            cells: vec![Vec::new(); cols.saturating_mul(rows)],
+            overflow: Vec::new(),
+            all: Vec::with_capacity(len),
+        };
+
+        for index in 0..len {
+            let Some(rect) = rect_of(index) else {
+                continue;
+            };
+
+            grid.all.push(index);
+
+            if finite_box(rect) {
+                grid.insert(index, rect);
+            } else {
+                grid.overflow.push(index);
+            }
+        }
+
+        grid
+    }
+
+    /// Inserts one finite box into every cell it covers.
+    fn insert(&mut self, index: usize, rect: Rect) {
+        if self.cols == 0 || self.rows == 0 {
+            self.overflow.push(index);
+            return;
+        }
+
+        let last_col = grid_isize(self.cols) - 1;
+        let last_row = grid_isize(self.rows) - 1;
+        let col_min = grid_coord((rect.x - self.min_x) / self.cell).clamp(0, last_col);
+        let col_max = grid_coord((rect.x + rect.width - self.min_x) / self.cell).clamp(0, last_col);
+        let row_min = grid_coord((rect.y - self.min_y) / self.cell).clamp(0, last_row);
+        let row_max =
+            grid_coord((rect.y + rect.height - self.min_y) / self.cell).clamp(0, last_row);
+        let count = (col_max - col_min + 1).max(0) * (row_max - row_min + 1).max(0);
+
+        if grid_usize(count) > INDEX_MAX_CELLS_PER_ITEM {
+            self.overflow.push(index);
+            return;
+        }
+
+        for row in row_min..=row_max {
+            for col in col_min..=col_max {
+                let slot = grid_usize(row) * self.cols + grid_usize(col);
+                self.cells[slot].push(index);
+            }
+        }
+    }
+
+    /// The sorted, deduplicated items whose boxes can contain a point at
+    /// `point` grown by `radius`, including the overflow list.
+    fn candidates(&self, point: Point, radius: f64, out: &mut Vec<usize>) {
+        out.clear();
+
+        if self.cols == 0 || self.rows == 0 {
+            out.extend_from_slice(&self.overflow);
+            return;
+        }
+
+        let search = Rect {
+            x: point.x - radius,
+            y: point.y - radius,
+            width: 2.0 * radius,
+            height: 2.0 * radius,
+        };
+
+        if !search.is_finite() {
+            out.extend_from_slice(&self.all);
+            return;
+        }
+
+        let search_right = search.x + search.width;
+        let search_bottom = search.y + search.height;
+
+        if search.x <= self.min_x
+            && search.y <= self.min_y
+            && search_right >= self.max_x
+            && search_bottom >= self.max_y
+        {
+            out.extend_from_slice(&self.all);
+            return;
+        }
+
+        let last_col = grid_isize(self.cols) - 1;
+        let last_row = grid_isize(self.rows) - 1;
+        let col_min = grid_coord((search.x - self.min_x) / self.cell);
+        let col_max = grid_coord((search_right - self.min_x) / self.cell);
+        let row_min = grid_coord((search.y - self.min_y) / self.cell);
+        let row_max = grid_coord((search_bottom - self.min_y) / self.cell);
+
+        if col_min <= last_col && col_max >= 0 && row_min <= last_row && row_max >= 0 {
+            let col_min = col_min.clamp(0, last_col);
+            let col_max = col_max.clamp(0, last_col);
+            let row_min = row_min.clamp(0, last_row);
+            let row_max = row_max.clamp(0, last_row);
+
+            for row in row_min..=row_max {
+                for col in col_min..=col_max {
+                    let slot = grid_usize(row) * self.cols + grid_usize(col);
+                    out.extend_from_slice(&self.cells[slot]);
+                }
+            }
+        }
+
+        out.extend_from_slice(&self.overflow);
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
+/// The generation-keyed hover/press candidate index and sampled-polyline
+/// cache.
+///
+/// Built once per (live placed, edges, routed) generation: the node grid
+/// covers placed boxes (hidden nodes omitted), the edge grid covers routed
+/// bounds (unrouted edges omitted), and the sampled cache starts empty and
+/// stores a polyline only for an edge a pointer event actually measures.
+/// The scratch candidate buffer is reused across events, so a hover does not
+/// allocate for its candidate list; only the first distance measure of an
+/// edge allocates its sampled polyline.
+pub(super) struct HitIndex {
+    node_grid: SpatialGrid,
+    edge_grid: SpatialGrid,
+    edge_count: usize,
+    max_edge_width: Option<f64>,
+    sampled: RefCell<Vec<Option<Rc<[Point]>>>>,
+    scratch: RefCell<Vec<usize>>,
+}
+
+/// The generation-keyed lazy cache behind `State::hit_tables`: one built
+/// [`HitIndex`] plus the exact input allocations it was built from.
+///
+/// Pointer events check it instead of an eager memo, so a live drag frame
+/// that never asks for hit testing rebuilds nothing and only allocates
+/// sampled polylines when a pointer event measures an edge.
+#[expect(
+    clippy::rc_buffer,
+    reason = "holds the shared generation payload lists by refcount for identity checks"
+)]
+pub(super) struct HitIndexCache {
+    placed: PlacedNodes,
+    edges: Rc<Vec<EdgeRender>>,
+    routed: Rc<Vec<Option<RoutedEdge>>>,
+    index: Rc<HitIndex>,
+}
+
+impl HitIndexCache {
+    /// Builds the cache for one placed/edges/routed generation.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "takes the shared generation payload lists by refcount for identity checks"
+    )]
+    pub(super) fn new(
+        placed: &PlacedNodes,
+        edges: &Rc<Vec<EdgeRender>>,
+        routed: &Rc<Vec<Option<RoutedEdge>>>,
+    ) -> Self {
+        Self {
+            placed: placed.clone(),
+            edges: Rc::clone(edges),
+            routed: Rc::clone(routed),
+            index: Rc::new(HitIndex::new(placed, edges.as_slice(), routed.as_slice())),
+        }
+    }
+
+    /// Whether this cache was built from the same three generations.
+    #[expect(
+        clippy::rc_buffer,
+        reason = "compares the shared generation payload lists by refcount identity"
+    )]
+    pub(super) fn matches(
+        &self,
+        placed: &PlacedNodes,
+        edges: &Rc<Vec<EdgeRender>>,
+        routed: &Rc<Vec<Option<RoutedEdge>>>,
+    ) -> bool {
+        self.placed.same_generation(placed)
+            && Rc::ptr_eq(&self.edges, edges)
+            && Rc::ptr_eq(&self.routed, routed)
+    }
+
+    /// The shared index built for this generation.
+    pub(super) fn index(&self) -> Rc<HitIndex> {
+        Rc::clone(&self.index)
+    }
+}
+
+impl HitIndex {
+    /// Builds the index over one placed/edges/routed generation.
+    pub(super) fn new(
+        placed: &PlacedNodes,
+        edges: &[EdgeRender],
+        routed: &[Option<RoutedEdge>],
+    ) -> Self {
+        let node_grid = SpatialGrid::build(placed.payloads().len(), |index| {
+            let entry = placed.at(index);
+
+            (!entry.payload.hidden).then_some(entry.rect)
+        });
+        let edge_grid = SpatialGrid::build(edges.len(), |index| {
+            routed
+                .get(index)
+                .and_then(Option::as_ref)
+                .map(|edge| edge.bounds)
+        });
+        let max_edge_width = edges
+            .iter()
+            .filter_map(|edge| edge.interaction_width)
+            .filter(|width| width.is_finite() && *width >= 0.0)
+            .reduce(f64::max);
+
+        Self {
+            node_grid,
+            edge_grid,
+            edge_count: edges.len(),
+            max_edge_width,
+            sampled: RefCell::new(vec![None; edges.len()]),
+            scratch: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// The candidate placed-node indices for `flow`, ascending.
+    fn node_candidates(&self, flow: Point, out: &mut Vec<usize>) {
+        self.node_grid.candidates(flow, 0.0, out);
+    }
+
+    /// The candidate edge indices for a point at `flow` with `width`, ascending.
+    fn edge_candidates(&self, flow: Point, width: f64, out: &mut Vec<usize>) {
+        if !width.is_finite() || width < 0.0 {
+            out.clear();
+            out.extend(0..self.edge_count);
+            return;
+        }
+
+        let radius = self
+            .max_edge_width
+            .map_or(width, |override_width| width.max(override_width));
+        self.edge_grid.candidates(flow, radius, out);
+    }
+
+    /// The number of cached sampled edges and the points they hold, for the
+    /// timing harness's memory report.
+    #[cfg(test)]
+    fn sampled_stats(&self) -> (usize, usize) {
+        let sampled = self.sampled.borrow();
+
+        sampled
+            .iter()
+            .fold((0, 0), |(edges, points), slot| match slot {
+                Some(polyline) => (edges + 1, points + polyline.len()),
+                None => (edges, points),
+            })
+    }
+
+    /// The distance from `flow` to the painted edge at `index`, sampling the
+    /// polyline once and reusing it for later pointer events in this
+    /// generation.
+    fn edge_distance(
+        &self,
+        index: usize,
+        flow: Point,
+        edge: &EdgeRender,
+        routed_edge: &RoutedEdge,
+    ) -> f64 {
+        if let Some(points) = self
+            .sampled
+            .borrow()
+            .get(index)
+            .and_then(Option::as_ref)
+            .map(Rc::clone)
+        {
+            return polyline_distance(flow, &points);
+        }
+
+        let resolved = &routed_edge.resolved;
+        let points: Rc<[Point]> = Rc::from(edge_polyline(EdgeHit {
+            id: edge.id.as_str(),
+            source: routed_edge.source,
+            target: routed_edge.target,
+            kind: resolved.kind,
+            options: resolved.path_options,
+        }));
+        let distance = polyline_distance(flow, &points);
+
+        if let Some(slot) = self.sampled.borrow_mut().get_mut(index) {
+            *slot = Some(points);
+        }
+
+        distance
+    }
 }
 
 /// Which gates an edge hit applies.
@@ -171,6 +607,7 @@ fn edge_candidate<'a>(
     flow: Point,
     width: f64,
     gate: EdgeHitGate,
+    cache: Option<&HitIndex>,
 ) -> Option<EdgeCandidate<'a>> {
     let routed_edge = routed.get(index).and_then(Option::as_ref)?;
     let resolved = &routed_edge.resolved;
@@ -212,15 +649,20 @@ fn edge_candidate<'a>(
     #[cfg(feature = "stats")]
     crate::stats::record_edge_hit_distance_check();
 
-    let distance = distance_to_edge(
-        flow,
-        EdgeHit {
-            id: edge.id.as_str(),
-            source: routed_edge.source,
-            target: routed_edge.target,
-            kind: resolved.kind,
-            options: resolved.path_options,
+    let distance = cache.map_or_else(
+        || {
+            distance_to_edge(
+                flow,
+                EdgeHit {
+                    id: edge.id.as_str(),
+                    source: routed_edge.source,
+                    target: routed_edge.target,
+                    kind: resolved.kind,
+                    options: resolved.path_options,
+                },
+            )
         },
+        |hit_index| hit_index.edge_distance(index, flow, edge, routed_edge),
     );
 
     if distance > allowed {
@@ -259,6 +701,7 @@ fn edge_replaces(candidate: &EdgeCandidate<'_>, best: &EdgeCandidate<'_>) -> boo
 }
 
 /// The best edge hit over the whole payload list.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "the tables a pointer event already holds, threaded to each edge"
@@ -277,7 +720,7 @@ fn edge_best<'a>(
 
     for (index, edge) in edges.iter().enumerate() {
         let Some(candidate) = edge_candidate(
-            index, edge, routed, visibility, paint, mode, flow, width, gate,
+            index, edge, routed, visibility, paint, mode, flow, width, gate, None,
         ) else {
             continue;
         };
@@ -306,6 +749,7 @@ fn edge_best<'a>(
 /// generation, the edges-elevate prop and a tracked selection. `mode`
 /// splits the payload across the two edge canvases ([`EdgeVisibility::in_layer`]),
 /// exactly as paint does.
+#[cfg(test)]
 #[expect(
     clippy::too_many_arguments,
     reason = "the tables a pointer event already holds, threaded to each edge"
@@ -384,6 +828,7 @@ pub(super) struct HitTables {
     node_paint: Rc<PaintZ>,
     edge_paint: Rc<PaintZ>,
     mode: ZIndexMode,
+    index: Rc<HitIndex>,
 }
 
 impl HitTables {
@@ -393,6 +838,10 @@ impl HitTables {
         clippy::rc_buffer,
         reason = "the memo's generation clones by refcount per event, never the list"
     )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the tables one pointer event already holds, bundled once per event"
+    )]
     pub(super) fn new(
         placed: PlacedNodes,
         edges: Rc<Vec<EdgeRender>>,
@@ -401,6 +850,7 @@ impl HitTables {
         node_paint: Rc<PaintZ>,
         edge_paint: Rc<PaintZ>,
         mode: ZIndexMode,
+        index: Rc<HitIndex>,
     ) -> Self {
         Self {
             placed,
@@ -410,7 +860,58 @@ impl HitTables {
             node_paint,
             edge_paint,
             mode,
+            index,
         }
+    }
+
+    /// The topmost node under `flow`, through the node grid's candidates.
+    fn indexed_node_candidate(&self, flow: Point) -> Option<(PlacedNode<'_>, PaintOrder)> {
+        let mut out = self.index.scratch.borrow_mut();
+        self.index.node_candidates(flow, &mut out);
+        node_candidate_from(&self.placed, flow, &self.node_paint, out.iter().copied())
+    }
+
+    /// The best edge hit over the edge grid's candidates, in payload order.
+    fn indexed_edge_best(
+        &self,
+        flow: Point,
+        width: f64,
+        gate: EdgeHitGate,
+    ) -> Option<EdgeCandidate<'_>> {
+        let mut out = self.index.scratch.borrow_mut();
+        self.index.edge_candidates(flow, width, &mut out);
+
+        let mut nearest: Option<EdgeCandidate<'_>> = None;
+
+        for &index in out.iter() {
+            let Some(edge) = self.edges.get(index) else {
+                continue;
+            };
+
+            let Some(candidate) = edge_candidate(
+                index,
+                edge,
+                &self.routed,
+                &self.visibility,
+                &self.edge_paint,
+                self.mode,
+                flow,
+                width,
+                gate,
+                Some(&self.index),
+            ) else {
+                continue;
+            };
+
+            if nearest
+                .as_ref()
+                .is_none_or(|best| edge_replaces(&candidate, best))
+            {
+                nearest = Some(candidate);
+            }
+        }
+
+        nearest
     }
 
     /// The winning target at `flow`: the best node and the best edge
@@ -426,7 +927,7 @@ impl HitTables {
         width: f64,
         gate: EdgeHitGate,
     ) -> Option<CanvasTarget<'_>> {
-        let node = node_candidate(&self.placed, flow, &self.node_paint);
+        let node = self.indexed_node_candidate(flow);
 
         // No edge paints above the regular node band: a node there wins
         // outright, without scanning a single edge (the common node hover).
@@ -434,16 +935,7 @@ impl HitTables {
             return node.map(|(entry, _)| CanvasTarget::Node(entry));
         }
 
-        let edge = edge_best(
-            &self.edges,
-            &self.routed,
-            &self.visibility,
-            &self.edge_paint,
-            self.mode,
-            flow,
-            width,
-            gate,
-        );
+        let edge = self.indexed_edge_best(flow, width, gate);
 
         winning_target(node, edge)
     }
@@ -466,7 +958,7 @@ impl HitTables {
         width: f64,
         previous: Option<usize>,
     ) -> Option<usize> {
-        let node = node_candidate(&self.placed, flow, &self.node_paint);
+        let node = self.indexed_node_candidate(flow);
 
         // No edge paints above the regular node band: skip both edge
         // attempts, as the node-first hover always did.
@@ -486,6 +978,7 @@ impl HitTables {
                     flow,
                     width,
                     EdgeHitGate::Hover,
+                    Some(&self.index),
                 )
             });
 
@@ -528,6 +1021,7 @@ impl HitTables {
                             flow,
                             width,
                             EdgeHitGate::Hover,
+                            Some(&self.index),
                         ) else {
                             continue;
                         };
@@ -545,21 +1039,25 @@ impl HitTables {
             }
         }
 
-        let edge = edge_best(
-            &self.edges,
-            &self.routed,
-            &self.visibility,
-            &self.edge_paint,
-            self.mode,
-            flow,
-            width,
-            EdgeHitGate::Hover,
-        );
+        let edge = self.indexed_edge_best(flow, width, EdgeHitGate::Hover);
 
         match winning_target(node, edge) {
             Some(CanvasTarget::Edge { index, .. }) => Some(index),
             _ => None,
         }
+    }
+
+    /// The id of the winning edge at `flow` through the indexed candidate
+    /// set, without node resolution (the right-button pan arming path asks
+    /// whether an edge alone is under the pointer).
+    pub(super) fn edge_at_flow_point(
+        &self,
+        flow: Point,
+        width: f64,
+        gate: EdgeHitGate,
+    ) -> Option<String> {
+        self.indexed_edge_best(flow, width, gate)
+            .map(|hit| hit.id.to_owned())
     }
 
     /// Whether an edge wins the press at `flow`: the node view deferring to
@@ -944,6 +1442,201 @@ mod tests {
         );
 
         (edges, routed, visibility, paint)
+    }
+
+    /// The unindexed hot target, built from the free full-scan helpers for
+    /// the indexed parity test.
+    fn unindexed_target_name(
+        tables: &HitTables,
+        flow: Point,
+        width: f64,
+        gate: EdgeHitGate,
+    ) -> Option<String> {
+        let node = node_candidate(&tables.placed, flow, &tables.node_paint);
+        let edge = if node_wins_outright(node.as_ref()) {
+            None
+        } else {
+            edge_best(
+                &tables.edges,
+                &tables.routed,
+                &tables.visibility,
+                &tables.edge_paint,
+                tables.mode,
+                flow,
+                width,
+                gate,
+            )
+        };
+
+        winning_target(node, edge).map(|target| match target {
+            CanvasTarget::Node(node) => node.payload.id.clone(),
+            CanvasTarget::Edge { id, .. } => id.to_owned(),
+        })
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one parity test builds the fixture and sweeps points, widths, gates and modes"
+    )]
+    fn indexed_candidates_match_the_unindexed_scan() {
+        use crate::bridge::{EdgeKind, ZIndexMode};
+        use crate::components::flow_view::placement::{derive_edge_visibility, route_edge};
+        use crate::core::hit::ConnectionMode;
+        use crate::core::viewport::Rect;
+
+        let sized = |id: &str, x: f64, y: f64| NodeRender {
+            width: Some(120.0),
+            height: Some(40.0),
+            ..NodeRender::new(id, x, y, id)
+        };
+        let mut hidden = sized("hidden", 10.0, 10.0);
+        hidden.hidden = true;
+        let mut child = sized("child", 20.0, 20.0);
+        child.parent_id = Some("group".to_owned());
+        let nodes = vec![
+            sized("a", 0.0, 0.0),
+            sized("b", 200.0, 0.0),
+            sized("c", 0.0, 200.0),
+            sized("group", -20.0, -20.0),
+            child,
+            hidden,
+            // Duplicate id: last wins for routes, both boxes hit.
+            sized("dup", 100.0, 100.0),
+            sized("dup", 240.0, 240.0),
+            // Far diagonal endpoints make the long edge overflow the grid.
+            sized("far", 4000.0, 4000.0),
+            sized("far2", 3600.0, 3900.0),
+        ];
+        let placed = place_nodes(Rc::new(nodes), Point::default());
+        let registry = crate::components::connect::HandleRegistry::default();
+        let edge = |id: &str, source: &str, target: &str, kind: EdgeKind| EdgeRender {
+            id: id.to_owned(),
+            source: source.to_owned(),
+            target: target.to_owned(),
+            kind: Some(kind),
+            ..EdgeRender::default()
+        };
+        let mut edges = vec![
+            edge("straight", "a", "b", EdgeKind::Straight),
+            edge("bezier", "a", "far", EdgeKind::Bezier),
+            edge("step", "c", "dup", EdgeKind::Step),
+            edge("smooth", "dup", "b", EdgeKind::SmoothStep),
+            edge("simple", "c", "group", EdgeKind::SimpleBezier),
+            edge("wide", "child", "dup", EdgeKind::Straight),
+            edge("nan-width", "a", "c", EdgeKind::Straight),
+            edge("negative-width", "b", "c", EdgeKind::Straight),
+            edge("hidden-edge", "a", "c", EdgeKind::Straight),
+            edge("overflow", "a", "far", EdgeKind::Straight),
+            edge("culled", "far", "far2", EdgeKind::Straight),
+        ];
+        edges[5].interaction_width = Some(500.0);
+        edges[6].interaction_width = Some(f64::NAN);
+        edges[7].interaction_width = Some(-5.0);
+        edges[8].hidden = true;
+        edges[9].z_index = Some(3);
+        edges[0].z_index = Some(1);
+
+        let routed: Vec<Option<RoutedEdge>> = edges
+            .iter()
+            .map(|edge| route_edge(edge, &placed, &registry, None, ConnectionMode::Strict))
+            .collect();
+        let visible = Rect {
+            x: -50.0,
+            y: -50.0,
+            width: 500.0,
+            height: 500.0,
+        };
+        let visibility = derive_edge_visibility(&placed, &edges, Some(visible));
+
+        for mode in [ZIndexMode::Basic, ZIndexMode::Manual] {
+            let make_paint = || {
+                Rc::new(PaintZ::new(
+                    &placed,
+                    mode,
+                    true,
+                    &BTreeSet::new(),
+                    &BTreeSet::new(),
+                ))
+            };
+            let edges_rc = Rc::new(edges.clone());
+            let routed_rc = Rc::new(routed.clone());
+            let index = Rc::new(HitIndex::new(&placed, &edges_rc, &routed_rc));
+            let tables = HitTables::new(
+                placed.clone(),
+                edges_rc,
+                routed_rc,
+                visibility.clone(),
+                make_paint(),
+                make_paint(),
+                mode,
+                index,
+            );
+
+            let mut points = Vec::new();
+            for x in [
+                -200.0, -10.0, 0.0, 50.0, 120.0, 200.0, 300.0, 500.0, 3000.0, 4000.0,
+            ] {
+                for y in [-200.0, -5.0, 0.0, 30.0, 120.0, 240.0, 500.0, 3000.0, 4000.0] {
+                    points.push(Point { x, y });
+                }
+            }
+            points.extend([
+                Point { x: 175.0, y: 20.0 },
+                Point { x: 60.0, y: 120.0 },
+                Point {
+                    x: 2000.0,
+                    y: 2000.0,
+                },
+                Point {
+                    x: 10_000.0,
+                    y: 10_000.0,
+                },
+            ]);
+
+            for width in [0.0, 1.0, 10.0, 50.0, 500.0, 2000.0] {
+                for point in &points {
+                    for gate in [
+                        EdgeHitGate::Hover,
+                        EdgeHitGate::Press {
+                            global_selectable: true,
+                        },
+                        EdgeHitGate::Press {
+                            global_selectable: false,
+                        },
+                    ] {
+                        let expected = unindexed_target_name(&tables, *point, width, gate);
+                        let got = tables
+                            .target(*point, width, gate)
+                            .map(|target| match target {
+                                CanvasTarget::Node(node) => node.payload.id.clone(),
+                                CanvasTarget::Edge { id, .. } => id.to_owned(),
+                            });
+                        assert_eq!(
+                            got, expected,
+                            "indexed target mismatch at {point:?} width {width} gate {gate:?} mode {mode:?}",
+                        );
+                    }
+                }
+            }
+
+            for width in [f64::NAN, f64::INFINITY, -1.0] {
+                for point in points.iter().take(12) {
+                    let expected =
+                        unindexed_target_name(&tables, *point, width, EdgeHitGate::Hover);
+                    let got = tables
+                        .target(*point, width, EdgeHitGate::Hover)
+                        .map(|target| match target {
+                            CanvasTarget::Node(node) => node.payload.id.clone(),
+                            CanvasTarget::Edge { id, .. } => id.to_owned(),
+                        });
+                    assert_eq!(
+                        got, expected,
+                        "degenerate width {width} mismatch at {point:?}",
+                    );
+                }
+            }
+        }
     }
 
     /// The unfiltered reference: the same selectable, visibility, width and
@@ -1448,14 +2141,19 @@ mod tests {
             ))
         };
 
+        let edges_rc = Rc::new(edges.to_vec());
+        let routed_rc = Rc::new(routed);
+        let index = Rc::new(HitIndex::new(placed, &edges_rc, &routed_rc));
+
         HitTables::new(
             placed.clone(),
-            Rc::new(edges.to_vec()),
-            Rc::new(routed),
+            edges_rc,
+            routed_rc,
             visibility,
             paint(),
             paint(),
             mode,
+            index,
         )
     }
 
@@ -1788,5 +2486,165 @@ mod tests {
             Some(1),
             "manual mode has no above band, so the sticky below edge keeps the hover",
         );
+    }
+
+    /// A sparse grid graph for the hover timing harness: `count` nodes on a
+    /// grid with straight edges between horizontal neighbours; the probe
+    /// point sits on the first edge, far from every other edge.
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "the timing harness converts its grid indices to flow coordinates"
+    )]
+    fn sparse_hover_tables(count: usize) -> (HitTables, Point) {
+        let cols = count.isqrt().max(2);
+        let mut nodes: Vec<NodeRender> = Vec::with_capacity(count);
+
+        for index in 0..count {
+            let col = index % cols;
+            let row = index / cols;
+            let id = format!("n{index}");
+            nodes.push(NodeRender {
+                width: Some(80.0),
+                height: Some(20.0),
+                ..NodeRender::new(id.clone(), col as f64 * 220.0, row as f64 * 100.0, id)
+            });
+        }
+
+        let mut edges: Vec<EdgeRender> = Vec::with_capacity(count);
+
+        for index in 0..count.saturating_sub(1) {
+            if (index + 1) % cols == 0 {
+                continue;
+            }
+
+            edges.push(EdgeRender {
+                id: format!("e{index}"),
+                source: format!("n{index}"),
+                target: format!("n{}", index + 1),
+                kind: Some(crate::bridge::EdgeKind::Straight),
+                ..EdgeRender::default()
+            });
+        }
+
+        let placed = place_nodes(Rc::new(nodes), Point::default());
+
+        (
+            hit_tables(&placed, &edges, ZIndexMode::Basic),
+            Point { x: 150.0, y: 10.0 },
+        )
+    }
+
+    /// A dense crossing graph for the hover timing harness: pairs of nodes
+    /// left and right, every straight edge crossing the probe point at
+    /// `(500, 0)` so every edge's bounds admit the point.
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "the timing harness converts its pair index to a flow coordinate"
+    )]
+    fn dense_hover_tables(count: usize) -> (HitTables, Point) {
+        let pairs = count / 2;
+        let mut nodes: Vec<NodeRender> = Vec::with_capacity(pairs * 2);
+        let mut edges: Vec<EdgeRender> = Vec::with_capacity(pairs);
+
+        for index in 0..pairs {
+            let spread = (index + 1) as f64;
+            let left = format!("l{index}");
+            let right = format!("r{index}");
+            nodes.push(NodeRender {
+                width: Some(80.0),
+                height: Some(20.0),
+                ..NodeRender::new(left.clone(), -1100.0, spread - 10.0, left.clone())
+            });
+            nodes.push(NodeRender {
+                width: Some(80.0),
+                height: Some(20.0),
+                ..NodeRender::new(right.clone(), 2020.0, -spread - 10.0, right.clone())
+            });
+            edges.push(EdgeRender {
+                id: format!("e{index}"),
+                source: left,
+                target: right,
+                kind: Some(crate::bridge::EdgeKind::Straight),
+                ..EdgeRender::default()
+            });
+        }
+
+        let placed = place_nodes(Rc::new(nodes), Point::default());
+
+        (
+            hit_tables(&placed, &edges, ZIndexMode::Basic),
+            Point { x: 500.0, y: 0.0 },
+        )
+    }
+
+    #[test]
+    #[ignore = "manual hover-hit timing harness"]
+    #[expect(
+        clippy::print_stderr,
+        reason = "the ignored timing harness prints its measurements when run manually"
+    )]
+    fn perf10_hover_timing() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        #[cfg(feature = "stats")]
+        let _guard = crate::stats::test_guard();
+
+        for (name, dense, iterations) in [
+            ("sparse", false, [200usize, 100, 30]),
+            ("dense", true, [50, 20, 5]),
+        ] {
+            for (slot, scale) in [1_000usize, 10_000, 50_000].into_iter().enumerate() {
+                let (tables, point) = if dense {
+                    dense_hover_tables(scale)
+                } else {
+                    sparse_hover_tables(scale)
+                };
+                let _ = black_box(tables.hover_edge(point, 10.0, None));
+                let (sampled_edges, sampled_points) = tables.index.sampled_stats();
+                let cached_bytes = sampled_points.saturating_mul(std::mem::size_of::<Point>());
+                let index_started = Instant::now();
+                let rebuilt = HitIndex::new(
+                    &tables.placed,
+                    tables.edges.as_slice(),
+                    tables.routed.as_slice(),
+                );
+                let index_build = index_started.elapsed();
+                black_box(&rebuilt);
+
+                #[cfg(feature = "stats")]
+                let (checks_before, bounds_before) = {
+                    let snapshot = crate::stats::snapshot();
+                    (
+                        snapshot.edge_hit_distance_checks,
+                        snapshot.edge_hit_bounds_rejections,
+                    )
+                };
+
+                let started = Instant::now();
+                for _ in 0..iterations[slot] {
+                    black_box(tables.hover_edge(black_box(point), 10.0, None));
+                }
+                let per = started.elapsed() / u32::try_from(iterations[slot]).unwrap_or(1);
+
+                #[cfg(feature = "stats")]
+                let (checks, bounds) = {
+                    let snapshot = crate::stats::snapshot();
+                    (
+                        snapshot.edge_hit_distance_checks - checks_before,
+                        snapshot.edge_hit_bounds_rejections - bounds_before,
+                    )
+                };
+
+                #[cfg(not(feature = "stats"))]
+                let (checks, bounds) = (0_u64, 0_u64);
+
+                eprintln!(
+                    "perf10_hover scene={name} scale={scale} per={per:?} checks={checks} bounds={bounds} cached_edges={sampled_edges} cached_points={sampled_points} cached_bytes={cached_bytes} index_build={index_build:?}"
+                );
+            }
+        }
     }
 }

@@ -41,7 +41,7 @@ use crate::core::viewport::{
 };
 
 use self::domain_placement::EdgeLayer;
-use super::hit::HitTables;
+use super::hit::{HitIndexCache, HitTables};
 use super::placement as domain_placement;
 use super::placement::PlacedNodes;
 use super::viewport_ops as domain_viewport_ops;
@@ -139,6 +139,13 @@ pub(super) struct State {
     /// hit tables read it untracked.
     node_paint_z: Memo<Rc<domain_placement::PaintZ>>,
 
+    /// The lazily built pointer-hit candidate index and sampled-polyline
+    /// cache. `State::hit_tables` (called only from pointer events) checks
+    /// the generation and rebuilds it on a miss, so a live drag frame that
+    /// never hit-tests pays nothing; selection and viewport-only changes
+    /// keep the same generation and reuse it.
+    hit_index: Rc<RefCell<Option<HitIndexCache>>>,
+
     /// The viewport write fold the gestures commit through.
     wiring: listeners::WiringState,
 }
@@ -151,14 +158,34 @@ impl State {
     /// are the memos' cached generations (refcount clones), so one call
     /// shares exactly what paint reads.
     pub(super) fn hit_tables(&self) -> HitTables {
+        let placed = self.live_placed.get_untracked();
+        let edges = self.core.edges.get_untracked();
+        let routed = self.routed_edges.get_untracked();
+        let index = {
+            let mut cache = self.hit_index.borrow_mut();
+
+            if cache
+                .as_ref()
+                .is_none_or(|entry| !entry.matches(&placed, &edges, &routed))
+            {
+                *cache = Some(HitIndexCache::new(&placed, &edges, &routed));
+            }
+
+            cache
+                .as_ref()
+                .expect("the cache was just filled for this generation")
+                .index()
+        };
+
         HitTables::new(
-            self.live_placed.get_untracked(),
-            self.core.edges.get_untracked(),
-            self.routed_edges.get_untracked(),
+            placed,
+            edges,
+            routed,
             self.edge_visibility.get_untracked(),
             self.node_paint_z.get_untracked(),
             self.paint_z.get_untracked(),
             self.core.z_index_mode.get_untracked(),
+            index,
         )
     }
 }
@@ -1065,6 +1092,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         edges_by_source,
         paint_z,
         node_paint_z,
+        hit_index: Rc::new(RefCell::new(None)),
         wiring,
     };
 

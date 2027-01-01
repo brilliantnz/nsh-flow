@@ -142,6 +142,15 @@ impl PlacedNodes {
         }
     }
 
+    /// Whether `other` shares this snapshot's exact allocations, so an
+    /// index built over one generation stays valid for the other.
+    pub(crate) fn same_generation(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.payloads, &other.payloads)
+            && Rc::ptr_eq(&self.boxes, &other.boxes)
+            && Rc::ptr_eq(&self.indexes, &other.indexes)
+            && Rc::ptr_eq(&self.deltas, &other.deltas)
+    }
+
     /// The payloads in graph order, with parent-relative positions.
     pub(crate) fn payloads(&self) -> &[NodeRender] {
         &self.payloads
