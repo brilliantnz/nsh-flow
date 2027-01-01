@@ -282,7 +282,7 @@ pub struct ControllerNode {
     pub aria_label: Option<String>,
 
     /// Accessible role override (`group`, `list`, `listitem`, `region`,
-    /// `button`); absent keeps the built-in role.
+    /// `button`, `splitter`); absent keeps the built-in role.
     pub aria_role: Option<String>,
 
     /// The node this one is placed inside; `x` and `y` are then relative to
@@ -593,7 +593,7 @@ pub struct ControllerEdge {
     pub aria_label: Option<String>,
 
     /// Accessible role override (`group`, `list`, `listitem`, `region`,
-    /// `button`); absent keeps the built-in role.
+    /// `button`, `splitter`); absent keeps the built-in role.
     pub aria_role: Option<String>,
 
     /// App-defined edge type name, selecting the renderer that draws the

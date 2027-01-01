@@ -5543,17 +5543,19 @@ mod tests {
         )
     }
 
-    /// Two nodes with an explicit role, one known and one not.
+    /// Three nodes with explicit roles: two known and one not.
     #[component]
     fn AriaRoleHost() -> impl IntoElement {
         let mut first = NodeRender::new("a", 40.0, 60.0, "A");
         first.aria_role = Some("region".to_owned());
         let mut second = NodeRender::new("b", 300.0, 60.0, "B");
         second.aria_role = Some("widget".to_owned());
+        let mut third = NodeRender::new("c", 560.0, 60.0, "C");
+        third.aria_role = Some("splitter".to_owned());
 
         view().flex_1().child(
             nsh_flow_view()
-                .nodes(vec![first, second])
+                .nodes(vec![first, second, third])
                 .render_node(|node: &NodeRender| text(node.label.clone())),
         )
     }
@@ -5646,6 +5648,13 @@ mod tests {
         let screen = app.screen();
         if screen.accessibility(Some("role:region[node a]"))?.is_none() {
             return Err("a region role did not map".to_owned());
+        }
+
+        if screen
+            .accessibility(Some("role:splitter[node c]"))?
+            .is_none()
+        {
+            return Err("a splitter role did not map".to_owned());
         }
 
         // An unmapped name keeps the built-in group role.

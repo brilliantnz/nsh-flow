@@ -86,8 +86,8 @@ pub(super) fn render_controller_edge(edge: &ControllerEdge) -> EdgeRender {
 /// names none of the mapped roles.
 ///
 /// The reference's `ariaRole` takes a DOM role; the platform has a subset, so
-/// only `group`, `list`, `listitem`, `region` and `button` map, and anything
-/// else keeps the built-in role.
+/// only `group`, `list`, `listitem`, `region`, `button` and `splitter` map,
+/// and anything else keeps the built-in role.
 pub(super) fn accessible_role(
     name: Option<&str>,
     fallback: AccessibilityRole,
@@ -101,6 +101,7 @@ pub(super) fn accessible_role(
         "list" | "listitem" => AccessibilityRole::List,
         "region" => AccessibilityRole::Region,
         "button" => AccessibilityRole::Button,
+        "splitter" => AccessibilityRole::Splitter,
         _ => fallback,
     }
 }
@@ -368,6 +369,35 @@ mod tests {
             "an empty override falls back to the template",
         );
         assert_eq!(accessible_label(None, "edge e".to_owned()), "edge e");
+    }
+
+    #[test]
+    fn accessible_roles_map_the_supported_names() {
+        for (name, expected) in [
+            ("group", AccessibilityRole::Group),
+            ("list", AccessibilityRole::List),
+            ("listitem", AccessibilityRole::List),
+            ("region", AccessibilityRole::Region),
+            ("button", AccessibilityRole::Button),
+            ("splitter", AccessibilityRole::Splitter),
+        ] {
+            assert_eq!(
+                accessible_role(Some(name), AccessibilityRole::Group),
+                expected,
+                "role {name} maps to its platform role",
+            );
+        }
+
+        assert_eq!(
+            accessible_role(Some(" Splitter "), AccessibilityRole::Group),
+            AccessibilityRole::Splitter,
+            "the role name is trimmed and matched case-insensitively",
+        );
+        assert_eq!(
+            accessible_role(Some("widget"), AccessibilityRole::Group),
+            AccessibilityRole::Group,
+            "an unknown role keeps the built-in role",
+        );
     }
 
     #[test]
