@@ -42,6 +42,7 @@ enum HandleSide
 enum HandleType
 enum HandleVariant
 enum IntersectionMode
+enum LabelCollision
 enum MarkerKind
 enum MarkerType
 enum NodeChange
@@ -556,6 +557,8 @@ variant HandleVariant.Dot
 variant HandleVariant.Ring
 variant IntersectionMode.Contained
 variant IntersectionMode.Partial
+variant LabelCollision.Dodge
+variant LabelCollision.Hide
 variant MarkerKind.Arrow
 variant MarkerKind.ArrowClosed
 variant MarkerType.Arrow

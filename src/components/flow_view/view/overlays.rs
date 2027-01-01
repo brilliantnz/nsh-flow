@@ -6,6 +6,7 @@
 //! The node layer pulls the reconnect dots in; the composition root places
 //! the rest.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -18,8 +19,8 @@ use nsh_core::prelude::*;
 use nsh_core::shader::Shader;
 
 use crate::bridge::{
-    ConnectionLineRender, EdgeContextMenuEvent, NodeContextMenuEvent, PaneEvent, PanelPosition,
-    SelectionContextMenuEvent,
+    ConnectionLineRender, EdgeContextMenuEvent, EdgeRender, LabelCollision, NodeContextMenuEvent,
+    PaneEvent, PanelPosition, SelectionContextMenuEvent,
 };
 use crate::components::background::canvas::{CachedGrid, grid_frame_key, paint_background};
 use crate::components::background::{BackgroundSpec, resolved_pattern_ink};
@@ -31,15 +32,19 @@ use crate::components::overlays::{
 };
 use crate::components::resizer::{ResizeLayerParts, resize_layer};
 use crate::components::tokens;
+use crate::components::types::EdgeTypeSpec;
 use crate::core::hit::HandleKind;
-use crate::core::viewport::{Point, Viewport};
+use crate::core::viewport::{Point, Rect, Viewport};
 
 use super::super::NODE_CHROME_PADDING;
 use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{CanvasTarget, EdgeHitGate};
 use super::super::paint::{paint_marquee, reconnect_endpoint_view};
 use super::super::payload::{edge_label, edge_reconnectable, usable_width};
-use super::super::placement::{BuiltInKind, EdgeLayer};
+use super::super::placement::{
+    BuiltInKind, EdgeLayer, EdgeVisibilitySet, LabelPlacement, LabelRequest, PlacedNodes,
+    RoutedEdge, place_labels,
+};
 use super::super::{
     BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, DEFAULT_RECONNECT_RADIUS, NODE_BORDER_WIDTH,
     NshFlowViewEvent, effective_viewport, focus_ring_width_at, input_allowed, visible_flow_rect,
@@ -538,12 +543,120 @@ pub(super) fn marquee_canvas(state: &State) -> impl IntoElement {
     .pointer_events(PointerEvents::None)
 }
 
+/// The line height of the built-in label's `text_sm()` preset (14pt/20pt),
+/// in flow points, for the collision pass's box estimate.
+const EDGE_LABEL_LINE_HEIGHT: f64 = 20.0;
+
+/// Safety margin added to estimated label boxes, in flow points, for small
+/// platform font metric differences.
+const EDGE_LABEL_SIZE_MARGIN: f64 = 2.0;
+
+/// Estimates the built-in label's box in flow points for collision
+/// placement.
+///
+/// The label view measures itself at layout; the collision pass runs before
+/// it mounts, so it measures the same text through the platform's text engine
+/// and adds the background padding when the background shows, plus a small
+/// safety margin.
+fn edge_label_size(edge: &EdgeRender, label: &str) -> (f64, f64) {
+    let show_bg = edge.label_show_bg.unwrap_or(DEFAULT_EDGE_TEXT_SHOW_BG);
+    let padding = if show_bg {
+        edge.label_bg_padding
+            .unwrap_or(DEFAULT_EDGE_TEXT_BG_PADDING)
+            .max(0.0)
+    } else {
+        0.0
+    };
+    let font = format!(
+        "14px {}",
+        theme().font_sans.as_deref().unwrap_or("sans-serif")
+    );
+    let text_width = f64::from(measure_text(&font, label).0).max(0.0);
+
+    (
+        text_width + 2.0 * padding + EDGE_LABEL_SIZE_MARGIN,
+        EDGE_LABEL_LINE_HEIGHT + 2.0 * padding + EDGE_LABEL_SIZE_MARGIN,
+    )
+}
+
+/// Computes collision placements for every visible built-in label in one
+/// pass, aligned with the edge payload list.
+///
+/// Runs once per route/placed/edge/theme/prop change through the shared
+/// `label_placements` memo, so both label bands share one placement map.
+/// Registered edge-type content and unshown edges are skipped, matching
+/// [`edge_labels`]'s rendering filter; non-hidden placed node boxes are the
+/// obstacles.
+pub(super) fn compute_label_placements(
+    edge_list: &[EdgeRender],
+    derived: &EdgeVisibilitySet,
+    registered: &[EdgeTypeSpec],
+    routed_edges: &[Option<RoutedEdge>],
+    placed: &PlacedNodes,
+    live_ids: Option<&BTreeSet<String>>,
+    mode: LabelCollision,
+) -> Vec<Option<LabelPlacement>> {
+    let mut routed_by_id: FxHashMap<&str, &RoutedEdge> = FxHashMap::default();
+
+    for routed in routed_edges.iter().flatten() {
+        routed_by_id.entry(routed.id.as_str()).or_insert(routed);
+    }
+
+    let node_rects: Vec<Rect> = placed
+        .iter()
+        .filter(|node| !node.payload.hidden)
+        .map(|node| node.rect)
+        .filter(|rect| rect.is_finite() && rect.width > 0.0 && rect.height > 0.0)
+        .collect();
+    let mut requests = Vec::new();
+    let mut request_indices = Vec::new();
+
+    for (index, (edge, entry)) in edge_list.iter().zip(derived.edges.iter()).enumerate() {
+        let custom = edge
+            .edge_type
+            .as_deref()
+            .is_some_and(|name| registered.iter().any(|entry| entry.kind == name));
+
+        if custom || !entry.shown(edge, live_ids) {
+            continue;
+        }
+
+        let Some(label) = edge_label(edge) else {
+            continue;
+        };
+
+        let Some(routed) = routed_by_id.get(edge.id.as_str()).copied() else {
+            continue;
+        };
+
+        let (width, height) = edge_label_size(edge, &label);
+
+        requests.push(LabelRequest {
+            edge_index: index,
+            routed,
+            width,
+            height,
+        });
+        request_indices.push(index);
+    }
+
+    let results = place_labels(&requests, &node_rects, mode);
+    let mut by_edge: Vec<Option<LabelPlacement>> = vec![None; edge_list.len()];
+
+    for (index, placement) in request_indices.into_iter().zip(results) {
+        by_edge[index] = Some(placement);
+    }
+
+    by_edge
+}
+
 /// The edge labels above the canvas.
 ///
 /// Edge labels are flow-space views above the canvas, so they measure their
 /// own text and follow the pan/zoom transform. A registered edge type draws
 /// the edge's content, label included; the built-in label would sit under
-/// it.
+/// it. When `label_collision` is set, built-in labels are placed
+/// collision-free across both label bands before either layer renders.
 pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
     let label_edges = state.core.edges;
     let label_types = state.core.edge_types;
@@ -551,6 +664,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
     let label_mode = state.core.z_index_mode;
     let label_visibility = state.edge_visibility;
     let label_routed = state.routed_edges;
+    let label_placements = state.label_placements;
 
     dynamic(move || {
         // Borrow the payloads instead of deep-cloning every node and edge on
@@ -576,8 +690,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                     // route across a transient skew. Visibility stays
                     // index-zipped with the edges (both read the same
                     // edges generation in this run).
-                    let mut routed_by_id: FxHashMap<&str, &super::super::placement::RoutedEdge> =
-                        FxHashMap::default();
+                    let mut routed_by_id: FxHashMap<&str, &RoutedEdge> = FxHashMap::default();
 
                     for routed in routed_edges.iter().flatten() {
                         routed_by_id.entry(routed.id.as_str()).or_insert(routed);
@@ -589,11 +702,25 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                         "visibility classifications track the edge list one-to-one"
                     );
 
+                    let live_ids = live.as_ref().map(|drag| drag.ids.as_ref());
+                    let is_custom = |edge: &EdgeRender| {
+                        edge.edge_type
+                            .as_deref()
+                            .is_some_and(|name| registered.iter().any(|entry| entry.kind == name))
+                    };
+
+                    // The shared collision map spans both label bands, so a
+                    // regular-edge label and a container-edge label never
+                    // overlap; each layer then renders only its own band.
+                    let placements = label_placements.get();
+
                     let mut labels: Vec<AnyElement> = Vec::new();
 
                     let mode = label_mode.get();
 
-                    for (edge, entry) in edge_list.iter().zip(derived.edges.iter()) {
+                    for (index, (edge, entry)) in
+                        edge_list.iter().zip(derived.edges.iter()).enumerate()
+                    {
                         // Each edge has one label, in the band its layer
                         // paints: below the nodes for a regular edge, over
                         // the container for one that reaches a child.
@@ -603,12 +730,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
 
                         // A registered edge type draws the edge's content, label
                         // included; the built-in label would sit under it.
-                        let custom = edge
-                            .edge_type
-                            .as_deref()
-                            .is_some_and(|name| registered.iter().any(|entry| entry.kind == name));
-
-                        if custom {
+                        if is_custom(edge) {
                             continue;
                         }
 
@@ -622,7 +744,7 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                         // The classification encodes the endpoint pair
                         // and the hidden verdicts, so no pair lookup or
                         // overlap test runs here.
-                        if !entry.shown(edge, live.as_ref().map(|drag| drag.ids.as_ref())) {
+                        if !entry.shown(edge, live_ids) {
                             continue;
                         }
 
@@ -630,10 +752,23 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                             continue;
                         };
 
+                        let placement = placements
+                            .as_ref()
+                            .and_then(|by_edge| by_edge.get(index).copied().flatten());
+
+                        let (x, y) = match placement {
+                            Some(placement) if placement.hidden => continue,
+                            Some(placement) => (placement.x, placement.y),
+                            None => {
+                                let anchor = routed.label_anchor();
+                                (anchor.x, anchor.y)
+                            }
+                        };
+
                         labels.push(
                             nsh_flow_edge_text()
-                                .x(routed.label_anchor().x)
-                                .y(routed.label_anchor().y)
+                                .x(x)
+                                .y(y)
                                 .label(label)
                                 .show_bg(edge.label_show_bg.unwrap_or(DEFAULT_EDGE_TEXT_SHOW_BG))
                                 .bg_padding(

@@ -9,7 +9,8 @@ use nsh_core::prelude::*;
 use crate::bridge::{
     AriaLabelConfig, BeforeDelete, ConnectionLineKind, ConnectionLineRender, ConnectionLineStyle,
     ConnectionRule, DefaultEdgeOptions, EdgeRender, ErrorHandler, Extent, FitViewOptions, KeySpec,
-    NodeRender, PanOnScrollMode, PanelPosition, Point, SelectionMode, Viewport, ZIndexMode,
+    LabelCollision, NodeRender, PanOnScrollMode, PanelPosition, Point, SelectionMode, Viewport,
+    ZIndexMode,
 };
 use crate::controller::ControllerHandle;
 
@@ -386,6 +387,18 @@ pub struct NshFlowViewProps {
     /// How near a press must land to a painted edge to select it, in points
     /// (default: 10).
     pub edge_interaction_width: Prop<Option<f64>>,
+
+    /// How built-in edge labels avoid overlapping each other and node boxes
+    /// (default: none).
+    ///
+    /// Labels are placed largest-first. `Hide` tries the label's route
+    /// positions (the midpoint, then 0.72 and 0.28 of the route) and hides a
+    /// label whose box would still overlap a placed label or a node; `Dodge`
+    /// also tries perpendicular offsets around the route before hiding.
+    /// Placement is computed in flow space from the routed generation and
+    /// estimated label sizes; labels of registered edge types own their
+    /// content and are not moved. Read live.
+    pub label_collision: Prop<Option<LabelCollision>>,
 
     /// Content the app draws for each node. Without it the fallback box
     /// shows the node's label.

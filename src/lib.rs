@@ -35,13 +35,14 @@ pub use bridge::{
     DeleteDecision, DeleteEvent, DeleteRequest, DeleteSet, Deletion, EdgeContextMenuEvent,
     EdgeIdFormat, EdgeKind, EdgeMarker, EdgePathOptions, EdgePointerEvent, EdgeRender,
     EdgesDeleteEvent, ErrorHandler, Extent, FALLBACK_NODE_SIZE, FitViewOptions, FlowError,
-    FlowErrorCode, HandleSide, HandleType, HandleVariant, InitEvent, KeySpec, MarkerType,
-    MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender,
-    NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition,
-    Point, ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent, Rect,
-    ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams, ResizeParamsWithDirection,
-    ResizePosition, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent, SelectionMode,
-    ShouldResize, Snapshot, ToggleHandler, Viewport, ZIndexMode, node_bounds,
+    FlowErrorCode, HandleSide, HandleType, HandleVariant, InitEvent, KeySpec, LabelCollision,
+    MarkerType, MoveEvent, NodeConnection, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent,
+    NodeRender, NodeResizeEvent, NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent,
+    PanelPosition, Point, ReconnectEndEvent, ReconnectEvent, ReconnectOptions, ReconnectStartEvent,
+    Rect, ResizeControlVariant, ResizeDirection, ResizeHandler, ResizeParams,
+    ResizeParamsWithDirection, ResizePosition, SelectionContextMenuEvent, SelectionDragEvent,
+    SelectionEvent, SelectionMode, ShouldResize, Snapshot, ToggleHandler, Viewport, ZIndexMode,
+    node_bounds,
 };
 pub use components::background::{
     BackgroundVariant, NshFlowBackground, NshFlowBackgroundProps, nsh_flow_background,
@@ -143,13 +144,13 @@ mod tests {
         AriaLabelConfig, AuxClickEvent, BeforeDelete, ClickConnectEndEvent, ConnectEndEvent,
         ConnectStartEvent, Connection, ConnectionLineRender, ConnectionMode, ConnectionRule,
         ControlHandler, ControllerConfig, ControllerEdge, ControllerEdgePatch, ControllerNode,
-        ControllerNodePatch, DeleteEvent, DeleteSet, EdgeContextMenuEvent, EdgeIdFormat,
+        ControllerNodePatch, DeleteEvent, DeleteSet, EdgeContextMenuEvent, EdgeIdFormat, EdgeKind,
         EdgePointerEvent, EdgeRender, EdgesDeleteEvent, ErrorHandler, Extent, FALLBACK_NODE_SIZE,
-        FitViewOptions, FlowError, FlowErrorCode, HandleType, InitEvent, KeySpec, MoveEvent,
-        NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender, NodesDeleteEvent,
-        PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition, Point, ReconnectEvent, Rect,
-        ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent, SelectionEvent,
-        SelectionMode, ShouldResize, ToggleHandler, Viewport, ZIndexMode,
+        FitViewOptions, FlowError, FlowErrorCode, HandleType, InitEvent, KeySpec, LabelCollision,
+        MoveEvent, NodeContextMenuEvent, NodeDragEvent, NodePointerEvent, NodeRender,
+        NodesDeleteEvent, PanOnScrollMode, PaneEvent, PaneScrollEvent, PanelPosition, Point,
+        ReconnectEvent, Rect, ResizeHandler, SelectionContextMenuEvent, SelectionDragEvent,
+        SelectionEvent, SelectionMode, ShouldResize, ToggleHandler, Viewport, ZIndexMode,
     };
     use crate::controller::{Controller, ControllerHandle, Geometry};
     use crate::core::elements::NodeExtent;
@@ -2069,6 +2070,202 @@ mod tests {
     fn edge_labels_paint_their_text() -> Result<(), String> {
         let mut app = start_desktop(Root::of::<EdgeLabelHost>())?;
         app.wait_for("Approved")?;
+
+        Ok(())
+    }
+
+    /// Parallel straight labels between two fixed-size nodes, with an
+    /// optional flow-space blocker node over the route's midpoint.
+    fn label_collision_host(mode: Option<LabelCollision>, has_blocker: bool) -> impl IntoElement {
+        let mut first = NodeRender::new("a", 20.0, 100.0, "A");
+        first.width = Some(150.0);
+        first.height = Some(56.0);
+        let mut second = NodeRender::new("b", 720.0, 100.0, "B");
+        second.width = Some(150.0);
+        second.height = Some(56.0);
+        let mut nodes = vec![first, second];
+        if has_blocker {
+            let mut cover = NodeRender::new("c", 300.0, 118.0, "C");
+            cover.width = Some(320.0);
+            cover.height = Some(20.0);
+            nodes.push(cover);
+        }
+        let edge = |id: &str, label: &str| EdgeRender {
+            id: id.to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            kind: Some(EdgeKind::Straight),
+            label: Some(label.to_owned()),
+            ..EdgeRender::default()
+        };
+
+        let edges = if has_blocker {
+            vec![edge("e1", "Label")]
+        } else {
+            vec![edge("e1", "One"), edge("e2", "Two"), edge("e3", "Three")]
+        };
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(nodes)
+                .edges(edges)
+                .label_collision(mode)
+                .render_node(|node: &NodeRender| text(node.label.clone())),
+        )
+    }
+
+    #[component]
+    fn LabelCollisionOffHost() -> impl IntoElement {
+        label_collision_host(None, false)
+    }
+
+    #[component]
+    fn LabelCollisionHideHost() -> impl IntoElement {
+        label_collision_host(Some(LabelCollision::Hide), false)
+    }
+
+    #[component]
+    fn LabelCollisionBlockedOffHost() -> impl IntoElement {
+        label_collision_host(None, true)
+    }
+
+    #[component]
+    fn LabelCollisionBlockedHideHost() -> impl IntoElement {
+        label_collision_host(Some(LabelCollision::Hide), true)
+    }
+
+    #[component]
+    fn LabelCollisionBlockedDodgeHost() -> impl IntoElement {
+        label_collision_host(Some(LabelCollision::Dodge), true)
+    }
+
+    #[component]
+    fn LabelCollisionCustomEdgeHost() -> impl IntoElement {
+        let mut first = NodeRender::new("a", 20.0, 100.0, "A");
+        first.width = Some(150.0);
+        first.height = Some(56.0);
+        let mut second = NodeRender::new("b", 720.0, 100.0, "B");
+        second.width = Some(150.0);
+        second.height = Some(56.0);
+        let edge = EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            kind: Some(EdgeKind::Straight),
+            edge_type: Some("custom".to_owned()),
+            label: Some("Built-in".to_owned()),
+            ..EdgeRender::default()
+        };
+
+        view().flex_1().child(
+            nsh_flow_view()
+                .nodes(vec![first, second])
+                .edges(vec![edge])
+                .label_collision(Some(LabelCollision::Hide))
+                .render_node(|node: &NodeRender| text(node.label.clone()))
+                .child(
+                    nsh_flow_edge_type()
+                        .kind("custom".to_owned())
+                        .render(|edge: &EdgeRender| text(format!("custom {}", edge.id))),
+                ),
+        )
+    }
+
+    fn layout_box(app: &Headless, selector: &str) -> Result<(f64, f64, f64, f64), String> {
+        let (x, y) = corner(app, selector)?;
+        let (width, height) = layout_size(app, selector)?;
+
+        Ok((x, y, width, height))
+    }
+
+    fn boxes_overlap(a: (f64, f64, f64, f64), b: (f64, f64, f64, f64)) -> bool {
+        a.0 < b.0 + b.2 && b.0 < a.0 + a.2 && a.1 < b.1 + b.3 && b.1 < a.1 + a.3
+    }
+
+    fn box_center_y(rect: (f64, f64, f64, f64)) -> f64 {
+        rect.1 + rect.3 * 0.5
+    }
+
+    #[test]
+    fn label_collision_moves_overlapping_labels_apart() -> Result<(), String> {
+        let mut off = start_desktop(Root::of::<LabelCollisionOffHost>())?;
+        off.wait_for("One")?;
+        off.wait_for("Two")?;
+        off.wait_for("Three")?;
+        let one_off = layout_box(&off, "text:One")?;
+        let two_off = layout_box(&off, "text:Two")?;
+        let three_off = layout_box(&off, "text:Three")?;
+
+        if !boxes_overlap(one_off, two_off) && !boxes_overlap(one_off, three_off) {
+            return Err("the off fixture must stack its labels on the midpoint".to_owned());
+        }
+
+        let mut app = start_desktop(Root::of::<LabelCollisionHideHost>())?;
+        app.wait_for("One")?;
+        app.wait_for("Two")?;
+        app.wait_for("Three")?;
+        let one = layout_box(&app, "text:One")?;
+        let two = layout_box(&app, "text:Two")?;
+        let three = layout_box(&app, "text:Three")?;
+
+        for (left, right, name) in [
+            (one, two, "One/Two"),
+            (one, three, "One/Three"),
+            (two, three, "Two/Three"),
+        ] {
+            if boxes_overlap(left, right) {
+                return Err(format!("{name} labels still overlap with the prop on"));
+            }
+        }
+
+        if (box_center_y(three) - box_center_y(three_off)).abs() > 1.0 {
+            return Err("the largest label must keep the route midpoint".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn label_collision_hides_or_dodges_a_blocked_label() -> Result<(), String> {
+        let mut off = start_desktop(Root::of::<LabelCollisionBlockedOffHost>())?;
+        off.wait_for("Label")?;
+        let off_box = layout_box(&off, "text:Label")?;
+
+        let mut hidden = start_desktop(Root::of::<LabelCollisionBlockedHideHost>())?;
+        hidden.wait_for("C")?;
+        if hidden.screen().shows("Label") {
+            return Err("a label blocked along every route point must be hidden".to_owned());
+        }
+
+        // Hiding the label must not remove the edge's keyboard focus stop.
+        let mut announcements = Vec::new();
+        for _ in 0..8 {
+            announcements.extend(tab_stop_announcements(&mut hidden, "tab")?);
+        }
+
+        if !announcements.iter().any(|name| name == "edge e1") {
+            return Err("a collision-hidden label must keep its edge focus stop".to_owned());
+        }
+
+        let mut dodged = start_desktop(Root::of::<LabelCollisionBlockedDodgeHost>())?;
+        dodged.wait_for("Label")?;
+        let dodge_box = layout_box(&dodged, "text:Label")?;
+
+        if (box_center_y(dodge_box) - box_center_y(off_box)).abs() < 10.0 {
+            return Err("dodge must move the label clear of the blocked midpoint".to_owned());
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn label_collision_leaves_custom_edge_content_alone() -> Result<(), String> {
+        let mut app = start_desktop(Root::of::<LabelCollisionCustomEdgeHost>())?;
+        app.wait_for("custom e1")?;
+
+        if app.screen().shows("Built-in") {
+            return Err("a custom edge type must keep its own label content".to_owned());
+        }
 
         Ok(())
     }
