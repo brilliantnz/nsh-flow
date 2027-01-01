@@ -8,8 +8,9 @@ name: Release Plz
 # After release-plz opens or updates its Release PR, the job also refreshes
 # the example and test app lockfiles on that PR branch: release-plz only
 # bumps the root lockfile, and CI builds the Rust example with --locked.
-# The refresh push uses GITHUB_TOKEN, which does not retrigger CI on the PR;
-# the in-workflow --locked check is the guard (a manual re-run stays available).
+# A push or PR made by this workflow does not start pull_request or push
+# runs, so the workflow checks every lockfile consumer itself and dispatches
+# CI on the refreshed branch head.
 on:
   workflow_dispatch:
 
@@ -21,6 +22,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: write
     concurrency:
       group: release-plz-${{ github.ref }}
       cancel-in-progress: false
@@ -70,6 +72,12 @@ jobs:
         if: ${{ steps.release-pr.outputs.branch != '' }}
         working-directory: examples/flow-studio-rs
         run: cargo check --lib --tests --no-default-features --locked
+      - name: Verify TSX example
+        if: ${{ steps.release-pr.outputs.branch != '' }}
+        run: node scripts/nsh.mjs examples/flow-studio-tsx check
+      - name: Verify test app
+        if: ${{ steps.release-pr.outputs.branch != '' }}
+        run: node scripts/nsh.mjs tests/app check
       - name: Commit refreshed lockfiles
         if: ${{ steps.release-pr.outputs.branch != '' }}
         env:
@@ -89,3 +97,15 @@ jobs:
           git commit -m "chore(examples): refresh nsh-flow lockfiles for the release" \
             -m "release-plz only bumps the root lockfile; the example and test app locks follow the root version."
           git push origin "HEAD:${BRANCH}"
+      - name: Dispatch CI on the Release PR branch
+        if: ${{ steps.release-pr.outputs.branch != '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ steps.release-pr.outputs.branch }}
+        run: |
+          # A push or PR made by this workflow does not start pull_request or
+          # push runs, so dispatch CI on the branch's current head (the
+          # refreshed commit) instead; ci.yml's workflow_dispatch runs the full
+          # Rust job and the TSX test app.
+          gh workflow run ci.yml --ref "$BRANCH"
+          echo "Dispatched CI on ${BRANCH} at $(git rev-parse HEAD)"
