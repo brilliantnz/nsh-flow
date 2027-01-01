@@ -145,9 +145,8 @@ pub struct NshFlowViewProps {
     #[prop(default)]
     pub only_render_visible_elements: Prop<bool>,
 
-    /// Whether controller-originated viewport changes animate (default:
-    /// true). Gesture writes stay direct, and reduced motion is handled by
-    /// the animated system.
+    /// Whether discrete viewport changes animate (default: true). Gesture
+    /// writes stay direct, and reduced motion lands a change at once.
     #[prop(default = true)]
     pub animate_viewport: Prop<bool>,
 

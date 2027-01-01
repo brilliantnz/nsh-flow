@@ -15,7 +15,7 @@ use super::{
 use crate::components::geom::px;
 use crate::core::elements::NodeExtent;
 use crate::core::viewport::{Point, Viewport, clamp_axis, is_positive_finite, snap_to};
-use nsh_core::element::LinkedSignal;
+use nsh_core::element::{LinkedSignal, reduce_motion, untracked};
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -534,13 +534,24 @@ pub(super) fn reset_drag(
     });
 }
 
+/// Whether a viewport change eases its layers into place.
+///
+/// A gesture passes `false` and writes directly; a discrete change animates
+/// only when asked for and motion is welcome. The animated-value timing
+/// driver plays as written under reduced motion, so the platform setting
+/// is applied here rather than left to the driver. The setting is read
+/// lazily so a gesture frame never touches the ambient state.
+fn viewport_animates(animate: bool, reduced_motion: impl FnOnce() -> bool) -> bool {
+    animate && !reduced_motion()
+}
+
 /// Moves the animated layers to `next`, without recording it.
 ///
 /// `animate` eases the three transform values into place for a discrete
-/// change; a gesture applies its values directly so the layers never trail
-/// the pointer. The committed viewport signal records the final value at
-/// once (see [`apply_visuals`]), so readouts and culling see the committed
-/// state.
+/// change unless the user asked for less motion (see [`viewport_animates`]);
+/// a gesture applies its values directly so the layers never trail the
+/// pointer. The committed viewport signal records the final value at once
+/// (see [`apply_visuals`]), so readouts and culling see the committed state.
 pub(super) fn apply_layers(
     pan_x: AnimatedValue,
     pan_y: AnimatedValue,
@@ -548,7 +559,13 @@ pub(super) fn apply_layers(
     next: Viewport,
     animate: bool,
 ) {
-    if animate {
+    // reduce_motion() is a tracked ambient memo read; untracked keeps an
+    // effect caller (the prop mirror) from subscribing and re-applying the
+    // prop when the setting flips. A flip mid-ease does not cancel an
+    // already-started driver; only later changes land at once.
+    let ease = viewport_animates(animate, || untracked(reduce_motion));
+
+    if ease {
         pan_x.timing(px(next.x), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
         pan_y.timing(px(next.y), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
         zoom.timing(px(next.zoom), VIEWPORT_ANIMATION_MS, VIEWPORT_EASING);
@@ -1773,6 +1790,31 @@ mod tests {
             (commits[0].x, commits[0].y),
             (100.0, 144.0),
             "the node's right and bottom edges stop at the extent",
+        );
+    }
+
+    #[test]
+    fn viewport_animates_only_when_motion_is_welcome() {
+        assert!(
+            viewport_animates(true, || false),
+            "a discrete change eases into place when motion is welcome",
+        );
+        assert!(
+            !viewport_animates(true, || true),
+            "reduced motion lands a discrete change at once",
+        );
+
+        let read = std::cell::Cell::new(false);
+        assert!(
+            !viewport_animates(false, || {
+                read.set(true);
+                false
+            }),
+            "a gesture writes its values directly",
+        );
+        assert!(
+            !read.get(),
+            "a gesture frame must not read the ambient setting",
         );
     }
 }
