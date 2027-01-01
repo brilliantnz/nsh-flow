@@ -8,8 +8,8 @@ use nsh_core::platform::Appearance;
 use nsh_core::prelude::*;
 use nsh_flow::{
     BackgroundVariant, ConnectionMode, ControllerEdgePatch, ControllerNodePatch, EdgeRender,
-    HandleSide, MarkerType, NodeRender, PanOnScrollMode, PanelPosition, SelectionMode, Viewport,
-    ZIndexMode, nsh_flow_view,
+    HandleSide, LabelCollision, MarkerType, NodeRender, PanOnScrollMode, PanelPosition,
+    SelectionMode, Viewport, ZIndexMode, nsh_flow_view,
 };
 
 use crate::catalog::{EdgeRoute, NodeKind, StudioNodeData, kind_spec, node_kind};
@@ -2019,6 +2019,37 @@ fn canvas_pane() -> impl IntoElement {
                     )
                     .flex_1(),
                 ))
+                // Built-in edge labels avoid overlaps only when set: Hide
+                // moves a colliding label along its route or hides it, Dodge
+                // also offsets it beside the route, and Off keeps the
+                // midpoint. The Demos tab's crowded labels action seeds a
+                // colliding set; off is the default so the common canvas pays
+                // no collision pass cost.
+                .child(field_row(
+                    "Label collision",
+                    select_field(
+                        vec![
+                            ("off".to_owned(), "Off".to_owned()),
+                            ("hide".to_owned(), "Hide".to_owned()),
+                            ("dodge".to_owned(), "Dodge".to_owned()),
+                        ],
+                        move || match crate::state::store().label_collision.get() {
+                            Some(LabelCollision::Hide) => "hide".to_owned(),
+                            Some(LabelCollision::Dodge) => "dodge".to_owned(),
+                            _ => "off".to_owned(),
+                        },
+                        move |value: String| {
+                            let next = match value.as_str() {
+                                "hide" => Some(LabelCollision::Hide),
+                                "dodge" => Some(LabelCollision::Dodge),
+                                _ => None,
+                            };
+                            crate::state::store().label_collision.set(next);
+                        },
+                        "Label collision",
+                    )
+                    .flex_1(),
+                ))
                 .child(option_toggle(
                     "Minimap edges",
                     |s| s.show_minimap_edges.get(),
@@ -2464,6 +2495,13 @@ fn demos_pane() -> impl IntoElement {
                     "demo-wire-edge",
                     "Try",
                     || crate::state::store().add_wire_edge(),
+                ))
+                .child(demo_action(
+                    "Crowded labels",
+                    "Adds a clear row of four labelled edges below the graph and turns on Hide collision so the Canvas tab can compare Off, Hide and Dodge.".to_owned(),
+                    "demo-crowded-labels",
+                    "Try",
+                    || crate::state::store().crowded_labels(),
                 ))
                 .child(demo_action(
                     "Run from start",

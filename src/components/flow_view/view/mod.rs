@@ -28,8 +28,8 @@ use nsh_core::element::LinkedSignal;
 use nsh_core::prelude::*;
 
 use crate::bridge::{
-    BeforeDelete, EdgeRender, Extent, KeySpec, NodeRender, PanOnScrollMode, SelectionMode,
-    ZIndexMode,
+    BeforeDelete, EdgeRender, Extent, KeySpec, LabelCollision, NodeRender, PanOnScrollMode,
+    SelectionMode, ZIndexMode,
 };
 use crate::components::background::BackgroundSpec;
 use crate::components::connect::pan_activation;
@@ -105,6 +105,11 @@ pub(super) struct State {
         reason = "one shared routed generation clones by refcount across memo reads, never the list"
     )]
     routed_edges: Memo<Rc<Vec<Option<domain_placement::RoutedEdge>>>>,
+
+    /// The collision placements for built-in edge labels across both label
+    /// bands, computed once per route/placed/edge/theme/prop change when the
+    /// collision prop is set; `None` when it is unset.
+    label_placements: Memo<Option<Rc<[Option<domain_placement::LabelPlacement>]>>>,
 
     /// The edges-by-id index: each edge id's first index in the edge
     /// list, rebuilt once per edges change for the event/commit lookup
@@ -268,6 +273,7 @@ pub(super) struct CoreState {
     pub(super) delete_key_code: Prop<Option<KeySpec>>,
     pub(super) before_delete: Prop<Option<BeforeDelete>>,
     pub(super) edge_interaction_width: Prop<Option<f64>>,
+    pub(super) label_collision: Prop<Option<LabelCollision>>,
     /// The app's key props.
     pub(super) selection_key_code: Prop<Option<KeySpec>>,
     pub(super) multi_selection_key_code: Prop<Option<KeySpec>>,
@@ -505,6 +511,7 @@ impl CoreState {
             delete_key_code: props.delete_key_code,
             before_delete: props.before_delete,
             edge_interaction_width: props.edge_interaction_width,
+            label_collision: props.label_collision,
             selection_key_code: props.selection_key_code,
             multi_selection_key_code: props.multi_selection_key_code,
             zoom_activation_key_code: props.zoom_activation_key_code,
@@ -868,7 +875,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
     // and connection mode; the view defaults are a mount-frozen value,
     // captured rather than tracked. Built here because it reads the hub
     // and the folded generation, both of which exist by now.
-    let routed_edges = {
+    let routed_edges: Memo<Rc<Vec<Option<domain_placement::RoutedEdge>>>> = {
         let placed = live_placed;
         let edges = core.edges;
         let hub = gestures.hub.clone();
@@ -898,6 +905,42 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
                     })
                     .collect(),
             )
+        })
+    };
+
+    // The edge-label collision placements: one pass over all visible
+    // built-in labels and non-hidden placed node boxes, shared by both label
+    // bands. Its closure only touches the inputs when the collision prop is
+    // set, so the default path adds no subscription and no work.
+    let label_placements = {
+        let placed = live_placed;
+        let edges = core.edges;
+        let types = core.edge_types;
+        let live_drag = gestures.live_drag;
+        let visibility = edge_visibility;
+        let routed = routed_edges;
+        let collision = core.label_collision;
+
+        computed(move || {
+            collision.get().map(|mode| {
+                let live = live_drag.get();
+                let live_ids = live.as_ref().map(|drag| drag.ids.as_ref());
+                let edges_now = edges.get();
+                let visibility_now = visibility.get();
+                let types_now = types.get();
+                let routed_now = routed.get();
+                let placed_now = placed.get();
+
+                Rc::from(overlays::compute_label_placements(
+                    &edges_now,
+                    &visibility_now,
+                    &types_now,
+                    &routed_now,
+                    &placed_now,
+                    live_ids,
+                    mode,
+                ))
+            })
         })
     };
 
@@ -1017,6 +1060,7 @@ pub(super) fn render(props: NshFlowViewProps, cx: Scope<NshFlowViewEvent>) -> im
         edge_visibility,
         live_placed,
         routed_edges,
+        label_placements,
         edges_by_id,
         edges_focus,
         edges_by_source,

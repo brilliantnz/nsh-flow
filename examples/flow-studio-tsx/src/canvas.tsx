@@ -53,6 +53,7 @@ import {
   formatViewport,
   gridVariant,
   interactive,
+  labelCollision,
   liveDrag,
   liveTracking,
   loadSeed,
@@ -251,6 +252,11 @@ function CustomPreviewLine(render: ConnectionLineRender) {
   );
 }
 
+// The controlled canvas wires every live view option from the store. Label
+// collision is opt-in: Off (unset) keeps built-in labels on their route
+// midpoint, Hide moves colliding labels along the route or drops them, and
+// Dodge also offsets them beside it; the Demos tab's crowded labels action
+// seeds a colliding set so the choices can be compared in the Canvas tab.
 export function Canvas() {
   return (
     <View
@@ -282,6 +288,7 @@ export function Canvas() {
         elevateNodesOnSelect={elevateNodes()}
         elevateEdgesOnSelect={elevateEdges()}
         animatedDashFrameRate={dashFrameRate()}
+        labelCollision={labelCollision()}
         connectionRule={{
           mode: connectionMode(),
           maxConnections: maxConnections(),

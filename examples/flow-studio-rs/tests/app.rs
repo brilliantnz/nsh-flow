@@ -442,6 +442,40 @@ fn the_appearance_control_forces_light_and_dark() -> Result<(), String> {
 }
 
 #[test]
+fn label_collision_resolves_crowded_edge_labels() -> Result<(), String> {
+    let mut app = start()?;
+
+    app.wait_for("Webhook")?;
+    app.press("Demos")?;
+    app.press("id:demo-crowded-labels")?;
+    app.wait_for("Source")?;
+    app.wait_for("Target")?;
+
+    let labels = ["priority", "primary", "fallback", "overflow"];
+    let shown = |app: &Headless| {
+        labels
+            .iter()
+            .filter(|label| app.screen().texts().contains(label))
+            .count()
+    };
+
+    // The action turns on Hide, so the crowded midpoint keeps fewer than four.
+    assert!(shown(&app) < labels.len(), "Hide must drop a crowded label",);
+
+    app.press("Canvas")?;
+    app.wait_for("Label collision")?;
+    app.press("label:Label collision")?;
+    app.press("Dodge")?;
+    app.wait_until(
+        "dodge shows every crowded label",
+        Duration::from_secs(5),
+        |screen| labels.iter().all(|label| screen.texts().contains(label)),
+    )?;
+
+    Ok(())
+}
+
+#[test]
 fn the_edges_list_selects_an_edge_from_the_nothing_selected_pane() -> Result<(), String> {
     let mut app = start()?;
 

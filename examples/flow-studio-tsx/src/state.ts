@@ -17,6 +17,7 @@ import {
   type EdgeMarker,
   type EdgeRender,
   type HandleSide,
+  type LabelCollision,
   type MarkerType,
   type NodeRender,
   type PanelPosition,
@@ -949,6 +950,13 @@ export const culling = signal(false);
 export const panOnDrag = signal(true);
 export const panOnScroll = signal(false);
 export const dashFrameRate = signal(30);
+/**
+ * Built-in edge labels avoid each other and node boxes only when this is set:
+ * `hide` moves a colliding label along its route or drops it, `dodge` also
+ * offsets it beside the route. Off keeps the reference midpoint look and skips
+ * the collision pass, so the default graph pays nothing for it.
+ */
+export const labelCollision = signal<LabelCollision | null>(null);
 export const zoomOnScroll = signal(true);
 export const zoomOnDoubleClick = signal(true);
 export const selectionOnDrag = signal(false);
@@ -1118,6 +1126,54 @@ export function formatEdge(edge: EdgeRender): string {
 export function outgoingCount(nodeId: string, handle: string | null): number {
   return edges().filter((edge) => edge.source === nodeId && (edge.sourceHandle ?? null) === handle)
     .length;
+}
+
+/**
+ * Adds two nodes joined by four labelled straight edges and turns on Hide
+ * collision, so the Canvas tab can compare Off, Hide and Dodge: all four
+ * labels share one midpoint, Hide spreads three along the route and drops the
+ * rest, and Dodge also offsets the extras beside it. Kept in the Demos tab so
+ * the seeded workflow graph stays clean.
+ */
+export function addCrowdedLabels(): void {
+  const at = canvasCenter();
+  const bottom = flow
+    .getNodes()
+    .reduce((max, node) => Math.max(max, node.y + (node.height ?? 56)), 0);
+  const leftId = newNodeId('action');
+  const rightId = newNodeId('action');
+  const y = Math.round(bottom + 120);
+  const node = (id: string, x: number, label: string): ControllerNode => ({
+    id,
+    x: Math.round(x),
+    y,
+    width: 150,
+    height: 44,
+    selected: false,
+    label,
+    draggable: null,
+    data: { studioKind: 'action', note: 'crowded label demo' },
+  });
+  const edges: ControllerEdge[] = ['priority', 'primary', 'fallback', 'overflow'].map(
+    (label, index) => ({
+      id: `${leftId}-${rightId}-${index + 1}`,
+      source: leftId,
+      sourceHandle: null,
+      target: rightId,
+      targetHandle: null,
+      selected: false,
+      kind: 'straight' as const,
+      label,
+      data: null,
+    }),
+  );
+
+  deselectAll();
+  flow.addNodes([node(leftId, at.x - 330, 'Source'), node(rightId, at.x + 330, 'Target')]);
+  flow.addEdges(edges);
+  labelCollision.set('hide');
+  fitGraph();
+  recordEvent('app', 'crowded labels', '4 labels');
 }
 
 /** Adds a demo edge with the registered `wire` edge type. */

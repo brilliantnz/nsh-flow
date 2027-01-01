@@ -17,9 +17,11 @@ use crate::core::viewport::Point;
 use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::rc::Rc;
 
+mod labels;
 mod layers;
 mod routing;
 
+pub(crate) use labels::*;
 pub(crate) use layers::*;
 pub(crate) use routing::*;
 

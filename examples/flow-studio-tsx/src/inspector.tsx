@@ -1,7 +1,7 @@
 // The inspector: selection details, canvas options, the theme lab, and the
 // capability demos. It is the product's control surface for the whole library.
 import { colorScheme, Scroll, setColorScheme, Text, View, type JSX } from 'nsh';
-import type { HandleSide } from 'nsh-flow';
+import type { HandleSide, LabelCollision } from 'nsh-flow';
 import {
   NshFlowView,
   type EdgeRender,
@@ -21,6 +21,7 @@ import { clearEvents } from './events';
 import { runStatus, runStep, startRun, stepRun, stopRun } from './run';
 import {
   addAllKinds,
+  addCrowdedLabels,
   addNode,
   addWireEdge,
   autoPanOnConnect,
@@ -56,6 +57,7 @@ import {
   inspectorTab,
   INSPECTOR_WIDTH,
   interactive,
+  labelCollision,
   liveTracking,
   maxConnections,
   minimapInversePan,
@@ -1090,6 +1092,22 @@ function CanvasPane() {
             class="flex-1"
           />
         </FieldRow>
+        {/* Built-in edge labels avoid overlaps only when set: Hide moves a colliding label along its route or hides it, Dodge also offsets it beside the route, and Off keeps the midpoint. The Demos tab's crowded labels action seeds a colliding set; off is the default so the common canvas pays no collision pass cost. */}
+        <FieldRow label="Label collision">
+          <SelectField
+            value={labelCollision() ?? 'off'}
+            items={[
+              { value: 'off', label: 'Off' },
+              { value: 'hide', label: 'Hide' },
+              { value: 'dodge', label: 'Dodge' },
+            ]}
+            onChange={(value) =>
+              labelCollision.set(value === 'off' ? null : (value as LabelCollision))
+            }
+            accessibilityLabel="Label collision"
+            class="flex-1"
+          />
+        </FieldRow>
         <Toggle
           label="Minimap edges"
           checked={showMinimapEdges()}
@@ -1384,6 +1402,12 @@ function DemosPane() {
           testID="demo-wire-edge"
           hint="Adds an edge whose content comes from NshFlowEdgeType."
           onPress={addWireEdge}
+        />
+        <DemoAction
+          title="Crowded labels"
+          testID="demo-crowded-labels"
+          hint="Adds a clear row of four labelled edges below the graph and turns on Hide collision so the Canvas tab can compare Off, Hide and Dodge."
+          onPress={addCrowdedLabels}
         />
         <DemoAction
           title="Run from start"

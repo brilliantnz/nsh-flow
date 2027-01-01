@@ -451,6 +451,18 @@ pub enum ZIndexMode {
     Manual,
 }
 
+/// How edge labels avoid overlapping each other and node boxes.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PropEnum)]
+pub enum LabelCollision {
+    /// Try the label's route positions and hide it when none is free.
+    Hide,
+
+    /// Like [`Self::Hide`], and also try small perpendicular offsets around
+    /// the route before hiding the label.
+    Dodge,
+}
+
 /// How a resize control is drawn.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PropEnum)]

@@ -99,6 +99,28 @@ test('a theme preset restyles the swatches', async () => {
   expect(app.viewStyle('id:swatch-primary')?.backgroundColor).not.toBe(before);
 });
 
+test('label collision resolves crowded edge labels', async () => {
+  const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
+
+  await app.waitFor('Webhook');
+  await app.press('Demos');
+  await app.press('id:demo-crowded-labels');
+  await app.waitFor('Source');
+  await app.waitFor('Target');
+
+  const labels = ['priority', 'primary', 'fallback', 'overflow'];
+  const shown = () => labels.filter((label) => app.texts().includes(label));
+
+  // The action turns on Hide, so the crowded midpoint keeps fewer than four.
+  expect(shown().length).toBeLessThan(labels.length);
+
+  await app.press('Canvas');
+  await app.waitFor('Label collision');
+  await app.press('label:Label collision');
+  await app.press('Dodge');
+  await app.waitUntil(() => labels.every((label) => app.texts().includes(label)));
+});
+
 test('the inspector follows a controller selection', async () => {
   const app = await open('./App.tsx', { width: 1360, height: 860, clock: {} });
 
