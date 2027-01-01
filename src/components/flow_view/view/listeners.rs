@@ -180,8 +180,6 @@ fn arm_reaction(
 /// is benign.
 fn clear_reaction(core: &CoreState, gestures: &GestureState) -> (LockDecide, LockApply) {
     let controller = core.controller.clone();
-    let nodes = core.nodes;
-    let edges = core.edges;
     let selection = core.selection;
     let focused_node = gestures.focused_node;
     let focused_edge = gestures.focused_edge;
@@ -210,13 +208,7 @@ fn clear_reaction(core: &CoreState, gestures: &GestureState) -> (LockDecide, Loc
 
     let apply = move |clear: LockClear| {
         if clear.selection {
-            apply_selection(
-                controller.as_ref(),
-                nodes,
-                edges,
-                selection,
-                &Selection::default(),
-            );
+            apply_selection(controller.as_ref(), selection, &Selection::default());
         }
 
         if clear.focus {
@@ -410,6 +402,137 @@ pub(super) fn seed_payloads(
     (Rc::new(first_nodes), Rc::new(first_edges), selection)
 }
 
+/// Whether two controller node lists differ only in their `selected` flags.
+///
+/// Selection is interaction state; the view's geometry, routes and indexes
+/// must not rebuild when only the flags change.
+#[expect(
+    clippy::float_cmp,
+    reason = "controller echoes carry the exact stored coordinates"
+)]
+fn same_node_geometry(a: &ControllerNode, b: &ControllerNode) -> bool {
+    a.id == b.id
+        && a.x == b.x
+        && a.y == b.y
+        && a.width == b.width
+        && a.height == b.height
+        && a.label == b.label
+        && a.draggable == b.draggable
+        && a.kind == b.kind
+        && a.data == b.data
+        && a.hidden == b.hidden
+        && a.connectable == b.connectable
+        && a.selectable == b.selectable
+        && a.deletable == b.deletable
+        && a.focusable == b.focusable
+        && a.dragging == b.dragging
+        && a.resizing == b.resizing
+        && a.z_index == b.z_index
+        && a.source_position == b.source_position
+        && a.target_position == b.target_position
+        && a.aria_label == b.aria_label
+        && a.aria_role == b.aria_role
+        && a.parent_id == b.parent_id
+        && a.extent == b.extent
+        && a.expand_parent == b.expand_parent
+        && a.origin == b.origin
+        && a.initial_width == b.initial_width
+        && a.initial_height == b.initial_height
+}
+
+/// Whether two controller edge lists differ only in their `selected` flags.
+fn same_edge_geometry(a: &ControllerEdge, b: &ControllerEdge) -> bool {
+    a.id == b.id
+        && a.source == b.source
+        && a.source_handle == b.source_handle
+        && a.target == b.target
+        && a.target_handle == b.target_handle
+        && a.kind == b.kind
+        && a.path_options == b.path_options
+        && a.marker_start == b.marker_start
+        && a.marker_end == b.marker_end
+        && a.data == b.data
+        && a.label == b.label
+        && a.label_show_bg == b.label_show_bg
+        && a.label_bg_padding == b.label_bg_padding
+        && a.label_bg_radius == b.label_bg_radius
+        && a.hidden == b.hidden
+        && a.selectable == b.selectable
+        && a.deletable == b.deletable
+        && a.focusable == b.focusable
+        && a.reconnectable == b.reconnectable
+        && a.interaction_width == b.interaction_width
+        && a.z_index == b.z_index
+        && a.animated == b.animated
+        && a.aria_label == b.aria_label
+        && a.aria_role == b.aria_role
+        && a.edge_type == b.edge_type
+}
+
+/// Whether two render-node payloads differ only in their `selected` flags.
+#[expect(
+    clippy::float_cmp,
+    reason = "prop mirrors carry the exact stored coordinates"
+)]
+fn same_render_node_geometry(a: &NodeRender, b: &NodeRender) -> bool {
+    a.id == b.id
+        && a.x == b.x
+        && a.y == b.y
+        && a.width == b.width
+        && a.height == b.height
+        && a.label == b.label
+        && a.draggable == b.draggable
+        && a.kind == b.kind
+        && a.data == b.data
+        && a.hidden == b.hidden
+        && a.connectable == b.connectable
+        && a.selectable == b.selectable
+        && a.deletable == b.deletable
+        && a.focusable == b.focusable
+        && a.dragging == b.dragging
+        && a.resizing == b.resizing
+        && a.z_index == b.z_index
+        && a.source_position == b.source_position
+        && a.target_position == b.target_position
+        && a.aria_label == b.aria_label
+        && a.aria_role == b.aria_role
+        && a.parent_id == b.parent_id
+        && a.extent == b.extent
+        && a.expand_parent == b.expand_parent
+        && a.origin == b.origin
+        && a.initial_width == b.initial_width
+        && a.initial_height == b.initial_height
+}
+
+/// Whether two render-edge payloads differ only in their `selected` flags.
+fn same_render_edge_geometry(a: &EdgeRender, b: &EdgeRender) -> bool {
+    a.id == b.id
+        && a.source == b.source
+        && a.source_handle == b.source_handle
+        && a.target == b.target
+        && a.target_handle == b.target_handle
+        && a.kind == b.kind
+        && a.path_options == b.path_options
+        && a.marker_start == b.marker_start
+        && a.marker_end == b.marker_end
+        && a.data == b.data
+        && a.label == b.label
+        && a.label_show_bg == b.label_show_bg
+        && a.label_bg_padding == b.label_bg_padding
+        && a.label_bg_radius == b.label_bg_radius
+        && a.hidden == b.hidden
+        && a.selectable == b.selectable
+        && a.deletable == b.deletable
+        && a.focusable == b.focusable
+        && a.reconnectable == b.reconnectable
+        && a.interaction_width == b.interaction_width
+        && a.z_index == b.z_index
+        && a.animated == b.animated
+        && a.aria_label == b.aria_label
+        && a.aria_role == b.aria_role
+        && a.edge_type == b.edge_type
+}
+
 /// Mirrors the controller into the view, or the app props without one.
 ///
 /// A controller method called from JavaScript runs where the components'
@@ -475,6 +598,8 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
         let node_targets = nodes;
         let edge_targets = edges;
         let selection_task = selection;
+        let mut last_nodes = handle.with(Controller::get_nodes);
+        let mut last_edges = handle.with(Controller::get_edges);
 
         spawn(async move {
             loop {
@@ -497,20 +622,38 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                         });
                     }
 
+                    let geometry_changed = last_nodes.len() != next.len()
+                        || last_nodes
+                            .iter()
+                            .zip(&next)
+                            .any(|(old, new)| !same_node_geometry(old, new));
+
                     // The native pan belongs to a node view; replacing the
                     // node layer mid-gesture would end it. The commit
-                    // refreshes the layer once the gesture is over.
-                    if !dragging.get() {
+                    // refreshes the layer once the gesture is over. A
+                    // selection-only change leaves the geometry payloads
+                    // alone, so placement, routing and islands stay put.
+                    if geometry_changed && !dragging.get() {
                         node_targets
                             .set(Rc::new(next.iter().map(render_controller_node).collect()));
                     }
+
+                    last_nodes = next;
                 }
 
                 let next = edges_task.borrow_mut().take();
 
                 if let Some(next) = next {
-                    let rendered: Vec<_> = next.iter().map(render_controller_edge).collect();
-                    let edges = selected_edge_ids(&rendered);
+                    let geometry_changed = last_edges.len() != next.len()
+                        || last_edges
+                            .iter()
+                            .zip(&next)
+                            .any(|(old, new)| !same_edge_geometry(old, new));
+                    let edges: BTreeSet<String> = next
+                        .iter()
+                        .filter(|edge| edge.selected)
+                        .map(|edge| edge.id.clone())
+                        .collect();
                     let current = selection_task.get_untracked();
                     if current.edges != edges {
                         selection_task.set(Selection {
@@ -518,7 +661,13 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                             edges,
                         });
                     }
-                    edge_targets.set(Rc::new(rendered));
+
+                    if geometry_changed {
+                        let rendered: Vec<_> = next.iter().map(render_controller_edge).collect();
+                        edge_targets.set(Rc::new(rendered));
+                    }
+
+                    last_edges = next;
                 }
 
                 let next = viewport_task.borrow_mut().take();
@@ -598,10 +747,20 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                     });
                 }
 
-                if dragging.get() {
-                    *pending.borrow_mut() = Some(next);
-                } else {
-                    target.set(Rc::new(next));
+                let geometry_changed = target.with_untracked(|current| {
+                    current.len() != next.len()
+                        || current
+                            .iter()
+                            .zip(&next)
+                            .any(|(old, new)| !same_render_node_geometry(old, new))
+                });
+
+                if geometry_changed {
+                    if dragging.get() {
+                        *pending.borrow_mut() = Some(next);
+                    } else {
+                        target.set(Rc::new(next));
+                    }
                 }
             });
         });
@@ -632,7 +791,18 @@ pub(super) fn mirror(core: &CoreState, gestures: &GestureState, viewport: &Viewp
                         edges,
                     });
                 }
-                target.set(Rc::new(next));
+
+                let geometry_changed = target.with_untracked(|current| {
+                    current.len() != next.len()
+                        || current
+                            .iter()
+                            .zip(&next)
+                            .any(|(old, new)| !same_render_edge_geometry(old, new))
+                });
+
+                if geometry_changed {
+                    target.set(Rc::new(next));
+                }
             });
         });
     }

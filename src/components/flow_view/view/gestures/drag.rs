@@ -59,7 +59,6 @@ pub(in super::super) fn node_drag_end(
     pressed: String,
 ) -> impl Fn(&PanEvent) + 'static {
     let end_nodes = state.core.nodes;
-    let end_edges = state.core.edges;
     let end_placement = state.core.placed;
     let end_origin = state.core.node_origin;
     let end_state = state.gestures.drag_state;
@@ -154,12 +153,7 @@ pub(in super::super) fn node_drag_end(
                 end_dragging,
             );
             super::super::super::apply_pending_props_nodes(end_nodes, &end_pending);
-            super::super::super::refresh_nodes(
-                end_controller.as_ref(),
-                end_nodes,
-                end_edges,
-                end_selection,
-            );
+            super::super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
             emit_stop(&dragged.items);
             return;
         }
@@ -174,12 +168,7 @@ pub(in super::super) fn node_drag_end(
                 end_dragging,
             );
             super::super::super::apply_pending_props_nodes(end_nodes, &end_pending);
-            super::super::super::refresh_nodes(
-                end_controller.as_ref(),
-                end_nodes,
-                end_edges,
-                end_selection,
-            );
+            super::super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
             // A cancelled drag still reports its stop: the gesture started.
             emit_stop(&dragged.items);
             return;
@@ -241,12 +230,7 @@ pub(in super::super) fn node_drag_end(
             end_offsets,
             end_dragging,
         );
-        super::super::super::refresh_nodes(
-            end_controller.as_ref(),
-            end_nodes,
-            end_edges,
-            end_selection,
-        );
+        super::super::super::refresh_nodes(end_controller.as_ref(), end_nodes, end_selection);
 
         emit_stop(&dragged.items);
     }

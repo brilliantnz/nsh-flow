@@ -45,6 +45,7 @@ use super::super::placement::{
     BuiltInKind, EdgeLayer, EdgeVisibilitySet, LabelPlacement, LabelRequest, PlacedNodes,
     RoutedEdge, place_labels,
 };
+use super::super::selection::{edge_snapshot, node_snapshot};
 use super::super::{
     BoxGesture, DEFAULT_EDGE_INTERACTION_WIDTH, DEFAULT_RECONNECT_RADIUS, NODE_BORDER_WIDTH,
     NshFlowViewEvent, effective_viewport, focus_ring_width_at, input_allowed, visible_flow_rect,
@@ -358,11 +359,10 @@ const NO_FILL: Hsla = Hsla {
 /// The reconnect dots of the selected edges.
 ///
 /// Selected edges show one invisible hit view at each end; dragging one
-/// reconnects that end while the other stays fixed. The dots read the
-/// selection value, so they track the source even while a payload flag is
-/// still converging; the read is untracked like the rest of this island, so
-/// a value write at drag start cannot rebuild the views the native pan
-/// claimed. Paint keeps reading the derived flag by design.
+/// reconnects that end while the other stays fixed. The dots island tracks
+/// the selection and edge signals directly, so a selection change mounts and
+/// unmounts the dots without rebuilding the node layer whose views the
+/// native pan claimed. Paint reads the same selected-edge set.
 pub(super) fn reconnect_dots(state: &State) -> AnyElement {
     let state = state.clone();
 
@@ -390,10 +390,15 @@ fn reconnect_dot_items(state: &State) -> Vec<AnyElement> {
         .unwrap_or(DEFAULT_RECONNECT_RADIUS);
 
     if reconnectable {
-        let selected = state.core.selection.get_untracked();
+        // Tracked: the dots are their own dynamic island, so this read
+        // subscribes it alone to selection changes.
+        let selected = state.core.selection.get();
         for edge in state.core.edges.get().iter().filter(|edge| {
             selected.contains_edge(&edge.id) && edge_reconnectable(edge, reconnectable)
         }) {
+            // The dots only exist for selected edges, so the gesture
+            // snapshots carry the live flag rather than the stale geometry one.
+            let edge = edge_snapshot(&selected, edge);
             let source = state.gestures.hub.reconnect_endpoint(
                 &edge.source,
                 HandleKind::Source,
@@ -411,7 +416,7 @@ fn reconnect_dot_items(state: &State) -> Vec<AnyElement> {
 
             dots.push(reconnect_endpoint_view(
                 &state.gestures.hub,
-                edge,
+                &edge,
                 &target,
                 &source,
                 radius,
@@ -420,7 +425,7 @@ fn reconnect_dot_items(state: &State) -> Vec<AnyElement> {
             ));
             dots.push(reconnect_endpoint_view(
                 &state.gestures.hub,
-                edge,
+                &edge,
                 &source,
                 &target,
                 radius,
@@ -1010,7 +1015,6 @@ pub(super) fn resize_controls(state: &State, containers: bool) -> impl IntoEleme
         containers,
         registrations: state.core.resize,
         nodes: state.core.nodes,
-        edges: state.core.edges,
         placed: state.core.placed,
         live_placed: state.live_placed,
         node_origin: state.core.node_origin,
@@ -1044,7 +1048,7 @@ pub(super) fn emit_pane_context_menu(state: &State, flow: Point) {
                 nodes: nodes
                     .iter()
                     .filter(|node| selected.contains_node(&node.id))
-                    .cloned()
+                    .map(|node| node_snapshot(&selected, node))
                     .collect(),
                 position: flow.into(),
             },
@@ -1144,7 +1148,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             nodes: current_nodes
                 .iter()
                 .filter(|node| selected.contains_node(&node.id))
-                .cloned()
+                .map(|node| node_snapshot(&selected, node))
                 .collect(),
             position: flow.into(),
         };
@@ -1168,7 +1172,7 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
             let Some(node) = current_nodes
                 .iter()
                 .find(|node| node.id == hit.payload.id)
-                .cloned()
+                .map(|node| node_snapshot(&selected, node))
             else {
                 return;
             };
@@ -1201,7 +1205,8 @@ pub(super) fn context_menu(state: &State) -> impl Fn(&ContextMenuEvent) + 'stati
                     .edges_by_id
                     .get_untracked()
                     .get(id)
-                    .and_then(|&index| edges.get(index).cloned())
+                    .and_then(|&index| edges.get(index))
+                    .map(|edge| edge_snapshot(&selected, edge))
             };
 
             if let Some(edge) = edge {

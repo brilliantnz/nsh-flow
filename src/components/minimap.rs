@@ -512,9 +512,14 @@ pub fn NshFlowMiniMap(props: NshFlowMiniMapProps) -> impl IntoElement {
             };
 
             if let Some(handler) = node_press.get_untracked()
-                && let Some(node) =
+                && let Some(mut node) =
                     node_at_picture(&press_scope.placed.get_untracked(), fit, picture_point)
             {
+                node.selected = press_scope
+                    .selection
+                    .get_untracked()
+                    .contains_node(node.id.as_str());
+
                 match handler.inner() {
                     MiniMapNodePressInner::Native(handler) => handler(&node),
                     MiniMapNodePressInner::Js(callback) => callback.post(node),

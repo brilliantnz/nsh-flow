@@ -27,8 +27,8 @@ use super::super::hit::{CanvasTarget, EdgeHitGate, edge_at_flow_point};
 use super::super::input::{multi_modifier, selection_modifier, spec_matches};
 use super::super::payload::usable_width;
 use super::super::selection::{
-    Selection, apply_selection, box_selection, render_core_nodes, resolve_box_multi,
-    sync_selection, toggle_id,
+    Selection, apply_selection, box_selection, edge_snapshot, node_snapshot, render_core_nodes,
+    resolve_box_multi, sync_selection, toggle_id,
 };
 use super::super::viewport_ops::wheel_pan_delta;
 use super::super::{
@@ -407,8 +407,6 @@ fn preview_box_selection(state: &State, event: &MouseEvent) {
     // Previews stay local: the controller learns the selection at commit, so
     // the echo can no longer fight the live preview.
     sync_selection(
-        state.core.nodes,
-        state.core.edges,
         state.core.selection,
         &Selection {
             nodes: next,
@@ -797,8 +795,6 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
             if !matches!(state.gestures.gesture.get_untracked(), Gesture::Box { .. }) {
                 apply_selection(
                     state.core.controller.as_ref(),
-                    state.core.nodes,
-                    state.core.edges,
                     state.core.selection,
                     &Selection {
                         nodes: BTreeSet::new(),
@@ -833,8 +829,6 @@ pub(super) fn pane_press(state: &State) -> impl Fn(&PressEvent) + 'static {
         {
             apply_selection(
                 state.core.controller.as_ref(),
-                state.core.nodes,
-                state.core.edges,
                 state.core.selection,
                 &Selection::default(),
             );
@@ -887,17 +881,23 @@ pub(super) fn press_owns_edge(state: &State, flow: Point, global_selectable: boo
         .edge_owns_press(flow, edge_width(state), global_selectable)
 }
 
-/// The edge with `id` in the payload list.
+/// The edge with `id` in the payload list, carrying the live selection flag.
+///
+/// The payload list is geometry state; the selected flag is snapshotted from
+/// the selection signal when an event needs the full edge.
 fn edge_payload(
     state: &State,
     edges: &[crate::bridge::EdgeRender],
     id: &str,
 ) -> Option<crate::bridge::EdgeRender> {
+    let selected = state.core.selection.get_untracked();
+
     state
         .edges_by_id
         .get_untracked()
         .get(id)
-        .and_then(|&index| edges.get(index).cloned())
+        .and_then(|&index| edges.get(index))
+        .map(|edge| edge_snapshot(&selected, edge))
 }
 
 /// The viewport a secondary-button pan shows for a pointer `delta`.
@@ -1223,7 +1223,9 @@ pub(super) fn aux_click(state: &State) -> impl Fn(&nsh_core::AuxClickEvent) + 's
                     return;
                 };
 
-                (Some(node.clone()), None)
+                let selected = state.core.selection.get_untracked();
+
+                (Some(node_snapshot(&selected, node)), None)
             }
             Some(CanvasTarget::Edge { id, .. }) => {
                 let edges = state.core.edges.get_untracked();

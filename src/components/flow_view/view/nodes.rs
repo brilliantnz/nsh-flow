@@ -39,20 +39,29 @@ use super::node_drag::node_drag_start;
 pub(super) fn register_changes(state: &State) {
     let nodes = state.core.nodes;
     let edges = state.core.edges;
+    let selection = state.core.selection;
+    // The payload lists stay geometry state: selection lives in its own
+    // signal and the changeset diffs read it through these half memos, so a
+    // node selection write does not rerun the edge diff and the reverse.
+    let node_selection = computed(move || selection.get().nodes);
+    let edge_selection = computed(move || selection.get().edges);
 
     // Nodes and edges diff in separate effects: a node commit must not clone
     // and compare the edge list, and the borrowed read avoids cloning the
     // current list twice per run.
     let previous_nodes = stored(Rc::new(Vec::<NodeRender>::new()));
+    let previous_node_selection = stored(BTreeSet::new());
     let nodes_ready = stored(false);
     let node_emit = Rc::clone(&state.core.emit);
     effect(move || {
+        let current_selection = node_selection.get();
         let changes = nodes.with(|current| {
             let had_previous = nodes_ready.replace(true);
             let previous = previous_nodes.replace(Rc::clone(current));
+            let previous_selection = previous_node_selection.replace(current_selection.clone());
 
             if had_previous {
-                node_changes_between(&previous, current)
+                node_changes_between(&previous, current, &previous_selection, &current_selection)
             } else {
                 NodeChangeset::new()
             }
@@ -64,15 +73,18 @@ pub(super) fn register_changes(state: &State) {
     });
 
     let previous_edges = stored(Rc::new(Vec::<crate::bridge::EdgeRender>::new()));
+    let previous_edge_selection = stored(BTreeSet::new());
     let edges_ready = stored(false);
     let edge_emit = Rc::clone(&state.core.emit);
     effect(move || {
+        let current_selection = edge_selection.get();
         let changes = edges.with(|current| {
             let had_previous = edges_ready.replace(true);
             let previous = previous_edges.replace(Rc::clone(current));
+            let previous_selection = previous_edge_selection.replace(current_selection.clone());
 
             if had_previous {
-                edge_changes_between(&previous, current)
+                edge_changes_between(&previous, current, &previous_selection, &current_selection)
             } else {
                 EdgeChangeset::new()
             }
@@ -164,15 +176,13 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     let nodes_draggable = state.core.props.nodes_draggable;
     let selection = state.core.selection;
     let selectable = state.core.elements_selectable;
-    let press_nodes = state.core.nodes;
-    let press_edges = state.core.edges;
     let press_selection = state.core.selection;
     let press_controller = state.core.controller.clone();
     let keyboard_node_refs = Rc::clone(&state.gestures.node_refs);
     let nodes = state.core.nodes;
     let placed = state.core.placed;
     let node_visibility = state.node_visibility;
-    let paint_z_snapshot = state.paint_z_snapshot;
+    let paint_z_live = state.node_paint_z;
     let gates = state.gestures.gates;
     let drag_offsets = state.gestures.drag_offsets;
     let viewport = state.viewport.viewport;
@@ -251,15 +261,12 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             carry.as_deref(),
         );
 
-        // Parents build before children, and selected nodes build last
-        // within their depth, so a parent is never buried under its own
-        // child. The paint-z snapshot memo keys that order on an
-        // untracked selection read for the same reason the border
-        // binding reads untracked: a tracked read would re-run this
-        // island at a drag start and orphan the claimed pan.
-        // An ancestor may be in the set only to keep the depth order; a
-        // hidden one still draws nothing, as the reference's hidden node
-        // renders nothing.
+        // Parents build before children; the stacking value that lifts
+        // selected nodes (and their children) is bound per node from
+        // `node_paint_z`, so selection elevation updates without rebuilding
+        // this island. An ancestor may be in the set only to keep the depth
+        // order; a hidden one still draws nothing, as the reference's hidden
+        // node renders nothing.
         let visible_nodes: Vec<super::super::placement::PlacedNode<'_>> = if carry.is_none() {
             // No drag: the accumulation is the rectangle set itself (the
             // call above also cleared the drag cell, as it always has), so
@@ -314,9 +321,10 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
         // Paint order is the native stacking value, never the sibling
         // order: the bands stay in graph order so Tab follows the
-        // logical tree regardless of selection elevation or z-index.
-        let paint_z = paint_z_snapshot.get();
-
+        // logical tree regardless of selection elevation or z-index. Each
+        // node's stacking value binds to the tracked paint-z memo, so a
+        // selection lift updates the z binding without rebuilding the
+        // island (the selection no longer writes the geometry payload).
         // The press handler resolves the same hit tables as the pane: one
         // state clone per island build, refcounted into each node's press
         // closure instead of cloned per node.
@@ -325,7 +333,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
         for entry in visible_nodes {
             let node = entry.payload;
             let bounds = entry.rect;
-            let node_z = paint_z.node_z_at(entry.index);
+            let node_index = entry.index;
             let node_id = node.id.clone();
             let edge_source_id = node.id.clone();
             let canonical_source =
@@ -388,6 +396,9 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 y: bounds.y,
                 width: Some(bounds.width),
                 height: Some(bounds.height),
+                // Selection lives in its own signal now; the payload list
+                // carries geometry, so snapshot the live flag here.
+                selected: selection.get_untracked().nodes.contains(node.id.as_str()),
                 ..node.clone()
             });
             let hover_emit = Rc::clone(&owned.core.emit);
@@ -411,9 +422,33 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
             let built_in = BuiltInKind::of(node.kind.as_deref());
 
             let content = match node_renderer.as_ref() {
-                Some(renderer) => renderer
-                    .render(node.id.clone(), (*event_node).clone())
-                    .into_element(),
+                Some(renderer) => {
+                    // A custom renderer receives the live selected flag: the
+                    // per-node memo only notifies when this node's own
+                    // selected state flips, so a selection change reruns the
+                    // changed nodes' content without rebuilding the island or
+                    // any geometry/routing work.
+                    let renderer = renderer.clone();
+                    let render_node_id = node.id.clone();
+                    let selected_source = selection;
+                    let selected_node_id = node.id.clone();
+                    let live_node = Rc::clone(&event_node);
+                    let selected = computed(move || {
+                        selected_source
+                            .get()
+                            .nodes
+                            .contains(selected_node_id.as_str())
+                    });
+
+                    dynamic(move || {
+                        let mut snapshot = (*live_node).clone();
+                        snapshot.selected = selected.get();
+
+                        renderer
+                            .render(render_node_id.clone(), snapshot)
+                            .into_element()
+                    })
+                }
                 None => text(node.label.clone())
                     .text_size(move || {
                         nsh_core::element::px(px(crate::components::tokens::number(
@@ -650,13 +685,18 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                         return;
                     }
 
+                    let mut pressed_node = (*event_node).clone();
+                    pressed_node.selected = press_entry_selection
+                        .get_untracked()
+                        .nodes
+                        .contains(&event_node.id);
                     let mut events = vec![NshFlowViewEvent::NodeClick(NodePointerEvent {
-                        node: (*event_node).clone(),
+                        node: pressed_node.clone(),
                     })];
 
                     if event.clicks == 2 {
                         events.push(NshFlowViewEvent::NodeDoubleClick(NodePointerEvent {
-                            node: (*event_node).clone(),
+                            node: pressed_node,
                         }));
                     }
 
@@ -701,8 +741,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
                         apply_selection(
                             press_entry_controller.as_ref(),
-                            press_nodes,
-                            press_edges,
                             press_entry_selection,
                             &next,
                         );
@@ -740,8 +778,6 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
 
                     apply_selection(
                         press_entry_controller.as_ref(),
-                        press_nodes,
-                        press_edges,
                         press_entry_selection,
                         &Selection {
                             nodes: next_nodes,
@@ -778,7 +814,7 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 // zIndex stacks the native/DOM siblings for paint and
                 // hit testing while the logical tree (and so Tab) keeps
                 // graph order; selecting a node no longer moves its stop.
-                .z_index(node_z)
+                .z_index(move || paint_z_live.get().node_z_at(node_index))
                 .key(node.id.clone());
 
             let drag_select_override = node.selectable;
@@ -810,16 +846,19 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
                 .on_mouse_enter(node_hover(
                     Rc::clone(&hover_emit),
                     Rc::clone(&hover_node),
+                    selection,
                     NshFlowViewEvent::NodeMouseEnter,
                 ))
                 .on_mouse_leave(node_hover(
                     Rc::clone(&hover_emit),
                     Rc::clone(&hover_node),
+                    selection,
                     NshFlowViewEvent::NodeMouseLeave,
                 ))
                 .on_mouse_move(node_hover(
                     hover_emit,
                     hover_node,
+                    selection,
                     NshFlowViewEvent::NodeMouseMove,
                 ));
 
@@ -866,19 +905,18 @@ pub(super) fn node_island(state: &State, layer: NodeLayer) -> AnyElement {
     })
 }
 
-/// A hover handler that reports `make` with `node`'s payload.
+/// A hover handler that reports `make` with `node`'s payload and the live
+/// selection flag.
 fn node_hover(
     emit: Rc<dyn Fn(NshFlowViewEvent)>,
     node: Rc<NodeRender>,
+    selection: Signal<Selection>,
     make: fn(NodePointerEvent) -> NshFlowViewEvent,
 ) -> impl Fn(&MouseEvent) + 'static {
     move |_event: &MouseEvent| {
-        deferred(
-            &emit,
-            make(NodePointerEvent {
-                node: (*node).clone(),
-            }),
-        );
+        let mut snapshot = (*node).clone();
+        snapshot.selected = selection.get_untracked().nodes.contains(&snapshot.id);
+        deferred(&emit, make(NodePointerEvent { node: snapshot }));
     }
 }
 

@@ -19,7 +19,24 @@ fn cleared<T>(previous: &Option<T>, next: &Option<T>) -> bool {
     previous.is_some() && next.is_none()
 }
 
-/// The node changes between two committed lists.
+/// The whole node payload for an addition or replacement, carrying the
+/// selection the live selection snapshot holds.
+fn node_payload(node: &NodeRender, selected: bool) -> Node<JsonValue> {
+    let mut payload = Node::from(node);
+    payload.selected = selected;
+    payload
+}
+
+/// The whole edge payload for an addition or replacement, carrying the
+/// selection the live selection snapshot holds.
+fn edge_payload(edge: &EdgeRender, selected: bool) -> Edge<JsonValue> {
+    let mut payload = Edge::from(edge);
+    payload.selected = selected;
+    payload
+}
+
+/// The node changes between two committed lists and their selection
+/// snapshots.
 #[expect(
     clippy::float_cmp,
     clippy::too_many_lines,
@@ -28,6 +45,8 @@ fn cleared<T>(previous: &Option<T>, next: &Option<T>) -> bool {
 pub(super) fn node_changes_between(
     old: &[NodeRender],
     new: &[NodeRender],
+    old_selected: &BTreeSet<String>,
+    new_selected: &BTreeSet<String>,
 ) -> NodeChangeset<JsonValue> {
     let mut changes = NodeChangeset::new();
 
@@ -47,7 +66,7 @@ pub(super) fn node_changes_between(
 
     for node in new {
         if !old_by_id.contains_key(node.id.as_str()) {
-            changes.add_change(Node::from(node));
+            changes.add_change(node_payload(node, new_selected.contains(node.id.as_str())));
         }
     }
 
@@ -81,12 +100,15 @@ pub(super) fn node_changes_between(
             || cleared(&previous.aria_role, &node.aria_role);
 
         if cleared {
-            changes.replace_change(Node::from(node));
+            changes.replace_change(node_payload(node, new_selected.contains(node.id.as_str())));
             continue;
         }
 
-        if previous.selected != node.selected {
-            changes.selection_change(node.id.clone(), node.selected);
+        let was_selected = old_selected.contains(node.id.as_str());
+        let is_selected = new_selected.contains(node.id.as_str());
+
+        if was_selected != is_selected {
+            changes.selection_change(node.id.clone(), is_selected);
         }
 
         if previous.x != node.x || previous.y != node.y {
@@ -188,7 +210,8 @@ pub(super) fn node_changes_between(
     changes
 }
 
-/// The edge changes between two committed lists.
+/// The edge changes between two committed lists and their selection
+/// snapshots.
 #[expect(
     clippy::too_many_lines,
     reason = "one comparison per committed field keeps the diff exhaustive"
@@ -196,6 +219,8 @@ pub(super) fn node_changes_between(
 pub(super) fn edge_changes_between(
     old: &[EdgeRender],
     new: &[EdgeRender],
+    old_selected: &BTreeSet<String>,
+    new_selected: &BTreeSet<String>,
 ) -> EdgeChangeset<JsonValue> {
     let mut changes = EdgeChangeset::new();
 
@@ -215,7 +240,7 @@ pub(super) fn edge_changes_between(
 
     for edge in new {
         if !old_by_id.contains_key(edge.id.as_str()) {
-            changes.add_change(Edge::from(edge));
+            changes.add_change(edge_payload(edge, new_selected.contains(edge.id.as_str())));
         }
     }
 
@@ -248,12 +273,15 @@ pub(super) fn edge_changes_between(
             || cleared(&previous.label_bg_radius, &edge.label_bg_radius);
 
         if cleared {
-            changes.replace_change(Edge::from(edge));
+            changes.replace_change(edge_payload(edge, new_selected.contains(edge.id.as_str())));
             continue;
         }
 
-        if previous.selected != edge.selected {
-            changes.selection_change(edge.id.clone(), edge.selected);
+        let was_selected = old_selected.contains(edge.id.as_str());
+        let is_selected = new_selected.contains(edge.id.as_str());
+
+        if was_selected != is_selected {
+            changes.selection_change(edge.id.clone(), is_selected);
         }
 
         if previous.data != edge.data {
@@ -348,6 +376,161 @@ mod tests {
     use crate::core::changes::PatchField;
     use nsh_core::JsonValue;
 
+    /// The selected node ids a payload list carries, for the tests that
+    /// derive their selection snapshot from the payload flags.
+    fn selected_nodes(nodes: &[NodeRender]) -> BTreeSet<String> {
+        nodes
+            .iter()
+            .filter(|node| node.selected)
+            .map(|node| node.id.clone())
+            .collect()
+    }
+
+    /// The selected edge ids a payload list carries.
+    fn selected_edges(edges: &[EdgeRender]) -> BTreeSet<String> {
+        edges
+            .iter()
+            .filter(|edge| edge.selected)
+            .map(|edge| edge.id.clone())
+            .collect()
+    }
+
+    #[test]
+    fn node_selection_sets_win_over_stale_payload_flags_on_add_and_replace() {
+        use crate::core::changes::NodeChange;
+
+        let old = [NodeRender::new("a", 0.0, 0.0, "A")];
+        let mut added = NodeRender::new("b", 10.0, 0.0, "B");
+        added.selected = false;
+        let new = [old[0].clone(), added];
+        let old_selected = BTreeSet::from(["a".to_owned()]);
+        let new_selected = BTreeSet::from(["b".to_owned()]);
+        let all = node_changes_between(&old, &new, &old_selected, &new_selected).to_changes();
+
+        assert!(
+            all.iter().any(|change| matches!(
+                change,
+                NodeChange::Add { id, item, .. } if id == "b" && item.selected
+            )),
+            "an added node carries the selection set, not its stale payload flag",
+        );
+        assert!(
+            all.iter().any(|change| matches!(
+                change,
+                NodeChange::Select { id, selected: false } if id == "a"
+            )),
+            "the old selected node clears from the selection set",
+        );
+
+        // Clearing a field takes the whole-item path; its payload must still
+        // carry the live selection flag rather than the stale geometry flag.
+        let mut old_node = NodeRender::new("c", 0.0, 0.0, "C");
+        old_node.selectable = Some(true);
+        old_node.selected = false;
+        let mut new_node = NodeRender::new("c", 0.0, 0.0, "C");
+        new_node.selected = false;
+        let old = [old_node];
+        let new = [new_node];
+        let selected = BTreeSet::from(["c".to_owned()]);
+        let all = node_changes_between(&old, &new, &BTreeSet::new(), &selected).to_changes();
+
+        assert!(
+            all.iter().any(|change| matches!(
+                change,
+                NodeChange::Replace { item, .. } if item.id == "c" && item.selected
+            )),
+            "a replaced node carries the live selection flag",
+        );
+    }
+
+    #[test]
+    fn edge_selection_sets_win_over_stale_payload_flags_on_add_and_replace() {
+        use crate::core::changes::EdgeChange;
+
+        let old = [EdgeRender {
+            id: "e1".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        }];
+        let mut added = EdgeRender {
+            id: "e2".to_owned(),
+            source: "b".to_owned(),
+            target: "c".to_owned(),
+            ..EdgeRender::default()
+        };
+        added.selected = false;
+        let new = [old[0].clone(), added];
+        let old_selected = BTreeSet::from(["e1".to_owned()]);
+        let new_selected = BTreeSet::from(["e2".to_owned()]);
+        let all = edge_changes_between(&old, &new, &old_selected, &new_selected).to_changes();
+
+        assert!(
+            all.iter().any(|change| matches!(
+                change,
+                EdgeChange::Add { id, item, .. } if id == "e2" && item.selected
+            )),
+            "an added edge carries the selection set, not its stale payload flag",
+        );
+        assert!(
+            all.iter().any(|change| matches!(
+                change,
+                EdgeChange::Select { id, selected: false } if id == "e1"
+            )),
+            "the old selected edge clears from the selection set",
+        );
+
+        let mut old_edge = EdgeRender {
+            id: "e3".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            selectable: Some(true),
+            ..EdgeRender::default()
+        };
+        old_edge.selected = false;
+        let new_edge = EdgeRender {
+            id: "e3".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            selected: false,
+            ..EdgeRender::default()
+        };
+        let old = [old_edge];
+        let new = [new_edge];
+        let selected = BTreeSet::from(["e3".to_owned()]);
+        let all = edge_changes_between(&old, &new, &BTreeSet::new(), &selected).to_changes();
+
+        assert!(
+            all.iter().any(|change| matches!(
+                change,
+                EdgeChange::Replace { item, .. } if item.id == "e3" && item.selected
+            )),
+            "a replaced edge carries the live selection flag",
+        );
+    }
+
+    #[test]
+    fn duplicate_node_ids_resolve_selection_sets_once() {
+        use crate::core::changes::NodeChange;
+
+        let first = NodeRender::new("a", 0.0, 0.0, "A");
+        let second = NodeRender::new("a", 100.0, 0.0, "A");
+        let old = [first.clone(), second];
+        let new = [first];
+        let selected = BTreeSet::from(["a".to_owned()]);
+        let all = node_changes_between(&old, &new, &BTreeSet::new(), &selected).to_changes();
+        let selects: Vec<_> = all
+            .iter()
+            .filter(|change| matches!(change, NodeChange::Select { .. }))
+            .collect();
+
+        assert_eq!(selects.len(), 1, "duplicate ids emit one selection change");
+        assert!(matches!(
+            selects[0],
+            NodeChange::Select { id, selected: true } if id == "a"
+        ));
+    }
+
     #[test]
     fn changeset_diffs_apply_idempotently() {
         let mut selected = NodeRender::new("a", 0.0, 0.0, "A");
@@ -358,7 +541,8 @@ mod tests {
         let old = vec![NodeRender::new("a", 0.0, 0.0, "A"), removed];
         let new = vec![selected, added];
 
-        let changes = node_changes_between(&old, &new);
+        let changes =
+            node_changes_between(&old, &new, &selected_nodes(&old), &selected_nodes(&new));
         let core_old: Vec<Node<JsonValue>> = old
             .iter()
             .cloned()
@@ -392,7 +576,9 @@ mod tests {
         edited.z_index = Some(3);
 
         let old = vec![NodeRender::new("a", 0.0, 0.0, "A")];
-        let changes = node_changes_between(&old, &[edited]);
+        let new = [edited];
+        let changes =
+            node_changes_between(&old, &new, &selected_nodes(&old), &selected_nodes(&new));
 
         let all = changes.to_changes();
         let data = all
@@ -435,7 +621,13 @@ mod tests {
 
         let new_node = NodeRender::new("a", 0.0, 0.0, "A");
 
-        let changes = node_changes_between(&[old_node.clone()], std::slice::from_ref(&new_node));
+        let old = [old_node.clone()];
+        let changes = node_changes_between(
+            &old,
+            std::slice::from_ref(&new_node),
+            &selected_nodes(&old),
+            &selected_nodes(std::slice::from_ref(&new_node)),
+        );
         let all = changes.to_changes();
 
         assert_eq!(all.len(), 1, "a clearing commit is one whole-item change");
@@ -468,7 +660,10 @@ mod tests {
             ..old_edge.clone()
         };
 
-        let changes = edge_changes_between(&[old_edge], &[new_edge]);
+        let old = [old_edge];
+        let new = [new_edge];
+        let changes =
+            edge_changes_between(&old, &new, &selected_edges(&old), &selected_edges(&new));
 
         assert!(
             matches!(
@@ -496,7 +691,10 @@ mod tests {
             ..old_edge.clone()
         };
 
-        let changes = edge_changes_between(&[old_edge], &[new_edge]);
+        let old = [old_edge];
+        let new = [new_edge];
+        let changes =
+            edge_changes_between(&old, &new, &selected_edges(&old), &selected_edges(&new));
         let all = changes.to_changes();
 
         let patch = all
@@ -527,7 +725,12 @@ mod tests {
         new.initial_width = Some(80.0);
         new.initial_height = Some(40.0);
 
-        let changes = node_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let changes = node_changes_between(
+            std::slice::from_ref(&old),
+            std::slice::from_ref(&new),
+            &selected_nodes(std::slice::from_ref(&old)),
+            &selected_nodes(std::slice::from_ref(&new)),
+        );
         let applied = changes.apply_to(&[Node::from(ControllerNode::from(old))]);
 
         assert_eq!(applied[0].parent_id.as_deref(), Some("p"));
@@ -552,7 +755,12 @@ mod tests {
         new.width = Some(200.0);
         new.height = Some(80.0);
 
-        let changes = node_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let changes = node_changes_between(
+            std::slice::from_ref(&old),
+            std::slice::from_ref(&new),
+            &selected_nodes(std::slice::from_ref(&old)),
+            &selected_nodes(std::slice::from_ref(&new)),
+        );
         let applied = changes.apply_to(&[Node::from(ControllerNode::from(old))]);
 
         assert_eq!(
@@ -577,7 +785,12 @@ mod tests {
 
         let new = NodeRender::new("a", 0.0, 0.0, "A");
 
-        let changes = node_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let changes = node_changes_between(
+            std::slice::from_ref(&old),
+            std::slice::from_ref(&new),
+            &selected_nodes(std::slice::from_ref(&old)),
+            &selected_nodes(std::slice::from_ref(&new)),
+        );
         let all = changes.to_changes();
 
         assert_eq!(all.len(), 1, "a clearing commit is one whole-item change");
@@ -600,7 +813,12 @@ mod tests {
         let mut new = old.clone();
         new.width = Some(200.0);
 
-        let changes = node_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let changes = node_changes_between(
+            std::slice::from_ref(&old),
+            std::slice::from_ref(&new),
+            &selected_nodes(std::slice::from_ref(&old)),
+            &selected_nodes(std::slice::from_ref(&new)),
+        );
         let applied = changes.apply_to(&[Node::from(ControllerNode::from(old))]);
 
         assert_eq!(
@@ -624,7 +842,12 @@ mod tests {
         let mut new = old.clone();
         new.edge_type = Some("fancy".to_owned());
 
-        let changes = edge_changes_between(std::slice::from_ref(&old), std::slice::from_ref(&new));
+        let changes = edge_changes_between(
+            std::slice::from_ref(&old),
+            std::slice::from_ref(&new),
+            &selected_edges(std::slice::from_ref(&old)),
+            &selected_edges(std::slice::from_ref(&new)),
+        );
         let core_old: Vec<Edge<JsonValue>> = vec![Edge::from(ControllerEdge::from(old))];
         let applied = changes.apply_to(&core_old);
 
@@ -644,7 +867,8 @@ mod tests {
         second.hidden = true;
 
         let old = vec![first.clone(), second];
-        let changes = node_changes_between(&old, &[first]);
+        let selection = BTreeSet::new();
+        let changes = node_changes_between(&old, &[first], &selection, &selection);
 
         assert!(
             changes.to_changes().is_empty(),
@@ -667,7 +891,8 @@ mod tests {
         };
 
         let old = vec![first.clone(), second];
-        let changes = edge_changes_between(&old, &[first]);
+        let selection = BTreeSet::new();
+        let changes = edge_changes_between(&old, &[first], &selection, &selection);
 
         assert!(
             changes.to_changes().is_empty(),

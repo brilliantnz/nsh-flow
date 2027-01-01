@@ -15,7 +15,7 @@ use super::super::drag::select_pressed_node;
 use super::super::emit::deferred_scope;
 use super::super::payload::{gate_open, node_draggable};
 use super::super::placement::descendant_ids_many;
-use super::super::selection::selected_payloads;
+use super::super::selection::{node_snapshot, selected_payloads};
 use super::super::{AutoPanStart, DragItem, DragState, NshFlowViewEvent, input_allowed};
 use super::State;
 
@@ -140,7 +140,11 @@ pub(super) fn node_drag_start(
             })
             .collect();
 
-        let Some(node) = current.iter().find(|node| node.id == pressed).cloned() else {
+        let Some(node) = current
+            .iter()
+            .find(|node| node.id == pressed)
+            .map(|node| node_snapshot(&selected, node))
+        else {
             start_dragging.replace(false);
             return;
         };

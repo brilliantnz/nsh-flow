@@ -46,8 +46,8 @@ pub(crate) struct PaintZ {
 
     /// The selected edge ids, for the selected-edge lift in `edge_z`:
     /// read from the selection signal at construction (like the node
-    /// lift reads selected nodes), never from payload flags, which lag
-    /// until a commit stamps them.
+    /// lift reads selected nodes), never from the selection-free geometry
+    /// payload lists.
     selected_edges: BTreeSet<String>,
 
     /// Every payload's painted z-index, in graph order, computed once here:
@@ -413,8 +413,8 @@ pub(crate) struct EdgePaint<'a> {
     pub(crate) mode: ZIndexMode,
 
     /// The selected edge ids from the selection signal, for the bright
-    /// selected stroke. Payload `selected` flags lag until a commit
-    /// stamps them, so paint never reads them for edges.
+    /// selected stroke. Geometry payload lists stay selection-free, so
+    /// paint never reads selected flags from them.
     pub(crate) selected_edges: &'a BTreeSet<String>,
 
     /// Which edges this layer paints.

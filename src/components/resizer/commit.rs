@@ -13,7 +13,9 @@ use crate::bridge::{
     ResizeParamsWithDirection, ShouldResize, ShouldResizeInner, node_bounds,
 };
 use crate::components::flow_view::placement::PlacedNodes;
-use crate::components::flow_view::{NodeBoxCommit, commit_boxes, refresh_nodes};
+use crate::components::flow_view::{
+    NodeBoxCommit, Selection, commit_boxes, node_snapshot, nodes_snapshot, refresh_nodes,
+};
 use crate::core::viewport::{Point, Rect};
 
 use super::{ResizeGesture, ResizeLayerParts, ResizeSpec};
@@ -22,10 +24,11 @@ use super::{ResizeGesture, ResizeLayerParts, ResizeSpec};
 pub(crate) fn resize_event(
     placed: &PlacedNodes,
     nodes: &[NodeRender],
+    selection: &Selection,
     id: &str,
     params: ResizeParams,
 ) -> Option<NodeResizeEvent> {
-    let node = placed.get(id)?.payload.clone();
+    let node = node_snapshot(selection, placed.get(id)?.payload);
     // `params` is the placed box; the event's node keeps the payload position
     // the app wrote, which is relative to its parent.
     let node = NodeRender {
@@ -37,7 +40,7 @@ pub(crate) fn resize_event(
     Some(NodeResizeEvent {
         node,
         params,
-        nodes: nodes.to_vec(),
+        nodes: nodes_snapshot(selection, nodes),
     })
 }
 
@@ -119,12 +122,7 @@ fn restore_start(parts: &ResizeLayerParts, state: &ResizeGesture) {
     }
 
     commit_live_resize(parts, &state.node, state.start);
-    refresh_nodes(
-        parts.controller.as_ref(),
-        parts.nodes,
-        parts.edges,
-        parts.selection,
-    );
+    refresh_nodes(parts.controller.as_ref(), parts.nodes, parts.selection);
 }
 
 /// Releases one running gesture; the last one settles the controls.
@@ -157,10 +155,11 @@ fn report_end(
 ) {
     let node_list = parts.nodes.get_untracked();
     let placed = parts.placed.get_untracked();
+    let selection = parts.selection.get_untracked();
 
     let (node, params) = if let Some(entry) = placed.get(&state.node) {
         (
-            entry.payload.clone(),
+            node_snapshot(&selection, entry.payload),
             ResizeParams::from_rect(node_bounds(entry.payload)),
         )
     } else {
@@ -169,13 +168,16 @@ fn report_end(
         node.y = state.start.y;
         node.width = Some(state.start.width);
         node.height = Some(state.start.height);
-        (node, ResizeParams::from_rect(state.start.into()))
+        (
+            node_snapshot(&selection, &node),
+            ResizeParams::from_rect(state.start.into()),
+        )
     };
 
     let event = NodeResizeEvent {
         node,
         params,
-        nodes: node_list.to_vec(),
+        nodes: nodes_snapshot(&selection, &node_list),
     };
 
     fire_handler(spec.on_end.as_ref(), &event);
@@ -278,20 +280,16 @@ fn commit_resize(
         &placed,
         parts.node_origin,
     );
-    refresh_nodes(
-        parts.controller.as_ref(),
-        parts.nodes,
-        parts.edges,
-        parts.selection,
-    );
+    refresh_nodes(parts.controller.as_ref(), parts.nodes, parts.selection);
 
     // Post-write snapshot: the commit event's node agrees with the last
     // preview frame (with a controller, the write + refresh above land first).
     let placed = parts.placed.get_untracked();
     let node_list = parts.nodes.get_untracked();
+    let selection = parts.selection.get_untracked();
     let params = ResizeParams::from_rect(next.into());
 
-    if let Some(event) = resize_event(&placed, &node_list, &state.node, params) {
+    if let Some(event) = resize_event(&placed, &node_list, &selection, &state.node, params) {
         fire_handler(spec.on_resize.as_ref(), &event);
     }
 

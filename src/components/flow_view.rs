@@ -75,9 +75,7 @@ mod view;
 
 pub use props::*;
 
-pub(crate) use selection::Selection;
-
-use selection::sync_selection;
+pub(crate) use selection::{Selection, node_snapshot, nodes_snapshot};
 
 use a11y::AriaStrings;
 
@@ -261,8 +259,8 @@ pub(crate) struct NshFlowViewScope {
     pub(crate) edges: Signal<Rc<Vec<EdgeRender>>>,
 
     /// The selected node and edge ids: the view's single selection source.
-    /// Payload `selected` flags derive from it; the controller is written at
-    /// commit only.
+    /// Derived snapshots (events, changesets, renderer callbacks) stamp
+    /// `selected` from it; the controller is written at commit only.
     pub(crate) selection: Signal<Selection>,
 
     /// The grids mounted [`NshFlowBackground`](crate::NshFlowBackground)s ask for,
@@ -830,39 +828,32 @@ pub(crate) fn apply_pending_props_nodes(
     }
 }
 
-/// Rewrites the node layer from the controller, or syncs the local layer's
-/// selection flags, once a gesture is over.
+/// Rewrites the node layer from the controller once a gesture is over.
 #[expect(
     clippy::rc_buffer,
-    reason = "shared list needs Rc::make_mut for copy-on-write commits"
+    reason = "shared node list is held in a signal-backed Rc"
 )]
 pub(crate) fn refresh_nodes(
     controller: Option<&ControllerHandle>,
     nodes: Signal<Rc<Vec<NodeRender>>>,
-    edges: Signal<Rc<Vec<EdgeRender>>>,
     selection: Signal<Selection>,
 ) {
-    if let Some(handle) = controller {
-        let next = handle.with(Controller::get_nodes);
-        // Gated like the set it replaces: an unchanged echo must not
-        // rebuild the layers mid-gesture.
-        let ids = selected_node_ids(&next);
-        let current = selection.get_untracked();
-        if current.nodes != ids {
-            selection.set(Selection {
-                nodes: ids,
-                edges: current.edges,
-            });
-        }
-        nodes.set(Rc::new(next.iter().map(render_controller_node).collect()));
+    let Some(handle) = controller else {
         return;
-    }
+    };
 
-    // No controller owns the flags: derive both halves from the value,
-    // exactly as the commit path does, so a cleared edge cannot stay
-    // painted as selected.
-    let selected = selection.get_untracked();
-    sync_selection(nodes, edges, selection, &selected);
+    let next = handle.with(Controller::get_nodes);
+    // Gated like the set it replaces: an unchanged echo must not
+    // rebuild the layers mid-gesture.
+    let ids = selected_node_ids(&next);
+    let current = selection.get_untracked();
+    if current.nodes != ids {
+        selection.set(Selection {
+            nodes: ids,
+            edges: current.edges,
+        });
+    }
+    nodes.set(Rc::new(next.iter().map(render_controller_node).collect()));
 }
 
 /// Whether a wheel step changed the viewport enough to report.

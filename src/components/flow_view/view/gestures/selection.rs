@@ -54,8 +54,6 @@ pub(super) fn commit_settled_box(
 
     apply_selection(
         state.core.controller.as_ref(),
-        state.core.nodes,
-        state.core.edges,
         state.core.selection,
         &Selection {
             nodes: next_nodes,

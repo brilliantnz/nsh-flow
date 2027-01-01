@@ -154,13 +154,7 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
 
                 // The preview may have written a selection before the lock;
                 // a gesture that did not commit leaves the press-time one.
-                apply_selection(
-                    state.core.controller.as_ref(),
-                    state.core.nodes,
-                    state.core.edges,
-                    state.core.selection,
-                    &base,
-                );
+                apply_selection(state.core.controller.as_ref(), state.core.selection, &base);
             }
 
             // The pan announced its start before the lock landed, so it
@@ -197,8 +191,6 @@ pub(in super::super) fn pan_end(state: &State) -> impl Fn(&PanEvent) + 'static {
                 // replaced.
                 apply_selection(
                     state.core.controller.as_ref(),
-                    state.core.nodes,
-                    state.core.edges,
                     state.core.selection,
                     base.as_ref(),
                 );
