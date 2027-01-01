@@ -32,6 +32,41 @@ fn edge_is_bright(selected: bool, hovered: Option<&str>, focused: Option<&str>, 
     selected || hovered == Some(id) || focused == Some(id)
 }
 
+/// Whether the sub-pixel width LOD hides `edge` from this paint pass.
+///
+/// The predicate is shared by the edge canvases, built-in labels, custom edge
+/// content and the dash gate so every edge surface makes the same decision:
+/// selected, hovered and keyboard-focused edges stay, as do edges carried by
+/// a running drag (their incident bypass) and edges with markers (a marker is
+/// visible at low zoom even when the stroke width is sub-pixel). All other
+/// edges stay hit-testable and Tab-reachable through the independent hit and
+/// focus tables even while their stroke is elided.
+pub(super) fn edge_lod_hides(
+    edge: &EdgeRender,
+    marked: bool,
+    subpixel_elide: bool,
+    selected_edges: &std::collections::BTreeSet<String>,
+    hovered: Option<&str>,
+    focused: Option<&str>,
+    drag_ids: Option<&std::collections::BTreeSet<String>>,
+) -> bool {
+    if !subpixel_elide {
+        return false;
+    }
+
+    let bright = edge_is_bright(
+        selected_edges.contains(&edge.id),
+        hovered,
+        focused,
+        &edge.id,
+    );
+    let drag_incident = drag_ids.is_some_and(|ids| {
+        ids.contains(edge.source.as_str()) || ids.contains(edge.target.as_str())
+    });
+
+    !bright && !drag_incident && !marked
+}
+
 /// How a canvas spells the live viewport transform: scale first, or
 /// translate first.
 ///
@@ -75,6 +110,10 @@ pub(crate) fn live_transform(
     }
 }
 
+/// The screen stroke width below which the sub-pixel LOD elides an
+/// unhighlighted edge, in screen points.
+pub(super) const SUBPIXEL_EDGE_SCREEN_WIDTH: f64 = 0.5;
+
 /// The indices of the edges one layer paints, in paint order: its edges
 /// stable-sorted by z.
 ///
@@ -87,15 +126,46 @@ pub(crate) fn live_transform(
 /// order. Only the layer's subset pays the sort.
 fn layer_edges_in_paint_order(
     edges: &[EdgeRender],
+    routed: &[Option<RoutedEdge>],
     visibility: &[EdgeVisibility],
     paint: &EdgePaint<'_>,
     z: &PaintZ,
 ) -> Vec<usize> {
     let mut ordered: Vec<usize> = (0..edges.len())
         .filter(|&index| {
-            visibility
+            if !visibility
                 .get(index)
                 .is_some_and(|entry| entry.in_layer(paint.layer, paint.mode))
+            {
+                return false;
+            }
+
+            // Sub-pixel LOD runs before ordering: an edge the shared
+            // predicate hides never paints, so it must not pay for the sort
+            // or the per-edge visibility/routed checks in the loop.
+            let marked = routed
+                .get(index)
+                .and_then(Option::as_ref)
+                .is_some_and(|edge| {
+                    edge.resolved.marker_start.is_some() || edge.resolved.marker_end.is_some()
+                });
+
+            let hidden = edge_lod_hides(
+                &edges[index],
+                marked,
+                paint.subpixel_elide,
+                paint.selected_edges,
+                paint.hovered,
+                paint.focused,
+                paint.drag_ids,
+            );
+
+            if hidden {
+                #[cfg(feature = "stats")]
+                crate::stats::record_edge_lod_elided();
+            }
+
+            !hidden
         })
         .collect();
 
@@ -124,7 +194,7 @@ pub(super) fn paint_edge_set(
     // so a selection is never buried under another edge at a crossing.
     // The default marker ink parses once for the whole pass, not per marker.
     let default_marker_ink = paint.default_marker_color.and_then(Ink::parse);
-    let ordered = layer_edges_in_paint_order(edges, &visibility.edges, paint, z);
+    let ordered = layer_edges_in_paint_order(edges, routed, &visibility.edges, paint, z);
 
     for index in ordered {
         let edge = &edges[index];
@@ -157,12 +227,14 @@ pub(super) fn paint_edge_set(
         let routed = &routed_edge.path;
         let resolved = &routed_edge.resolved;
 
-        let stroke = if edge_is_bright(
+        let bright = edge_is_bright(
             paint.selected_edges.contains(&edge.id),
             paint.hovered,
             paint.focused,
             &edge.id,
-        ) {
+        );
+
+        let stroke = if bright {
             paint.selected_stroke
         } else {
             paint.stroke
@@ -812,6 +884,7 @@ mod tests {
                     dash_offset: CanvasArg::from(px(0.0)),
                     mode: crate::bridge::ZIndexMode::default(),
                     selected_edges: &selected_edges,
+                    subpixel_elide: false,
                     layer: EdgeLayer::BelowNodes,
                     drag_ids: None,
                 },
@@ -932,6 +1005,7 @@ mod tests {
             edge("above-tie-2", "d", "c", None),
             edge("above-low", "c", "b", Some(-3)),
         ];
+        let routed: Vec<Option<super::super::placement::RoutedEdge>> = vec![None; edges.len()];
 
         let paint_for = |layer: EdgeLayer, mode: ZIndexMode| EdgePaint {
             stroke: Hsla::from(Ink::TRANSPARENT),
@@ -945,6 +1019,7 @@ mod tests {
             dash_offset: CanvasArg::from(px(0.0)),
             mode,
             selected_edges: &selected_nodes,
+            subpixel_elide: false,
             layer,
             drag_ids: None,
         };
@@ -983,7 +1058,7 @@ mod tests {
                 );
                 let paint = paint_for(layer, mode);
                 let actual: Vec<String> =
-                    layer_edges_in_paint_order(&edges, &classified.edges, &paint, &z)
+                    layer_edges_in_paint_order(&edges, &routed, &classified.edges, &paint, &z)
                         .into_iter()
                         .map(|index| edges[index].id.clone())
                         .collect();
@@ -1008,7 +1083,7 @@ mod tests {
             );
             let paint = paint_for(layer, ZIndexMode::Basic);
 
-            layer_edges_in_paint_order(&edges, &classified.edges, &paint, &z)
+            layer_edges_in_paint_order(&edges, &routed, &classified.edges, &paint, &z)
                 .into_iter()
                 .map(|index| edges[index].id.as_str())
                 .collect::<Vec<&str>>()
@@ -1121,6 +1196,7 @@ mod tests {
                         dash_offset: CanvasArg::from(px(0.0)),
                         mode: crate::bridge::ZIndexMode::default(),
                         selected_edges: &selected_nodes,
+                        subpixel_elide: false,
                         layer: EdgeLayer::BelowNodes,
                         drag_ids,
                     },
@@ -1271,6 +1347,7 @@ mod tests {
                     dash_offset: CanvasArg::from(px(0.0)),
                     mode: crate::bridge::ZIndexMode::default(),
                     selected_edges: &selected_nodes,
+                    subpixel_elide: false,
                     layer: EdgeLayer::BelowNodes,
                     drag_ids: None,
                 },
@@ -1627,5 +1704,348 @@ mod tests {
             (token_ink, 0.0, true),
             "an absent color keeps the token ink while a zero width prop stands",
         );
+    }
+
+    #[test]
+    fn edge_lod_hides_exempts_highlighted_dragged_and_marked_edges() {
+        let edge = EdgeRender {
+            id: "e".to_owned(),
+            source: "a".to_owned(),
+            target: "b".to_owned(),
+            ..EdgeRender::default()
+        };
+        let empty = std::collections::BTreeSet::new();
+        let selected = std::collections::BTreeSet::from(["e".to_owned()]);
+        let drag = std::collections::BTreeSet::from(["a".to_owned()]);
+
+        assert!(
+            !edge_lod_hides(
+                &edge,
+                false,
+                false,
+                &selected,
+                Some("e"),
+                Some("e"),
+                Some(&drag)
+            ),
+            "LOD off never hides an edge, even highlighted or marked",
+        );
+        assert!(
+            edge_lod_hides(&edge, false, true, &empty, None, None, None),
+            "a plain unmarked edge hides when the LOD is active",
+        );
+        assert!(
+            !edge_lod_hides(&edge, false, true, &selected, None, None, None),
+            "a selected edge stays",
+        );
+        assert!(
+            !edge_lod_hides(&edge, false, true, &empty, Some("e"), None, None),
+            "a hovered edge stays",
+        );
+        assert!(
+            !edge_lod_hides(&edge, false, true, &empty, None, Some("e"), None),
+            "a keyboard-focused edge stays",
+        );
+        assert!(
+            !edge_lod_hides(&edge, false, true, &empty, None, None, Some(&drag)),
+            "a drag-incident edge stays",
+        );
+        assert!(
+            !edge_lod_hides(&edge, true, true, &empty, None, None, None),
+            "a marked edge stays",
+        );
+    }
+
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one LOD test builds the fixture and checks strokes, highlights and the stats counter"
+    )]
+    fn subpixel_lod_elides_only_unhighlighted_edges() {
+        use nsh_core::canvas::CanvasOp;
+        use nsh_core::color::Hsla;
+
+        use crate::bridge::{EdgeRender, NodeRender, ZIndexMode};
+        use crate::components::flow_view::placement::{
+            EdgeLayer, derive_edge_visibility, place_nodes, route_edge,
+        };
+        use crate::core::hit::ConnectionMode;
+
+        let nodes = vec![
+            NodeRender::new("a", 0.0, 0.0, "A"),
+            NodeRender::new("b", 200.0, 0.0, "B"),
+        ];
+        let placed = place_nodes(std::rc::Rc::new(nodes), Point::default());
+        let registry = crate::components::connect::HandleRegistry::default();
+        let edges = vec![
+            EdgeRender {
+                id: "e1".to_owned(),
+                source: "a".to_owned(),
+                target: "b".to_owned(),
+                ..EdgeRender::default()
+            },
+            EdgeRender {
+                id: "e2".to_owned(),
+                source: "a".to_owned(),
+                target: "b".to_owned(),
+                ..EdgeRender::default()
+            },
+        ];
+        let routed: Vec<_> = edges
+            .iter()
+            .map(|edge| route_edge(edge, &placed, &registry, None, ConnectionMode::Strict))
+            .collect();
+        let visibility = derive_edge_visibility(&placed, &edges, None);
+        let empty = std::collections::BTreeSet::new();
+        let z = PaintZ::new(&placed, ZIndexMode::Basic, false, &empty, &empty);
+        let ink = Hsla::from(Ink::parse("red").expect("a named color parses"));
+
+        let stroke_count = |subpixel_elide: bool,
+                            selected_edges: &std::collections::BTreeSet<String>,
+                            hovered: Option<&str>,
+                            focused: Option<&str>| {
+            paint_edge_set(
+                Painter::new(),
+                &edges,
+                &EdgePaint {
+                    stroke: ink,
+                    width: 1.0,
+                    selected_stroke: ink,
+                    focus_ring: ink,
+                    marker_fallback: Ink::TRANSPARENT,
+                    default_marker_color: None,
+                    focused,
+                    hovered,
+                    dash_offset: CanvasArg::from(px(0.0)),
+                    mode: ZIndexMode::Basic,
+                    selected_edges,
+                    subpixel_elide,
+                    layer: EdgeLayer::BelowNodes,
+                    drag_ids: None,
+                },
+                &routed,
+                &visibility,
+                &z,
+            )
+            .finish()
+            .ops
+            .iter()
+            .filter(|op| matches!(op, CanvasOp::Stroke(_)))
+            .count()
+        };
+
+        assert_eq!(
+            stroke_count(false, &empty, None, None),
+            2,
+            "without the LOD both edges stroke"
+        );
+
+        #[cfg(feature = "stats")]
+        let _guard = crate::stats::test_guard();
+
+        #[cfg(feature = "stats")]
+        let before = crate::stats::snapshot();
+
+        assert_eq!(
+            stroke_count(true, &empty, None, None),
+            0,
+            "the sub-pixel LOD elides both unhighlighted edges"
+        );
+
+        #[cfg(feature = "stats")]
+        {
+            let after = crate::stats::snapshot();
+            assert!(
+                after.edges_lod_elided >= before.edges_lod_elided + 2,
+                "the elided edges advance the LOD counter: before {before:?} after {after:?}",
+            );
+        }
+
+        let selected = std::collections::BTreeSet::from(["e1".to_owned()]);
+        assert_eq!(
+            stroke_count(true, &selected, None, None),
+            1,
+            "a selected edge keeps its stroke under the LOD"
+        );
+        assert_eq!(
+            stroke_count(true, &empty, Some("e1"), Some("e2")),
+            3,
+            "hovered and focused edges keep their strokes (focus adds its ring re-stroke)"
+        );
+    }
+
+    /// The edge-paint scene for the LOD timing harness: a grid of `count`
+    /// nodes with default bezier edges between horizontal neighbours.
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "the timing harness converts its grid indices to flow coordinates"
+    )]
+    fn perf05_tables(
+        count: usize,
+    ) -> (
+        Vec<EdgeRender>,
+        Vec<Option<RoutedEdge>>,
+        EdgeVisibilitySet,
+        PaintZ,
+    ) {
+        use crate::bridge::{EdgeRender, NodeRender, ZIndexMode};
+        use crate::components::flow_view::placement::{
+            derive_edge_visibility, place_nodes, route_edge,
+        };
+        use crate::core::hit::ConnectionMode;
+
+        let cols = count.isqrt().max(2);
+        let mut nodes: Vec<NodeRender> = Vec::with_capacity(count);
+
+        for index in 0..count {
+            let col = index % cols;
+            let row = index / cols;
+            let id = format!("n{index}");
+            nodes.push(NodeRender {
+                width: Some(80.0),
+                height: Some(20.0),
+                ..NodeRender::new(id.clone(), col as f64 * 200.0, row as f64 * 100.0, id)
+            });
+        }
+
+        let mut edges: Vec<EdgeRender> = Vec::with_capacity(count);
+
+        for index in 0..count.saturating_sub(1) {
+            if (index + 1) % cols == 0 {
+                continue;
+            }
+
+            edges.push(EdgeRender {
+                id: format!("e{index}"),
+                source: format!("n{index}"),
+                target: format!("n{}", index + 1),
+                ..EdgeRender::default()
+            });
+        }
+
+        let placed = place_nodes(std::rc::Rc::new(nodes), Point::default());
+        let registry = crate::components::connect::HandleRegistry::default();
+        let routed: Vec<Option<RoutedEdge>> = edges
+            .iter()
+            .map(|edge| route_edge(edge, &placed, &registry, None, ConnectionMode::Strict))
+            .collect();
+        let visibility = derive_edge_visibility(&placed, &edges, None);
+        let empty_nodes = std::collections::BTreeSet::new();
+        let empty_edges = std::collections::BTreeSet::new();
+        let z = PaintZ::new(&placed, ZIndexMode::Basic, true, &empty_nodes, &empty_edges);
+
+        (edges, routed, visibility, z)
+    }
+
+    #[test]
+    #[ignore = "manual edge-paint LOD timing harness"]
+    #[expect(
+        clippy::print_stderr,
+        reason = "the ignored timing harness prints its measurements when run manually"
+    )]
+    fn perf05_edge_paint_timing() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        use nsh_core::color::Hsla;
+
+        use crate::bridge::ZIndexMode;
+        use crate::components::flow_view::placement::EdgeLayer;
+
+        #[cfg(feature = "stats")]
+        let _guard = crate::stats::test_guard();
+
+        let dim = Hsla::from(Ink::parse("red").expect("a named color parses"));
+        let bright = Hsla::from(Ink::parse("blue").expect("a named color parses"));
+        let ring = Hsla::from(Ink::parse("green").expect("a named color parses"));
+        let selected_edges = std::collections::BTreeSet::new();
+
+        for count in [1_000usize, 10_000, 50_000] {
+            let (edges, routed, visibility, z) = perf05_tables(count);
+            let iterations = match count {
+                1_000 => 10usize,
+                10_000 => 3,
+                _ => 1,
+            };
+            let paint_for = |zoom: f64| EdgePaint {
+                stroke: dim,
+                width: 1.0,
+                selected_stroke: bright,
+                focus_ring: ring,
+                marker_fallback: Ink::TRANSPARENT,
+                default_marker_color: None,
+                focused: None,
+                hovered: None,
+                dash_offset: CanvasArg::from(px(0.0)),
+                mode: ZIndexMode::Basic,
+                selected_edges: &selected_edges,
+                subpixel_elide: zoom * 1.0 < SUBPIXEL_EDGE_SCREEN_WIDTH,
+                layer: EdgeLayer::BelowNodes,
+                drag_ids: None,
+            };
+
+            for zoom in [1.0_f64, 0.3, 0.1] {
+                let paint = paint_for(zoom);
+                let _ = black_box(
+                    paint_edge_set(Painter::new(), &edges, &paint, &routed, &visibility, &z)
+                        .finish()
+                        .ops
+                        .len(),
+                );
+
+                let order_started = Instant::now();
+                for _ in 0..iterations {
+                    black_box(
+                        layer_edges_in_paint_order(&edges, &routed, &visibility.edges, &paint, &z)
+                            .len(),
+                    );
+                }
+                let order_per = order_started.elapsed() / u32::try_from(iterations).unwrap_or(1);
+
+                let started = Instant::now();
+                for _ in 0..iterations {
+                    black_box(
+                        paint_edge_set(
+                            Painter::new(),
+                            black_box(&edges),
+                            &paint,
+                            black_box(&routed),
+                            black_box(&visibility),
+                            &z,
+                        )
+                        .finish()
+                        .ops
+                        .len(),
+                    );
+                }
+                let per = started.elapsed() / u32::try_from(iterations).unwrap_or(1);
+
+                #[cfg(feature = "stats")]
+                let (painted, chars) = {
+                    crate::stats::reset();
+                    let before = crate::stats::snapshot();
+                    black_box(
+                        paint_edge_set(Painter::new(), &edges, &paint, &routed, &visibility, &z)
+                            .finish()
+                            .ops
+                            .len(),
+                    );
+                    let after = crate::stats::snapshot();
+                    (
+                        after.edges_painted - before.edges_painted,
+                        after.edge_path_chars - before.edge_path_chars,
+                    )
+                };
+
+                #[cfg(not(feature = "stats"))]
+                let (painted, chars) = (0_u64, 0_u64);
+
+                eprintln!(
+                    "perf05_paint scale={count} edges={} zoom={zoom} per={per:?} order={order_per:?} painted={painted} chars={chars}",
+                    edges.len()
+                );
+            }
+        }
     }
 }

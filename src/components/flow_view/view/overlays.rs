@@ -39,7 +39,7 @@ use crate::core::viewport::{Point, Rect, Viewport};
 use super::super::NODE_CHROME_PADDING;
 use super::super::emit::{deferred, deferred_seq};
 use super::super::hit::{CanvasTarget, EdgeHitGate};
-use super::super::paint::{paint_marquee, reconnect_endpoint_view};
+use super::super::paint::{edge_lod_hides, paint_marquee, reconnect_endpoint_view};
 use super::super::payload::{edge_label, edge_reconnectable, usable_width};
 use super::super::placement::{
     BuiltInKind, EdgeLayer, EdgeVisibilitySet, LabelPlacement, LabelRequest, PlacedNodes,
@@ -592,6 +592,10 @@ fn edge_label_size(edge: &EdgeRender, label: &str) -> (f64, f64) {
 /// Registered edge-type content and unshown edges are skipped, matching
 /// [`edge_labels`]'s rendering filter; non-hidden placed node boxes are the
 /// obstacles.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the shared label placement pass carries the LOD/selection inputs it filters by"
+)]
 pub(super) fn compute_label_placements(
     edge_list: &[EdgeRender],
     derived: &EdgeVisibilitySet,
@@ -599,6 +603,10 @@ pub(super) fn compute_label_placements(
     routed_edges: &[Option<RoutedEdge>],
     placed: &PlacedNodes,
     live_ids: Option<&BTreeSet<String>>,
+    subpixel_elide: bool,
+    selected_edges: &BTreeSet<String>,
+    hovered: Option<&str>,
+    focused: Option<&str>,
     mode: LabelCollision,
 ) -> Vec<Option<LabelPlacement>> {
     let mut routed_by_id: FxHashMap<&str, &RoutedEdge> = FxHashMap::default();
@@ -634,6 +642,20 @@ pub(super) fn compute_label_placements(
             continue;
         };
 
+        let marked = routed.resolved.marker_start.is_some() || routed.resolved.marker_end.is_some();
+
+        if edge_lod_hides(
+            edge,
+            marked,
+            subpixel_elide,
+            selected_edges,
+            hovered,
+            focused,
+            live_ids,
+        ) {
+            continue;
+        }
+
         let (width, height) = edge_label_size(edge, &label);
 
         requests.push(LabelRequest {
@@ -662,6 +684,10 @@ pub(super) fn compute_label_placements(
 /// the edge's content, label included; the built-in label would sit under
 /// it. When `label_collision` is set, built-in labels are placed
 /// collision-free across both label bands before either layer renders.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one label layer builds the shared collision placements, elision filter and labels"
+)]
 pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
     let label_edges = state.core.edges;
     let label_types = state.core.edge_types;
@@ -670,6 +696,11 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
     let label_visibility = state.edge_visibility;
     let label_routed = state.routed_edges;
     let label_placements = state.label_placements;
+    let label_lod = state.edge_lod_elide;
+    let label_selection = state.core.selection;
+    let label_hovered = state.core.hovered_edge;
+    let label_focused = state.gestures.focused_edge;
+    let label_focus_visible = state.gestures.focus_visible;
 
     dynamic(move || {
         // Borrow the payloads instead of deep-cloning every node and edge on
@@ -681,10 +712,11 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                     // The shared derivations: per-edge visibility and
                     // layer classifications, and the routed generation,
                     // each computed once for every paint consumer. This
-                    // layer keeps its own tracked reads of the drag
-                    // (below, for the incident bypass) and the mode, so
-                    // its rerun triggers are unchanged; the bypass
-                    // combines with the stored classification here.
+                    // layer keeps its own tracked reads of the mode and
+                    // drag (below, for the incident bypass); when the LOD
+                    // is active it also tracks selection, hovered and
+                    // keyboard-focused edges so the shared elision predicate
+                    // stays in step with the painted strokes.
                     let derived = label_visibility.get();
                     let routed_edges = label_routed.get();
 
@@ -708,6 +740,20 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                     );
 
                     let live_ids = live.as_ref().map(|drag| drag.ids.as_ref());
+                    let subpixel_elide = label_lod.get();
+                    let (selected_edges, hovered, focused) = if subpixel_elide {
+                        let hovered = label_hovered.get();
+                        let focused = label_focused.get();
+                        let focus_shown = label_focus_visible.get();
+
+                        (
+                            label_selection.get().edges,
+                            hovered,
+                            if focus_shown { focused } else { None },
+                        )
+                    } else {
+                        (BTreeSet::new(), None, None)
+                    };
                     let is_custom = |edge: &EdgeRender| {
                         edge.edge_type
                             .as_deref()
@@ -756,6 +802,21 @@ pub(super) fn edge_labels(state: &State, layer: EdgeLayer) -> AnyElement {
                         let Some(routed) = routed_by_id.get(edge.id.as_str()).copied() else {
                             continue;
                         };
+
+                        let marked = routed.resolved.marker_start.is_some()
+                            || routed.resolved.marker_end.is_some();
+
+                        if edge_lod_hides(
+                            edge,
+                            marked,
+                            subpixel_elide,
+                            &selected_edges,
+                            hovered.as_deref(),
+                            focused.as_deref(),
+                            live_ids,
+                        ) {
+                            continue;
+                        }
 
                         let placement = placements
                             .as_ref()
