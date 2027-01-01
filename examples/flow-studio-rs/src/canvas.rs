@@ -3,25 +3,28 @@
 
 use nsh_base::theme;
 use nsh_core::JsonValue;
+use nsh_core::element::Color;
 use nsh_core::prelude::*;
 use nsh_flow::components::overlays::{
     nsh_flow_attribution, nsh_flow_edge_label_renderer, nsh_flow_edge_toolbar,
     nsh_flow_node_toolbar, nsh_flow_panel,
 };
 use nsh_flow::{
-    AriaLabelConfig, BackgroundVariant, BeforeDelete, ConnectionLineRender, ConnectionLineStyle,
-    ConnectionRule, ControllerHandle, DefaultEdgeOptions, EdgeKind, EdgeMarker, EdgeRender,
-    ErrorHandler, Extent, FitViewOptions, FlowError, HandleType, KeySpec, MarkerType, NodeRender,
-    PanelPosition, Point, ResizeHandler, nsh_flow_background, nsh_flow_control_button,
-    nsh_flow_controls, nsh_flow_edge_type, nsh_flow_mini_map, nsh_flow_node_resize_control,
-    nsh_flow_node_resizer, nsh_flow_node_type, nsh_flow_view,
+    AriaLabelConfig, AuxClickButton, BackgroundVariant, BeforeDelete, ConnectionLineRender,
+    ConnectionLineStyle, ConnectionRule, ControllerHandle, DefaultEdgeOptions, EdgeKind,
+    EdgeMarker, EdgeRender, ErrorHandler, Extent, FitViewOptions, FlowError, HandleType, KeySpec,
+    MarkerType, NodeRender, PanelPosition, Point, ResizeHandler, ShouldResize, nsh_flow_background,
+    nsh_flow_control_button, nsh_flow_controls, nsh_flow_edge_type, nsh_flow_mini_map,
+    nsh_flow_node_resize_control, nsh_flow_node_resizer, nsh_flow_node_type, nsh_flow_view,
 };
 
 use crate::catalog::{EdgeRoute, node_kind};
 use crate::events::EventCategory;
 use crate::node_views::node_card;
 use crate::run::{RunStatus, start_run};
-use crate::state::{FIT_PADDING, NODE_EXTENT, format_viewport};
+use crate::state::{
+    EdgeToolbarAnchor, FIT_PADDING, NODE_EXTENT, NodeToolbarAnchor, format_viewport,
+};
 use crate::ui::chrome::{BadgeTone, badge};
 use crate::ui::controls::{ButtonVariant, ControlSize, icon_button_plain};
 use crate::ui::icon::{IconName, icon};
@@ -338,6 +341,16 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                     options.animate = Some(true);
                     options
                 }))
+                // Zoom range, node origin and press thresholds are mount-time
+                // constants here: they state the studio's current effective
+                // defaults (the controller's 0.2–2.5 range, top-left origin, a
+                // 1-point press slop) explicitly, so the readout matches the view.
+                .min_zoom(Some(0.2))
+                .max_zoom(Some(2.5))
+                .node_origin(Some(Point { x: 0.0, y: 0.0 }))
+                .node_drag_threshold(1.0)
+                .pane_drag_threshold(1.0)
+                .connection_drag_threshold(1.0)
                 .render_node(|node: &NodeRender| node_card(node))
                 .snap_to_grid(move || crate::state::store().snap_enabled.get())
                 .snap_grid(Some(Point { x: 16.0, y: 16.0 }))
@@ -356,8 +369,17 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                 .selection_mode(move || crate::state::store().selection_mode.get())
                 .selection_on_drag(move || crate::state::store().selection_on_drag.get())
                 .pan_on_scroll(move || crate::state::store().pan_on_scroll.get())
+                // Wheel-pan speed, pinch zoom, viewport animation and
+                // select-on-drag are live interaction switches: the Canvas tab
+                // flips them and the very next gesture follows, no remount.
+                // Pinch off->on needs a remount on native-visual platforms
+                // (the pinch binding is built once at mount).
+                .pan_on_scroll_speed(move || crate::state::store().pan_on_scroll_speed.get())
                 .zoom_on_scroll(move || crate::state::store().zoom_on_scroll.get())
+                .zoom_on_pinch(move || crate::state::store().zoom_on_pinch.get())
                 .zoom_on_double_click(move || crate::state::store().zoom_on_double_click.get())
+                .animate_viewport(move || crate::state::store().animate_viewport.get())
+                .select_nodes_on_drag(move || crate::state::store().select_nodes_on_drag.get())
                 .z_index_mode(move || crate::state::store().z_index_mode.get())
                 .elevate_nodes_on_select(move || crate::state::store().elevate_nodes.get())
                 .elevate_edges_on_select(move || crate::state::store().elevate_edges.get())
@@ -391,18 +413,47 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                         default_multi_selection_key(),
                     ))
                 })
+                // Keyboard focus stops and the wheel-activation modifiers: an
+                // empty activation key stays unset (wheel always zooms/pans),
+                // while a typed key gates the matching wheel gesture to it.
+                .nodes_focusable(move || crate::state::store().nodes_focusable.get())
+                .edges_focusable(move || crate::state::store().edges_focusable.get())
+                .disable_keyboard_a11y(move || crate::state::store().disable_keyboard_a11y.get())
+                .auto_pan_on_node_focus(move || crate::state::store().auto_pan_on_node_focus.get())
+                .zoom_activation_key_code(move || {
+                    activation_key(&crate::state::store().zoom_activation_key_code.get())
+                })
+                .pan_activation_key_code(move || {
+                    activation_key(&crate::state::store().pan_activation_key_code.get())
+                })
                 .connect_on_click(move || crate::state::store().connect_on_click.get())
                 .edges_reconnectable(move || crate::state::store().edges_reconnectable.get())
                 .live_tracking(move || crate::state::store().live_tracking.get())
                 .auto_pan_on_node_drag(move || crate::state::store().auto_pan_on_node_drag.get())
                 .auto_pan_on_connect(move || crate::state::store().auto_pan_on_connect.get())
                 .auto_pan_on_selection(move || crate::state::store().auto_pan_on_selection.get())
+                // One speed for every auto-pan gesture, and the edge hit width
+                // that decides how near a press must land to grab an edge.
+                .auto_pan_speed(move || Some(crate::state::store().auto_pan_speed.get()))
+                .edge_interaction_width(move || {
+                    Some(crate::state::store().edge_interaction_width.get())
+                })
                 .connection_line_kind(move || crate::state::store().connection_line_kind.get())
                 .connection_line_style(Some(ConnectionLineStyle {
                     color: None,
                     width: None,
                     dashed: true,
                 }))
+                // Empty strings fall back to the marker token / no container
+                // class, so the default ink and line look are unchanged.
+                .default_marker_color(move || {
+                    non_empty_string(&crate::state::store().default_marker_color.get())
+                })
+                .connection_line_container_class(move || {
+                    non_empty_string(
+                        &crate::state::store().connection_line_container_class.get(),
+                    )
+                })
                 .default_edge_options(Some(DefaultEdgeOptions {
                     kind: None,
                     path_options: None,
@@ -424,7 +475,12 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                     edge_toolbar: Some("Edge actions".to_owned()),
                     ..AriaLabelConfig::default()
                 }))
-                .attribution(false)
+                // Built-in attribution only when the Chrome toggle asks for it;
+                // otherwise the custom mark below stays the default visual.
+                .attribution(move || crate::state::store().built_in_attribution.get())
+                .attribution_position(move || {
+                    Some(crate::state::store().attribution_position.get())
+                })
                 .before_delete(BeforeDelete::native({
                     let _store = store.clone();
                     move |set: &nsh_flow::DeleteSet| crate::state::store().decide_delete(set)
@@ -494,6 +550,37 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                         EventCategory::Viewport,
                         "pane move",
                         &point_text(event.position),
+                    );
+                })
+                // A non-primary button click: filed under its target (pane,
+                // node or edge) with the button and flow position, like the
+                // context-menu wiretap lines but for middle/back/forward clicks.
+                .on_aux_click(|event: &nsh_flow::AuxClickEvent| {
+                    let (category, target) = if let Some(node) = &event.node {
+                        (EventCategory::Node, format!("node {}", node.id))
+                    } else if let Some(edge) = &event.edge {
+                        (EventCategory::Edge, format!("edge {}", edge.id))
+                    } else {
+                        (EventCategory::Viewport, "pane".to_owned())
+                    };
+                    let button = match event.button {
+                        AuxClickButton::Right => "right",
+                        AuxClickButton::Middle => "middle",
+                        AuxClickButton::Back => "back",
+                        AuxClickButton::Forward => "forward",
+                        _ => "other",
+                    };
+                    let native = event.native_button.map_or_else(
+                        || "-".to_owned(),
+                        |value| value.to_string(),
+                    );
+                    crate::events::record_event(
+                        category,
+                        "aux click",
+                        &format!(
+                            "{button} native {native} {target} @ {}",
+                            point_text(event.position)
+                        ),
                     );
                 })
                 .on_node_click(|event: &nsh_flow::NodePointerEvent| {
@@ -730,9 +817,25 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                         .kind("wire".to_owned())
                         .render(|edge: &EdgeRender| edge_tag(edge)),
                 )
+                // Pattern gap/size/color fall back to the grid theme tokens
+                // while unset, so the studio look only changes when typed in.
                 .child(
                     nsh_flow_background()
-                        .variant(move || crate::state::store().grid_variant.get()),
+                        .variant(move || crate::state::store().grid_variant.get())
+                        .gap(move || crate::state::store().background_gap.get())
+                        .size(move || crate::state::store().background_size.get())
+                        .offset(move || {
+                            Some(Point {
+                                x: crate::state::store().background_offset_x.get(),
+                                y: crate::state::store().background_offset_y.get(),
+                            })
+                        })
+                        .color(move || {
+                            non_empty_string(&crate::state::store().background_color.get())
+                        })
+                        .bg_color(move || {
+                            non_empty_string(&crate::state::store().background_bg_color.get())
+                        }),
                 )
                 .child(
                     nsh_flow_controls()
@@ -774,9 +877,13 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                                 );
                             },
                         ))
+                        // The custom button's disabled/selected states are live
+                        // toggles: disabled refuses presses, selected reads as on.
                         .child(
                             nsh_flow_control_button()
                                 .label("Cycle grid".to_owned())
+                                .disabled(move || crate::state::store().custom_button_disabled.get())
+                                .selected(move || crate::state::store().custom_button_selected.get())
                                 .on_press(nsh_flow::ControlHandler::native(|| {
                                     crate::state::store().grid_variant.update(|current| {
                                         *current = match *current {
@@ -792,6 +899,9 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                                 ),
                         ),
                 )
+                // Node/mask inks and stroke widths stay unset (token-driven)
+                // until the Canvas tab types a value; empty/null passes
+                // undefined so the minimap theme roles still apply.
                 .child(
                     nsh_flow_mini_map()
                         .position(PanelPosition::BottomRight)
@@ -804,6 +914,31 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                         .zoom_step(move || Some(crate::state::store().minimap_zoom_step.get()))
                         .inverse_pan(move || crate::state::store().minimap_inverse_pan.get())
                         .offset_scale(6.0)
+                        .node_color(move || {
+                            non_empty_string(&crate::state::store().minimap_node_color.get())
+                        })
+                        .node_stroke_color(move || {
+                            non_empty_string(
+                                &crate::state::store().minimap_node_stroke_color.get(),
+                            )
+                        })
+                        .node_stroke_width(move || {
+                            crate::state::store().minimap_node_stroke_width.get()
+                        })
+                        .bg_color(move || {
+                            non_empty_string(&crate::state::store().minimap_bg_color.get())
+                        })
+                        .mask_color(move || {
+                            non_empty_string(&crate::state::store().minimap_mask_color.get())
+                        })
+                        .mask_stroke_color(move || {
+                            non_empty_string(
+                                &crate::state::store().minimap_mask_stroke_color.get(),
+                            )
+                        })
+                        .mask_stroke_width(move || {
+                            crate::state::store().minimap_mask_stroke_width.get()
+                        })
                         .aria_label("Flow minimap".to_owned())
                         .on_node_press(nsh_flow::MiniMapNodePress::native(
                             |node: &NodeRender| {
@@ -814,11 +949,16 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                             },
                         )),
                 )
-                .child(
-                    nsh_flow_attribution()
-                        .position(PanelPosition::BottomLeft)
-                        .label("Flow Studio · nsh-flow".to_owned()),
-                )
+                // The custom mark is the default attribution; it yields only
+                // when the built-in one is switched on above.
+                .child(when(
+                    move || !crate::state::store().built_in_attribution.get(),
+                    move || {
+                        nsh_flow_attribution()
+                            .position(move || crate::state::store().attribution_position.get())
+                            .label("Flow Studio · nsh-flow".to_owned())
+                    },
+                ))
                 .child(
                     nsh_flow_panel()
                         .position(move || crate::state::store().status_panel_position.get())
@@ -832,16 +972,37 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                             .text_color(move || theme().muted_foreground),
                     ),
                 )
+                // Toolbars normally follow the selection; the Chrome anchor
+                // choices pin them to a fixed node(s) / the notify-merge edge,
+                // with alignment and visibility controlled live.
                 .child(
                     nsh_flow_node_toolbar()
                         .position(nsh_flow::ToolbarPosition::Top)
                         .offset(6.0)
+                        .align(move || crate::state::store().node_toolbar_align.get())
+                        .is_visible(move || crate::state::store().node_toolbar_visible.get())
+                        .node(move || match crate::state::store().node_toolbar_anchor.get() {
+                            NodeToolbarAnchor::Node => Some("start".to_owned()),
+                            _ => None,
+                        })
+                        .nodes(move || match crate::state::store().node_toolbar_anchor.get() {
+                            NodeToolbarAnchor::Nodes => {
+                                Some(vec!["start".to_owned(), "filter".to_owned()])
+                            }
+                            _ => None,
+                        })
                         .child(node_quick_actions()),
                 )
                 .child(
                     nsh_flow_edge_toolbar()
                         .position(nsh_flow::ToolbarPosition::Top)
                         .offset(6.0)
+                        .align(move || crate::state::store().edge_toolbar_align.get())
+                        .is_visible(move || crate::state::store().edge_toolbar_visible.get())
+                        .edge(move || match crate::state::store().edge_toolbar_anchor.get() {
+                            EdgeToolbarAnchor::Edge => Some("notify-merge".to_owned()),
+                            EdgeToolbarAnchor::Selection => None,
+                        })
                         .child(edge_quick_actions()),
                 )
                 .child(dynamic(|| {
@@ -850,39 +1011,50 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                         return view().into_element();
                     };
 
+                    // Shared resize settings: an empty color and null max sizes
+                    // fall back to the resizer tokens / unbounded defaults, and
+                    // shouldResize is the Canvas-tab allow toggle asked before a
+                    // resize commits (it receives the proposed box with direction).
                     untracked(|| {
                         nsh_flow_node_resizer()
                             .node_id(id)
                             .min_width(160.0)
                             .min_height(96.0)
-                            .on_resize_start(ResizeHandler::native(|event: &nsh_flow::NodeResizeEvent| {
-                                crate::events::record_event(
-                                    EventCategory::Resize,
-                                    "resizer start",
-                                    &resize_detail(event),
-                                );
-                            }))
-                            .on_resize(ResizeHandler::native(|event: &nsh_flow::NodeResizeEvent| {
-                                crate::events::record_event(
-                                    EventCategory::Resize,
-                                    "resizer resize",
-                                    &resize_detail(event),
-                                );
-                            }))
-                            .on_resize_end(ResizeHandler::native(|event: &nsh_flow::NodeResizeEvent| {
-                                crate::events::record_event(
-                                    EventCategory::Resize,
-                                    "resizer end",
-                                    &resize_detail(event),
-                                );
-                            }))
+                            .color(move || {
+                                parsed_resize_color(&crate::state::store().resize_color.get())
+                            })
+                            .max_width(move || crate::state::store().resize_max_width.get())
+                            .max_height(move || crate::state::store().resize_max_height.get())
+                            .keep_aspect_ratio(move || {
+                                crate::state::store().resize_keep_aspect.get()
+                            })
+                            .auto_scale(move || crate::state::store().resize_auto_scale.get())
+                            .should_resize(Some(ShouldResize::native(|_params| {
+                                crate::state::store().resize_allowed.get_untracked()
+                            })))
+                            .is_visible(move || crate::state::store().resizer_visible.get())
+                            .on_resize_start(ResizeHandler::native(
+                                |event: &nsh_flow::NodeResizeEvent| {
+                                    record_resize("start", event);
+                                },
+                            ))
+                            .on_resize(ResizeHandler::native(
+                                |event: &nsh_flow::NodeResizeEvent| {
+                                    record_resize("resize", event);
+                                },
+                            ))
+                            .on_resize_end(ResizeHandler::native(
+                                |event: &nsh_flow::NodeResizeEvent| {
+                                    record_resize("end", event);
+                                },
+                            ))
                             .into_element()
                     })
                 }))
                 .child(dynamic(|| {
                     let _store = crate::state::store();
 
-                    if !crate::state::store().show_resize_controls.get_untracked() {
+                    if !crate::state::store().show_resize_controls.get() {
                         return view().into_element();
                     }
 
@@ -900,6 +1072,41 @@ fn flow_view(custom_line: bool) -> impl IntoElement {
                             .node_id(id)
                             .min_width(160.0)
                             .min_height(96.0)
+                            .color(move || {
+                                parsed_resize_color(&crate::state::store().resize_color.get())
+                            })
+                            .max_width(move || crate::state::store().resize_max_width.get())
+                            .max_height(move || crate::state::store().resize_max_height.get())
+                            .keep_aspect_ratio(move || {
+                                crate::state::store().resize_keep_aspect.get()
+                            })
+                            .auto_scale(move || crate::state::store().resize_auto_scale.get())
+                            .should_resize(Some(ShouldResize::native(|_params| {
+                                crate::state::store().resize_allowed.get_untracked()
+                            })))
+                            .is_visible(move || crate::state::store().resize_control_visible.get())
+                            .position(move || {
+                                Some(crate::state::store().resize_control_position.get())
+                            })
+                            .variant(move || crate::state::store().resize_control_variant.get())
+                            .resize_direction(move || {
+                                crate::state::store().resize_control_direction.get()
+                            })
+                            .on_resize_start(ResizeHandler::native(
+                                |event: &nsh_flow::NodeResizeEvent| {
+                                    record_resize("start", event);
+                                },
+                            ))
+                            .on_resize(ResizeHandler::native(
+                                |event: &nsh_flow::NodeResizeEvent| {
+                                    record_resize("resize", event);
+                                },
+                            ))
+                            .on_resize_end(ResizeHandler::native(
+                                |event: &nsh_flow::NodeResizeEvent| {
+                                    record_resize("end", event);
+                                },
+                            ))
                             .into_element()
                     })
                 }))
@@ -951,6 +1158,44 @@ fn default_multi_selection_key() -> &'static str {
         nsh_core::platform::Os::MacOs | nsh_core::platform::Os::Ios => "Meta",
         _ => "Control",
     }
+}
+
+/// An empty inspector string as an unset option, so token defaults apply.
+fn non_empty_string(value: &str) -> Option<String> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
+/// An empty activation-key field as an unset key, so the wheel gesture
+/// stays always available; a typed key gates that gesture to the modifier.
+fn activation_key(value: &str) -> Option<KeySpec> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(KeySpec::single(value.to_owned()))
+    }
+}
+
+/// The resize color text as a parsed ink; empty or unparseable is unset.
+fn parsed_resize_color(value: &str) -> Option<Color> {
+    if value.is_empty() {
+        None
+    } else {
+        Color::parse(value)
+    }
+}
+
+// The resizer and the single resize control share one wiretap format, so a
+// resize reads the same in the log whichever control drove it.
+fn record_resize(phase: &str, event: &nsh_flow::NodeResizeEvent) {
+    crate::events::record_event(
+        EventCategory::Resize,
+        &format!("resizer {phase}"),
+        &resize_detail(event),
+    );
 }
 
 /// A resizer event's wiretap detail.

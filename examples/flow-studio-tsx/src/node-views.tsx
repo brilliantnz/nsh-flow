@@ -9,7 +9,7 @@
 import { Text, View } from 'nsh';
 import { NshFlowHandle, type NodeRender } from 'nsh-flow';
 import { kindSpec, nodeKind, sourceSideOf, targetSideOf, type StudioNodeData } from './catalog';
-import { nodeById } from './state';
+import { handleConnectable, handleConnectableEnd, handleConnectableStart, nodeById } from './state';
 import { Icon, Spinner } from './ui';
 
 // Handles position their own dot on the node border at their registered
@@ -20,6 +20,10 @@ import { Icon, Spinner } from './ui';
 // sourcePosition/targetPosition — read from the mirror here, inside the
 // JSX binding, so an inspector change moves the handle live — with the
 // catalog defaults (source right, target left) when a node names none.
+// Every handle also takes the connectable / connectableStart /
+// connectableEnd signals from state.ts: those per-handle connection gates
+// are what the Inspector toggles demonstrate, closing connections at a
+// handle, at its start end, or at its drop end independently.
 /** The node's per-handle hit slop override from its data, when set. */
 function hitSlopOf(nodeId: string): number | undefined {
   const data = (nodeById(nodeId)?.data ?? {}) as StudioNodeData;
@@ -36,6 +40,9 @@ function Target(props: { node: string; id?: string }) {
       variant="ring"
       position={targetSideOf(nodeById(props.node))}
       id={props.id ?? 'in'}
+      connectable={handleConnectable()}
+      connectableStart={handleConnectableStart()}
+      connectableEnd={handleConnectableEnd()}
     />
   );
 }
@@ -49,6 +56,9 @@ function Source(props: { node: string; id?: string }) {
       variant="dot"
       position={sourceSideOf(nodeById(props.node))}
       id={props.id ?? 'out'}
+      connectable={handleConnectable()}
+      connectableStart={handleConnectableStart()}
+      connectableEnd={handleConnectableEnd()}
     />
   );
 }
@@ -67,6 +77,9 @@ function BranchSources(props: { node: string }) {
         id="yes"
         offset={-10}
         rule={{ maxConnections: 1 }}
+        connectable={handleConnectable()}
+        connectableStart={handleConnectableStart()}
+        connectableEnd={handleConnectableEnd()}
       />
       <NshFlowHandle
         node={props.node}
@@ -77,6 +90,9 @@ function BranchSources(props: { node: string }) {
         id="no"
         offset={10}
         rule={{ maxConnections: 1 }}
+        connectable={handleConnectable()}
+        connectableStart={handleConnectableStart()}
+        connectableEnd={handleConnectableEnd()}
       />
     </>
   );
@@ -95,6 +111,9 @@ function MergeTargets(props: { node: string }) {
         id="a"
         offset={-10}
         rule={{ maxConnections: 1 }}
+        connectable={handleConnectable()}
+        connectableStart={handleConnectableStart()}
+        connectableEnd={handleConnectableEnd()}
       />
       <NshFlowHandle
         node={props.node}
@@ -105,6 +124,9 @@ function MergeTargets(props: { node: string }) {
         id="b"
         offset={10}
         rule={{ maxConnections: 1 }}
+        connectable={handleConnectable()}
+        connectableStart={handleConnectableStart()}
+        connectableEnd={handleConnectableEnd()}
       />
     </>
   );
@@ -207,6 +229,9 @@ export function NodeCard(props: { node: NodeRender }) {
             variant="ring"
             position="top"
             id="in-top"
+            connectable={handleConnectable()}
+            connectableStart={handleConnectableStart()}
+            connectableEnd={handleConnectableEnd()}
           />
           <NshFlowHandle
             node={props.node.id}
@@ -215,6 +240,9 @@ export function NodeCard(props: { node: NodeRender }) {
             variant="ring"
             position="left"
             id="in"
+            connectable={handleConnectable()}
+            connectableStart={handleConnectableStart()}
+            connectableEnd={handleConnectableEnd()}
           />
           <NshFlowHandle
             node={props.node.id}
@@ -223,6 +251,9 @@ export function NodeCard(props: { node: NodeRender }) {
             variant="dot"
             position="right"
             id="out"
+            connectable={handleConnectable()}
+            connectableStart={handleConnectableStart()}
+            connectableEnd={handleConnectableEnd()}
           />
           <NshFlowHandle
             node={props.node.id}
@@ -231,6 +262,9 @@ export function NodeCard(props: { node: NodeRender }) {
             variant="dot"
             position="bottom"
             id="out-bottom"
+            connectable={handleConnectable()}
+            connectableStart={handleConnectableStart()}
+            connectableEnd={handleConnectableEnd()}
           />
         </>
       ) : null}
